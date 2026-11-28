@@ -28,7 +28,6 @@ import { storedHighlights, mergeHighlights, chatDoc } from './highlight.js';
 import { cardScripts } from './scripts.js';
 import { CARDVARS_PREFIX, normalizeCardVars, unionCardVars } from './cardvars.js';
 import { isPhoneBackupKey, phoneForBackup, countPhone, phoneSummaryBits, phoneAdded } from './phone-backup.js';
-import { personaSig } from './personas.js';
 
 export const BACKUP_FORMAT = 'smalltalk-backup';
 export const BACKUP_VERSION = 1;
@@ -177,7 +176,7 @@ export function countBackup(b) {
  *   - 全局设置是出厂默认（migrate.js 的 isPristineGlobal：「选了哪个模型」、还是默认值的上下文上限都不算用户内容）
  *   - 网页版（direct）下还要没有任何用户自己加的接口：那边的接口和 key 存在这个浏览器里，算「已有数据」。
  *     本地服务版的接口在服务端配置文件里，是这台电脑上所有浏览器共用的，不说明这个浏览器里有没有数据，不看。
- *   - 没有手机的数据（phone：phone-backup.js hasPhoneData——会话、图片，或 'phone' 记录里有聊天预设 / 表情 / 壁纸；只选了模型不算）。
+ *   - 没有手机的数据（phone：phone-backup.js hasPhoneData——会话、图片，或 'phone' 记录里有聊天预设 / 表情 / 壁纸 / 个人资料；只选了模型不算）。
  *     只有手机数据的浏览器不能当成空的：空浏览器的恢复不问就用备份里的设置（含壁纸）
  * @param {{cardKeys: number, presetKeys: number, liveCard: boolean, global: any, direct: boolean, userEndpoints: number, phone?: boolean}} f
  */
@@ -566,9 +565,9 @@ export const SELECTION_KEYS = Object.freeze(['activePresetId', 'activePersonaId'
 export const MEMORY_SELECTION_KEYS = Object.freeze(['modelRef', 'model', 'openaiModel']);
 /** 真正的设置：恢复时只问这三样 */
 export const SETTING_KEYS = Object.freeze(['memory', 'contextLimit', 'wi']);
-// phoneWallpaper：手机的两张壁纸。它不在 global 里（在 'phone' 记录里，phone-backup.js），所以不在 SETTING_KEYS 里，
-// 但它也是「设置」：恢复到已有数据时并进同一句问话，答「是」才换（ui/backup.js），摘要里用这个名字
-const SETTING_LABEL = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸' };
+// phoneWallpaper：手机的三张壁纸；phoneProfile：手机里的个人资料（2026-11-29）。它们不在 global 里（在 'phone' 记录里，phone-backup.js），
+// 所以不在 SETTING_KEYS 里，但也是「设置」：恢复到已有数据时并进同一句问话，答「是」才换（ui/backup.js），摘要里用这两个名字
+const SETTING_LABEL = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸', phoneProfile: '手机个人资料' };
 
 /**
  * 导出时：存储里的 global → 写进备份的 global（新对象，浅拷贝；不改输入）。去掉「当前在用的选择」，其余原样（不认识的字段照带）。
@@ -908,9 +907,9 @@ export function planBackupImport(backup, existing, { newId, now, fresh = false, 
         highlightsMerged: 0, highlightNotesFilled: 0, highlightChats: 0,
         settingsApplied: [], renamed: [], skipped: [], notes: [], worldKept: [], worldReenabled: [] };
     const out = { cards: [], chats: [], presets: [], indexes: [], merges: [], highlightMerges: [], cardvars: [], cardvarsMerges: [], global: null, settingsApplied: summary.settingsApplied, target: null, summary,
-        // 手机会话里的引用要跟着换算（phone-backup.js planPhoneImport）：cards = 备份里的卡 id → 本机的卡 id（新建的卡是新 id，判重并进的是本机那张）；
-        // personas = 备份里的人设 id → 合并后同一个人设（personaSig 相同）在本机的 id（人设的 id 恢复时会换，只能按内容对）
-        maps: { cards: new Map(), personas: new Map() } };
+        // 手机会话里的卡引用要跟着换算（phone-backup.js planPhoneImport）：cards = 备份里的卡 id → 本机的卡 id（新建的卡是新 id，判重并进的是本机那张）。
+        // （以前还有 personas 给会话的 personaId 换算用；personaId 2026-11-29 作废，这张表只有手机在用，一并去掉了）
+        maps: { cards: new Map() } };
     const ex = { cards: existing?.cards ?? [], chats: existing?.chats ?? [], presets: existing?.presets ?? [] };
 
     // ── 预设 ──
@@ -1118,24 +1117,9 @@ export function planBackupImport(backup, existing, { newId, now, fresh = false, 
         changed ||= summary.settingsApplied.length > 0;
     }
     if (changed) out.global = g;
-    out.maps.personas = personaIdMap(backupG, changed ? g : existing?.global);
     // 最终的书列表：写了新 global 就是它的；没写（内容没变化）就是本机原来的
     keepEmbeddedWorlds(out.cards, backup.cards, backupG.books, changed ? g.books : existing?.global?.books, cardIdMap, summary);
     return out;
-}
-
-/**
- * 备份里的人设 id → 合并后本机里同一个人设（名字 + 描述 + 备注相同，personas.js personaSig）的 id。
- * 本机合并后没有人设列表（只有一个人设）→ 映射是空的：会话里的 personaId 换算不到就变成 null（跟随当前人设），而本机只有一个人设，结果一样。
- */
-function personaIdMap(backupG, finalG) {
-    const map = new Map();
-    const theirs = alignPersonas(backupG).personas ?? [];
-    const mine = isObj(finalG) ? alignPersonas(finalG).personas ?? [] : [];
-    const bySig = new Map();
-    for (const p of mine) { const s = personaSig(p); if (!bySig.has(s)) bySig.set(s, p.id); }
-    for (const p of theirs) { const id = bySig.get(personaSig(p)); if (id) map.set(p.id, id); }
-    return map;
 }
 
 /**

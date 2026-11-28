@@ -10,7 +10,7 @@
 //   每次都是从头切一遍全文，不做增量状态：全文最多几千字，切一遍是微秒级；这样不会有「上一次切错了、后面一直错」的问题。
 //   流式结束（或停止）时再调一次不带 partial 的：最后那行也算完整的，得到最终要存的气泡。
 
-import { findSticker, stickerToken } from './phone-data.js';
+import { findSticker, stickerToken, splitInput } from './phone-data.js';
 
 /** 一行里的表情标记：[表情:名字] 或 [表情：名字]（全角冒号）。名字里不能有 ] 和换行 */
 export const STICKER_TOKEN = /\[表情[:：]\s*([^\]\n]*?)\s*\]/g;
@@ -78,6 +78,24 @@ export function splitStickers(line, stickers) {
     const rest = line.slice(last).trim();
     if (rest) out.push({ content: rest });
     return out;
+}
+
+/**
+ * 用户输入框里的文字 → 要写的用户气泡（2026-11-29：表情可以作为输入里的一行）。
+ *   先按 phone-data.js splitInput 切行（发送方式 PHONE_CHOICES.sendMode）；
+ *   一行【整行恰好】是一个认得出的表情标记（splitStickers 的结果只有一段、而且带 sticker id）→ 表情气泡（规范的 content + sticker）；
+ *   别的一律原样当文字——包括库里没有的名字、以及「哈哈 [表情:开心]」这种夹在话里的（用户自己打的字不替他拆开）。
+ * 识别规则和模型回复用的是同一份（splitStickers / findSticker），不另写一套。
+ * @param {string} text
+ * @param {{id: string, name: string}[]} stickers   表情库
+ * @param {{mode?: 'lines'|'single'}} [opts]
+ * @returns {{content: string, sticker?: string}[]}
+ */
+export function userParts(text, stickers, opts) {
+    return splitInput(text, opts).map(line => {
+        const parts = splitStickers(line, stickers);
+        return parts.length === 1 && parts[0].sticker ? parts[0] : { content: line };
+    });
 }
 
 /**

@@ -1404,7 +1404,7 @@ export {};
 //
 // 用户 2026-11-28 定下的 8 条（契约草案里的「暂定」都按这几条改过了）：
 //   1. 删卡时用到它的会话留着、只能看（能看、能删、能看收藏，不能再聊）；删卡的确认框里说一句有几个会话用到它。
-//   2. 壁纸两张（锁屏、桌面），算「设置」；可以是动图（GIF、动态 WebP 原样存，最多 5 MB），视频不做。
+//   2. 壁纸两张（锁屏、桌面；2026-11-29 加了第三张：聊天背景），算「设置」；可以是动图（GIF、动态 WebP 原样存，最多 5 MB），视频不做。
 //   3. 手机聊天可以另选模型（PhoneRecord.modelRef），默认跟 RP 的 chatModel；当前选择，存本机、不进备份。
 //   4. RP 正在生成时手机照样能发，互不影响。
 //   5. 重新生成 = 替换最后一批。
@@ -1414,19 +1414,33 @@ export {};
 //      表情的描述不发给模型。
 // 会影响行为的几条集中在 src/phone-data.js 的 PHONE_CHOICES 一张表里（重新生成、记忆、发送方式、表情描述），以后改主意多半只改那张表。
 //
+// 2026-11-29 用户改的（下面各个 typedef 已经按这几条改过；数据层上线时还没有界面，所以没有真实的旧数据：旧字段读到就丢，不迁移）：
+//   1. 一张卡只有一个会话（「好友」）：加好友时这张卡已经有会话 → 拒绝（phone-store.js addFriend 抛错）；界面「添加朋友」只列 cardsWithSession() 之外的卡。
+//      读入 / 恢复备份时【容忍】同一张卡有好几个会话（恢复是并集，不丢内容），列表照常都返回。
+//   2. 不再从「人设」页选人设：PhoneSession.personaId 作废（读到就丢）。改成两样：
+//      PhoneSession.intro（加好友时写的「好友验证消息」，固定进这个会话每次的提示，作为「关于{{user}}」的内容；加好友时也作为第一个用户气泡写进去）、
+//      PhoneRecord.profile（手机里的「个人设置」：网名（昵称，不是真名——真名写在 intro 里）、个性签名、头像）。发给模型的人设怎么拼见 PhonePromptArgs.persona。
+//   3. 清空聊天记录（phone-store.js clearSessionMessages）：消息清空、收藏跟着没，intro 和别的设置留着。「删除好友」= deleteSession。
+//   4. 聊天背景：壁纸多一个位置 chat（所有会话共用一张），规则和 home 完全一样。
+//   5. 输入框里整行恰好是「[表情:名字]」且库里有这个名字 → 那一行发成表情气泡（规则同 SplitReply 第 4 条，phone-reply.js userParts）。
+//   6. 未读总数（phone-store.js unreadTotal，同步，从内存里的目录算）：给桌面 Chat 图标和顶栏手机图标的角标。
+//   7. Clippings（摘抄）里【不要】「手机」分组：手机的收藏在 Chat 应用的个人设置 →「收藏」里看（phone-store.js listFavorites）。
+//   8. profile 算「设置」，和壁纸一样：进整体备份（头像图内联）、空浏览器直接用、已有数据时并进那句问话（叫「手机个人资料」）。
+//
 // 总原则：
 //   - 手机是全局的、独立的模式：会话数据自己存，和剧情存档（ChatRecord）不互通；不进 state（state 的形状不变，「当前卡的当前存档」那一套不碰），
 //     不进 'global'（global 每次 RP 保存都可能重写；isPristineGlobal 靠它判断「出厂默认」）。
-//   - 卡、人设、聊天预设【引用】（存 id），不拷贝；被引用的东西改了，会话跟着变；被删了，会话照样能打开（见「被引用的东西变了」）。世界书不存，每次现算。
+//   - 卡、聊天预设【引用】（存 id），不拷贝（人设 2026-11-29 起不再引用，见上面第 2 条）；被引用的东西改了，会话跟着变；被删了，会话照样能打开（见「被引用的东西变了」）。世界书不存，每次现算。
 //   - 没用过手机的人：下面这几种键一个都没有（第一次真写东西才建）；记录上的可选字段默认值时不写。
 //   - 所有记录上不认识的字段原样保留（以后的版本加的），只挡 __proto__ / constructor / prototype——旧版本页面读写一次不会把它们丢掉。
-//   - 都不含 API key；会发给模型的只有：会话消息、聊天预设的文字、卡 / 人设 / 这张卡在 RP 里生效的世界书、表情的名字（描述不发）。图片永远不发。
+//   - 都不含 API key；会发给模型的只有：会话消息、聊天预设的文字、卡 / 这张卡在 RP 里生效的世界书、表情的名字（描述不发）、
+//     「我」的名字（profile.name 或 RP 人设名）/ 个性签名 / 这个会话的 intro。图片（含头像）永远不发。
 //
 // 存储键（IndexedDB smalltalk / kv，和别的键并列；纯逻辑 src/phone-data.js、备份 src/phone-backup.js，读写 src/ui/phone/phone-store.js，生成 src/ui/phone/phone-gen.js）：
-//   'phone'                   → PhoneRecord   手机这一层的小记录：聊天预设、表情库目录、两张壁纸的指向、手机里的「当前选择」
+//   'phone'                   → PhoneRecord   手机这一层的小记录：聊天预设、表情库目录、三张壁纸的指向、个人资料、手机里的「当前选择」
 //   'phonechat:<sessionId>'   → PhoneSession  一个会话：引用了谁 + 全部消息 + 收藏
 //   'phoneindex'              → PhoneIndex    会话目录（列表页只读它，不把每个会话整条读出来）。能重建（同 'index:<cardId>'）
-//   'phoneimg:<imageId>'      → PhoneImage    一张图（壁纸或一个表情）的字节。和目录分开存：目录要常驻内存、每次拼提示都要读表情名字，图片不用
+//   'phoneimg:<imageId>'      → PhoneImage    一张图（壁纸、一个表情，或个人头像）的字节。和目录分开存：目录要常驻内存、每次拼提示都要读表情名字，图片不用
 // 图片存 data URL 字符串，不存 Blob（和卡头像 CardRecord.avatar 一个做法）：整体备份现在是一个 JSON 文件，data URL 直接放得进去、
 //   跟着整个文件加密，backup-crypto.js / exportSelfCheck 都不用改；代价是比 Blob 大三分之一、读进内存也是字符串。
 //   以后的音乐（几 MB 一首）不走这条：它存 Blob、备份时放 zip 里不加密的文件夹（第 8 节），和这里的图片互不影响。
@@ -1437,14 +1451,29 @@ export {};
  * @property {1} v                              形状版本（以后要整体换形状时用；现在只认 1，读到别的数字照「不认识的字段」处理、整条按 1 读，不报错）
  * @property {ChatPreset[]} [presets]           用户的聊天预设（【内容】）。没有 = 只有内置默认那一份。顺序 = 「预设」页下半节的显示顺序
  * @property {PhoneStickerMeta[]} [stickers]    表情库目录（【内容】）：名字、描述、对应哪张图。图片字节在 'phoneimg:<id>'。顺序 = 表情面板的顺序
- * @property {{lock?: string, home?: string}} [wallpaper]   两张壁纸（用户定的）：锁屏 lock、桌面 home，值是 'phoneimg:<id>' 的 id。各自可以没有 = 用主题自带的 CSS 壁纸；
- *                                              两个都没有 = 不写这个键。【算「设置」】（见「备份和恢复」）。可以是动图（见 PhoneImage）
+ * @property {{lock?: string, home?: string, chat?: string}} [wallpaper]   三张壁纸（用户定的）：锁屏 lock、桌面 home、聊天背景 chat（2026-11-29 加的，所有会话共用一张），
+ *                                              值是 'phoneimg:<id>' 的 id。各自可以没有 = 用主题自带的 CSS 壁纸；
+ *                                              都没有 = 不写这个键。【算「设置」】（见「备份和恢复」）。可以是动图（见 PhoneImage）。三个位置的规则完全一样（phone-data.js WALLPAPER_SLOTS）
+ * @property {PhoneProfile} [profile]           手机里的「个人设置」（2026-11-29 加的）。【算「设置」】，和壁纸一样（见「备份和恢复」）。三样都没有 = 不写这个键
  * @property {ModelRef} [modelRef]              手机聊天用的「接口 + 模型」（用户定的：可以另选）。【当前选择】：存本机、不进备份。没有 = 跟着 RP 的 state.chatModel 走（phone-data.js phoneModelRef）
  * @property {string} [lastPresetId]            上次新建会话时选的聊天预设 id（新建会话框的预选）。【当前选择】：不进备份；指向的预设不在了 = 'default'
  *
  * 读入容错（phone-data.js normalizePhoneRecord）：不是对象 = 没有；presets / stickers 不是数组 = 没有，坏项丢掉（规则见各自的 typedef）；
- *   wallpaper 的两个位置各自不是非空字符串 = 那个位置没有（草案里的旧形状 {image} 读到时当两处共用这一张，phone-data.js normalizeWallpaper）；
- *   modelRef 形状不对 = 没有（跟着 RP 走）。坏数据不能让手机打不开，也不能清掉别的东西。
+ *   wallpaper 的每个位置各自不是非空字符串 = 那个位置没有（草案里的旧形状 {image} 读到时当锁屏、桌面两处共用这一张，phone-data.js normalizeWallpaper）；
+ *   profile 见 PhoneProfile；modelRef 形状不对 = 没有（跟着 RP 走）。坏数据不能让手机打不开，也不能清掉别的东西。
+ */
+
+/**
+ * 手机里的个人资料（PhoneRecord.profile；2026-11-29 用户定的：不再从 RP 的「人设」页选人设，手机里有自己的名字 / 签名 / 头像）。
+ * @typedef {Object} PhoneProfile
+ * @property {string} [name]       【网名 / 昵称】，不是真名（用户 2026-11-29 补充的）：真名由用户写在加好友的验证消息（PhoneSession.intro）里——
+ *                                 加好友弹窗要提示用户在验证消息里写上真名（界面的事）。去首尾空白、压成一行、最长 40 字（按码点）；空 = 不写。
+ *                                 没有 = 发给模型时用 RP 当前人设的名字（现算，不存）
+ * @property {string} [signature]  个性签名：去首尾空白、压成一行、最长 100 字；空 = 不写
+ * @property {string} [avatar]     头像：'phoneimg:<id>' 的 id。上传规则同表情（phone-data.js imagePlan kind 'avatar'）：静态图长边超过 512 缩到 512 存 PNG，
+ *                                 动图原样、最多 1 MB；换头像 = 新图写进去、指过去、旧图（没有别处在用的话）删掉，一个事务（phone-store.js setPhoneAvatar / clearPhoneAvatar）
+ * 规范化（phone-data.js normalizeProfile）：不是对象 = 没有；每个字段各自按上面的规则，不对就丢；三样都没有 = null（不写 profile）。不认识的字段原样保留。
+ * 发给模型：name（或 RP 人设名）和 signature，见 PhonePromptArgs.persona。头像永远不发。
  */
 
 /**
@@ -1519,7 +1548,7 @@ export {};
  */
 
 /**
- * 一张图（'phoneimg:<id>'）。只有字节和尺寸，是谁的图由引用它的那一方（表情目录 / 壁纸）决定。
+ * 一张图（'phoneimg:<id>'）。只有字节和尺寸，是谁的图由引用它的那一方（表情目录 / 壁纸 / 个人头像 PhoneProfile.avatar）决定。
  * @typedef {Object} PhoneImage
  * @property {string} id
  * @property {string} dataUrl   'data:image/...;base64,...'（只认 image/png、image/jpeg、image/webp、image/gif 四种，别的读入时当坏图）
@@ -1527,7 +1556,8 @@ export {};
  * @property {number} [h]
  * 壁纸上传（用户定的：可以是动图；规则在 phone-data.js imagePlan）：动图（GIF、带动画的 WebP，看文件头 isAnimatedImage）原样存、不缩不转码，超过 5 MB 拒收；
  *   静态图长边超过 2048 的等比缩到 2048 存 JPEG（质量 0.85；壁纸不需要透明），不超过的原样（超过 8 MB 拒收）。视频不做（不是这四种图片的一律拒收）。
- *   换壁纸 = 新图写进去、PhoneRecord.wallpaper 那个位置指过去、旧图（另一个位置没在用的话）删掉，一个事务（phone-store.js setWallpaper / clearWallpaper）。
+ *   换壁纸 = 新图写进去、PhoneRecord.wallpaper 那个位置指过去、旧图（别的位置 / 头像没在用的话）删掉，一个事务（phone-store.js setWallpaper / clearWallpaper）。
+ *   三个位置（lock / home / chat）规则一样。个人头像的上传规则同表情（见 PhoneProfile.avatar）。
  */
 
 /**
@@ -1536,8 +1566,12 @@ export {};
  * @property {string} id
  * @property {string[]} cards        参与的角色卡（CardRecord.id）。单聊 = 恰好一个；【现在就是数组】，给拉群留的（见「给后面留的路」）——单聊的代码一律读 cards[0]。
  *                                   为什么不先存一个 cardId、拉群时再迁移：迁移要动所有已有会话和备份格式；数组从第一天起就能装一个，代价只是多一对括号
- * @property {string|null} personaId 用哪个人设：personas 里某一项的 id；null = 跟随当前人设（GlobalRecord.persona，「人设」页切到谁就是谁）。
- *                                   只有一个人设（还没有 personas 列表）时只能是 null。新建会话时预选：有列表 = 当前人设的 id，没有 = null
+ *                                   【一张卡只有一个会话】（2026-11-29 用户定的，会话 = 「好友」）：加好友（phone-store.js addFriend）时这张卡已经有单聊会话 → 拒绝；
+ *                                   读入 / 恢复时容忍同一张卡有好几个（恢复是并集，不丢内容；列表照常都显示）。「有没有」按 cards 恰好是 [这张卡] 认（以后的群聊不算）
+ * @property {string} [intro]        好友验证消息（2026-11-29 加的）：加好友时用户写的一段话。去首尾空白、最长 500 字（按码点，可以换行）；空 = 不写。
+ *                                   【固定进这个会话每次发送的提示】，作为「关于{{user}}」的内容（见 PhonePromptArgs.persona）；加好友时也作为第一个用户气泡写进去
+ *                                   （之后那个气泡就是普通消息，删改不影响 intro；改 intro 走 setSessionOptions，也不动那个气泡）。
+ *   （旧的 personaId——「用哪个人设」——2026-11-29 作废：读到就丢。手机里的身份改成 PhoneRecord.profile + intro。）
  * @property {string} [presetId]     用哪个聊天预设（ChatPreset.id）。【没有 = 'default'】（默认不写）
  *   【没有世界书的字段】（用户定的：和 RP 是通的）：每次生成时按 books.js entriesForCard(卡, 卡 id, 额外世界书) 现算——卡自带的那本看它的整本开关，
  *   额外世界书看每本的启用开关和生效范围 / 绑定。RP 那边一改，手机下一次生成就跟着变。契约草案里的 worlds 字段读到就丢掉。
@@ -1552,7 +1586,7 @@ export {};
  *   卡从备份里回来了（同一个 id），会话自己就又能聊了。
  *
  * 规范化（normalizeSession，读档、恢复都走）：不是对象 / 没有 id → 整条当坏记录（界面列表里不出现，记录不删，同 RP 的坏存档）；
- *   cards 不是数组 → []（= 卡不在了的会话，见下）；里面不是非空字符串的丢掉、重复的只留一个；personaId 不是字符串 → null；presetId 不是非空字符串、或就是 'default' → 删掉（= 'default'，默认不写）；
+ *   cards 不是数组 → []（= 卡不在了的会话，见下）；里面不是非空字符串的丢掉、重复的只留一个；personaId（作废的）丢掉；intro 按上面的规则（不是字符串 = 没有）；presetId 不是非空字符串、或就是 'default' → 删掉（= 'default'，默认不写）；
  *   worlds（旧的）丢掉；messages 不是数组 → []，坏消息丢掉（见 PhoneMessage）；favorites 按消息清洗（highlight.js storedHighlights + 下面的 phoneDoc），另外只留 whole 的（手机里没有「划一段」的入口，半段的当坏数据丢掉）；
  *   readAt 不是数字 → 最后一条消息的 at（全算已读，宁可少一个红点也不要一屏假未读）。
  */
@@ -1577,6 +1611,10 @@ export {};
  * 粒度（phone-data.js 的纯函数，界面调它们、再交给 phone-store.js 写）：
  *   发送：输入框里的每一行变成一个用户气泡（空行丢掉，用户定的）——和模型「一行一条」对称；一次「发送」= 加这几个气泡 + 请求一次回复。
  *     输入框空着点发送 = 不加气泡、直接请求一次（「让 TA 接着说」）。
+ *     表情行（2026-11-29）：切行之后，整行恰好是一个「[表情:名字]」（全角冒号也认），名字按 SplitReply 第 4 条在库里找得到 → 那一行写成表情气泡
+ *     （规范的 content「[表情:库里的名字]」+ sticker id）；找不到、或一行里除了表情还有别的字 → 照普通文字。识别复用 phone-reply.js splitStickers（phone-reply.js userParts）。
+ *     从表情面板点一个表情（sendUserSticker）照旧能发。
+ *   清空聊天记录（clearSessionMessages）：messages 清成 []、收藏跟着没（删掉 favorites），intro、预设、标题、置顶留着；更新 updatedAt 和目录。卡被删了的会话也能清。
  *   编辑：单个气泡改 content（表情气泡改成文字就删掉 sticker）。收藏不动（整条收藏编辑后不删不移）。
  *   删除：单删任意一个气泡（afterDeleteFloors 挪收藏）；另有「从这条往后全删」（afterTruncate）。都要确认一次。删掉的气泡上的收藏静默跟着没。
  *   重新生成（只对最后一批 assistant 气泡）：【替换】（用户定的）——删掉最后那一批（同一个 gen 的那几条，收藏跟着没）、再生成一批；
@@ -1598,8 +1636,8 @@ export {};
  * @property {number} count       几条消息
  * @property {string} last        最后一条的预览（最多 40 字；表情气泡 = 「[表情]」）
  * @property {number} lastAt      最后一条的 at（没有消息 = 0）
- * @property {number} unread      未读条数（按 readAt 算）
- * @property {number} [fav]       收藏条数（有才写；摘抄页靠它只读有收藏的会话，同 'index:<cardId>' 的 hl）
+ * @property {number} unread      未读条数（按 readAt 算）。全部会话加起来 = phone-store.js unreadTotal()（角标用，同步、只读内存里的这份目录）
+ * @property {number} [fav]       收藏条数（有才写；Chat 应用的「收藏」页（phone-store.js listFavorites）靠它只读有收藏的会话，同 'index:<cardId>' 的 hl）
  * @property {true} [pinned]
  * @property {string} [presetId]  会话用的聊天预设（不是默认时才写）：删预设时数「有几个会话在用它」不用把会话整条读出来
  */
@@ -1621,7 +1659,11 @@ export {};
  * @typedef {Object} PhonePromptArgs
  * @property {ChatPreset} preset           已规范化
  * @property {Card[]} cards                已按 PhoneSession.cards 读出来的卡（单聊一张；卡不在了的会话不会走到这里——不能发送）
- * @property {{name: string, description: string}} persona   按 personaId 解析好的人设（指向的人设没了 → 当前人设，界面另有提示）
+ * @property {{name: string, description: string}} persona   发给模型的「我」（2026-11-29 改的；调用方 phone-gen.js 用 phone-data.js phonePersona 算好）：
+ *                                         name = PhoneRecord.profile.name，没有就用 RP 当前人设的名字（现算，不存）；
+ *                                         description = 按行拼：「网名：<name>」（用的是 profile.name 才加；退回 RP 人设名时不加）+「个性签名：<signature>」（有才加）
+ *                                           + 这个会话的 intro（有才加，真名一般写在这里）；都没有 = ''。
+ *                                         RP 人设的描述【不再】发给手机（手机里的身份只看 profile 和 intro）
  * @property {PhoneMessage[]} messages     这个会话的全部消息（含刚加的用户气泡）
  * @property {WorldEntry[]} worldEntries   这张卡这次参与扫描的条目 = books.js entriesForCard(卡, 卡 id, state.books)（和 RP 的 allEntries 同一条规则）
  * @property {{id: string, name: string, desc?: string}[]} stickers   表情库（preset.stickers 为 false 时调用方传 []）。只把名字发给模型（用户定的）
@@ -1700,7 +1742,7 @@ export {};
  *   - 卡删了：【会话保留、只能看】（用户定的），列表里显示「角色卡已删除」（listSessions 的 locked），能打开看、能删会话 / 删气泡、能看 / 改收藏，
  *     不能发送、重新生成、编辑（phone-store.js sessionLocked）。删卡的确认框里多一句「有 N 个手机会话用到它：会话会留着、能看，但不能再聊」（archive.js deleteCard；
  *     批量删卡那一个统一的确认框没加，见报告）。
- *   - 人设删了（personaId 指向的不在了）：发送时用当前人设，会话设置里写「原来选的人设已删除，现在用当前人设」。不改记录（用户再选一个才写）。
+ *   - 人设：会话不再引用 RP 的人设（2026-11-29 起），RP 那边删人设 / 切人设只影响 profile.name 没填时用的那个名字。
  *   - 额外世界书改了 / 改名 / 删了 / 开关和绑定变了：会话里不存世界书，下一次生成按 RP 现在的样子现算，什么都不用做。
  *   - 聊天预设删了：用到它的会话改用默认（不改记录；会话设置里提示一句）。删的确认框里说「有 N 个会话在用它，会改用默认聊天预设」。
  *   - 表情删了：见 PhoneMessage.sticker。
@@ -1712,11 +1754,11 @@ export {};
  *     收藏第 i 个气泡 = newHighlight({from: {floor: i, swipe: 0, offset: 0}, whole: true}, phoneDoc(messages), deps)。同一个气泡再点一次 = 取消（removeHighlight）。
  *   - 只记位置不存文字：删气泡 → afterDeleteFloors / afterTruncate（收藏静默跟着没）；编辑 → 不动（整条收藏编辑后不删不移）；重新生成替换掉的那批 → afterDeleteFloors。
  *     这些和改消息在同一次 patchPhone 里写。
- *   - 备注：和划线一样能加（摘抄页双击改、手机里长按收藏的气泡也能改）。
- *   - 摘抄页（ui/tab-excerpts.js）：在角色卡那几组之后多一组「手机」→ 每个有收藏的会话（读 'phoneindex' 里 fav > 0 的，再把那几个会话整条读出来）→ 每条收藏一行。
- *     ExcerptGroup 加 kind: 'phone'（cardId 用 'phone'，卡 id 是 uuid，撞不上）；条目的键 'phone/<sessionId>/<收藏 id>'。
- *     单击 = 打开手机、进那个会话、把那个气泡滚到中间、闪一下；双击 = 改备注；删除 / 改备注走 phone-store.js editPhoneFavorites(edits)（形状同 archive.js editHighlightsAcross 的 edits，
- *     只是 {sessionId, remove?, notes?}），一个事务；生成中也能改（patchPhone 是读-改-写，和生成写回的那次互相不会盖掉对方）。
+ *   - 备注：和划线一样能加（「收藏」页里改、手机里长按收藏的气泡也能改）。
+ *   - 在哪看（2026-11-29 用户改的）：Clippings（摘抄页）里【没有】「手机」分组——手机的收藏在 Chat 应用的个人设置 →「收藏」里看。
+ *     那一页的数据：phone-store.js listFavorites()（读 'phoneindex' 里 fav > 0 的会话，再把那几个会话整条读出来；每条收藏给出气泡下标、文字、气泡时间、收藏时间、备注）。
+ *     删除 / 改备注走 phone-store.js editPhoneFavorites(edits)（形状同 archive.js editHighlightsAcross 的 edits，只是 {sessionId, remove?, notes?}），一个事务；
+ *     生成中也能改（patchPhone 是读-改-写，和生成写回的那次互相不会盖掉对方）。
  *   - 不发给模型；前端卡和脚本读不到（手机的数据根本没有接口给它们）。
  */
 
@@ -1727,7 +1769,10 @@ export {};
  * @typedef {Object} PhoneBackup
  * @property {ChatPreset[]} [presets]              PhoneRecord.presets 原样（含改过的 'default'）
  * @property {PhoneSession[]} [sessions]           全部会话原样（含 favorites）
- * @property {{lock?: {dataUrl: string, w?: number, h?: number}, home?: {dataUrl: string, w?: number, h?: number}}} [wallpaper]   两张壁纸的图（内联；动图原样）
+ * @property {{lock?: {dataUrl: string, w?: number, h?: number}, home?: {dataUrl: string, w?: number, h?: number}, chat?: {dataUrl: string, w?: number, h?: number}}} [wallpaper]
+ *                                                 三张壁纸的图（内联；动图原样）。图丢了的位置不带
+ * @property {{name?: string, signature?: string, avatar?: {dataUrl: string, w?: number, h?: number}}} [profile]
+ *                                                 个人资料（头像的图内联；图丢了就不带 avatar）。三样都没有 = 不写
  * @property {(PhoneStickerMeta & {dataUrl: string})[]} [stickers]      表情（目录 + 图内联）。导出框里「带上表情包（N 个，约 X MB）」取消勾选时没有这个字段
  * @property {true} [stickersOmitted]              导出时取消了勾选（恢复的结果里说一句「这份备份没带表情包」）
  * 都没有时整个 phone 字段不写（没用过手机的人导出的备份和以前逐字相同）。PhoneRecord.modelRef / lastPresetId（当前选择）、'phoneindex'（能重建）不导出。
@@ -1742,28 +1787,31 @@ export {};
  *                       这份备份没带表情（stickersOmitted / 没有 stickers）：本机的不动；会话里指向它们的 sticker id 映射不到，就按 PhoneMessage.sticker 的规则退回按名字找 / 显示文字。
  *   壁纸         设置   空浏览器：用备份的；已有数据：并进现有那句「是否应用备份中的……」的问话（问话里叫「手机壁纸」）——备份里有某个位置、且图和本机那个位置的不同
  *                       （phone-backup.js wallpaperChanges）才算一样可以应用的设置。答「是」按位置换（备份里没有的位置不动），换下来的旧图同一个事务里删掉。
- *                       它不在 global 里，所以不在 backup.js SETTING_KEYS 里；摘要里用 settingsApplied 的 'phoneWallpaper'。
- *   会话         内容   并集。判重签名 = canonical([cards（换算后）, messages 每条只取 {role, content, at, from（换算后）}])；不看 id、标题、人设 / 预设的选择、readAt、置顶、收藏、消息 id、sticker。
+ *                       它不在 global 里，所以不在 backup.js SETTING_KEYS 里；摘要里用 settingsApplied 的 'phoneWallpaper'。三个位置（lock / home / chat）一样处理。
+ *   个人资料     设置   （2026-11-29）空浏览器：用备份的；已有数据：并进同一句问话（问话里叫「手机个人资料」）——备份里有 profile、且和本机的不同
+ *                       （名字、签名、头像的图有一样不同；phone-backup.js profileChanged）才算可以应用。答「是」= 整份换成备份的（备份里没有的字段本机的也去掉），
+ *                       换下来的旧头像图同一个事务里删掉。摘要里用 settingsApplied 的 'phoneProfile'。壁纸和个人资料跟着同一个回答（那句问话只有一个是 / 否）。
+ *   会话         内容   并集。判重签名 = canonical([cards（换算后）, messages 每条只取 {role, content, at, from（换算后）}])；不看 id、标题、intro、预设的选择、readAt、置顶、收藏、消息 id、sticker。
  *                       重复 → 不新增，备份里的收藏并进本机那个（highlight.js mergeHighlights，doc = phoneDoc(本机那个的消息)），别的一律不动；没有新收藏可并 = 不写。
  *                       新的 → 换新会话 id，引用跟着换算：cards / from 用 planBackupImport 的卡 id 映射（映射不到的原样留着 = 「角色卡已删除」的会话）；
- *                       personaId 用人设映射（见下；映射不到 → null，跟随当前人设）；presetId 用上面的预设映射（映射不到 → 删掉 = 默认）；
+ *                       presetId 用上面的预设映射（映射不到 → 删掉 = 默认）；intro 原样；旧的 personaId 丢掉（normalizeSession）；
  *                       消息的 sticker 用表情映射（映射不到的留着，显示时退回按名字找）；
  *                       favorites 按它的消息清洗；readAt = 最后一条消息的 at（恢复进来的都算已读）。
  *                       同一份备份导两遍：第二遍全是跳过、零写入。
+ *                       「一张卡一个会话」在这里【不检查】：备份里的会话和本机的内容不同、却是同一张卡的，照样新加进来（并集不丢内容），列表里这张卡就有两个会话。
  *   会话目录     能重建  不导出；恢复时为新会话加条目、为并了收藏的会话重算 fav（和写入在同一个事务）。
  *   手机用的模型、上次选的预设   当前选择   不导出、永不从备份拿、空浏览器 = 没有（跟着 RP / 默认）。
- * 换算要的两张映射表由 planBackupImport 在它的结果里给出（plan.maps）：
- *   maps.cards：备份卡 id → 本机卡 id（已有）；
- *   maps.personas：备份里每个人设的 id → 合并后同一个人设（personas.js personaSig 相同）在本机的 id。人设的 id 在恢复时会换（mergePersonas 给新加的生成新 id），只能按内容对；
- *     备份只有一个人设（没有列表）时它的会话里只可能是 null，用不到；
+ * 换算要的映射表由 planBackupImport 在它的结果里给出：plan.maps.cards（备份卡 id → 本机卡 id）。
+ *   （以前还有 maps.personas 给 personaId 换算用；personaId 2026-11-29 作废，这张表只有手机在用，一并去掉了。）
  * 写入：手机这部分的写和恢复的其它记录在同一个事务里（ui/backup.js doImport）：新会话、新图（新 id 的键）直接写；'phone'、'phoneindex'、并了收藏的会话、
- *   换下来的旧壁纸图在事务里现读，'phone' / 会话 / 旧图和第 1 步的快照不一样就中止（什么都不写）。之后逐条读回校验；不一致就把新键删掉、改过的这几样换回写之前读到的值。
+ *   换下来的旧壁纸 / 头像图在事务里现读，'phone' / 会话 / 旧图和第 1 步的快照不一样就中止（什么都不写）。之后逐条读回校验；不一致就把新键删掉、改过的这几样换回写之前读到的值。
  *   成功后 reloadPhoneFromStore 让内存跟上。恢复期间手机的写入一律被拒（见「并发和写入」），所以快照就是本机的现状。
- * 「空浏览器」判定（backup.js isEmptyForRestore 的 phone 参数，phone-backup.js hasPhoneData）：有 'phonechat:*' / 'phoneimg:*'、或 'phone' 里有聊天预设 / 表情 / 壁纸 → 不是空的。
- *   只有手机数据的浏览器不能被当成空的（否则恢复时会不问就用备份里的设置，含壁纸）。只选了模型的 'phone' 记录不算。
- * 摘要（summaryText → phone-backup.js phoneSummaryBits）加几行：会话新增 / 跳过、收藏并入、聊天预设、表情（以及「这份备份没带表情包」）、换了哪几张壁纸。
+ * 「空浏览器」判定（backup.js isEmptyForRestore 的 phone 参数，phone-backup.js hasPhoneData）：有 'phonechat:*' / 'phoneimg:*'、或 'phone' 里有聊天预设 / 表情 / 壁纸 / 个人资料 → 不是空的。
+ *   只有手机数据的浏览器不能被当成空的（否则恢复时会不问就用备份里的设置，含壁纸、个人资料）。只选了模型的 'phone' 记录不算。
+ * 摘要（summaryText → phone-backup.js phoneSummaryBits）加几行：会话新增 / 跳过、收藏并入、聊天预设、表情（以及「这份备份没带表情包」）；
+ *   换了壁纸 / 个人资料在「已应用备份里的……」那一句里（settingsApplied 的 'phoneWallpaper' / 'phoneProfile'）。
  * 问话的文案（ui/backup.js askSettings）：开头一句的「都是只加不删」的清单里加上「以及手机里的会话、聊天预设、表情」；「这次将导入」里加上手机会话 / 预设 / 表情的数目；
- *   问句照旧是「是否应用备份中的{备份里实际有的那几样}？」，那几样里多了一种可能的「手机壁纸」。
+ *   问句照旧是「是否应用备份中的{备份里实际有的那几样}？」，那几样里多了两种可能：「手机壁纸」「手机个人资料」。
  * 体积：表情和壁纸跟着整个文件加密，加密 / 解密时内存里要放下整份 JSON 的三四倍（见 docs/NOTES.md 的已知问题）；表情 500 个 × 最大 1 MB 是理论上限，
  *   导出框里显示表情大约多大，太大的人可以取消勾选。
  */

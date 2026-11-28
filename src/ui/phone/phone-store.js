@@ -2,7 +2,7 @@
 // 界面（C 阶段的 Chat 应用、Settings 里的壁纸 / 表情库 / 模型、「预设」页的聊天预设一节、摘抄页）只调这里导出的函数，不直接碰存储。
 //
 // ── 存什么、存在哪 ──
-//   'phone'            PhoneRecord（聊天预设、表情目录、两张壁纸、手机用的模型、上次选的预设）
+//   'phone'            PhoneRecord（聊天预设、表情目录、三张壁纸、个人资料、手机用的模型、上次选的预设）
 //   'phonechat:<id>'   一个会话；'phoneindex' 会话目录；'phoneimg:<id>' 一张图
 // 内存里（phoneMem）：record、index 常驻；会话按需读进来、读过就缓存；图片按需读、缓存 data URL。
 // 缓存只在【写成功之后】才换成新值：写失败时内存和存储一样，不会出现「页面上看得到、刷新就没了」。
@@ -13,6 +13,10 @@
 //   拒绝条件（phoneWriteBlocked，每个写入口先问）：只读标签页、停止保存之后、正在恢复备份。被拒 = 抛 Error（message 是给人看的原因），界面 toast 出来。
 //   引用的卡被删了的会话（用户定的：留着、只能看）：能看、能删会话、能删 / 改收藏、能删气泡，不能发、不能重新生成、不能编辑（sessionLocked）。
 //   这个「只能看」不落盘，每次按「现在存储里有哪些卡」现算（phone-data.js sessionCardsMissing）：卡从备份里回来了，会话自己就又能聊了。
+//
+// ── 2026-11-29 用户改的（契约 types.js「手机第一步」开头那段）──
+//   一张卡一个会话（addFriend 拒绝第二个；cardsWithSession 给「添加朋友」列表用）；会话不再选 RP 人设，改成 intro + profile；
+//   clearSessionMessages；聊天背景 = setWallpaper('chat', …)；输入里整行的「[表情:名字]」发成表情气泡；unreadTotal；listFavorites。
 //
 // ── 和 RP 的关系 ──
 //   手机的键和 RP 的保存（state.js buildWrites）没有重叠；RP 正在生成（ui.busy）、切换存档（ui.switching）都不挡手机，反过来也一样。
@@ -25,11 +29,13 @@ import { uid } from '../dom.js';
 import { persist, patchPhone, STOPPED_TEXT } from '../state.js';
 import { restoreActive } from '../backup.js';   // 循环依赖：只在函数体里调用
 import {
-    normalizePhoneRecord, normalizeSession, normalizeImage, normalizeChatPreset, normalizeWallpaper, newSession, sessionIndexEntry, buildPhoneIndex,
-    phoneIndexValid, sortIndex, sessionCardsMissing, splitInput, makeBubbles, appendMessages, editMessage, deleteMessages, truncateFrom,
-    planRegenerate, toggleFavorite, editFavorites, markRead, addSticker, renameSticker, setStickerDesc, removeSticker, usedImageIds,
+    normalizePhoneRecord, normalizeSession, normalizeImage, normalizeChatPreset, normalizeWallpaper, normalizeProfile, newSession, sessionIndexEntry, buildPhoneIndex,
+    phoneIndexValid, sortIndex, sessionCardsMissing, makeBubbles, appendMessages, editMessage, deleteMessages, truncateFrom, clearMessages,
+    planRegenerate, toggleFavorite, editFavorites, favoriteItems, markRead, addSticker, renameSticker, setStickerDesc, removeSticker, usedImageIds,
+    cardsWithSession as cardsWithSessionIn, cleanIntro, cleanProfileName, cleanSignature,
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
+import { userParts } from '../../phone-reply.js';
 import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
 
 /** 内存里的手机数据。别的模块只读它；改一律走下面的函数 */
@@ -47,7 +53,9 @@ export const phoneMem = {
 
 const listeners = new Set();
 /**
- * 订阅「手机的数据变了」（写成功之后、恢复备份重读之后）。fn({what, id?})：what = 'session' | 'index' | 'record' | 'reload'。
+ * 订阅「手机的数据变了」（第一次读进来、写成功之后、恢复备份重读之后）。fn({what, id?})：
+ *   what = 'load'（第一次读完）| 'session'（一个会话变了，id = 会话 id；目录也跟着变了）| 'index'（会话增删）| 'record'（'phone' 记录变了）| 'reload'（恢复备份后重读）。
+ * 未读数（unreadTotal）只会在 'load' / 'session' / 'index' / 'reload' 之后变：角标在这几种通知里重算即可（偷懒每次都算也行，它只是把目录里的数加起来）。
  * 返回取消订阅的函数。界面用它重画；回调出错不影响写入。
  */
 export function onPhoneChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
@@ -98,7 +106,10 @@ async function loadAll() {
         }
     }
     phoneMem.loaded = true;
+    // 角标（未读总数）要在第一次读完时画出来；恢复后的重读由 reloadPhoneFromStore 发 'reload'，这里不重复发
+    if (!reloading) emit('load');
 }
+let reloading = false;
 
 /** 恢复备份写完之后：缓存全部作废、从存储重读，通知界面 */
 export async function reloadPhoneFromStore() {
@@ -108,8 +119,19 @@ export async function reloadPhoneFromStore() {
     phoneMem.index = { sessions: {} };
     phoneMem.sessions.clear();
     phoneMem.images.clear();
-    await ensurePhoneLoaded();
+    reloading = true;
+    try { await ensurePhoneLoaded(); } finally { reloading = false; }
     emit('reload');
+}
+
+/**
+ * 全部会话的未读条数之和（桌面 Chat 图标、顶栏手机图标的角标）。同步：只把内存里目录的 unread 加起来；还没读进来 = 0
+ * （界面启动时调一次 ensurePhoneLoaded，读完会发 'load' 通知）。
+ */
+export function unreadTotal() {
+    let n = 0;
+    for (const e of Object.values(phoneMem.index.sessions)) n += Number.isFinite(e?.unread) ? e.unread : 0;
+    return n;
 }
 
 /** 一个会话（规范化过）；不在了 = null */
@@ -207,18 +229,36 @@ async function requireUnlocked(id) {
 }
 
 /**
- * 新建一个会话（单聊一张卡）。卡必须现在还在。personaId：null = 跟随当前人设；presetId：不给 / 'default' = 默认聊天预设。
- * 也把 presetId 记成「上次选的预设」（PhoneRecord.lastPresetId，当前选择）。
+ * 哪些卡已经有会话（「添加朋友」只列这之外的卡；一张卡只有一个会话，用户 2026-11-29 定的）。按内存里的目录算。
+ * @returns {Promise<Set<string>>}
+ */
+export async function cardsWithSession() {
+    await ensurePhoneLoaded();
+    return cardsWithSessionIn(phoneMem.index);
+}
+
+/**
+ * 加好友 = 新建一个会话（单聊一张卡）。【一个事务】里：建会话（带 intro）+ intro 非空时把它作为第一个用户气泡写进去 + 目录 +（需要时）上次选的预设。
+ * 之后要不要请求一次回复由界面决定（调 phone-gen.js phoneReply）。
+ * 拒绝（抛 Error，message 是给人看的原因）：只读 / 停止保存 / 正在恢复（phoneWriteBlocked）；卡已经不在了；这张卡已经有会话了
+ *   （在事务里按现读的目录再查一次，两次点击连着来也只会建一个）。
+ * presetId：不给 / 'default' = 默认聊天预设；也记成「上次选的预设」（PhoneRecord.lastPresetId，当前选择）。
+ * intro：好友验证消息（去首尾空白、最长 500 字；空 = 不写、也不加气泡）。
+ * @param {{cardId: string, intro?: string, presetId?: string}} spec
  * @returns {Promise<Object>} 新会话
  */
-export async function createSession({ cardId, personaId = null, presetId }) {
+export async function addFriend({ cardId, intro, presetId }) {
     guard();
     await ensurePhoneLoaded();
     if (!(await existingCardIds()).has(cardId)) throw new Error('这张角色卡已经不在了');
-    const s = newSession({ id: uid(), cardId, personaId, presetId, now: new Date() });
+    const ALREADY = '已经加过这个好友了（一张角色卡只有一个会话）';
+    if (cardsWithSessionIn(phoneMem.index).has(cardId)) throw new Error(ALREADY);
+    const s = newSession({ id: uid(), cardId, intro, presetId, now: new Date(), newId: uid });
     let index = null, record = null;
     const want = presetId && presetId !== DEFAULT_PRESET_ID ? presetId : null;
     await patchPhone([PHONE_INDEX_KEY, PHONE_KEY], ([idx, rec]) => {
+        // 事务里现读的目录：内存里那份可能落后（比如上一次加好友还在排队）。抛错 = 整个事务不写
+        if (idx && typeof idx === 'object' && cardsWithSessionIn(idx).has(cardId)) throw new Error(ALREADY);
         index = indexWith(idx, s.id, sessionIndexEntry(s));
         const ops = [{ set: sessionKey(s.id), value: s }, { set: PHONE_INDEX_KEY, value: index }];
         record = null;
@@ -252,13 +292,16 @@ export async function deleteSession(id) {
 }
 
 /**
- * 改会话的设置：personaId（null = 跟随当前人设）、presetId（'default' / null = 默认）、title（'' = 去掉，显示卡名）、pinned。
- * 不动 updatedAt（不算「消息变了」）。卡被删了的会话也能改标题、置顶。
+ * 改会话的设置：intro（好友验证消息；'' = 去掉）、presetId（'default' / null = 默认）、title（'' = 去掉，显示卡名）、pinned。
+ * 改 intro 只改「每次发送都带上的那段」，不动加好友时写进去的那个气泡。
+ * 不动 updatedAt（不算「消息变了」）。卡被删了的会话也能改。
+ * @param {string} id
+ * @param {{intro?: string, presetId?: string|null, title?: string, pinned?: boolean}} patch
  */
 export function setSessionOptions(id, patch) {
     return updateSession(id, s => {
         const next = { ...s };
-        if ('personaId' in patch) next.personaId = patch.personaId || null;
+        if ('intro' in patch) { const t = cleanIntro(patch.intro); if (t) next.intro = t; else delete next.intro; }
         if ('presetId' in patch) { if (patch.presetId && patch.presetId !== DEFAULT_PRESET_ID) next.presetId = patch.presetId; else delete next.presetId; }
         if ('title' in patch) { const t = String(patch.title ?? '').trim(); if (t) next.title = t; else delete next.title; }
         if ('pinned' in patch) { if (patch.pinned) next.pinned = true; else delete next.pinned; }
@@ -268,11 +311,12 @@ export function setSessionOptions(id, patch) {
 
 /**
  * 用户发消息：输入框的文字按「一行一个气泡」（PHONE_CHOICES.sendMode）加进去。空输入不加（界面接着调 phone-gen.js phoneReply = 「让 TA 接着说」）。
+ * 整行恰好是「[表情:名字]」且库里有这个名字的那一行发成表情气泡（phone-reply.js userParts，2026-11-29）；库里没有的照普通文字。
  * @returns {Promise<Object>} 写完的会话
  */
 export async function sendUserText(id, text) {
     await requireUnlocked(id);
-    const parts = splitInput(text).map(content => ({ content }));
+    const parts = userParts(text, phoneMem.record?.stickers ?? []);
     if (!parts.length) return getSession(id);
     const now = new Date();
     const msgs = makeBubbles('user', parts, { newId: uid, now: now.getTime() });
@@ -314,6 +358,12 @@ export const deleteBubble = (id, i) => updateSession(id, s => deleteMessages(s, 
 /** 从第 i 个气泡往后全删 */
 export const truncateBubbles = (id, i) => updateSession(id, s => truncateFrom(s, i, { now: new Date() }).session);
 
+/**
+ * 清空聊天记录（2026-11-29）：消息清空、收藏跟着没；intro、预设、标题、置顶留着。卡被删了的会话也能清（和删气泡一样）。
+ * 本来就是空的 = 不写。「删除好友」是另一回事 = deleteSession。
+ */
+export const clearSessionMessages = id => updateSession(id, s => clearMessages(s, { now: new Date() }).session);
+
 /** 「重新生成」之前：删掉最后一批（PHONE_CHOICES.regenerate = 'replace'）。phone-gen.js 调；返回删完的会话 */
 export async function prepareRegenerate(id) {
     await requireUnlocked(id);
@@ -331,7 +381,28 @@ export async function toggleBubbleFavorite(id, i) {
 export const markSessionRead = id => updateSession(id, s => markRead(s));
 
 /**
- * 摘抄页的删除 / 改备注（可以跨好几个会话）：edits = [{sessionId, remove?: id[], notes?: {id: 备注}}]。【一个事务】，要么全成要么全不成。
+ * 所有会话的收藏（Chat 应用个人设置 →「收藏」页；2026-11-29：手机的收藏不进 Clippings）。
+ * 只读目录里 fav > 0 的会话，再把它们整条读出来（同 'index:<cardId>' 的 hl）。会话按最后一条的时间新的在前（同会话列表）；每个会话里按气泡先后。
+ * 只读标签页也能看。
+ * @returns {Promise<{sessionId: string, cardId: string, cards: string[], title?: string,
+ *   items: {id: string, index: number, text: string, sticker?: string, role: string, at: number, favAt: number, note?: string}[]}[]>}
+ *   items[].id = 收藏 id（删 / 改备注时交给 editPhoneFavorites）；index = 气泡下标；at = 气泡的时间；favAt = 收藏的时间
+ */
+export async function listFavorites() {
+    await ensurePhoneLoaded();
+    const out = [];
+    for (const [id, e] of sortIndex(phoneMem.index)) {
+        if (!(e.fav > 0)) continue;
+        const s = await getSession(id);
+        if (!s) continue;
+        const items = favoriteItems(s);
+        if (items.length) out.push({ sessionId: id, cardId: s.cards[0] ?? '', cards: [...s.cards], ...(s.title ? { title: s.title } : {}), items });
+    }
+    return out;
+}
+
+/**
+ * 「收藏」页的删除 / 改备注（可以跨好几个会话）：edits = [{sessionId, remove?: id[], notes?: {id: 备注}}]。【一个事务】，要么全成要么全不成。
  * 会话不在了的跳过（gone 计数）。生成中也能改：生成写回也是事务里读-改-写，互相不会盖掉对方。
  * @returns {Promise<{removed: number, noted: number, gone: number}>}
  */
@@ -474,7 +545,7 @@ export function deleteSticker(id) {
 }
 
 /**
- * 换一个位置的壁纸（'lock' 锁屏 / 'home' 桌面）。图片界面已经按 imagePlan 处理好（静态图缩到 2048 存 JPEG；动图原样，最多 5 MB）。
+ * 换一个位置的壁纸（'lock' 锁屏 / 'home' 桌面 / 'chat' 聊天背景，所有会话共用；规则三个一样）。位置不对 → 抛错。图片界面已经按 imagePlan 处理好（静态图缩到 2048 存 JPEG；动图原样，最多 5 MB）。
  * 新图写进去、记录指过去、旧图（没有别的位置在用的话）删掉，一个事务。
  */
 export async function setWallpaper(slot, { dataUrl, w, h }) {
@@ -509,6 +580,69 @@ export function clearWallpaper(slot) {
 export async function wallpaperImage(slot) {
     await ensurePhoneLoaded();
     return getImage(normalizeWallpaper(phoneMem.record?.wallpaper)?.[slot]);
+}
+
+// ───────────────────────────── 个人资料（2026-11-29：网名、个性签名、头像） ─────────────────────────────
+
+/** 现在的个人资料（同步，读内存；没有 = {}）。name 是网名 / 昵称，不是真名（真名写在各个会话的 intro 里） */
+export const phoneProfile = () => ({ ...(phoneMem.record?.profile ?? {}) });
+
+/**
+ * 改网名 / 个性签名：patch 里给了哪个改哪个，'' = 去掉。规则见 types.js PhoneProfile（压成一行、去首尾空白、40 / 100 字）。
+ * 没变 = 不写。返回写完后的个人资料（没有 = {}）。
+ * @param {{name?: string, signature?: string}} patch
+ */
+export async function setPhoneProfile(patch) {
+    await updateRecord(r => {
+        const p = { ...(r.profile ?? {}) };
+        if ('name' in patch) { const v = cleanProfileName(patch.name); if (v) p.name = v; else delete p.name; }
+        if ('signature' in patch) { const v = cleanSignature(patch.signature); if (v) p.signature = v; else delete p.signature; }
+        return withProfile(r, p);
+    });
+    return phoneProfile();
+}
+
+/** 记录换上新的个人资料（规范化后空了就删掉 profile 键）；没变 = null（不写） */
+function withProfile(r, p) {
+    const next = { ...r };
+    const n = normalizeProfile(p);
+    if (n) next.profile = n; else delete next.profile;
+    return JSON.stringify(next) === JSON.stringify(r) ? null : { record: next };
+}
+
+/**
+ * 换头像。图片界面已经按 phone-data.js imagePlan({kind: 'avatar', …}) 处理好（同表情：静态图缩到 512 存 PNG；动图原样，最多 1 MB）。
+ * 新图写进去、资料指过去、旧图（没有别处在用的话）删掉，一个事务。
+ */
+export async function setPhoneAvatar({ dataUrl, w, h }) {
+    const id = uid();
+    const img = normalizeImage({ id, dataUrl, w, h });
+    if (!img) throw new Error('只能用 PNG、JPEG、WebP、GIF 图片');
+    return updateRecord(r => {
+        const old = normalizeProfile(r.profile)?.avatar;
+        const next = { ...r, profile: { ...(r.profile ?? {}), avatar: id } };
+        const ops = [{ set: imageKey(id), value: img }];
+        if (old && !usedImageIds(next).has(old)) ops.push({ del: imageKey(old) });
+        return { record: next, ops };
+    });
+}
+
+/** 去掉头像（回到默认的占位头像），旧图同一个事务删掉 */
+export function clearPhoneAvatar() {
+    return updateRecord(r => {
+        const old = normalizeProfile(r.profile)?.avatar;
+        if (!old) return null;
+        const { avatar: _a, ...rest } = r.profile;
+        const res = withProfile(r, rest);
+        if (!res) return null;
+        return { ...res, ops: usedImageIds(res.record).has(old) ? [] : [{ del: imageKey(old) }] };
+    });
+}
+
+/** 头像图（PhoneImage）；没设 / 图丢了 = null */
+export async function avatarImage() {
+    await ensurePhoneLoaded();
+    return getImage(normalizeProfile(phoneMem.record?.profile)?.avatar);
 }
 
 // ───────────────────────────── 表情包的单独导出 / 导入 ─────────────────────────────

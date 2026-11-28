@@ -11,7 +11,6 @@
 import { textsDoc, storedHighlights, newHighlight, addHighlight, removeHighlight, afterDeleteFloors, afterTruncate, editHighlights, countHighlights } from './highlight.js';
 import { pickParams } from './openai-shared.js';
 import { makeUniqueNamer } from './migrate.js';
-import { alignPersonas } from './personas.js';
 import { isSensitivePresetField } from './preset-sanitize.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -32,6 +31,9 @@ function keepUnknown(out, src, known) {
 //   删卡后会话留着、只能看（phone-store.js sessionCardsMissing）；壁纸两张、算设置（PhoneRecord.wallpaper、phone-backup.js）；
 //   手机可以另选模型（PhoneRecord.modelRef、phoneModelRef）；RP 生成中手机照样能发（phone-gen.js 的忙碌标记和 ui.busy 分开）；
 //   世界书和 RP 是通的、每次现算（books.js entriesForCard）。
+// 2026-11-29 用户又改了几条（types.js「手机第一步」开头那段）：一张卡一个会话（phone-store.js addFriend）、不再选 RP 的人设
+//   （会话的 intro + PhoneRecord.profile，phonePersona）、清空聊天记录（clearMessages）、聊天背景（WALLPAPER_SLOTS 的 'chat'）、
+//   输入里的表情行（phone-reply.js userParts）、未读总数、收藏不进 Clippings（favoriteItems）。
 export const PHONE_CHOICES = Object.freeze({
     /** 「重新生成」：'replace' = 删掉最后一批再生成（用户定的）；'append' = 旧的一批留着、新的一批接在后面（没用上，留着便于改主意） */
     regenerate: 'replace',
@@ -206,18 +208,21 @@ export function isAnimatedImage(bytes) {
 /**
  * 上传一张图要怎么处理（纯函数：界面先读出字节、量出宽高，按这里的结论去缩放 / 原样存 / 拒收）。
  *   kind 'sticker'：动图原样（超过 1 MB 拒收）；静态图长边 ≤ 512 原样（超过 1 MB 拒收），超过就缩到 512、存 PNG。
- *   kind 'wallpaper'：动图原样（超过 5 MB 拒收）；静态图长边 ≤ 2048 原样（超过 8 MB 拒收），超过就缩到 2048、存 JPEG。
+ *   kind 'avatar'（个人头像，2026-11-29）：和表情完全一样（头像显示得比表情还小，512 足够；PNG 留透明）。
+ *   kind 'wallpaper'：动图原样（超过 5 MB 拒收）；静态图长边 ≤ 2048 原样（超过 8 MB 拒收），超过就缩到 2048、存 JPEG。三个壁纸位置都用它。
  *   不认识的类型（不是 png / jpeg / webp / gif，比如视频、SVG）拒收。
- * @param {{kind: 'sticker'|'wallpaper', type: string, bytes: number, w: number, h: number, animated: boolean}} f   type 是文件的 MIME，bytes 是字节数
+ * @param {{kind: 'sticker'|'avatar'|'wallpaper', type: string, bytes: number, w: number, h: number, animated: boolean}} f   type 是文件的 MIME，bytes 是字节数
  * @returns {{action: 'keep'} | {action: 'resize', w: number, h: number, type: 'image/png'|'image/jpeg', quality?: number} | {action: 'reject', reason: string}}
  */
 export function imagePlan({ kind, type, bytes, w, h, animated }) {
     if (!IMAGE_TYPES.includes(type)) return { action: 'reject', reason: '只能用 PNG、JPEG、WebP、GIF 图片' };
-    const sticker = kind === 'sticker';
+    // 「小图」规则：表情和头像共用（尺寸上限 512、1 MB、缩了存 PNG）
+    const sticker = kind === 'sticker' || kind === 'avatar';
+    const what = kind === 'avatar' ? '头像' : '表情';
     const mb = n => `${Math.round(n / 1024 / 1024 * 10) / 10} MB`;
     if (animated) {
         const cap = sticker ? STICKER_MAX_BYTES : WALLPAPER_ANIMATED_MAX_BYTES;
-        return bytes > cap ? { action: 'reject', reason: `动图太大了（${mb(bytes)}），${sticker ? '表情' : '动图壁纸'}最多 ${mb(cap)}` } : { action: 'keep' };
+        return bytes > cap ? { action: 'reject', reason: `动图太大了（${mb(bytes)}），${sticker ? what : '动图壁纸'}最多 ${mb(cap)}` } : { action: 'keep' };
     }
     const side = sticker ? STICKER_MAX_SIDE : WALLPAPER_MAX_SIDE;
     const long = Math.max(w || 0, h || 0);
@@ -366,7 +371,7 @@ export function dataUrlBytes(dataUrl) {
 
 // ═══════════════════════════ 'phone' 记录 ═══════════════════════════
 
-const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'modelRef', 'lastPresetId']);
+const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId']);
 
 /**
  * 'phone' 记录的规范化。不是对象 = null（还没有这条记录）。可选字段规范化后是空的就不写（没用过某个功能的人记录上没有那个键）。
@@ -384,17 +389,22 @@ export function normalizePhoneRecord(v, { newId }) {
     if (stickers.length) out.stickers = stickers;
     const wp = normalizeWallpaper(v.wallpaper);
     if (wp) out.wallpaper = wp;
+    const profile = normalizeProfile(v.profile);
+    if (profile) out.profile = profile;
     if (isObj(v.modelRef) && isStr(v.modelRef.endpoint) && isStr(v.modelRef.model)) out.modelRef = { endpoint: v.modelRef.endpoint, model: v.modelRef.model };
     if (isNonEmptyStr(v.lastPresetId)) out.lastPresetId = v.lastPresetId;
     return keepUnknown(out, v, RECORD_KNOWN);
 }
 
-/** 壁纸的两个位置（用户定的：锁屏一张、桌面一张，各自可以没有 = 用主题自带的 CSS 壁纸） */
-export const WALLPAPER_SLOTS = Object.freeze(['lock', 'home']);
+/**
+ * 壁纸的位置（用户定的：锁屏一张、桌面一张；2026-11-29 加了聊天背景 chat，所有会话共用一张）。各自可以没有 = 用主题自带的 CSS 壁纸。
+ * 三个位置的规则完全一样（上传限制、换 / 去掉、备份内联、恢复时算「设置」），所有地方都按这张表循环，加位置只改这里。
+ */
+export const WALLPAPER_SLOTS = Object.freeze(['lock', 'home', 'chat']);
 
 /**
- * PhoneRecord.wallpaper 的规范化：{lock?: 图片 id, home?: 图片 id}，两个都没有 = null（不写这个键）。
- * 契约草案里的旧形状 {image}（只有一张）读到时当成两个位置共用这一张——那一版没有真正落过盘，这只是容错。
+ * PhoneRecord.wallpaper 的规范化：{lock?, home?, chat?: 图片 id}，都没有 = null（不写这个键）。
+ * 契约草案里的旧形状 {image}（只有一张）读到时当成锁屏、桌面两处共用这一张——那一版没有真正落过盘，这只是容错（聊天背景那时还没有，不跟着用）。
  */
 export function normalizeWallpaper(w) {
     if (!isObj(w)) return null;
@@ -404,21 +414,56 @@ export function normalizeWallpaper(w) {
     return Object.keys(out).length ? out : null;
 }
 
-/**
- * 'phone' 记录里有没有「内容或设置」（聊天预设、表情、壁纸）。整体备份的「空浏览器」判定用：
- * 只有当前选择（modelRef、lastPresetId）的记录不算有数据（和 global 里「选了哪个模型不算用户内容」一个道理）。
- */
-export const phoneRecordHasContent = rec => isObj(rec)
-    && ((Array.isArray(rec.presets) && rec.presets.length > 0) || (Array.isArray(rec.stickers) && rec.stickers.length > 0) || !!normalizeWallpaper(rec.wallpaper));
+// ── 个人资料（PhoneRecord.profile，2026-11-29：手机里不再用 RP 的人设，改成自己的名字 / 签名 / 头像）──
 
-/** 被表情目录或壁纸指着的图片 id */
-export function usedImageIds(rec) {
-    const wp = normalizeWallpaper(rec?.wallpaper) ?? {};
-    return new Set([...(Array.isArray(rec?.stickers) ? rec.stickers : []).map(s => s?.id).filter(isNonEmptyStr), ...WALLPAPER_SLOTS.map(s => wp[s]).filter(Boolean)]);
+export const PROFILE_NAME_MAX = 40;
+export const PROFILE_SIGNATURE_MAX = 100;
+const PROFILE_KNOWN = new Set(['name', 'signature', 'avatar']);
+
+/** 一行的短文字：压成一行、去首尾空白、最长 max 字（按码点，emoji 不切开）；空 = undefined（不写这个键） */
+function oneLine(v, max) {
+    if (!isStr(v)) return undefined;
+    const t = Array.from(v.replace(LINE_BREAKS, ' ').replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim();
+    return t || undefined;
+}
+export const cleanProfileName = v => oneLine(v, PROFILE_NAME_MAX);
+export const cleanSignature = v => oneLine(v, PROFILE_SIGNATURE_MAX);
+
+/**
+ * 个人资料的规范化：不是对象 = null；name / signature 按上面的规则；avatar 不是非空字符串 = 没有；三样都没有 = null（不写 profile）。
+ * 不认识的字段原样保留（以后加的，比如「地区」）——但只有不认识的字段、三样都没有时也算没有（不为一个看不懂的字段留一条空资料）。
+ * @returns {import('./types.js').PhoneProfile|null}
+ */
+export function normalizeProfile(p) {
+    if (!isObj(p)) return null;
+    const out = {};
+    const name = cleanProfileName(p.name);
+    if (name) out.name = name;
+    const sig = cleanSignature(p.signature);
+    if (sig) out.signature = sig;
+    if (isNonEmptyStr(p.avatar)) out.avatar = p.avatar;
+    if (!Object.keys(out).length) return null;
+    return keepUnknown(out, p, PROFILE_KNOWN);
 }
 
 /**
- * 孤儿图：'phoneimg:*' 里没有被表情目录或壁纸指着的 id。
+ * 'phone' 记录里有没有「内容或设置」（聊天预设、表情、壁纸、个人资料）。整体备份的「空浏览器」判定用：
+ * 只有当前选择（modelRef、lastPresetId）的记录不算有数据（和 global 里「选了哪个模型不算用户内容」一个道理）。
+ */
+export const phoneRecordHasContent = rec => isObj(rec)
+    && ((Array.isArray(rec.presets) && rec.presets.length > 0) || (Array.isArray(rec.stickers) && rec.stickers.length > 0)
+        || !!normalizeWallpaper(rec.wallpaper) || !!normalizeProfile(rec.profile));
+
+/** 被表情目录、壁纸或个人头像指着的图片 id（换图 / 删表情时「旧图还有没有人用」就看它） */
+export function usedImageIds(rec) {
+    const wp = normalizeWallpaper(rec?.wallpaper) ?? {};
+    const avatar = normalizeProfile(rec?.profile)?.avatar;
+    return new Set([...(Array.isArray(rec?.stickers) ? rec.stickers : []).map(s => s?.id).filter(isNonEmptyStr),
+        ...WALLPAPER_SLOTS.map(s => wp[s]).filter(Boolean), ...(avatar ? [avatar] : [])]);
+}
+
+/**
+ * 孤儿图：'phoneimg:*' 里没有被表情目录、壁纸或头像指着的 id。
  * 【不自动删】（B 阶段定的）：所有写入都是一个事务里同时写目录和图片，正常不会出现孤儿；真出现了多半是记录读坏了，这时删图就是丢数据。
  * 只给界面 / 以后的「清理」按钮用。
  */
@@ -470,10 +515,24 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 
 // ═══════════════════════════ 会话 ═══════════════════════════
 
-// worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），这个字段不再用：
-// 读到旧的丢掉（放进 KNOWN 里就不会被 keepUnknown 原样抄过去）
-const SESSION_KNOWN = new Set(['id', 'cards', 'personaId', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned']);
+// 作废的字段：放进 KNOWN 里就不会被 keepUnknown 原样抄过去 = 读到就丢。
+//   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
+//   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
+//   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
+const SESSION_KNOWN = new Set(['id', 'cards', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
+
+/** 好友验证消息最长几个字（按码点） */
+export const INTRO_MAX = 500;
+
+/**
+ * 好友验证消息（PhoneSession.intro）的规范化：去首尾空白、最长 INTRO_MAX 字；可以有换行（它是一段话，不是一行）；空 = undefined（不写这个键）。
+ */
+export function cleanIntro(v) {
+    if (!isStr(v)) return undefined;
+    const t = Array.from(v.trim()).slice(0, INTRO_MAX).join('').trim();
+    return t || undefined;
+}
 
 /**
  * 一个会话的规范化（读档、恢复都走）。不是对象 / 没有 id → null（坏记录：列表里不出现，记录不删）。
@@ -484,11 +543,9 @@ export function normalizeSession(s) {
     if (!isObj(s) || !isNonEmptyStr(s.id)) return null;
     const cards = [...new Set(Array.isArray(s.cards) ? s.cards.filter(isNonEmptyStr) : [])];
     const messages = normalizeMessages(s.messages);
-    const out = {
-        id: s.id,
-        cards,
-        personaId: isStr(s.personaId) && s.personaId ? s.personaId : null,
-    };
+    const out = { id: s.id, cards };
+    const intro = cleanIntro(s.intro);
+    if (intro) out.intro = intro;
     if (isNonEmptyStr(s.presetId) && s.presetId !== DEFAULT_PRESET_ID) out.presetId = s.presetId;
     if (isNonEmptyStr(s.title)) out.title = s.title;
     out.createdAt = isStr(s.createdAt) ? s.createdAt : '';
@@ -505,15 +562,35 @@ export function normalizeSession(s) {
 }
 
 /**
- * 新建一个会话。presetId 是默认就不写。世界书不用选：每次生成时按这张卡在 RP 里现在生效的现算。
- * @param {{id: string, cardId: string, personaId?: string|null, presetId?: string, now: Date}} spec
+ * 新建一个会话（加好友）。presetId 是默认就不写；intro（好友验证消息）规范化后空了就不写。世界书不用选：每次生成时按这张卡在 RP 里现在生效的现算。
+ * intro 非空时【也作为第一个用户气泡】写进去（用户定的：像微信加好友时那句验证消息会出现在聊天里）。气泡的 id 由 newId 给，时间 = now。
+ * 之后那个气泡就是普通消息（能删能改），intro 字段另外留着、每次发送都进提示（phonePersona）。
+ * @param {{id: string, cardId: string, intro?: string, presetId?: string, now: Date, newId?: () => string}} spec   newId：intro 非空时要用
  */
-export function newSession({ id, cardId, personaId = null, presetId, now }) {
+export function newSession({ id, cardId, intro, presetId, now, newId }) {
     const iso = now.toISOString();
-    const s = { id, cards: [cardId], personaId: personaId || null };
+    const s = { id, cards: [cardId] };
+    const text = cleanIntro(intro);
+    if (text) s.intro = text;
     if (isNonEmptyStr(presetId) && presetId !== DEFAULT_PRESET_ID) s.presetId = presetId;
-    Object.assign(s, { createdAt: iso, updatedAt: iso, readAt: now.getTime(), messages: [] });
+    const messages = text ? [{ id: newId ? newId() : 'm-0', role: 'user', content: text, at: now.getTime() }] : [];
+    // readAt = now：用户自己的气泡本来就不算未读，这里只是让「已读到哪」从建会话那一刻起算
+    Object.assign(s, { createdAt: iso, updatedAt: iso, readAt: now.getTime(), messages });
     return s;
+}
+
+/**
+ * 「一张卡只有一个会话」（2026-11-29 用户定的）：哪些卡已经有单聊会话。按目录算（cards 恰好是一张卡的条目；以后的群聊不算）。
+ * 恢复备份时可能出现一张卡两个会话（并集不丢内容），这里照样只算「有」。
+ * @param {{sessions?: Record<string, {cards?: string[]}>}} index   'phoneindex'
+ * @returns {Set<string>}
+ */
+export function cardsWithSession(index) {
+    const out = new Set();
+    for (const e of Object.values(isObj(index?.sessions) ? index.sessions : {})) {
+        if (Array.isArray(e?.cards) && e.cards.length === 1 && isNonEmptyStr(e.cards[0])) out.add(e.cards[0]);
+    }
+    return out;
 }
 
 /**
@@ -529,16 +606,24 @@ export function sessionCardsMissing(session, cardIds) {
 }
 
 /**
- * 会话用哪个人设（personaId null = 跟随当前人设）。指向的不在了 → 当前人设、missing = true（不改记录，界面提示一句）。
- * @param {{persona?: any, personas?: any[], activePersonaId?: string}} globalLike   GlobalRecord 里和人设有关的三个字段
- * @returns {{persona: {name: string, description: string}, missing: boolean}}
+ * 发给模型的「我」（PhonePromptArgs.persona；2026-11-29 用户定的，替掉了以前的「选一个 RP 人设」）：
+ *   name        = profile.name，没填就用 RP 当前人设的名字（rpName，调用方现算，不存——RP 那边改名，手机跟着变）；
+ *   description = 按行拼：「网名：…」（用的是 profile.name 才加；退回 RP 人设名时不加）+「个性签名：…」（有才加）+ 这个会话的 intro（有才加）；都没有 = ''。
+ * profile.name 是【网名 / 昵称】，不是真名（用户 2026-11-29 补充的）：真名由用户写在加好友的验证消息（intro）里，所以「网名：」单独一行告诉模型这是昵称。
+ * 为什么 RP 人设的描述不再发：手机是另一个身份（用户自己在手机里写的资料），RP 人设的长描述是给剧情写的，放进短消息里会帮倒忙。
+ * @param {any} profile      PhoneRecord.profile（会再规范化一遍，坏的当没有）
+ * @param {any} intro        PhoneSession.intro
+ * @param {string} rpName    RP 当前人设的名字
+ * @returns {{name: string, description: string}}
  */
-export function resolvePersona(globalLike, personaId) {
-    const a = alignPersonas(globalLike);
-    const pick = p => ({ name: p.name, description: p.description });
-    if (!personaId) return { persona: pick(a.persona), missing: false };
-    const hit = a.personas?.find(p => p.id === personaId);
-    return hit ? { persona: pick(hit), missing: false } : { persona: pick(a.persona), missing: true };
+export function phonePersona(profile, intro, rpName) {
+    const p = normalizeProfile(profile);
+    const parts = [];
+    if (p?.name) parts.push(`网名：${p.name}`);
+    if (p?.signature) parts.push(`个性签名：${p.signature}`);
+    const i = cleanIntro(intro);
+    if (i) parts.push(i);
+    return { name: p?.name || (isStr(rpName) ? rpName : ''), description: parts.join('\n') };
 }
 
 /** 未读条数：assistant 的气泡里 at > readAt 的 */
@@ -685,6 +770,35 @@ export function deleteMessages(session, indexes, { now }) {
 
 /** 单删第 i 个 */
 export const deleteMessage = (session, i, deps) => deleteMessages(session, [i], deps);
+
+/**
+ * 清空聊天记录（2026-11-29）：messages 清成 []、收藏跟着没（删掉 favorites 键）；intro、预设、标题、置顶等设置都留着。
+ * 本来就是空的（也没有收藏）→ changed = false（不写）。
+ */
+export function clearMessages(session, { now }) {
+    if (!session.messages.length && !session.favorites?.length) return { session, changed: false };
+    return { session: withFavorites({ ...session, messages: [], updatedAt: now.toISOString() }, null), changed: true };
+}
+
+/**
+ * 一个会话里的收藏，摊成「收藏」页的一行一行（2026-11-29：手机的收藏不进 Clippings，在 Chat 应用的个人设置 →「收藏」里看）。
+ * 只认整条收藏；按气泡的先后排。text = 那个气泡现在的原文（收藏只记位置，编辑后跟着变）。
+ * @returns {{id: string, index: number, text: string, sticker?: string, role: string, at: number, favAt: number, note?: string}[]}
+ *   index：气泡下标；at：气泡的时间；favAt：收藏的时间
+ */
+export function favoriteItems(session) {
+    const msgs = Array.isArray(session?.messages) ? session.messages : [];
+    return (session?.favorites ?? [])
+        .filter(h => h.whole === true && msgs[h.from?.floor])
+        .map(h => {
+            const m = msgs[h.from.floor];
+            const it = { id: h.id, index: h.from.floor, text: m.content, role: m.role, at: m.at, favAt: h.at ?? 0 };
+            if (m.sticker) it.sticker = m.sticker;
+            if (h.note) it.note = h.note;
+            return it;
+        })
+        .sort((a, b) => a.index - b.index);
+}
 
 /** 「从这条往后全删」 */
 export function truncateFrom(session, i, { now }) {

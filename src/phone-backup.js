@@ -2,9 +2,9 @@
 // backup.js 的 buildBackup / countBackup / summaryText 调这里；ui/backup.js 在恢复的写入事务里用 planPhoneImport 的结果。
 //
 // 存储键（四种，都在 IndexedDB smalltalk / kv）：
-//   'phone'               PhoneRecord：聊天预设（内容）、表情目录（内容）、两张壁纸（设置）、手机用的模型和上次选的预设（当前选择）
+//   'phone'               PhoneRecord：聊天预设（内容）、表情目录（内容）、三张壁纸和个人资料（设置）、手机用的模型和上次选的预设（当前选择）
 //   'phonechat:<id>'      一个会话（内容）
-//   'phoneimg:<id>'       一张图（表情或壁纸的字节）
+//   'phoneimg:<id>'       一张图（表情、壁纸或个人头像的字节）
 //   'phoneindex'          会话目录（能重建，不进备份）
 //
 // 备份文件里是一个可选的顶层字段 phone（PhoneBackup）；version 仍是 1。旧版本的页面不认识这个字段：parseBackup / planBackupImport 只看
@@ -13,11 +13,12 @@
 //
 // 恢复的规矩（三类）：
 //   内容（会话、聊天预设、表情）：取并集，本机的一条不删不改；判重只比内容。
-//   设置（两张壁纸）：空浏览器直接用备份的；已有数据时并进「是否应用备份中的……」那一句问话（答「是」才换，按位置换，备份里没有的位置不动）。
+//   设置（三张壁纸、个人资料）：空浏览器直接用备份的；已有数据时并进「是否应用备份中的……」那一句问话（答「是」才换：壁纸按位置换、备份里没有的位置不动；
+//     个人资料整份换成备份的）。两样跟着同一个回答。
 //   当前选择（手机用的模型、上次选的预设）：不导出、永不从备份拿。
 
 import {
-    normalizePhoneRecord, normalizeSession, normalizeChatPreset, normalizeImage, normalizeStickers, normalizeWallpaper, cleanStickerName, cleanStickerDesc,
+    normalizePhoneRecord, normalizeSession, normalizeChatPreset, normalizeImage, normalizeStickers, normalizeWallpaper, normalizeProfile, cleanStickerName, cleanStickerDesc,
     stickerNamer, buildPhoneIndex, phoneDoc, phoneRecordHasContent, usedImageIds, builtinPreset, WALLPAPER_SLOTS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, MAX_STICKERS,
 } from './phone-data.js';
 import { mergeHighlights } from './highlight.js';
@@ -72,7 +73,8 @@ export const hasPhoneData = (keys, phoneRecord) =>
 /**
  * 存储里的手机数据 → 备份里的 phone 字段（types.js PhoneBackup）。什么都没有 = null（不写这个字段）。
  *   presets：PhoneRecord.presets 原样（规范化过，含改过的 'default'）；sessions：全部会话（规范化过，含收藏）；
- *   wallpaper：两个位置各自的图内联成 {dataUrl, w?, h?}（图丢了的位置不带）；
+ *   wallpaper：每个位置各自的图内联成 {dataUrl, w?, h?}（图丢了的位置不带）；
+ *   profile：个人资料（设置），头像的图内联成 avatar: {dataUrl, w?, h?}（图丢了就不带 avatar；剩下什么都没有就不写 profile）；
  *   stickers：带图（opts.stickers 为 false 时不带，另写 stickersOmitted: true——库是空的就不写这个标记）。图丢了的表情不带。
  *   不导出：modelRef、lastPresetId（当前选择）、'phoneindex'（能重建）、孤儿图。
  * @param {Record<string, any>} entries   键 → 存储里的值（只看手机的键，别的忽略）
@@ -89,6 +91,8 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
         for (const slot of WALLPAPER_SLOTS) { const img = wp[slot] && images.get(wp[slot]); if (img) w[slot] = inlineImage(img); }
         if (Object.keys(w).length) out.wallpaper = w;
     }
+    const prof = profileForBackup(record?.profile, images);
+    if (prof) out.profile = prof;
     const lib = (record?.stickers ?? []).filter(s => images.has(s.id));
     if (lib.length) {
         if (stickers) out.stickers = lib.map(s => ({ ...structuredClone(s), ...inlineImage(images.get(s.id)) }));
@@ -98,6 +102,16 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
 }
 const inlineImage = img => ({ dataUrl: img.dataUrl, ...(img.w ? { w: img.w } : {}), ...(img.h ? { h: img.h } : {}) });
 
+/** 本机的个人资料 → 备份里的样子（头像换成内联的图；图丢了就不带头像）。什么都没有 = null */
+function profileForBackup(profile, images) {
+    const p = normalizeProfile(profile);
+    if (!p) return null;
+    const { avatar, ...rest } = structuredClone(p);
+    const img = avatar && images.get(avatar);
+    const out = { ...rest, ...(img ? { avatar: inlineImage(img) } : {}) };
+    return Object.keys(out).length ? out : null;
+}
+
 /** 备份里手机的东西有多少（导出框小计、恢复框的「这次将导入」） */
 export function countPhone(p) {
     const ok = isObj(p);
@@ -106,6 +120,7 @@ export function countPhone(p) {
         presets: ok && Array.isArray(p.presets) ? p.presets.length : 0,
         stickers: ok && Array.isArray(p.stickers) ? p.stickers.length : 0,
         wallpapers: ok && isObj(p.wallpaper) ? WALLPAPER_SLOTS.filter(s => isObj(p.wallpaper[s])).length : 0,
+        profile: ok && !!backupProfile(p.profile) ? 1 : 0,
         stickersOmitted: ok && p.stickersOmitted === true,
     };
 }
@@ -147,7 +162,7 @@ export function chatPresetSig(p) {
 
 /**
  * 会话的「内容」：参与的卡（换算后）+ 每条消息的 {role, content, at, from（换算后）}。
- * 不看：id、标题、人设 / 预设的选择、readAt、置顶、收藏、消息 id、sticker（契约：备份里可能没带表情，sticker 可能对不上）。
+ * 不看：id、标题、intro、预设的选择、readAt、置顶、收藏、消息 id、sticker（契约：备份里可能没带表情，sticker 可能对不上）。
  * @param {Object} s       已规范化
  * @param {(id: string) => string} mapCard   卡 id 换算（本机这一边原样）
  */
@@ -176,6 +191,37 @@ export function wallpaperChanges(backupPhone, local) {
 }
 /** 备份里内联的一张图 → PhoneImage 的形状（id 先空着）；坏的 = null */
 const backupImage = v => (isObj(v) ? normalizeImage({ ...v, id: 'x' }) : null);
+
+// ───────────────────────────── 个人资料（设置，2026-11-29） ─────────────────────────────
+
+/**
+ * 备份里的 profile → {profile: 规范化后的资料（avatar 先不填）, avatar: 头像图（PhoneImage 形状，id 先空着）|null}；什么都没有 = null。
+ * 坏头像（不是认得的图片）当没有头像，名字 / 签名照样算。
+ */
+function backupProfile(v) {
+    if (!isObj(v)) return null;
+    const avatar = backupImage(v.avatar);
+    const { avatar: _a, ...rest } = v;
+    const p = normalizeProfile(rest);
+    if (!p && !avatar) return null;
+    return { profile: p ?? {}, avatar };
+}
+
+/** 资料里能比较的部分：名字、签名、头像的图（不比图片 id——两边的 id 不会一样） */
+const profileKey = (p, avatarData) => canonical([p?.name ?? null, p?.signature ?? null, avatarData ?? null]);
+
+/**
+ * 备份里的个人资料和本机的不一样吗（不一样才算「一样可以应用的设置」，才进那句问话）。备份里没有 profile = 不算。
+ * @param {Object} backupPhone
+ * @param {{record: Object|null, images: Map}} local
+ */
+export function profileChanged(backupPhone, local) {
+    const theirs = backupProfile(backupPhone?.profile);
+    if (!theirs) return false;
+    const mine = normalizeProfile(local?.record?.profile);
+    const mineImg = mine?.avatar ? local.images.get(mine.avatar) : null;
+    return profileKey(theirs.profile, theirs.avatar?.dataUrl) !== profileKey(mine, mineImg?.dataUrl);
+}
 
 // ───────────────────────────── 表情并集（恢复和「导入表情包」共用） ─────────────────────────────
 
@@ -224,25 +270,25 @@ export function unionStickers(mine, images, theirs, { newId, now }) {
  * 备份里的手机数据要怎么并进本机。纯函数，不改输入。
  * @param {any} backupPhone   备份里的 phone 字段（没有 / 形状不对 = 什么都不做）
  * @param {{record: Object|null, sessions: Object[], images: Map<string, Object>}} local   本机的（phoneEntriesFrom 的结果；空浏览器传空的）
- * @param {{newId: () => string, now: Date, fresh?: boolean, applyWallpaper?: boolean,
- *          cardIdMap?: Map<string, string>, personaIdMap?: Map<string, string>}} deps
- *        fresh：空浏览器（壁纸直接用备份的）；applyWallpaper：已有数据时问话答了「是」；
- *        cardIdMap / personaIdMap：planBackupImport 的 maps（备份里的 id → 本机的 id）
+ * @param {{newId: () => string, now: Date, fresh?: boolean, applyWallpaper?: boolean, applyProfile?: boolean, cardIdMap?: Map<string, string>}} deps
+ *        fresh：空浏览器（壁纸、个人资料直接用备份的）；applyWallpaper / applyProfile：已有数据时问话答了「是」（ui/backup.js 两个都传同一个回答）；
+ *        cardIdMap：planBackupImport 的 maps.cards（备份里的卡 id → 本机的卡 id）
  * @returns {{
  *   record: Object|null,        要写的新 'phone' 记录（null = 不用写）
  *   sessions: Object[],         新会话（新 id）
  *   favMerges: {id: string, session: Object}[],   要并进收藏的本机会话（整条新记录）
  *   images: Object[],           新图（PhoneImage，新 id）
- *   dropImages: string[],       换壁纸后不再有人用的旧图 id
+ *   dropImages: string[],       换壁纸 / 头像后不再有人用的旧图 id
  *   index: Object|null,         要写的新 'phoneindex'（会话有变化时；null = 不用写）
  *   wallpaperApplied: string[], 换了哪几个位置
+ *   profileApplied: boolean,    个人资料换成了备份的
  *   summary: Object,
  * }}
  */
-export function planPhoneImport(backupPhone, local, { newId, now, fresh = false, applyWallpaper = false, cardIdMap = new Map(), personaIdMap = new Map() }) {
+export function planPhoneImport(backupPhone, local, { newId, now, fresh = false, applyWallpaper = false, applyProfile = false, cardIdMap = new Map() }) {
     const summary = { sessionsAdded: 0, sessionsDup: 0, favMerged: 0, presetsAdded: 0, presetsDup: 0, stickersAdded: 0, stickersDup: 0,
-        stickersOmitted: false, wallpaperApplied: [], renamed: [], skipped: [] };
-    const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, summary };
+        stickersOmitted: false, wallpaperApplied: [], profileApplied: false, renamed: [], skipped: [] };
+    const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, summary };
     if (!isObj(backupPhone)) return out;
     const nowMs = now.getTime();
     const mine = local?.record ?? null;
@@ -306,9 +352,18 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
             recordChanged = true;
         }
     }
+    // ── 个人资料（设置）：整份换成备份的（备份里没有的字段本机的也去掉）；头像换新 id ──
+    if ((fresh || applyProfile) && profileChanged(backupPhone, { record: mine, images })) {
+        const theirs = backupProfile(backupPhone.profile);
+        const next = { ...theirs.profile };
+        if (theirs.avatar) { const id = newId(); out.images.push({ ...theirs.avatar, id }); next.avatar = id; }
+        if (Object.keys(next).length) record.profile = next; else delete record.profile;
+        out.profileApplied = summary.profileApplied = true;
+        recordChanged = true;
+    }
     if (recordChanged) {
         out.record = record;
-        // 换下来的旧壁纸图：新记录里没人用了就删（和写新记录在同一个事务里）
+        // 换下来的旧壁纸 / 头像图：新记录里没人用了就删（和写新记录在同一个事务里）
         const used = usedImageIds(record);
         for (const id of usedImageIds(mine)) if (!used.has(id)) out.dropImages.push(id);
     }
@@ -344,7 +399,6 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         const rec = {
             ...s, id,
             cards: s.cards.map(mapCard),
-            personaId: s.personaId ? (personaIdMap.get(s.personaId) ?? null) : null,
             messages: s.messages.map(m => {
                 const n = { ...m };
                 if (n.from) n.from = mapCard(n.from);
@@ -377,8 +431,9 @@ export function phoneSummaryBits(s) {
     if (s.stickersAdded) bits.push(`新增 ${s.stickersAdded} 个表情`);
     if (s.stickersDup) bits.push(`${s.stickersDup} 个表情这里已经有了，跳过`);
     if (s.stickersOmitted) bits.push('这份备份没带表情包（导出时取消了勾选），聊天里的表情会显示成文字');
-    // 换了壁纸不在这里说：它是设置，summaryText 的「已应用备份里的……」那一句里已经有「手机壁纸」（settingsApplied 的 'phoneWallpaper'）
+    // 换了壁纸 / 个人资料不在这里说：它们是设置，summaryText 的「已应用备份里的……」那一句里已经有「手机壁纸」「手机个人资料」
+    // （settingsApplied 的 'phoneWallpaper' / 'phoneProfile'）
     return bits;
 }
 /** 摘要里算不算「带进来了东西」 */
-export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + s.presetsAdded + s.stickersAdded + (s.wallpaperApplied?.length ?? 0)) > 0;
+export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + s.presetsAdded + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0)) > 0;

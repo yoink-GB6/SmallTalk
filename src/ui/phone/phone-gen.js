@@ -15,7 +15,8 @@ import { effectiveWiSettings } from '../../worldinfo.js';
 import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
-import { resolvePreset, resolvePersona, phoneModelRef } from '../../phone-data.js';
+import { resolvePreset, phonePersona, phoneModelRef } from '../../phone-data.js';
+import { alignPersonas } from '../../personas.js';
 import { state, persist } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, prepareRegenerate, appendReply, phoneWriteBlocked } from './phone-store.js';
 
@@ -30,7 +31,7 @@ export function stopPhoneReply() { phoneGen.abort?.abort(); }
  * 一个会话这次生成要用的全部东西（BuildPhonePrompt 的参数）+ 用哪个模型。也给以后「看看发了什么」的调试界面用。
  * 卡：是当前 RP 卡就用内存里的（可能有还没保存的改动），否则读存储。世界书：和 RP 通的，按这张卡现在生效的现算（books.js entriesForCard）。
  * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[]}>}
- *          notes：给人看的提醒（原来选的人设 / 预设已删除，改用了当前 / 默认）
+ *          notes：给人看的提醒（原来选的聊天预设已删除，改用了默认）
  */
 export async function phonePromptFor(session) {
     await ensurePhoneLoaded();
@@ -38,12 +39,13 @@ export async function phonePromptFor(session) {
     const card = cardId === persist.cardId && state.card ? state.card : (await store.get(cardKey(cardId)))?.card;
     if (!card) throw new Error('这个会话用到的角色卡已经删了');
     const notes = [];
-    const p = resolvePersona(state, session.personaId);
-    if (p.missing) notes.push('原来选的人设已删除，这次用的是当前人设');
+    // 「我」：手机里的个人资料（网名、个性签名）+ 这个会话的好友验证消息（intro）；没填网名就用 RP 当前人设的名字（现算，不存）。
+    // 2026-11-29 用户定的：不再从「人设」页选人设，RP 人设的描述也不发给手机（phone-data.js phonePersona）
+    const persona = phonePersona(phoneMem.record?.profile, session.intro, alignPersonas(state).persona?.name ?? '');
     const pr = resolvePreset(phoneMem.record, session.presetId);
     if (pr.missing) notes.push('原来选的聊天预设已删除，这次用的是默认聊天预设');
     const args = {
-        preset: pr.preset, cards: [card], persona: p.persona, messages: session.messages,
+        preset: pr.preset, cards: [card], persona, messages: session.messages,
         worldEntries: entriesForCard(card, cardId, state.books),
         stickers: pr.preset.stickers ? (phoneMem.record?.stickers ?? []) : [],
         wi: effectiveWiSettings(state.wi), globalVariables: state.variables.global ?? {},

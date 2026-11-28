@@ -48,8 +48,9 @@ import { stopScripts, reconcileScripts } from './script-host.js';   // 循环依
 import { CARDVARS_PREFIX, cardVarsKey, unionCardVars } from '../cardvars.js';
 import { invalidateArchiveTab } from './tab-archive.js';
 import { refreshEndpoints } from './tab-provider.js';   // 循环依赖：只在函数体里调用
-import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, countPhone, stickersBytes,
+import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, profileChanged, countPhone, stickersBytes,
     PHONE_KEY, PHONE_INDEX_KEY, sessionKey, imageKey } from '../phone-backup.js';
+import { usedImageIds } from '../phone-data.js';
 import { reloadPhoneFromStore } from './phone/phone-store.js';   // 循环依赖：只在函数体里调用
 import { isPhoneBusy } from './phone/phone-gen.js';            // 同上
 
@@ -255,8 +256,8 @@ export async function exportAll() {
         if (!result) return;   // 取消：什么都不下载
 
         const np = countPhone(full.phone);
-        const phoneBit = np.sessions || np.presets || np.stickers || np.wallpapers
-            ? `、手机里的 ${np.sessions} 个会话${np.presets ? `、${np.presets} 个聊天预设` : ''}${np.stickers ? `、${np.stickers} 个表情` : ''}${np.wallpapers ? '、壁纸' : ''}` : '';
+        const phoneBit = np.sessions || np.presets || np.stickers || np.wallpapers || np.profile
+            ? `、手机里的 ${np.sessions} 个会话${np.presets ? `、${np.presets} 个聊天预设` : ''}${np.stickers ? `、${np.stickers} 个表情` : ''}${np.wallpapers ? '、壁纸' : ''}${np.profile ? '、个人资料' : ''}` : '';
         const bits = [`已备份 ${n.cards} 张卡、${n.chats} 个存档、${n.presets} 个预设${n.global ? '、全局设置' : ''}${phoneBit}${n.endpoints ? `、${n.endpoints} 个接口${hasKeys ? `（${n.keys} 个带 API key）` : kind === 'server' ? '（不含 API key）' : ''}` : ''}`
             + (result.encrypted ? '，文件已用你的密码加密' : '，文件没有加密')];
         if (np.stickersOmitted) bits.push('没有带表情包');
@@ -286,8 +287,8 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
         { fk: 'bkx-pw2', label: '再输一遍密码', autocomplete: 'new-password' },
     ]);
     const p = n.phone;
-    const phoneSum = p.sessions || p.presets || p.stickers || p.wallpapers
-        ? `、手机里的 ${p.sessions} 个会话${p.presets ? `、${p.presets} 个聊天预设` : ''}${p.wallpapers ? '、壁纸' : ''}` : '';
+    const phoneSum = p.sessions || p.presets || p.stickers || p.wallpapers || p.profile
+        ? `、手机里的 ${p.sessions} 个会话${p.presets ? `、${p.presets} 个聊天预设` : ''}${p.wallpapers ? '、壁纸' : ''}${p.profile ? '、个人资料' : ''}` : '';
     const sum = `将备份：${n.cards} 张卡、${n.chats} 个存档、${n.presets} 个预设、${n.global ? '全局设置' : '（还没有保存过全局设置）'}、${n.endpoints} 个接口${n.endpoints ? `（其中 ${n.keys} 个带 API key）` : ''}${phoneSum}`;
     // 表情包的勾（默认勾着、可以取消；用户定的）。表情库是空的就不显示
     const mb = Math.max(0.1, Math.round(stickers.bytes / 1024 / 1024 * 10) / 10);
@@ -367,19 +368,20 @@ async function isFreshBrowser() {
     });
 }
 
-/** 本机手机的壁纸（记录 + 两张图），恢复前判断「备份里的壁纸和这里的不一样吗」用。只读不写 */
-async function localWallpaper() {
+/** 本机手机的设置（记录 + 壁纸和头像的图），恢复前判断「备份里的壁纸 / 个人资料和这里的不一样吗」用。只读不写 */
+async function localPhoneSettings() {
     const rec = await store.get(PHONE_KEY);
     const entries = { [PHONE_KEY]: rec };
-    const wp = rec && typeof rec === 'object' ? rec.wallpaper : null;
-    for (const id of new Set([wp?.lock, wp?.home].filter(x => typeof x === 'string' && x))) entries[imageKey(id)] = await store.get(imageKey(id));
+    // usedImageIds 也含表情的图：多读几张小图不要紧，换来的是「设置用到哪些图」只有 phone-data.js 一处说了算
+    for (const id of usedImageIds(rec)) entries[imageKey(id)] = await store.get(imageKey(id));
     const { record, images } = phoneEntriesFrom(entries);
     return { record, images };
 }
 
 /** 三样设置在弹框里的叫法（顺序和 backup.js SETTING_KEYS 一致） */
-// phoneWallpaper：手机的两张壁纸（不在 global 里，在 'phone' 记录里；也是「设置」，并进同一句问话，用户 2026-11-28 定的）
-const SETTING_TEXT = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸' };
+// phoneWallpaper：手机的三张壁纸（不在 global 里，在 'phone' 记录里；也是「设置」，并进同一句问话，用户 2026-11-28 定的）
+// phoneProfile：手机里的个人资料（网名、签名、头像；同样并进这句问话，用户 2026-11-29 定的）
+const SETTING_TEXT = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸', phoneProfile: '手机个人资料' };
 
 /**
  * 弹框：恢复到已有数据的浏览器、备份里有可应用的设置时，只问一句「是否应用备份中的……」。
@@ -520,8 +522,10 @@ export async function importBackupFile(file) {
         // 空浏览器不问（三样设置直接用备份里的）；已有数据时，备份里一样可应用的设置都没有也不问（没有可应用的）
         let applySettings = false;
         if (!fresh) {
-            // 手机的两张壁纸也是设置：备份里有、而且和这里的不一样，才算「一样可以应用的设置」
-            const keys = [...settingsInBackup(backup.global), ...(wallpaperChanges(backup.phone, await localWallpaper()).length ? ['phoneWallpaper'] : [])];
+            // 手机的壁纸和个人资料也是设置：备份里有、而且和这里的不一样，才算「一样可以应用的设置」
+            const localPhone = await localPhoneSettings();
+            const keys = [...settingsInBackup(backup.global), ...(wallpaperChanges(backup.phone, localPhone).length ? ['phoneWallpaper'] : []),
+                ...(profileChanged(backup.phone, localPhone) ? ['phoneProfile'] : [])];
             if (keys.length) {
                 const choice = await askSettings(backup, keys);
                 if (!choice) return;
@@ -664,15 +668,16 @@ async function doImport(backup, { applySettings, fresh }) {
             throw new Error('就在刚才，这个浏览器里有了新的数据。为了不覆盖它，没有恢复，请重新选择备份文件');
         }
         const plan = planBackupImport(backup, existing, { newId: uid, now: new Date(), fresh, applySettings });
-        // 手机：会话里的卡 / 人设引用用上面那份计划的映射换算；壁纸是设置，跟着 applySettings（空浏览器直接用备份的）。
+        // 手机：会话里的卡引用用上面那份计划的映射换算；壁纸和个人资料是设置，跟着 applySettings（空浏览器直接用备份的）。
         // 快照里的手机数据就是本机的（恢复期间手机的写入一律被拒：patchPhone 看 persist.paused，phone-store.js 看 restoreActive）
         const phoneLocal = phoneEntriesFrom(snapshot);
         const pp = planPhoneImport(backup.phone, phoneLocal, { newId: uid, now: new Date(), fresh, applyWallpaper: applySettings,
-            cardIdMap: plan.maps.cards, personaIdMap: plan.maps.personas });
+            applyProfile: applySettings, cardIdMap: plan.maps.cards });
         plan.summary.phone = pp.summary;
         plan.summary.renamed.push(...pp.summary.renamed);
         plan.summary.skipped.push(...pp.summary.skipped);
         if (pp.wallpaperApplied.length) plan.summary.settingsApplied.push('phoneWallpaper');
+        if (pp.profileApplied) plan.summary.settingsApplied.push('phoneProfile');
         const phoneTouched = !!(pp.record || pp.index || pp.sessions.length || pp.images.length || pp.favMerges.length || pp.dropImages.length);
 
         const sets = [
