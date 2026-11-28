@@ -151,10 +151,11 @@
          data-page 的值要和 apps.js 的 SETTINGS_PAGES 一一对应 -->
     <div id="tab-misc" class="tab">
       <section class="ph-set-page" data-page="lock" hidden>
-        <div class="dim ph-set-todo">以后在这里换锁屏壁纸。</div>
+        <!-- 内容由 src/ui/phone/wallpaper-pages.js 画（renderMiscTab 登记） -->
+        <div id="misc-rest-lock" class="misc-rest"></div>
       </section>
       <section class="ph-set-page" data-page="desktop" hidden>
-        <div class="dim ph-set-todo">以后在这里换桌面壁纸。</div>
+        <div id="misc-rest-desktop" class="misc-rest"></div>
       </section>
       <section class="ph-set-page" data-page="style" hidden>
         <!-- 主题（src/ui/theme.js 用 src/themes.js 的清单填选项；选了立即生效并记进 localStorage，不进存储 / 备份） -->

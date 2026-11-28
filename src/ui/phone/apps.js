@@ -2,12 +2,14 @@
 //
 // 加一个应用要改的地方：
 //   1. 下面 APPS 加一项 { id, name, icon }（icon 是 icons.js 里的名字，没有就在那边加一个线条图标）；
-//   2. 要有自己的画面就在 buildAppView 里给它加分支（现在 Chat / Music / Reading 是空白占位；Settings 有内容：两级菜单，见下面 SETTINGS_PAGES）；
+//   2. 要有自己的画面就在 buildAppView 里给它加分支（现在 Music / Reading 是空白占位；Settings 有内容：两级菜单，见下面 SETTINGS_PAGES；
+//      Chat 整个画面交给 chat/chat-app.js 建，它要自己管标题栏，所以不走下面那个通用的外壳）；
 //   3. phone.css 里一般不用动：桌面是按清单自动排的格子。
-// 第一版全是空壳：这里不读不写任何用户数据。
+// 这个文件本身不读不写任何用户数据（Chat 的数据由 chat/ 下面的模块经 phone-store.js 读写）。
 
 import { h } from '../dom.js';
 import { icon } from './icons.js';
+import { buildChatView } from './chat/chat-app.js';   // Chat 应用自己建整个画面（标题栏、底部三栏、会话、聊天画面），见 chat/chat-app.js
 
 /** kind: 'view' = 点了进它自己的画面；'exit' = 点了直接收起手机、露出后面的 RP 画面（现在没有应用用它，留着备用） */
 export const APPS = [
@@ -38,7 +40,6 @@ export const SETTINGS_PAGES = [
 
 /** 空白应用画面里的那句话（简短自然就行，以后换成真内容时整段删掉） */
 const PLACEHOLDER = {
-    chat: '还没有对话。这里以后是手机里的聊天。',
     music: '还没有音乐。',
     reading: '书架是空的。',
 };
@@ -50,6 +51,7 @@ const PLACEHOLDER = {
  *   back：标题栏返回按钮（phone.js 决定：在 Settings 的下一页里 = 回菜单，别处 = 回桌面）；openPage：Settings 菜单点一项
  */
 export function buildAppView(app, nav) {
+    if (app.id === 'chat') return buildChatView(app, nav);
     const body = h('div', { class: 'ph-app-body' });
     if (app.id === 'settings') {
         // Settings 是两级菜单：menu（一行一项）→ 点一项进 #tab-misc 里的一页（phone.js 控制哪个显示）。

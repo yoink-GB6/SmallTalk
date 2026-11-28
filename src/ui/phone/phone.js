@@ -39,6 +39,11 @@
 //   · 红点：setSettingsBadge(菜单项 id, 是否有)。某一项有红点时，那一项、桌面上的 Settings 图标、顶栏的手机图标三处各显示一个小红点
 //     （没有任何一项有红点时全部消失）。第一版没有接任何真实条件，以后哪里发现"有事要用户处理"就调它。
 //
+// Chat（2026-11-29）：整个画面由 chat/chat-app.js 建（apps.js 转交）。这里只管两件和壳有关的事：
+//   · 未读角标：启动时 ensurePhoneLoaded（只读），之后跟着 onPhoneChange 重算 unreadTotal；桌面 Chat 图标上画数字（.ph-count），
+//     顶栏手机图标和 Settings 的「有事要处理」共用一个红点，title 里两种都写；
+//   · openPhoneApp(id) / onPhoneShown(fn)：给 chat-app.js 的 openChatSession（通知、收藏页跳进来）和「每次进 Chat 重画」用。
+//
 // 层级：z-index 19，高于窄屏抽屉（16），低于拖放提示（20）、页内弹框（25，含恢复备份的遮罩和各种确认框）、提示条（30）。
 //
 // 本模块导入 drawer.js（只用它的 closeDrawer，在函数体里调用），drawer.js 不导入本模块，不涉及循环依赖。
@@ -48,6 +53,8 @@ import { closeDrawer } from '../drawer.js';
 import { icon } from './icons.js';
 import { createStatusBar } from './statusbar.js';
 import { APPS, SETTINGS_PAGES, buildAppView } from './apps.js';
+import { initWallpaper } from './wallpaper.js';
+import { onPhoneChange, unreadTotal, ensurePhoneLoaded } from './phone-store.js';
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -61,6 +68,7 @@ let pos = null;                        // 电脑上的位置 {left, top}（px）
 let toggleBtn = null;
 let settingsPage = null;               // Settings 当前在哪一页：null = 菜单页
 const badgePages = new Set();          // 有红点的菜单项 id
+let unread = 0;                        // Chat 里的未读总数（phone-store.js unreadTotal；桌面 Chat 图标上的数字、顶栏图标的红点）
 
 /** 当前是不是窄屏（手机上铺满全屏的形态） */
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -80,6 +88,13 @@ let viewListener = null;
 /** 登记「切到某个视图」的回调（phone.js 不导入 tab-misc，免得绕圈） */
 export function onPhoneView(fn) { viewListener = fn; }
 
+const shownListeners = new Set();
+/**
+ * 登记「切到了某个视图」的回调（可以登记好几个；onPhoneView 只有一个位置，被 app.js 占着）。
+ * Chat 应用用它：每次进到 Chat 时重读卡名、重画当前那一栏、开着的会话标已读。回调收到视图 id。
+ */
+export function onPhoneShown(fn) { shownListeners.add(fn); }
+
 let pageListener = null;
 /**
  * 登记「Settings 进入某一页」的回调（app.js 用它去重画那一页的动态内容；phone.js 不导入 tab-misc，免得绕圈）。
@@ -94,6 +109,7 @@ function showView(next) {
     for (const v of root.querySelectorAll('.ph-view')) v.hidden = v.dataset.view !== next;
     syncChrome();
     viewListener?.(next);
+    for (const fn of shownListeners) { try { fn(next); } catch (e) { console.error(e); } }
 }
 
 /**
@@ -130,10 +146,19 @@ function settingsBack() {
 function syncBadges() {
     const any = badgePages.size > 0;
     for (const d of root.querySelectorAll('.ph-tile[data-app="settings"] .ph-dot')) d.hidden = !any;
+    // Chat 图标上的未读数（另一个元素 .ph-count，不是红点 .ph-dot：红点是 Settings「有事要处理」专用的）
+    const chatTile = root.querySelector('.ph-tile[data-app="chat"]');
+    const count = chatTile?.querySelector('.ph-count');
+    if (count) {
+        count.hidden = !unread;
+        count.textContent = unread > 99 ? '99+' : String(unread);
+        chatTile.setAttribute('aria-label', unread ? `Chat（${unread} 条未读）` : 'Chat');
+    }
+    // 顶栏的手机图标：两种来源（Settings 有事要处理、Chat 有未读）任一个有就亮同一个红点，提示文字在 syncChrome 里把两种都写清
     if (toggleBtn) {
         const d = toggleBtn.querySelector('.ph-dot');
-        if (d) d.hidden = !any;
-        toggleBtn.dataset.badge = any ? '1' : '0';
+        if (d) d.hidden = !any && !unread;
+        toggleBtn.dataset.badge = any || unread ? '1' : '0';
     }
     for (const row of root.querySelectorAll('.ph-menu-row')) {
         const on = badgePages.has(row.dataset.page);
@@ -201,6 +226,8 @@ function openAppView(id) {
     const body = root.querySelector(`.ph-view[data-view="${id}"] .ph-app-body`);
     if (body) body.scrollTop = 0;
 }
+/** 打开手机并进某个应用（Chat 的 openChatSession：从通知 / 收藏页跳进某个会话时用） */
+export const openPhoneApp = id => openAppView(id);
 /** 顶栏的当前卡片名、聊天区空状态里的链接：打开手机直接进 Meetup（存档树） */
 export const openMeetup = () => openAppView('meetup');
 export const openClippings = () => openAppView('clippings');
@@ -217,7 +244,8 @@ function syncChrome() {
     bar.title = homeLabel;
     if (toggleBtn) {
         toggleBtn.setAttribute('aria-expanded', String(open));
-        const t = (!open ? '打开手机' : (atTop ? '收起手机' : '回到手机桌面')) + (badgePages.size ? '（Settings 里有需要处理的事）' : '');
+        const why = [unread ? `Chat 里有 ${unread} 条未读` : '', badgePages.size ? 'Settings 里有需要处理的事' : ''].filter(Boolean).join('；');
+        const t = (!open ? '打开手机' : (atTop ? '收起手机' : '回到手机桌面')) + (why ? `（${why}）` : '');
         toggleBtn.title = t;
         toggleBtn.setAttribute('aria-label', t);
     }
@@ -321,7 +349,8 @@ function buildHome() {
     const tiles = APPS.map(app => h('button', {
         class: 'ph-tile', type: 'button', 'data-app': app.id, 'aria-label': app.name,
         onclick: () => (app.kind === 'exit' ? closePhone() : showView(app.id)),
-    }, h('span', { class: 'ph-tile-plate' }, icon(app.icon), h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' })),   // 红点见 setSettingsBadge
+    }, h('span', { class: 'ph-tile-plate' }, icon(app.icon), h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }),   // 红点见 setSettingsBadge
+        app.id === 'chat' ? h('span', { class: 'ph-count', hidden: true, 'aria-hidden': 'true' }) : null),   // Chat 的未读数，见 syncBadges
         h('span', { class: 'ph-tile-name' }, app.name)));
     return h('section', { class: 'ph-view ph-home', 'data-view': 'home', hidden: true }, h('div', { class: 'ph-grid' }, tiles));
 }
@@ -344,9 +373,15 @@ export function initPhone() {
                 h('button', { class: 'ph-homebar', type: 'button', onclick: togglePhone }, h('span', { class: 'ph-homebar-line' })),
                 h('div', { class: 'ph-persist', 'aria-hidden': 'true' }))));   // ★ 常驻层：见文件头
     document.body.append(root);
+    initWallpaper(root);   // 三张壁纸接到 #phone 的 CSS 变量上（wallpaper.js）
     bindDrag(status);
     toggleBtn?.append(h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }));   // 顶栏图标上的红点
     syncBadges();    // 里面会调 syncChrome
+    // 未读角标：启动时把手机的数据读进来（只读，不写任何键：没用过手机的人存储不会多东西），之后每次手机的数据变了就重算一次。
+    // 读不出来（存储坏了）不影响别的：角标就是 0
+    const syncUnread = () => { const n = unreadTotal(); if (n !== unread) { unread = n; syncBadges(); } };
+    onPhoneChange(syncUnread);
+    ensurePhoneLoaded().then(syncUnread, e => console.warn('手机的数据没读出来，未读角标先不显示', e?.message ?? e));
     toggleBtn?.addEventListener('click', togglePhone);
     addEventListener('resize', () => { if (open && !isNarrow()) clampPos(); });
     // Esc 收起。让路：焦点在输入框 / 下拉框里（Esc 是它们自己的）、有页内弹框或模型下拉开着（它们先处理 Esc）

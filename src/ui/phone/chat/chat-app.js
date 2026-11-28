@@ -1,0 +1,182 @@
+// 手机里的 Chat 应用：外壳（标题栏 + 底部三栏 Chats / Moments / Me）和「从别处跳进某个会话」的入口。
+//
+// 画面结构（apps.js 的 buildAppView 遇到 chat 时交给这里建）：
+//   section.ph-view.ph-app.ph-chat-app[data-view=chat]
+//     header.ph-app-head       标题栏：返回、标题（进了会话 = 对方头像 + 名字）、右边一个按钮（Chats 栏是「+」，会话里是「⋯」）
+//     div.ph-app-body.ph-chat-body
+//       .ph-chat-pane[data-pane=chats]     会话列表（chat-list.js）
+//       .ph-chat-pane[data-pane=moments]   朋友圈：这一步只是占位
+//       .ph-chat-pane[data-pane=me]        个人设置（me.js，另一个人做的；这里只调它导出的三个函数）
+//       .ph-chat-pane[data-pane=room]      聊天画面（chat-room.js）
+//     nav.ph-chat-tabs          底部三栏（进了会话、或在 Me 的下一页里时藏起来，照常见聊天软件）
+//
+// 标题栏归这里管：别的部分只通过 ctx（下面 buildChatView 里那个对象）/ setHeader 告诉它要显示什么。
+//   - 会话里：chat-room.js 调 ctx.setRoomHeader({avatar, name, onMenu})；返回 = 回会话列表。
+//   - Me 栏：me.js 调 nav.setHeader({title, onBack})；onBack 为 null = 在 Me 的首页，返回 = 回桌面。
+//
+// 「正在看某个会话」（新消息直接算已读、不弹顶部通知）= 手机开着 + 停在 Chat + 进了那个会话（isShowingSession）。
+// 应用里的导航状态（哪一栏、开着哪个会话）只在内存里，刷新就没了；收起手机再打开会回到原来的地方（像真手机一样）。
+//
+// UI 模块之间有故意保留的循环依赖（phone.js → apps.js → 本文件 → phone.js 等）：顶层只放声明，兄弟模块的函数只在函数体里调用。
+
+import { h, toast } from '../../dom.js';
+import { icon } from '../icons.js';
+import { isPhoneOpen, phoneView, openPhoneApp, onPhoneShown } from '../phone.js';
+import { buildMePage, renderMePage, openMeSub } from './me.js';
+import { buildChatList, renderChatList } from './chat-list.js';
+import { buildRoom, openRoom, roomSessionId, roomShown, roomLeft } from './chat-room.js';
+import { cardInfo, menuBelow } from './chat-ui.js';
+
+const TABS = [
+    { id: 'chats', name: 'Chats', icon: 'chat' },
+    { id: 'moments', name: 'Moments', icon: 'chat-moments' },
+    { id: 'me', name: 'Me', icon: 'chat-person' },
+];
+
+let section = null;
+let appNav = null;                 // phone.js 给的 {back}：回桌面
+let tab = 'chats';
+let inRoom = false;
+let roomHead = null;               // {avatar: Node, name: string, onMenu: (btn) => void}
+let meHeader = { title: 'Me', onBack: null };
+let onPlus = null;                 // 会话列表的「+」做什么（chat-list.js 通过 ctx.setPlus 交过来）
+const el = {};                     // 标题栏和各栏的节点
+
+/** 现在正显示着这个会话吗（手机开着、在 Chat、进了这个会话） */
+export function isShowingSession(id) {
+    return !!id && isPhoneOpen() && phoneView() === 'chat' && inRoom && roomSessionId() === id;
+}
+
+/** 重画标题栏和底部三栏的显示状态 */
+function paintChrome() {
+    const meSub = tab === 'me' && !!meHeader.onBack;
+    el.title.replaceChildren();
+    el.right.replaceChildren();
+    let backLabel = '返回桌面';
+    if (inRoom && roomHead) {
+        el.title.append(h('span', { class: 'ph-chat-head-who' }, roomHead.avatar, h('span', { class: 'ph-chat-head-name' }, roomHead.name)));
+        const more = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-more', 'aria-label': '更多', title: '更多', onclick: () => roomHead.onMenu(more) }, icon('chat-more'));
+        el.right.append(more);
+        backLabel = '返回聊天列表';
+    } else if (tab === 'me') {
+        el.title.textContent = meHeader.title || 'Me';
+        if (meSub) backLabel = '返回';
+    } else {
+        el.title.textContent = TABS.find(t => t.id === tab).name;
+        if (tab === 'chats') {
+            const plus = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-plus', 'aria-label': '添加', title: '添加朋友 / 新建群聊', onclick: () => onPlus?.(plus) }, icon('chat-plus'));
+            el.right.append(plus);
+        }
+    }
+    el.back.title = backLabel;
+    el.back.setAttribute('aria-label', backLabel);
+    section.dataset.tab = tab;
+    section.dataset.room = inRoom ? '1' : '0';
+    for (const [id, pane] of Object.entries(el.panes)) pane.hidden = inRoom ? id !== 'room' : id !== tab;
+    el.tabs.hidden = inRoom || meSub;
+    for (const b of el.tabs.children) {
+        const on = b.dataset.tab === tab;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-current', on ? 'page' : 'false');
+    }
+}
+
+function onBack() {
+    if (inRoom) leaveRoom();
+    else if (tab === 'me' && meHeader.onBack) meHeader.onBack();
+    else appNav.back();
+}
+
+/** 回会话列表（离开聊天画面） */
+function leaveRoom() {
+    if (!inRoom) return;
+    inRoom = false;
+    roomHead = null;
+    roomLeft();
+    paintChrome();
+    renderChatList();
+}
+
+/** 切到底部的某一栏 */
+function switchTab(id) {
+    if (inRoom) { inRoom = false; roomHead = null; roomLeft(); }
+    tab = id;
+    if (id === 'me') { meHeader = { title: 'Me', onBack: null }; renderMePage(); }
+    paintChrome();
+    if (id === 'chats') renderChatList();
+    el.body.scrollTop = 0;
+}
+
+/**
+ * apps.js 遇到 Chat 时调：建整个应用的画面（只建一次）。
+ * @param {{id: string, name: string}} app
+ * @param {{back: () => void}} nav   back = 回桌面（phone.js 给的）
+ */
+export function buildChatView(app, nav) {
+    appNav = nav;
+    // 给会话列表 / 聊天画面用的接口：它们不直接 import 本文件的这些内部函数，免得互相绕
+    const ctx = {
+        isShowing: isShowingSession,
+        /** chat-room.js 打开一个会话时调：进聊天画面、换标题栏 */
+        enterRoom(head) { tab = 'chats'; inRoom = true; roomHead = head; paintChrome(); },
+        /** 会话里标题栏要换（比如重新读到了卡名） */
+        setRoomHeader(head) { if (inRoom) { roomHead = head; paintChrome(); } },
+        leaveRoom,
+        setPlus(fn) { onPlus = fn; },
+        /** 表情面板的「管理」：切到 Me 栏、进表情包那一页 */
+        openStickerManager() { switchTab('me'); openMeSub('stickers'); },
+        openSession: (id, i) => openChatSession(id, i),
+    };
+    el.back = h('button', { class: 'ph-back', type: 'button', onclick: onBack }, icon('back'));
+    el.title = h('h2', { class: 'ph-app-title' });
+    el.right = h('span', { class: 'ph-app-head-pad ph-chat-head-right' });
+    const moments = h('div', { class: 'ph-empty ph-chat-moments' }, icon('chat-moments'), h('p', null, '朋友圈还没做。'));
+    el.panes = {
+        chats: buildChatList(ctx),
+        moments: h('div', { class: 'ph-chat-pane', 'data-pane': 'moments' }, moments),
+        me: h('div', { class: 'ph-chat-pane ph-chat-pane-me', 'data-pane': 'me' }, buildMePage({
+            openSession: (id, i) => openChatSession(id, i),
+            setHeader(hd) { meHeader = { title: hd?.title || 'Me', onBack: hd?.onBack ?? null }; if (tab === 'me' && !inRoom) paintChrome(); },
+        })),
+        room: buildRoom(ctx),
+    };
+    el.body = h('div', { class: 'ph-app-body ph-chat-body' }, Object.values(el.panes));
+    el.tabs = h('nav', { class: 'ph-chat-tabs', 'aria-label': 'Chat 的三栏' }, TABS.map(t => h('button', {
+        type: 'button', class: 'ph-chat-tab', 'data-tab': t.id, 'data-fk': `chat-tab-${t.id}`, onclick: () => switchTab(t.id),
+    }, icon(t.icon), h('span', null, t.name))));
+    section = h('section', { class: 'ph-view ph-app ph-chat-app', 'data-view': app.id, hidden: true },
+        h('header', { class: 'ph-app-head' }, el.back, el.title, el.right), el.body, el.tabs);
+    paintChrome();
+    // 每次进到 Chat 应用：卡名 / 头像重读一遍（可能刚在 Meetup 里导入 / 改了卡），再重画当前这一栏
+    onPhoneShown(view => {
+        if (view !== 'chat') return;
+        cardInfo({ fresh: true }).catch(() => {}).then(() => {
+            if (inRoom) roomShown();
+            else if (tab === 'chats') renderChatList();
+        });
+    });
+    return section;
+}
+
+/**
+ * 从别处跳进某个会话（Me 栏的「收藏」页、顶部通知用）：打开手机、进 Chat、进那个会话；
+ * 带 bubbleIndex 时把那个气泡滚到中间、闪一下。会话不在了 = 提示一句，停在会话列表。
+ * @param {string} sessionId
+ * @param {number} [bubbleIndex]
+ */
+export async function openChatSession(sessionId, bubbleIndex) {
+    if (!section) return;
+    openPhoneApp('chat');
+    try {
+        const ok = await openRoom(sessionId, { focus: Number.isInteger(bubbleIndex) ? bubbleIndex : null });
+        if (!ok) { toast('这个会话已经不在了'); switchTab('chats'); }
+    } catch (e) {
+        toast(e?.message ?? String(e), 'error');
+    }
+}
+
+/** 会话列表「+」菜单的样子（chat-list.js 用；放这里是为了和标题栏的按钮在一处） */
+export const plusMenu = (btn, onAdd) => menuBelow(btn, [
+    { label: '添加朋友', fk: 'chat-add-friend', onclick: onAdd },
+    { label: '新建群聊', fk: 'chat-new-group', disabled: true, why: '以后做' },
+], '添加');

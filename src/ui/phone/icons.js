@@ -20,6 +20,16 @@ const ICONS = {
     back: wrap('<path d="M15 5l-7 7 7 7"/>'),
     // Settings 菜单行右边的小箭头
     chevron: wrap('<path d="M9 5l7 7-7 7"/>'),
+    // ── Chat 应用（2026-11-29）：名字都带 chat- 前缀，免得和别的应用加的图标撞名 ──
+    'chat-plus': wrap('<path d="M12 5v14M5 12h14"/>'),
+    'chat-more': wrap('<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>'),
+    'chat-smile': wrap('<circle cx="12" cy="12" r="8.5"/><path d="M8.5 14.2c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2"/><path d="M9.2 9.6h.01M14.8 9.6h.01" stroke-width="2.4"/>'),
+    'chat-send': wrap('<path d="M4 12 20 4l-6.5 16-2.8-6.7z"/><path d="M10.7 13.3 20 4"/>'),
+    'chat-stop': wrap('<rect x="7" y="7" width="10" height="10" rx="1.5"/>'),
+    'chat-star': wrap('<path d="m12 4 2.4 5 5.4.7-4 3.7 1 5.4L12 16.2 7.2 18.8l1-5.4-4-3.7 5.4-.7z"/>'),
+    'chat-regen': wrap('<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19 4.5V8h-3.5"/>'),
+    'chat-moments': wrap('<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5 9 12M20.5 12l-8.5-3M12 20.5l3-8.5M3.5 12l8.5 3"/>'),
+    'chat-person': wrap('<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.6-3.6 3.4-6 7-6s6.4 2.4 7 6"/>'),
 };
 
 /** 取一个图标，返回装着它的 <span class="ph-ico">（调用方再往里 / 往外挂） */

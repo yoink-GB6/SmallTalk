@@ -1,0 +1,502 @@
+// Chat 应用的聊天画面：一个会话（好友）的气泡、输入框、表情面板、长按 / 右键菜单、生成中的「正在输入」和停止。
+//
+// 数据全走数据层（phone-store.js 的读写、phone-gen.js 的 phoneReply），这里不碰存储，也不改它们：
+//   - 画面跟着 onPhoneChange 重画：自己发的、模型回的、别处（Me 栏的收藏页、恢复备份）改的，都在写成功之后经它通知过来，所以界面永远是「存储里的样子」。
+//   - 写入口被拒时（只读标签页、停止保存、正在恢复）store 的函数抛 Error，message 是给人看的原因：一律 toast 出来，界面不留半截。
+//   - 卡被删了的会话（sessionLocked）：能看、能删气泡、能收藏、能清空 / 删好友；不能发送、编辑、重新生成——输入区换成一句说明。
+//
+// 生成（phoneReply）：
+//   - 流式中 onProgress 给出「已经写完的那几行 + 没写完的那行」；写完的画成气泡，没写完的那行只画「正在输入」的三个点，不逐字蹦（用户定的）。
+//   - 进行中的这一次记在模块变量 live 里（不在某个画面上）：离开会话再回来、收起手机再打开，看到的还是同一次生成的进度。
+//   - 回复写回后：正看着这个会话 → 标已读（onPhoneChange 里做）；没在看 → 顶部通知（chat-notify.js）。
+//     为什么不直接给 phoneReply 传 markAsRead：它只在开始时看一次，而用户可能在回复到来之前就离开了；到了再看「现在是不是正看着」才准。
+//   - phoneReply 不抛错：error（含「回复是空的」）在输入框上面留一条带「重试」的提示，没在看时 toast；notes（比如原来的聊天预设删了）toast。
+//
+// 输入框：一行高、跟着内容变高（CSS 有上限）。电脑上 Enter 发送、Shift+Enter 换行；窄屏（手机）上回车就是换行，点按钮才发——手机键盘的回车键本来就是换行。
+//   空着点发送 = 不加气泡、直接让 TA 接着说（契约）。表情面板点一个 = 往输入框里插入单独一行「[表情:名字]」，和文字一起按行发（数据层认成表情气泡）。
+//
+// 气泡里的文字一律 textContent，不渲染 markdown、不跑正则、不跑前端卡（手机是短消息，美化正则是照 RP 的输出写的）。
+//
+// UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
+
+import { h, toast } from '../../dom.js';
+import { icon } from '../icons.js';
+import {
+    phoneMem, getSession, getImage, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, editBubble, deleteBubble, truncateBubbles,
+    toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites,
+} from '../phone-store.js';
+import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen } from '../phone-gen.js';
+import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX } from '../../../phone-data.js';
+import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl } from './chat-ui.js';
+import { showPhoneNotice } from './chat-notify.js';
+
+const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
+const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
+
+let ctx = null;
+let sid = null;              // 现在打开的会话 id（没开 = null）
+let card = null;             // 对方的卡 {name, avatar}；卡删了 = null
+let locked = null;           // 只能看的原因（卡被删了）；能聊 = null
+let stickerOpen = false;
+let drawing = 0;
+/** 下一次画完要滚到中间并闪一下的气泡下标（openRoom 设；放在这里而不是 openRoom 自己去闪：几次重画可能前后脚，只有最后画完的那次的节点留在页面上） */
+let focusNext = null;
+/** 正在进行的那一次生成：{sessionId, bubbles, pending}；没有 = null */
+let live = null;
+/** 每个会话最近一次生成失败的提示（离开再回来还在；重试 / 发新消息时清掉） */
+const notices = new Map();
+/** 没发出去的草稿（只在内存里，按会话分开；刷新就没了） */
+const drafts = new Map();
+const el = {};
+
+export const roomSessionId = () => sid;
+const isNarrow = () => matchMedia(NARROW).matches;
+const sessionNow = () => (sid ? phoneMem.sessions.get(sid) ?? null : null);
+const nameNow = s => s?.title || card?.name || '角色卡已删除';
+
+// ───────────────────────────── 建节点 ─────────────────────────────
+
+export function buildRoom(c) {
+    ctx = c;
+    el.msgs = h('div', { class: 'ph-chat-msgs', 'data-fk': 'chat-msgs', role: 'log', 'aria-live': 'polite' });
+    el.live = h('div', { class: 'ph-chat-live', 'data-fk': 'chat-live' });
+    el.notice = h('div', { class: 'ph-chat-notice', 'data-fk': 'chat-notice', hidden: true });
+    el.ta = h('textarea', { class: 'ph-chat-input', 'data-fk': 'chat-input', rows: 1, placeholder: '发消息', 'aria-label': '输入消息（一行一个气泡）' });
+    el.smile = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-smile', 'aria-label': '表情', title: '表情', 'aria-expanded': 'false', onclick: toggleStickers }, icon('chat-smile'));
+    el.send = h('button', { type: 'button', class: 'ph-chat-send', 'data-fk': 'chat-send', 'aria-label': '发送', title: '发送（空着点 = 让 TA 接着说）', onclick: doSend }, icon('chat-send'));
+    el.stop = h('button', { type: 'button', class: 'ph-chat-send ph-chat-stop', 'data-fk': 'chat-stop', 'aria-label': '停止', title: '停止（已经收到的会留下）', hidden: true, onclick: () => stopPhoneReply() }, icon('chat-stop'));
+    el.row = h('div', { class: 'ph-chat-inputrow' }, el.smile, el.ta, el.send, el.stop);
+    el.stickers = h('div', { class: 'ph-chat-stickers', 'data-fk': 'chat-stickers', hidden: true });
+    el.why = h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-blocked', hidden: true });
+    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.why, el.row, el.stickers);
+    el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose);
+
+    el.ta.addEventListener('input', () => { fitInput(); if (sid) drafts.set(sid, el.ta.value); });
+    el.ta.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isNarrow()) { e.preventDefault(); doSend(); }
+    });
+    // 手机的数据变了：只管和这个会话有关的
+    onPhoneChange(({ what, id }) => {
+        if (!sid) return;
+        if (what === 'session' && id === sid) { render(); readIfShowing(); }
+        else if (what === 'index' || what === 'reload') {
+            if (!phoneMem.index.sessions[sid]) { const gone = sid; roomLeft(); ctx.leaveRoom(); if (what === 'reload') toast('恢复备份后，这个会话已经不在了'); notices.delete(gone); return; }
+            render();
+        } else if (what === 'record') { render(); if (stickerOpen) renderStickers(); }
+    });
+    return el.pane;
+}
+
+/** 输入框的高度跟着内容走（一行起，CSS 的 max-height 封顶，再多就在框里滚） */
+function fitInput() {
+    el.ta.style.height = 'auto';
+    el.ta.style.height = `${el.ta.scrollHeight + (el.ta.offsetHeight - el.ta.clientHeight)}px`;
+}
+
+// ───────────────────────────── 打开 / 离开 ─────────────────────────────
+
+/**
+ * 打开一个会话（列表里点一行、加好友之后、从别处跳进来）。
+ * @param {string} id
+ * @param {{focus?: number|null}} [o]   focus：要滚到中间并闪一下的气泡下标
+ * @returns {Promise<boolean>} 会话不在了 = false
+ */
+let opening = 0;
+export async function openRoom(id, { focus = null } = {}) {
+    const n = ++opening;                       // 连点两个会话：只有最后一次算数
+    const s = await getSession(id);
+    if (n !== opening) return true;
+    if (!s) return false;
+    const cards = await cardInfo().catch(() => cardInfoCached());
+    const why = await sessionLocked(s);
+    if (n !== opening) return true;
+    if (sid && sid !== id) roomLeft();
+    sid = id;
+    stickerOpen = false;
+    locked = why;
+    card = cards.get(s.cards[0]) ?? null;
+    ctx.enterRoom(header(s));
+    el.ta.value = drafts.get(id) ?? '';
+    focusNext = focus;
+    await render({ bottom: focus == null });
+    fitInput();
+    readIfShowing();
+    if (!isNarrow() && !locked) el.ta.focus({ preventScroll: true });   // 手机上不自动聚焦：会把键盘弹起来
+    return true;
+}
+
+/** 标题栏要显示的东西（对方头像 + 名字 + 「⋯」） */
+function header(s) {
+    return { avatar: avatarEl(locked ? '' : card?.avatar ?? '', nameNow(s), { cls: 'ph-chat-av-sm' }), name: nameNow(s), onMenu: roomMenu };
+}
+
+/** 离开聊天画面（回列表、切栏、换会话）。生成照常在后台进行 */
+export function roomLeft() {
+    sid = null;
+    focusNext = null;
+    stickerOpen = false;
+    el.stickers.hidden = true;
+}
+
+/** Chat 应用重新显示出来、且停在聊天画面（收起手机再打开、从桌面再进来）：卡可能变了，重查一遍再画；顺手标已读 */
+export async function roomShown() {
+    const id = sid;
+    if (!id) return;
+    const s = await getSession(id);
+    if (sid !== id) return;                    // 等的时候换了会话（从通知跳进了别的会话）：交给 openRoom，这里不再动
+    if (!s) { roomLeft(); ctx.leaveRoom(); return; }
+    const why = await sessionLocked(s);
+    if (sid !== id) return;
+    locked = why;
+    card = cardInfoCached().get(s.cards[0]) ?? null;
+    ctx.setRoomHeader(header(s));
+    await render();
+    readIfShowing();
+}
+
+/** 正看着这个会话、又有未读：标已读（只读标签页里写不了，就算了——未读数照旧，不打扰） */
+function readIfShowing() {
+    if (!sid || !ctx.isShowing(sid)) return;
+    if (!(phoneMem.index.sessions[sid]?.unread > 0) || phoneWriteBlocked()) return;
+    markSessionRead(sid).catch(() => {});
+}
+
+// ───────────────────────────── 画气泡 ─────────────────────────────
+
+const nearBottom = () => el.msgs.scrollHeight - el.msgs.scrollTop - el.msgs.clientHeight < 48;
+const toBottom = () => { el.msgs.scrollTop = el.msgs.scrollHeight; };
+
+/** 一个表情现在对应库里的哪一个（契约 PhoneMessage.sticker：先按 id，找不到按名字；整条恰好是「[表情:名字]」的文字也按名字找一次） */
+function stickerFor(m) {
+    const list = phoneMem.record?.stickers ?? [];
+    if (m.sticker) { const byId = list.find(x => x.id === m.sticker); if (byId) return byId; }
+    const name = WHOLE_TOKEN.exec(m.content)?.[1];
+    return name ? findSticker(list, name) : null;
+}
+
+/** 图片异步填进去（图存在 'phoneimg:<id>'，按需读）；图丢了就换成灰色的文字 */
+function fillImage(img, id, fallback) {
+    getImage(id).then(x => {
+        if (x) img.src = x.dataUrl;
+        else img.replaceWith(h('span', { class: 'ph-bub-missing' }, fallback));
+    }, () => img.replaceWith(h('span', { class: 'ph-bub-missing' }, fallback)));
+}
+
+/** 气泡里的内容：表情 = 图，认不出的表情 = 灰字，其余 = 原文 */
+function bubbleContent(m) {
+    const st = stickerFor(m);
+    if (st) {
+        const img = h('img', { class: 'ph-bub-img', alt: `[表情:${st.name}]`, title: st.name, draggable: false });
+        fillImage(img, st.id, m.content);
+        return { node: img, sticker: true };
+    }
+    if (m.sticker || WHOLE_TOKEN.test(m.content)) return { node: h('span', { class: 'ph-bub-missing' }, m.content), sticker: false };
+    return { node: h('span', { class: 'ph-bub-text' }, m.content), sticker: false };
+}
+
+function bubbleRow(m, i, s, mine) {
+    if (m.role === 'system') return h('div', { class: 'ph-bub-sys', 'data-i': i }, m.content);
+    const me = m.role === 'user';
+    const fav = favoriteAt(s, i);
+    const { node, sticker } = bubbleContent(m);
+    const meta = h('span', { class: 'ph-bub-meta' },
+        fav ? h('span', { class: 'ph-bub-star', 'data-fk': 'bub-star', title: fav.note ? `已收藏：${fav.note}` : '已收藏', 'aria-label': '已收藏' }, icon('chat-star')) : null,
+        h('time', null, clockText(m.at)));
+    const bub = h('div', {
+        class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${fav ? ' ph-bub-faved' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
+        'aria-label': `${me ? '我' : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
+    }, node, meta);
+    onLongPress(bub, at => bubbleMenu(m.id, at));
+    return h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}`, 'data-i': i },
+        me ? mine() : avatarEl(locked ? '' : card?.avatar ?? '', nameNow(s)), bub);
+}
+
+/**
+ * 重画整个会话（消息、生成中的气泡、输入区）。气泡上千条也是整段重建：简单、不会和存储对不上；真慢了再改成增量。
+ * @param {{bottom?: boolean}} [o]   bottom：画完滚到最底下（默认：原来就在底下才滚）
+ */
+async function render({ bottom } = {}) {
+    if (!sid) return;
+    const n = ++drawing;
+    const id = sid;
+    const s = await getSession(id);
+    const myAv = await myAvatarUrl();
+    if (n !== drawing || sid !== id) return;
+    if (!s) return;
+    const stick = bottom ?? nearBottom();
+    const now = new Date();
+    const nodes = [];
+    let prevDay = '';
+    const mine = () => avatarEl(myAv, '我', { me: true });
+    s.messages.forEach((m, i) => {
+        const day = dayKey(m.at);
+        if (day !== prevDay) { nodes.push(h('div', { class: 'ph-chat-day' }, h('span', null, dayLabel(m.at, now)))); prevDay = day; }
+        nodes.push(bubbleRow(m, i, s, mine));
+    });
+    if (!s.messages.length) nodes.push(h('p', { class: 'ph-chat-hint', 'data-fk': 'chat-room-empty' }, locked ? '没有聊天记录。' : '还没有消息。说点什么吧——一行一个气泡。'));
+    // 「重新生成」：最后一批回复下面的一个小 ↻（替换这一批，用户定的）。卡删了、正在回复时不出
+    if (!locked && !isPhoneBusy() && lastBatch(s.messages).length) {
+        nodes.push(h('div', { class: 'ph-bub-regen-row' },
+            h('button', { type: 'button', class: 'ph-bub-regen', 'data-fk': 'chat-regen', title: '重新生成（替换最后这一批回复）', 'aria-label': '重新生成',
+                disabled: !!phoneWriteBlocked(), onclick: () => startReply(id, { regenerate: true }) }, icon('chat-regen'))));
+    }
+    el.msgs.replaceChildren(...nodes, el.live);
+    paintLive();
+    paintCompose();
+    if (focusNext != null) { const f = focusNext; focusNext = null; flashBubble(f); }
+    else if (stick) toBottom();
+}
+
+/** 生成中的那几个气泡 + 「正在输入」（只在开着的正是生成中的那个会话时画） */
+function paintLive() {
+    if (!live || live.sessionId !== sid) { el.live.replaceChildren(); return; }
+    const stick = nearBottom();
+    const av = () => avatarEl(card?.avatar ?? '', nameNow(sessionNow()));
+    const rows = live.bubbles.map(b => h('div', { class: 'ph-bub-row them live' }, av(),
+        h('div', { class: 'ph-bub' }, b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content))));
+    // 没写完的那一行：只画三个点（不逐字蹦，用户定的）。一个字都还没来时也画，告诉用户 TA 在打字
+    rows.push(h('div', { class: 'ph-bub-row them live' }, av(),
+        h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i'))));
+    el.live.replaceChildren(...rows);
+    if (stick) toBottom();
+}
+
+/** 输入区：卡删了 → 一句说明；写不了 → 灰掉并写原因；生成中 → 发送键换成停止 */
+function paintCompose() {
+    const blocked = phoneWriteBlocked();
+    const mineBusy = isPhoneBusy() && phoneGen.sessionId === sid;
+    const otherBusy = isPhoneBusy() && !mineBusy;
+    if (locked) {
+        el.row.hidden = true;
+        el.stickers.hidden = true;
+        el.why.hidden = false;
+        el.why.dataset.fk = 'chat-locked';
+        el.why.textContent = '这张角色卡已经删了：聊天记录留着，能看、能删、能收藏，但不能再发消息。';
+    } else {
+        el.row.hidden = false;
+        el.why.dataset.fk = 'chat-blocked';
+        el.why.hidden = !blocked && !otherBusy;
+        el.why.textContent = blocked || (otherBusy ? '手机里正在给别的好友回复，等那边结束再发。' : '');
+        el.stickers.hidden = !stickerOpen;
+    }
+    for (const b of [el.ta, el.smile]) b.disabled = !!blocked;
+    el.send.hidden = mineBusy;
+    el.stop.hidden = !mineBusy;
+    el.send.disabled = !!blocked || otherBusy;
+    // 生成失败的提示（带「重试」）
+    const nt = sid ? notices.get(sid) : null;
+    el.notice.hidden = !nt;
+    if (nt) {
+        el.notice.replaceChildren(h('span', { 'data-fk': 'chat-notice-text' }, nt),
+            !locked ? h('button', { type: 'button', 'data-fk': 'chat-retry', disabled: !!blocked || isPhoneBusy(), onclick: () => startReply(sid) }, '重试') : null,
+            h('button', { type: 'button', class: 'ph-chat-notice-x', 'data-fk': 'chat-notice-close', 'aria-label': '关掉这条提示', onclick: () => { notices.delete(sid); paintCompose(); } }, '×'));
+    }
+}
+
+/** 正在闪的那个气泡：{id: 消息 id, until: 闪到什么时候}。记在这里而不是只加在节点上：闪的过程中可能又重画一次（换了新节点），bubbleRow 照它补上 */
+let flash = null;
+
+/** 把第 i 个气泡滚到中间、闪一下（从收藏页 / 通知跳进来） */
+function flashBubble(i) {
+    const row = el.msgs.querySelector(`.ph-bub-row[data-i="${i}"]`);
+    if (!row) return;
+    el.msgs.scrollTop = row.offsetTop - el.msgs.clientHeight / 2 + row.offsetHeight / 2;
+    const bub = row.querySelector('.ph-bub');
+    flash = { id: bub.dataset.id, until: Date.now() + 1600 };
+    bub.classList.add('ph-bub-flash');
+    setTimeout(() => { flash = null; el.msgs.querySelector('.ph-bub-flash')?.classList.remove('ph-bub-flash'); }, 1600);
+}
+
+// ───────────────────────────── 发送和生成 ─────────────────────────────
+
+/** 点发送 / 电脑上按 Enter */
+async function doSend() {
+    if (!sid || locked) return;
+    const why = phoneWriteBlocked();
+    if (why) { toast(why); return; }
+    if (isPhoneBusy()) return;                 // 发送键这时是「停止」或灰的；Enter 也一样不发，文字留在框里
+    const id = sid, text = el.ta.value;
+    el.ta.value = '';
+    drafts.delete(id);
+    fitInput();
+    if (stickerOpen) { stickerOpen = false; el.stickers.hidden = true; el.smile.setAttribute('aria-expanded', 'false'); }
+    try {
+        if (text.trim()) await sendUserText(id, text);   // 一行一个气泡；整行的「[表情:名字]」发成表情气泡（数据层）
+    } catch (e) {
+        if (sid === id && !el.ta.value) { el.ta.value = text; drafts.set(id, text); fitInput(); }   // 没写成：字还给输入框
+        toast(e?.message ?? String(e), 'error');
+        return;
+    }
+    toBottom();
+    startReply(id);
+}
+
+/**
+ * 让对方回一次（发送之后、加好友之后、重试、重新生成）。不抛错：出了问题都变成看得见的提示。
+ * @param {string} id
+ * @param {{regenerate?: boolean}} [o]
+ */
+export async function startReply(id, { regenerate = false } = {}) {
+    if (isPhoneBusy()) { toast('手机里正在回复，等这次结束再发'); return; }
+    notices.delete(id);
+    live = { sessionId: id, bubbles: [], pending: '' };
+    let r;
+    // phoneReply 一开始（第一个 await 之前）就同步地立起忙碌标记，所以下面马上重画输入区时，发送键已经能换成「停止」
+    const p = phoneReply(id, {
+        regenerate,
+        onProgress: pr => {
+            if (live?.sessionId !== id) return;
+            live.bubbles = pr.bubbles;
+            live.pending = pr.pending;
+            if (sid === id) paintLive();
+        },
+    });
+    if (sid === id) render({ bottom: true });
+    try { r = await p; } catch (e) { r = { ok: false, added: 0, error: e?.message ?? String(e), notes: [] }; }
+    live = null;
+    for (const note of r.notes ?? []) toast(note);
+    if (r.error) {
+        const text = r.error === '回复是空的' ? 'TA 的回复是空的（什么都没收到）。' : `没回成：${r.error}`;
+        notices.set(id, text);
+        if (!ctx.isShowing(id)) toast(text, 'error');
+    }
+    if (sid) await render();                   // 不管开着的是哪个会话：忙碌结束了，发送键 / ↻ 要恢复
+    if (r.added > 0 && !ctx.isShowing(id)) notifyReply(id, r.added);
+}
+
+/** 回复到了、但用户没在看这个会话：顶上滑下一条通知 */
+async function notifyReply(id, added) {
+    const s = await getSession(id).catch(() => null);
+    if (!s) return;
+    const first = s.messages[s.messages.length - added];
+    const c = cardInfoCached().get(s.cards[0]);
+    showPhoneNotice({ sessionId: id, title: s.title || c?.name || '新消息', text: previewOf(first) || '发来一条消息', avatar: c?.avatar ?? '' });
+}
+
+// ───────────────────────────── 表情面板 ─────────────────────────────
+
+function toggleStickers() {
+    stickerOpen = !stickerOpen;
+    el.smile.setAttribute('aria-expanded', String(stickerOpen));
+    el.stickers.hidden = !stickerOpen;
+    if (stickerOpen) { renderStickers(); toBottom(); }
+}
+
+function renderStickers() {
+    const list = phoneMem.record?.stickers ?? [];
+    const manage = h('button', { type: 'button', class: 'ph-chat-st-manage', 'data-fk': 'chat-stickers-manage', onclick: () => ctx.openStickerManager() }, '管理');
+    if (!list.length) {
+        el.stickers.replaceChildren(h('p', { class: 'ph-chat-hint', 'data-fk': 'chat-stickers-empty' }, '表情库还是空的：在「Me」→「表情包」里上传图片，就能在这里点着用了。'), manage);
+        return;
+    }
+    const grid = h('div', { class: 'ph-chat-st-grid' }, list.map(st => {
+        const img = h('img', { alt: '', draggable: false });
+        fillImage(img, st.id, st.name);
+        return h('button', { type: 'button', class: 'ph-chat-st', 'data-fk': `chat-st:${st.name}`, title: st.name, 'aria-label': `表情：${st.name}`, onclick: () => insertSticker(st.name) },
+            img, h('span', null, st.name));
+    }));
+    el.stickers.replaceChildren(grid, manage);
+}
+
+/** 往输入框里插入单独一行「[表情:名字]」（不直接发：和文字一起按行发） */
+function insertSticker(name) {
+    const ta = el.ta;
+    const v = ta.value;
+    const a = ta.selectionStart ?? v.length, b = ta.selectionEnd ?? v.length;
+    const before = v.slice(0, a), after = v.slice(b);
+    const pre = before && !before.endsWith('\n') ? '\n' : '';
+    const post = after.startsWith('\n') ? '' : '\n';   // 表情后面总是换行：接着打字就是新的一行，不会把表情行变成普通文字
+    ta.value = before + pre + stickerToken(name) + post + after;
+    const caret = (before + pre + stickerToken(name) + post).length;
+    ta.setSelectionRange(caret, caret);
+    if (sid) drafts.set(sid, ta.value);
+    fitInput();
+    if (!isNarrow()) ta.focus({ preventScroll: true });
+}
+
+// ───────────────────────────── 菜单 ─────────────────────────────
+
+/** 按消息 id 找它现在的下标（打开菜单到点下去之间，生成可能已经把东西接上 / 换掉了） */
+function indexOf(mid) {
+    const s = sessionNow();
+    return s ? s.messages.findIndex(m => m.id === mid) : -1;
+}
+
+/** 跑一个写操作：store 抛的 Error 一律 toast（界面不留半截） */
+async function run(fn, done) {
+    try { const r = await fn(); if (done) toast(done); return r; }
+    catch (e) { toast(e?.message ?? String(e), 'error'); return undefined; }
+}
+
+function bubbleMenu(mid, at) {
+    const s = sessionNow();
+    const i = indexOf(mid);
+    if (!s || i < 0) return;
+    const m = s.messages[i];
+    const id = sid;
+    const blocked = phoneWriteBlocked();
+    const fav = favoriteAt(s, i);
+    const gone = () => { const j = indexOf(mid); if (j < 0 || sid !== id) toast('这条消息已经不在了'); return j; };
+    popupMenu(at, [
+        { label: '复制', fk: 'bub-copy', onclick: async () => toast((await copyText(m.content)) ? '已复制' : '复制失败', '') },
+        { label: '编辑', fk: 'bub-edit', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能编辑' : ''),
+            onclick: async () => {
+                const text = await askText({ title: '编辑这条消息', value: m.content, rows: 4 });
+                if (text == null || text === m.content) return;
+                if (!text.trim()) { toast('内容不能是空的（要去掉这条请用「删除」）'); return; }
+                const j = gone(); if (j < 0) return;
+                run(() => editBubble(id, j, text));
+            } },
+        { label: fav ? '取消收藏' : '收藏', fk: 'bub-fav', disabled: !!blocked, why: blocked,
+            onclick: () => { const j = gone(); if (j >= 0) run(async () => { const r = await toggleBubbleFavorite(id, j); toast(r.on ? '已收藏（在「Me」→「收藏」里看）' : '已取消收藏'); }); } },
+        fav ? { label: fav.note ? '改备注' : '备注', fk: 'bub-note', disabled: !!blocked, why: blocked,
+            onclick: async () => {
+                const text = await askText({ title: '收藏的备注', value: fav.note ?? '', hint: '只给自己看，不发给 TA。', rows: 3 });
+                if (text == null) return;
+                run(() => editPhoneFavorites([{ sessionId: id, notes: { [fav.id]: text.trim() } }]));
+            } } : null,
+        { label: '删除', fk: 'bub-del', danger: true, disabled: !!blocked, why: blocked,
+            onclick: async () => {
+                if (!await askConfirm({ title: '删除这条消息？', text: fav ? '它上面的收藏也会一起没了。' : '', ok: '删除' })) return;
+                const j = gone(); if (j >= 0) run(() => deleteBubble(id, j));
+            } },
+        { label: '从这条往后全删', fk: 'bub-trunc', danger: true, disabled: !!blocked, why: blocked,
+            onclick: async () => {
+                const n = (sessionNow()?.messages.length ?? 0) - i;
+                if (!await askConfirm({ title: `删掉这条和它后面的 ${n} 条消息？`, text: '上面的收藏也会一起没了。', ok: '全删' })) return;
+                const j = gone(); if (j >= 0) run(() => truncateBubbles(id, j));
+            } },
+    ].filter(Boolean), '消息菜单');
+}
+
+/** 标题栏「⋯」：我的介绍、清空聊天记录、删除好友 */
+function roomMenu(btn) {
+    const s = sessionNow();
+    if (!s) return;
+    const id = sid;
+    const blocked = phoneWriteBlocked();
+    const busyHere = isPhoneBusy() && phoneGen.sessionId === id;
+    const why = blocked || (busyHere ? '正在回复，等它结束' : '');
+    menuBelow(btn, [
+        { label: '我的介绍', fk: 'room-intro', disabled: !!blocked, why: blocked,
+            onclick: async () => {
+                const text = await askText({
+                    title: '我的介绍', value: s.intro ?? '', rows: 5, maxLength: INTRO_MAX,
+                    hint: '加好友时写的那段好友验证消息：TA 每次回复都会记得这些（真名、想让 TA 知道的事）。改了之后从下一次回复起按新的来；聊天里已经发出去的那条不变。',
+                });
+                if (text == null) return;
+                run(() => setSessionOptions(id, { intro: text }), '已保存');
+            } },
+        { label: '清空聊天记录', fk: 'room-clear', danger: true, disabled: !!why, why,
+            onclick: async () => {
+                if (!await askConfirm({ title: '清空和 TA 的聊天记录？', text: '所有消息和收藏都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
+                run(() => clearSessionMessages(id));
+            } },
+        { label: '删除好友', fk: 'room-delete', danger: true, disabled: !!why, why,
+            onclick: async () => {
+                if (!await askConfirm({ title: `删除好友「${nameNow(s)}」？`, text: '聊天记录和收藏都会删掉（角色卡本身不动，之后还能再加回来）。', ok: '删除' })) return;
+                const ok = await run(async () => { await deleteSession(id); return true; });
+                if (ok && sid === id) { roomLeft(); ctx.leaveRoom(); }
+            } },
+    ], '会话菜单');
+}

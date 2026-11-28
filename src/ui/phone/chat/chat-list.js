@@ -1,0 +1,140 @@
+// Chat 应用的「Chats」栏：会话列表（一行一个好友）+ 右上角「+」→「添加朋友」。
+//
+// 列表的数据只读 'phoneindex' 目录（phone-store.js listSessions：置顶的在前、然后新的在前、带 locked），不把每个会话整条读出来；
+// 名字 / 头像来自角色卡（chat-ui.js cardInfo 的缓存）。卡被删了的会话（locked）照常列出来，名字写「角色卡已删除」，点进去只能看。
+// 同一张卡有两个会话（恢复备份可能造成，契约允许）：照常两行，各是各的（按会话 id 区分，不按卡）。
+//
+// 「添加朋友」：选一张还没有会话的卡（phone-store.js cardsWithSession 之外的）+ 写一段好友验证消息 → addFriend → 直接进聊天画面；
+//   验证消息不是空的就紧接着让对方回一次（chat-room.js startReply）。
+//
+// UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
+
+import { h, toast } from '../../dom.js';
+import { icon } from '../icons.js';
+import { openMeetup } from '../phone.js';
+import { listSessions, cardsWithSession, addFriend, phoneWriteBlocked, onPhoneChange } from '../phone-store.js';
+import { INTRO_MAX } from '../../../phone-data.js';
+import { avatarEl, cardInfo, cardInfoCached, listTime, openDialog } from './chat-ui.js';
+import { plusMenu } from './chat-app.js';
+import { openRoom, startReply } from './chat-room.js';
+
+let pane = null;
+let listBox = null;
+let ctxRef = null;
+let drawing = 0;      // 防止旧的一次重画在新的一次之后才画完、把新内容盖掉
+
+/** 列表上显示的名字：会话自己起的名字 > 卡名 > 「角色卡已删除」 */
+function nameOf(entry, cards) {
+    if (entry.title) return entry.title;
+    const c = cards.get(entry.cards?.[0]);
+    return c?.name || '角色卡已删除';
+}
+
+/** 重画会话列表（进 Chat、切回这一栏、手机数据变了时调）。只在这一栏看得见时才真的画 */
+export async function renderChatList() {
+    if (!pane || pane.hidden) return;
+    const n = ++drawing;
+    let sessions;
+    try { sessions = await listSessions(); } catch (e) { if (n === drawing) listBox.replaceChildren(h('p', { class: 'ph-chat-hint' }, '读不出会话列表：' + (e?.message ?? e))); return; }
+    // 卡名缓存还没有的卡（刚导入的）：重读一次
+    let cards = cardInfoCached();
+    if (sessions.some(s => s.cards?.[0] && !cards.has(s.cards[0]) && !s.locked)) cards = await cardInfo({ fresh: true }).catch(() => cards);
+    if (n !== drawing) return;
+    if (!sessions.length) {
+        listBox.replaceChildren(h('div', { class: 'ph-empty ph-chat-empty', 'data-fk': 'chat-empty' }, icon('chat'),
+            h('p', null, '还没有好友。'),
+            h('p', { class: 'dim' }, '点右上角的「+」→「添加朋友」，选一张角色卡，就能像用手机那样和 TA 发消息了。')));
+        return;
+    }
+    const now = new Date();
+    listBox.replaceChildren(...sessions.map(s => {
+        const card = cards.get(s.cards?.[0]);
+        const name = nameOf(s, cards);
+        const unread = Number(s.unread) || 0;
+        return h('button', {
+            type: 'button', class: `ph-chat-row${s.locked ? ' locked' : ''}${s.pinned ? ' pinned' : ''}`, 'data-fk': `chat-row:${s.id}`, 'data-session': s.id,
+            'aria-label': `${name}${unread ? `，${unread} 条未读` : ''}${s.locked ? '（角色卡已删除，只能看）' : ''}`,
+            onclick: () => openRoom(s.id).catch(e => toast(e?.message ?? String(e), 'error')),
+        },
+            avatarEl(s.locked ? '' : card?.avatar ?? '', name),
+            h('span', { class: 'ph-chat-row-main' },
+                h('span', { class: 'ph-chat-row-top' },
+                    h('b', { class: 'ph-chat-row-name' }, name),
+                    h('span', { class: 'ph-chat-row-time' }, listTime(s.lastAt, now))),
+                h('span', { class: 'ph-chat-row-bottom' },
+                    h('span', { class: 'ph-chat-row-last' }, s.locked && s.title ? '角色卡已删除' : (s.last || ' ')),
+                    unread ? h('span', { class: 'ph-chat-count', 'data-fk': 'chat-row-unread' }, unread > 99 ? '99+' : String(unread)) : null)));
+    }));
+}
+
+/** 「Chats」这一栏的节点（只建一次） */
+export function buildChatList(ctx) {
+    ctxRef = ctx;
+    listBox = h('div', { class: 'ph-chat-list', role: 'list' });
+    pane = h('div', { class: 'ph-chat-pane', 'data-pane': 'chats' }, listBox);
+    ctx.setPlus(btn => plusMenu(btn, openAddFriend));
+    // 手机的数据变了（新消息、标已读、加 / 删好友、恢复备份）：列表开着就重画。几个通知连着来时合成一次
+    let queued = false;
+    onPhoneChange(() => {
+        if (queued) return;
+        queued = true;
+        queueMicrotask(() => { queued = false; renderChatList(); });
+    });
+    return pane;
+}
+
+/**
+ * 「添加朋友」框：选卡 + 写好友验证消息。确定 = addFriend → 进聊天画面；验证消息不空就让对方回一次。
+ * 写入被拒（只读标签页、停止保存、正在恢复）时框照样能打开看，但「确定」是灰的并写明原因。
+ */
+export async function openAddFriend() {
+    let cards, taken;
+    try { [cards, taken] = await Promise.all([cardInfo({ fresh: true }), cardsWithSession()]); }
+    catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+    const free = [...cards].filter(([id]) => !taken.has(id)).map(([id, c]) => ({ id, ...c }));
+    const { overlay, panel, close, result } = openDialog('chat-add-dialog', '添加朋友');
+    const blocked = phoneWriteBlocked();
+    let picked = null;
+    const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'chat-add-ok', disabled: true, title: blocked || null }, '确定');
+    const cancel = h('button', { type: 'button', 'data-fk': 'chat-add-cancel', onclick: () => close(null) }, '取消');
+    const body = h('div', { class: 'bk-body imp-body ph-chat-add' });
+    if (!free.length) {
+        // 没有可加的卡：说清楚是一张卡都没有，还是都已经是好友了；给一个去 Meetup 导入 / 写卡的入口
+        body.append(h('p', { 'data-fk': 'chat-add-none' }, cards.size ? '所有角色卡都已经是好友了（一张卡只能加一次）。' : '还没有角色卡。'),
+            h('p', { class: 'dim' }, '可以去 Meetup 导入一张角色卡，或者在那里用「写卡」自己写一张。'),
+            h('button', { type: 'button', 'data-fk': 'chat-add-meetup', onclick: () => { close(null); openMeetup(); } }, '去 Meetup'));
+        panel.append(body, h('div', { class: 'bk-foot' }, cancel));
+        document.body.append(overlay);
+        cancel.focus();
+        return;
+    }
+    const intro = h('textarea', { class: 'ph-chat-dlg-text', 'data-fk': 'chat-add-intro', rows: 4, maxLength: INTRO_MAX,
+        placeholder: '比如：你好，我是林晓，上次在咖啡馆见过～' });
+    const picks = free.map(c => {
+        const b = h('button', { type: 'button', class: 'ph-chat-pick', 'data-fk': `chat-add-card:${c.id}`, role: 'radio', 'aria-checked': 'false',
+            onclick: () => {
+                picked = c.id;
+                for (const x of picks) x.setAttribute('aria-checked', String(x === b));
+                ok.disabled = !!blocked;
+            } }, avatarEl(c.avatar, c.name), h('span', null, c.name));
+        return b;
+    });
+    body.append(
+        h('p', { class: 'imp-lead' }, '选一张角色卡：'),
+        h('div', { class: 'ph-chat-picks', role: 'radiogroup', 'aria-label': '角色卡' }, picks),
+        h('label', { class: 'ph-chat-add-label' }, '好友验证消息', intro),
+        h('p', { class: 'dim ph-chat-add-hint' }, '写上你的真名，和想让 TA 一开始就知道的事，简短就行。这段话会作为好友验证消息发过去，之后每次聊天 TA 都记得。'),
+        blocked ? h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-add-blocked' }, blocked) : null);
+    ok.addEventListener('click', () => close({ cardId: picked, intro: intro.value }));
+    panel.append(body, h('div', { class: 'bk-foot' }, cancel, ok));
+    document.body.append(overlay);
+    picks[0].focus();
+    const spec = await result;
+    if (!spec?.cardId) return;
+    let s;
+    try { s = await addFriend(spec); }
+    catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+    await ctxRef.openSession(s.id);
+    // 验证消息不是空的：它已经作为第一个气泡写进去了，紧接着让对方回一次（像加好友后对方先打招呼）
+    if (s.messages.length) startReply(s.id);
+}
