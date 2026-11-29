@@ -1150,15 +1150,15 @@ button.ph-notice:hover { background: var(--panel); }
 
 /* 壁纸（锁屏 / 桌面的 .ph-wall）：一个干净的底。浅色是看片台——乳白 + 中间透出来的灯光 + 极淡的格线；深色是暗房——近黑 + 顶上一团安全灯的暗红晕。
    下部约五分之一处横着一条印样片条（上下齿孔 + 一格一格的画面，很淡），画面格对准屏幕中线。2026-11-30 第二轮（原来是斜放的一条）
-   【将来放动植物印样的位置】片条正中那一格（::after）：src/themes.js 里 mivida 的 decoPick 清单登记了图，页面启动时 src/ui/theme.js 随机抽一张，
+   【动植物印样】片条正中那一格（::after）：src/themes.js 里 mivida 的 decoPick 清单登记了图，页面启动时 src/ui/theme.js 随机抽一张，
    设成 <html> 上的 --mv-print-pick（url）和 data-mv-print-fit（corner = 只放中间一格；width = 一张横幅横跨整条片条，格间的竖条照样露出来，像一张全景跨了好几格）。
    图当 mask 用、颜色是下面的 --mv-print-ink（和 Princesse 的酒杯同一套做法），所以素材要是"黑色线条 / 色块 + 透明底"的 SVG（或 PNG）。
-   清单为空（现在）：<html> 上没有 data-mv-print-fit，::after 不显示、也不引用任何 url——没有破图、没有失败的网络请求。 */
+   清单为空时：<html> 上没有 data-mv-print-fit，::after 不显示、也不引用任何 url——没有破图、没有失败的网络请求。 */
 :root[data-theme="mivida"] .ph-wall {
-  --mv-strip-h: 96px;               /* 片条高；上下各 15px 是片边，中间 66px 是画面格 */
+  --mv-strip-h: 118px;              /* 片条高；上下各 15px 是片边，中间 88px 是画面格（第三轮放进动植物印样后从 96 加高，小图才认得出） */
   --mv-strip-bottom: 19%;
-  --mv-frame-w: 104px;              /* 一格（含格间 4px × 2） */
-  --mv-print-ink: rgb(42 37 33 / .5);
+  --mv-frame-w: 128px;              /* 一格（含格间 4px × 2）：画面 120 × 88 */
+  --mv-print-ink: rgb(42 37 33 / .62);
   background:
     radial-gradient(90% 60% at 50% 38%, #ffffff, transparent 70%),
     repeating-linear-gradient(0deg, rgb(28 26 21 / .035) 0 1px, transparent 1px 48px),
@@ -1190,7 +1190,7 @@ button.ph-notice:hover { background: var(--panel); }
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="mivida"] .ph-wall {
-    --mv-print-ink: rgb(214 74 52 / .55);
+    --mv-print-ink: rgb(224 84 60 / .72);
     background: radial-gradient(120% 55% at 50% -8%, rgb(190 40 25 / .42), transparent 64%), var(--bg);
   }
   :root[data-theme="mivida"] .ph-wall::before { opacity: .5; background:
