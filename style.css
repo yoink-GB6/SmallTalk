@@ -1073,6 +1073,7 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 #tab-memory .mem-box-body .summary { margin-bottom: 0; }
 
 /* 界面精简：存档页 */
+.arch-pick-hit { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; cursor: pointer; }
 .arch-pick, .arch-pick-chat { flex: none; width: 18px; height: 18px; margin: 0 2px; cursor: pointer; }
 .arch-last { flex: none; font-size: var(--font-size-sm); white-space: nowrap; padding: 0 4px; }
 .summary button.danger { color: var(--bad); border-color: var(--bad); }

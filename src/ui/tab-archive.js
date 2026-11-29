@@ -397,9 +397,11 @@ function cardBlock(c, ro) {
     const isOpen = open.has(c.id);
     const sub = `${c.chatCount ?? '…'} 个存档 · 上次使用 ${timeText(c.usedAt)}`;
     const head = h('header', { class: `arch-head${batch ? ' batch-row' : ''}${batch && picked.has(c.id) ? ' batch-picked' : ''}` },
-        batch ? h('input', { type: 'checkbox', class: 'arch-pick', 'data-fk': `pick:${c.id}`, checked: picked.has(c.id), disabled: batchBusy,
-            title: `选中「${c.name}」（连同它的全部存档）`, 'aria-label': `选中「${c.name}」`,
-            onchange: e => { if (e.target.checked) picked.add(c.id); else picked.delete(c.id); draw(); } }) : null,
+        // 勾选框外面包一层 32px 见方的 label 当命中区（手机上好点）；卡的勾选只靠它（点卡行别处 = 展开 / 收起）
+        batch ? h('label', { class: 'arch-pick-hit' },
+            h('input', { type: 'checkbox', class: 'arch-pick', 'data-fk': `pick:${c.id}`, checked: picked.has(c.id), disabled: batchBusy,
+                title: `选中「${c.name}」（连同它的全部存档）`, 'aria-label': `选中「${c.name}」`,
+                onchange: e => { if (e.target.checked) picked.add(c.id); else picked.delete(c.id); draw(); } })) : null,
         // 卡名这块是展开 / 收起它的存档列表的开关（2026-11-29 起点卡不再切换；原来最左边的 ▸ 小按钮去掉了，整行就是开关，见下面的 click 监听）。
         // 它是个 button：键盘能聚焦，Enter / 空格会触发 click，于是走同一个监听。只读标签页里也能展开（不写任何东西）
         h('button', { class: 'arch-main', 'data-fk': `card:${c.id}`, 'aria-expanded': String(isOpen),
@@ -414,17 +416,14 @@ function cardBlock(c, ro) {
         // 每卡的「编辑」挪到了选择模式的工具条（只勾一张卡时出现），导出 / 删除也在那里。这个位置显示这张卡最后聊天的日期（没有存档记录就不显示）
         c.lastDay ? h('span', { class: 'dim arch-last', title: '最后聊天的日期' }, c.lastDay) : null);
 
-    // 点头部（空白处或卡名）：选择模式下 = 切换勾选，平时 = 展开 / 收起。用捕获阶段拦：卡名是个按钮，键盘的 Enter / 空格也会变成它上面的 click。
-    // 头部里别的控件（新对话、开场白下拉框、复选框自己）照常工作。
-    // 选择模式下点卡头不展开（「点整行选中」是 2026-11-23 用户定的，人设页、世界书页也一样）：要勾某张卡下面的存档，先在平时把它展开（展开状态进出选择模式都保留）
+    // 点头部（空白处或卡名）= 展开 / 收起，选择模式里也一样（用户 2026-11-29 定：点卡永远是展开，选择模式里勾卡只靠勾选框）。
+    // 用捕获阶段拦：卡名是个按钮，键盘的 Enter / 空格也会变成它上面的 click。头部里别的控件（新对话、开场白下拉框、勾选框 / 它的 label）照常工作。
+    // 这样选择模式里也能展开卡、勾到下面的存档（存档行的点击见 chatRow：选择模式下 = 勾选存档）
     head.addEventListener('click', e => {
         const t = e.target.closest('button, a, input, select, textarea, label, summary');
         if (t && t !== head && !t.classList.contains('arch-main')) return;
         e.preventDefault(); e.stopPropagation();
-        if (!batch) { toggle(c.id); return; }
-        if (batchBusy) return;
-        if (picked.has(c.id)) picked.delete(c.id); else picked.add(c.id);
-        draw();
+        toggle(c.id);
     }, true);
 
     let body = null;
