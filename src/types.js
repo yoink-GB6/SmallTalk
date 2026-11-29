@@ -1495,7 +1495,8 @@ export {};
  * @property {boolean} stickers     让不让模型发表情（默认 true）。true 且表情库不空时，拼提示时加上 stickerHint
  * @property {string} stickerHint   怎么告诉模型有哪些表情。只认 {{stickers}} 一个占位符（换成表情名字用顿号连起来的列表；描述不发，用户定的）
  * @property {number} history       最多带最近几条气泡（PhoneMessage 条数，不是轮数）。整数 0–2000，默认 300（用户定的：短消息字很少，40 太短）
- * @property {number} contextTokens 这次请求的上下文上限（估算 token，tokens.js），给回复留 params.max_tokens（没有就留 400）。整数 1000–2000000，默认 16000。
+ * @property {number} contextTokens 这次请求的上下文上限（估算 token，tokens.js），给回复留 params.max_tokens（没有就留 400）。整数 1000–2000000，默认 200000（2026-11-29 从 16000 调大，当保险丝用，界面上没有输入框；
+ *                              存下来的值等于旧默认 16000 的读入时按新默认处理）。
  *                                  超了从最老的气泡开始丢（只影响这一次发送）；系统提示本身就超了 → 只发系统提示和最新的一条用户消息，并在界面上提示
  * @property {boolean} timeHint     在最后加一句「现在是几月几日 星期几 几点几分」（默认 true）。放在【最后】而不是系统提示里：放前面会让接口的前缀缓存每分钟断一次
  * @property {false} [webImage]     「让对方可以发网上的图片」（角色搜图，见本节末尾）。默认开：不写字段 = 开，只在关掉时写 false（默认值不写字段）
@@ -1533,7 +1534,7 @@ export {};
  *     （第三行 2026-11-29 加的：用户要求「只输出模仿真实聊天软件里会出现的消息」。没改过默认预设的人立刻生效；改过的（存了 'default'）是用户那时存下的样子，不跟着变。）
  *   stickerHint:
  *     可以发表情包：单独一行写 [表情:名字]，名字只能从这些里选：{{stickers}}。偶尔发就好，别每次都发。
- *   maxBubbles 5、stickers true、history 300、contextTokens 16000、timeHint true、params {temperature: 0.9, max_tokens: 400}
+ *   maxBubbles 5、stickers true、history 300、contextTokens 200000、timeHint true、params {temperature: 0.9, max_tokens: 400}
  */
 
 /**
@@ -1670,8 +1671,8 @@ export {};
  *
  * @callback BuildPhonePrompt
  * @param {PhonePromptArgs} args
- * @returns {{messages: {role: Role, content: string}[], log: AssembleLogEntry[], dropped: number, overflow: boolean, worldInfo: WorldInfoResult}}
- *          dropped：因上限没发的气泡条数；overflow：系统提示本身就超了上限
+ * @returns {{messages: {role: Role, content: string}[], log: AssembleLogEntry[], dropped: number, keptBubbles: number, overflow: boolean, worldInfo: WorldInfoResult}}
+ *          dropped：因上限没发的气泡条数；keptBubbles：带上了的气泡数；overflow：系统提示本身就超了上限
  *
  * @typedef {Object} PhonePromptArgs
  * @property {ChatPreset} preset           已规范化

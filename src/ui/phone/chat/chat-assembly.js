@@ -35,7 +35,7 @@ export async function openAssembly(session) {
     // 估算 token：和拼装时的上限判断同一把尺（messageTokens 默认的估算；每张图另按 PHOTO_TOKENS 算）
     const tokens = msgs.reduce((n, m) => n + messageTokens(m), 0) + (built.photos ?? 0) * PHOTO_TOKENS;
     const bits = [`共 ${msgs.length} 条消息`, `约 ${tokens} token`,
-        built.dropped ? `因上限没带上最早的 ${built.dropped} 个气泡` : '没有气泡被上限挡掉',
+        built.dropped ? `因为长度上限，这次只带了最近 ${built.keptBubbles} 个气泡` : '没有气泡被上限挡掉',
         built.overflow ? '系统提示本身就超出了上限' : null,
         built.photos ? `带 ${built.photos} 张图片` : null,
         `模型：${modelText(ctx.modelRef)}`].filter(Boolean);

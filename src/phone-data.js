@@ -56,10 +56,14 @@ export const DEFAULT_PRESET_NAME = '默认聊天预设';
 /** 数字字段的范围和默认值（规范化时夹到范围内）。改默认值改这里，DEFAULT_CHAT_PRESET 跟着变 */
 export const PRESET_NUMBERS = Object.freeze({
     maxBubbles: Object.freeze({ min: 1, max: 12, def: 5 }),
-    // 默认 300 个气泡（用户定的：短消息字很少，40 太短；仍受 contextTokens 约束，超了从最老的丢）
+    // 默认 300 个气泡（用户定的：短消息字很少，40 太短）
     history: Object.freeze({ min: 0, max: 2000, def: 300 }),
-    contextTokens: Object.freeze({ min: 1000, max: 2000000, def: 16000 }),
+    // 总长度上限只当保险丝用（2026-11-29 用户定的：它不该和「保留气泡数」一起管；界面上没有它的输入框）。
+    // 原来的默认 16000 太小：角色卡 + 世界书一大，历史就被挤得只剩最后一两条（对方的回话只剩最新一条）
+    contextTokens: Object.freeze({ min: 1000, max: 2000000, def: 200000 }),
 });
+/** 旧版本的默认上限：存下来的预设里等于它的，按新默认处理（那是「没改过」，不是用户选的；界面上从来没有过这个输入框以外的入口，改过的值也不会刚好是它） */
+export const LEGACY_CONTEXT_TOKENS = 16000;
 
 /** 回复没写 max_tokens 时给回复预留多少 token（phone-prompt.js 算上限时用） */
 export const DEFAULT_REPLY_TOKENS = 400;
@@ -128,7 +132,7 @@ export function normalizeChatPreset(p) {
         stickers: typeof p.stickers === 'boolean' ? p.stickers : d.stickers,
         stickerHint: isStr(p.stickerHint) ? p.stickerHint : d.stickerHint,
         history: clampInt(p.history, PRESET_NUMBERS.history),
-        contextTokens: clampInt(p.contextTokens, PRESET_NUMBERS.contextTokens),
+        contextTokens: p.contextTokens === LEGACY_CONTEXT_TOKENS ? PRESET_NUMBERS.contextTokens.def : clampInt(p.contextTokens, PRESET_NUMBERS.contextTokens),
         timeHint: typeof p.timeHint === 'boolean' ? p.timeHint : d.timeHint,
         // params 缺了 = 默认那份；给了就以给的为准（用户删掉温度 = 让接口用它自己的默认，这是允许的）
         params: isObj(p.params) ? pickParams(p.params) : { ...d.params },

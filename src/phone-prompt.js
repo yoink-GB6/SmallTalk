@@ -190,7 +190,8 @@ export function buildPhonePrompt(args) {
         }
     }
     const dropped = hist.slice(0, from).reduce((n, m) => n + m.bubbles, 0);
-    if (dropped) info(`超出上下文上限：最早的 ${dropped} 个气泡这次没发`);
+    const keptBubbles = hist.slice(from).reduce((n, m) => n + m.bubbles, 0);
+    if (dropped) info(`因为长度上限，这次只带了最近 ${keptBubbles} 个气泡（最早的 ${dropped} 个气泡没发）`);
 
     // 5. 组装：历史，@深度条目插在第 at 条历史之前（at = 历史条数 = 放在最后）。
     //    挂靠的那条历史因为上限没发的，条目跟着不发（同 RP）；没有历史时（anchor -1）照发
@@ -204,5 +205,5 @@ export function buildPhonePrompt(args) {
     const photos = photoOf.slice(from).reduce((n, p) => n + (p ? p.count : 0), 0);
     if (photos) info(`这次带了 ${photos} 张图片`);
     if (send.size > photos) info(`有 ${send.size - photos} 张新发的图片因为上下文上限没带上`);
-    return { messages, log, dropped, overflow, worldInfo, photos };
+    return { messages, log, dropped, keptBubbles, overflow, worldInfo, photos };
 }
