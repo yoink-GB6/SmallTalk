@@ -2,7 +2,7 @@
 //
 // 加一个应用要改的地方：
 //   1. 下面 APPS 加一项 { id, name, icon }（icon 是 icons.js 里的名字，没有就在那边加一个线条图标）；
-//   2. 要有自己的画面就在 buildAppView 里给它加分支（现在只有 Music 是空白占位；Settings 有内容：两级菜单，见下面 SETTINGS_PAGES；
+//   2. 要有自己的画面就在 buildAppView 里给它加分支（Reading 整个画面由 reading/reading-app.js 建；Music 的内容由 music/music-app.js 建；Settings 有内容：两级菜单，见下面 SETTINGS_PAGES；
 //      Chat 整个画面交给 chat/chat-app.js 建，它要自己管标题栏，所以不走下面那个通用的外壳）；
 //   3. phone.css 里一般不用动：桌面是按清单自动排的格子。
 // 这个文件本身不读不写任何用户数据（Chat 的数据由 chat/ 下面的模块经 phone-store.js 读写）。
@@ -10,6 +10,7 @@
 import { h } from '../dom.js';
 import { icon } from './icons.js';
 import { buildReadingView } from './reading/reading-app.js';   // Reading 应用自己建整个画面（书架 / 阅读），见 reading/reading-app.js
+import { buildMusicBody } from './music/music-app.js';   // Music 应用的内容区（曲库 / 歌单 / 播放画面）；<audio> 在 phone.js 的常驻层里，见 music/player.js
 import { buildChatView } from './chat/chat-app.js';   // Chat 应用自己建整个画面（标题栏、底部三栏、会话、聊天画面），见 chat/chat-app.js
 
 /** kind: 'view' = 点了进它自己的画面；'exit' = 点了直接收起手机、露出后面的 RP 画面（现在没有应用用它，留着备用） */
@@ -41,7 +42,6 @@ export const SETTINGS_PAGES = [
 
 /** 空白应用画面里的那句话（简短自然就行，以后换成真内容时整段删掉） */
 const PLACEHOLDER = {
-    music: '还没有音乐。',
 };
 
 /**
@@ -78,6 +78,10 @@ export function buildAppView(app, nav) {
             misc.hidden = true;   // 菜单页时整个藏起来；进了某一页再显示
             body.append(misc);
         }
+    } else if (app.id === 'music') {
+        // 播放器自己管布局（曲库列表自己滚动、播放画面不滚动），所以内容区不要通用的内边距和滚动
+        body.classList.add('mu-body');
+        body.append(buildMusicBody());
     } else if (app.id === 'meetup' || app.id === 'clippings') {
         // 和 Settings 同一个做法：把右侧面板里原来的页（#tab-archive「存档」/ #tab-excerpts「摘抄」）的节点本身挪进来，id / data-fk 一律不变，
         // 渲染函数（tab-archive.js renderArchiveTab / tab-excerpts.js renderExcerptsTab）一行没改，认的还是这个节点。

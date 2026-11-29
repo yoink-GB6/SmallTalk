@@ -32,6 +32,20 @@ const ICONS = {
     // 发图片（2026-11-29）：一张相片的框，里面一座小山和一个太阳
     'chat-image': wrap('<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 17.5 5-4.5 3.5 3 2.5-2 4 3.5"/>'),
     'chat-person': wrap('<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.6-3.6 3.4-6 7-6s6.4 2.4 7 6"/>'),
+    // ── Music 应用（2026-11-29）：名字都带 mu- 前缀 ──
+    'mu-play': wrap('<path d="M8 5.5v13l11-6.5z" fill="currentColor"/>'),
+    'mu-pause': wrap('<path d="M8 5.5v13M16 5.5v13" stroke-width="3"/>'),
+    'mu-next': wrap('<path d="M6 6v12l9-6z" fill="currentColor"/><path d="M18 6v12"/>'),
+    'mu-prev': wrap('<path d="M18 6v12l-9-6z" fill="currentColor"/><path d="M6 6v12"/>'),
+    'mu-seq': wrap('<path d="M4 8h13l-3-3M20 16H7l3 3"/>'),
+    'mu-one': wrap('<path d="M4 12a6 6 0 0 1 6-6h8l-3-3M20 12a6 6 0 0 1-6 6H6l3 3"/><path d="M11.2 10.2 12.8 9v6"/>'),
+    'mu-shuffle': wrap('<path d="M4 7h3c5 0 5 10 10 10h3M4 17h3c1.6 0 2.7-.9 3.6-2M13.4 9C14.3 7.9 15.4 7 17 7h3M17.5 4.5 20 7l-2.5 2.5M17.5 14.5 20 17l-2.5 2.5"/>'),
+    'mu-add': wrap('<path d="M12 5v14M5 12h14"/>'),
+    'mu-up': wrap('<path d="M6 14l6-6 6 6"/>'),
+    'mu-down': wrap('<path d="M6 10l6 6 6-6"/>'),
+    'mu-vol': wrap('<path d="M4 10v4h3.5L12 18V6L7.5 10z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>'),
+    // 没有封面时的默认图形：一张唱片
+    'mu-disc': wrap('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.6"/><path d="M12 6.2a5.8 5.8 0 0 1 5.8 5.8"/>'),
 };
 
 /** 取一个图标，返回装着它的 <span class="ph-ico">（调用方再往里 / 往外挂） */
