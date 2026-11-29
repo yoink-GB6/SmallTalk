@@ -565,6 +565,15 @@
   --mv-paper-img: #f6eddc;                /* 相纸里的"画面"：略带暖调 */
   --mv-paper-drop: rgb(28 26 21 / .14);   /* 纸放在台面上的一点投影 */
   --mv-paper-w: 3px;                      /* 白边宽（画在内边距里） */
+  /* 小包装中间那一圈压痕 + 箔的拉丝（第六轮）：素的箔 / 强调色的箔各一组。都很淡，压在字底下不影响对比度 */
+  --mv-ring-hi: rgb(255 255 255 / .9);    /* 圈：高光 */
+  --mv-ring-lo: rgb(28 26 21 / .13);      /* 圈：紧挨着的暗线 */
+  --mv-ring-dome: rgb(255 255 255 / .4);  /* 圈里面鼓起来的那一点亮 */
+  --mv-foil: rgb(28 26 21 / .028);        /* 横向拉丝 / 斜褶 */
+  --mv-fill-ring-hi: rgb(255 244 200 / .85);
+  --mv-fill-ring-lo: rgb(110 70 0 / .26);
+  --mv-fill-dome: rgb(255 240 190 / .28);
+  --mv-fill-foil: rgb(110 70 0 / .06);
   --hl-bg: rgb(244 180 0 / .32);
   --hl-line: #8a5a00;
   --hl-flash-bg: rgb(244 160 0 / .6);
@@ -644,6 +653,14 @@
     --mv-paper-img: #201a16;
     --mv-paper-drop: rgb(0 0 0 / .55);
     --mv-paper-w: 2px;
+    --mv-ring-hi: rgb(255 235 220 / .12);
+    --mv-ring-lo: rgb(0 0 0 / .5);
+    --mv-ring-dome: rgb(255 235 220 / .035);
+    --mv-foil: rgb(255 235 220 / .022);
+    --mv-fill-ring-hi: rgb(255 175 150 / .18);   /* 压在字底下：浅字在这条线上仍 ≥ 4.5:1 */
+    --mv-fill-ring-lo: rgb(40 0 0 / .35);
+    --mv-fill-dome: rgb(255 175 150 / .07);
+    --mv-fill-foil: rgb(40 0 0 / .1);
     --control-line: #5a4740;
     --hl-bg: rgb(220 80 60 / .3);
     --hl-line: #ec7a64;
@@ -695,54 +712,74 @@
 :root[data-theme="mivida"] .mes.mes-hidden { opacity: .7; }
 :root[data-theme="mivida"] .mes_text pre { background: var(--panel-2); }
 
-/* ── mi vida：按钮 = 方形小包装（2026-11-30 第三轮） ──
-   所有像按钮的按钮（主按钮、次要按钮、图标按钮、发送、播放、页签、选择模式里的操作）统一成方角的小包装：
-   · 四边一圈 3px 的封边压纹：画在背景层里、贴着边框内侧（压在原有内边距里），不占内容、不改尺寸；
-   · 外缘一圈细锯齿 + 右上角一个小撕口：-webkit-mask-box-image（九宫格蒙版，只在原盒子里往里吃 1.5px，不往外长；Firefox 不认，就只是方角）；
-   · 表面一道很淡的斜向高光（箔的光泽）；
-   · 主按钮 = 强调色的箔（--mv-fill），次要 = 素的（控件底色 + 封边线），图标按钮 / ghost = 透明底只留压纹。
+/* ── mi vida：按钮 = 方形小包装（2026-11-30 第三轮；第六轮照用户的话改：中间要有圈、毛边只在相对的两边） ──
+   所有像按钮的按钮（主按钮、次要按钮、图标按钮、发送、播放、页签、选择模式里的操作）统一成方角的铝箔小包装：
+   · 上下两条 3px 的封边压纹 + 封边外缘的细锯齿；左右两边是平直的折边，只有一条贴着边的细折线（第六轮：原来四边都有锯齿和压纹，用户说"像芯片"）；
+     锯齿 / 撕口用 -webkit-mask-box-image（九宫格蒙版，只在原盒子里往里吃 1.5px，不往外长；Firefox 不认，就只是方角，其余照旧）；
+     撕口的小缺刻只有一个：上边靠右那一端；
+   · 中间一圈被里面的环顶出来的圆形压痕（第六轮）：径向渐变画在背景层，直径 = 按钮高度的约 68%（closest-side，长条按钮也按高度定），
+     一圈细的高光紧挨着一圈细的暗线，环内比环外略亮一点表示鼓起；很淡，文字压在上面对比度照旧（见 docs/NOTES.md 的核对）；
+   · 箔的质感：一道很淡的斜向高光 + 很细的横向拉丝 + 几道稀疏的斜褶（都是很淡的重复渐变，静态）；
+   · 主按钮 = 强调色的箔（--mv-fill），次要 = 素的箔（控件底色 + 封边线），图标按钮 / ghost = 透明底只留压纹和圈。
    颜色全走下面 --mv-pk-* 几个变量；状态（悬停 / 按下 / 禁用 / 主按钮）只改变量，画法只写一处。
    画法那条规则用两个 :not(#mv-x) 把优先级抬到两个 id：压得过手机里 #phone button.xxx 这类共用规则的 background，又不必一个个点名。
    不套用的（列表行、菜单项、头像、贴纸、桌面图标、锁屏指纹、卡片内容里的按钮…）列在 :not(…) 里。
-   聊天区（#chat）里每楼的操作按钮有几百个：不用蒙版，只画背景层的压纹（最便宜的那种）。 */
+   聊天区（#chat）里每楼的操作按钮有几百个：不用蒙版、不画圈和拉丝，只画背景层的压纹（最便宜的那种）。 */
 :root[data-theme="mivida"] {
-  --mv-pk-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Cpath d='M1.5 1.5H6L8 0L10 1.5H14.5V2.5L11 4.2L14.5 5.8V6L16 8L14.5 10V14.5H10L8 16L6 14.5H1.5V10L0 8L1.5 6Z'/%3E%3C/svg%3E");
+  /* 蒙版（16×16，九宫格切 6）：上下两边是 2px 一个齿的锯齿，左右平直；右上角那一格里一个往下吃 3px 的小撕口 */
+  --mv-pk-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Cpath d='M0 1.5L1 0L2 1.5L3 0L4 1.5L5 0L6 1.5L7 0L8 1.5L9 0L10 1.5L11 0L12 3.2L13 0L14 1.5L15 0L16 1.5V14.5L15 16L14 14.5L13 16L12 14.5L11 16L10 14.5L9 16L8 14.5L7 16L6 14.5L5 16L4 14.5L3 16L2 14.5L1 16L0 14.5Z'/%3E%3C/svg%3E");
 }
 :root[data-theme="mivida"] button {
   --mv-pk-base: var(--control-bg);
   --mv-pk-edge: var(--control-line);
   --mv-pk-crimp: var(--mv-crimp);
   --mv-pk-sheen: var(--mv-sheen-btn);
+  --mv-pk-fold: var(--mv-crimp);         /* 左右折边那一条细线 */
+  --mv-pk-ring-hi: var(--mv-ring-hi);    /* 圈：高光 */
+  --mv-pk-ring-lo: var(--mv-ring-lo);    /* 圈：暗线 */
+  --mv-pk-dome: var(--mv-ring-dome);     /* 圈里面鼓起来的那一点亮 */
+  --mv-pk-foil: var(--mv-foil);          /* 横向拉丝 */
 }
-:root[data-theme="mivida"] button.ghost { --mv-pk-base: transparent; --mv-pk-edge: transparent; --mv-pk-crimp: var(--mv-crimp-soft); }
+:root[data-theme="mivida"] button.ghost { --mv-pk-base: transparent; --mv-pk-edge: transparent; --mv-pk-crimp: var(--mv-crimp-soft); --mv-pk-fold: transparent; }
 :root[data-theme="mivida"] :is(button.danger, button.mp-warn) { --mv-pk-edge: var(--bad); }
 :root[data-theme="mivida"] button:hover:not(:disabled) { --mv-pk-edge: var(--text); }
 :root[data-theme="mivida"] button.ghost:hover:not(:disabled) { --mv-pk-edge: var(--line); --mv-pk-crimp: var(--mv-crimp); }
-:root[data-theme="mivida"] button:active:not(:disabled) { --mv-pk-sheen: transparent; --mv-pk-crimp: var(--mv-crimp-strong); }
-:root[data-theme="mivida"] button:disabled { --mv-pk-sheen: transparent; }
+:root[data-theme="mivida"] button:active:not(:disabled) { --mv-pk-sheen: transparent; --mv-pk-crimp: var(--mv-crimp-strong); --mv-pk-dome: transparent; }
+:root[data-theme="mivida"] button:disabled { --mv-pk-sheen: transparent; --mv-pk-ring-hi: transparent; }
 /* 主按钮 / 发送 / 播放 / 当前的页签 / 选中的分段：强调色的箔 */
 :root[data-theme="mivida"] :is(button.primary, button.ph-chat-send:not(.ph-chat-stop), button.mu-play, button.ph-me-seg[aria-pressed="true"], #tabs button.active, button.ph-chat-tab.on, button.hl-btn) {
   --mv-pk-base: var(--mv-fill); --mv-pk-edge: var(--mv-fill-edge); --mv-pk-crimp: var(--mv-fill-crimp); --mv-pk-sheen: var(--mv-fill-sheen);
+  --mv-pk-fold: var(--mv-fill-crimp); --mv-pk-ring-hi: var(--mv-fill-ring-hi); --mv-pk-ring-lo: var(--mv-fill-ring-lo); --mv-pk-dome: var(--mv-fill-dome); --mv-pk-foil: var(--mv-fill-foil);
 }
 :root[data-theme="mivida"] :is(button.primary, button.ph-chat-send:not(.ph-chat-stop), button.mu-play, button.ph-me-seg[aria-pressed="true"], #tabs button.active, button.ph-chat-tab.on, button.hl-btn):hover:not(:disabled) { --mv-pk-edge: var(--mv-film); }
-:root[data-theme="mivida"] button.ph-chat-stop { --mv-pk-base: var(--bad); --mv-pk-edge: var(--bad); --mv-pk-crimp: rgb(0 0 0 / .22); }
+:root[data-theme="mivida"] button.ph-chat-stop { --mv-pk-base: var(--bad); --mv-pk-edge: var(--bad); --mv-pk-crimp: rgb(0 0 0 / .22); --mv-pk-fold: rgb(0 0 0 / .22); --mv-pk-ring-lo: rgb(0 0 0 / .16); }
 /* 页签：没选中的是透明底的小包装（只有压纹），选中的是箔 */
-:root[data-theme="mivida"] :is(#tabs button, button.ph-chat-tab):not(.active, .on) { --mv-pk-base: transparent; --mv-pk-edge: transparent; }
+:root[data-theme="mivida"] :is(#tabs button, button.ph-chat-tab):not(.active, .on) { --mv-pk-base: transparent; --mv-pk-edge: transparent; --mv-pk-fold: transparent; }
 
-/* 画法（只写一处） */
+/* 画法（只写一处）。从上到下：上下封边压纹、左右折线、中间的圈、斜高光、横向拉丝、稀疏的斜褶、底色 */
 :root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-notice, .ph-me-avatar, .ph-finger, .ph-homebar, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .pwa-update-banner, .mes_text button) {
   border-radius: 0;
   border-color: var(--mv-pk-edge);
   background:
     repeating-linear-gradient(90deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top left / 100% 3px no-repeat,
     repeating-linear-gradient(90deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) bottom left / 100% 3px no-repeat,
-    repeating-linear-gradient(0deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top left / 3px 100% no-repeat,
-    repeating-linear-gradient(0deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top right / 3px 100% no-repeat,
+    linear-gradient(var(--mv-pk-fold) 0 0) 2px 0 / 1px 100% no-repeat,
+    linear-gradient(var(--mv-pk-fold) 0 0) calc(100% - 2px) 0 / 1px 100% no-repeat,
+    radial-gradient(circle closest-side, var(--mv-pk-dome) 0 calc(68% - 1.5px), var(--mv-pk-ring-hi) calc(68% - 1.5px) 68%, var(--mv-pk-ring-lo) 68% calc(68% + 1.5px), transparent calc(68% + 1.5px)) no-repeat,
     linear-gradient(118deg, transparent 0 30%, var(--mv-pk-sheen) 42%, transparent 54%) no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-pk-foil) 0 1px, transparent 1px 2px),
+    repeating-linear-gradient(101deg, transparent 0 11px, var(--mv-pk-foil) 11px 12px, transparent 12px 29px),
     var(--mv-pk-base);
   -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
 }
-:root[data-theme="mivida"] #chat .mes button:not(#mv-x):not(#mv-y) { -webkit-mask-box-image: none; }
+/* 聊天区每楼的小按钮（几百个）：不要蒙版、圈、拉丝，只留上下压纹和底色 */
+:root[data-theme="mivida"] #chat .mes button:not(#mv-x):not(#mv-y) {
+  -webkit-mask-box-image: none;
+  background:
+    repeating-linear-gradient(90deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top left / 100% 3px no-repeat,
+    repeating-linear-gradient(90deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) bottom left / 100% 3px no-repeat,
+    var(--mv-pk-base);
+}
 /* 箔面上的字色（这几种原来的字色是给别的底色配的） */
 :root[data-theme="mivida"] :is(button.primary, button.ph-chat-send:not(.ph-chat-stop), button.mu-play, button.ph-me-seg[aria-pressed="true"], #tabs button.active, button.ph-chat-tab.on, button.hl-btn):not(#mv-x):not(#mv-y) { color: var(--mv-on-fill); }
 :root[data-theme="mivida"] :is(button.primary, button.ph-chat-send, button.mu-play) { font-weight: 600; }   /* 不加字距：按钮变宽会挤窄旁边的输入框 */

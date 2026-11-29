@@ -1219,15 +1219,17 @@ button.ph-notice:hover { background: var(--panel); }
 :root[data-theme="mivida"] .ph-finger { border-radius: 0; }
 :root[data-theme="mivida"] .ph-finger-ring { border-radius: 0; border-color: var(--mv-fill); }
 
-/* 桌面图标：方形小包装——方角、四边封边压纹 + 外缘细锯齿（和按钮同一套，第三轮）、一道淡高光 */
+/* 桌面图标：方形小包装——和按钮同一套（第六轮）：上下两条封边压纹 + 外缘细锯齿、左右平直只有一条细折线、中间一圈被顶出来的圆形压痕、淡的斜高光和拉丝 */
 :root[data-theme="mivida"] .ph-tile-plate {
   border-color: var(--control-line); color: var(--text); box-shadow: 0 2px 6px rgb(0 0 0 / .08);
   background:
     repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) top / 100% 5px no-repeat,
     repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) bottom / 100% 5px no-repeat,
-    repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) left / 5px 100% no-repeat,
-    repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) right / 5px 100% no-repeat,
+    linear-gradient(var(--mv-crimp) 0 0) 3px 0 / 1px 100% no-repeat,
+    linear-gradient(var(--mv-crimp) 0 0) calc(100% - 3px) 0 / 1px 100% no-repeat,
+    radial-gradient(circle closest-side, var(--mv-ring-dome) 0 calc(72% - 2px), var(--mv-ring-hi) calc(72% - 2px) 72%, var(--mv-ring-lo) 72% calc(72% + 2px), transparent calc(72% + 2px)) no-repeat,
     linear-gradient(118deg, transparent 0 30%, var(--mv-sheen-btn) 42%, transparent 54%) no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-foil) 0 1px, transparent 1px 2px),
     var(--panel);
   -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
 }
