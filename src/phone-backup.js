@@ -288,7 +288,7 @@ export function unionStickers(mine, images, theirs, { newId, now }) {
  * @returns {{
  *   record: Object|null,        要写的新 'phone' 记录（null = 不用写）
  *   sessions: Object[],         新会话（新 id）
- *   favMerges: {id: string, session: Object}[],   要并进收藏的本机会话（整条新记录）
+ *   favMerges: {id: string, session: Object}[],   要改的本机会话（整条新记录）：并进了收藏的，或补回了聊天图片的（2026-11-29）
  *   images: Object[],           新图（PhoneImage，新 id）
  *   dropImages: string[],       换壁纸 / 头像后不再有人用的旧图 id
  *   index: Object|null,         要写的新 'phoneindex'（会话有变化时；null = 不用写）
@@ -299,7 +299,7 @@ export function unionStickers(mine, images, theirs, { newId, now }) {
  */
 export function planPhoneImport(backupPhone, local, { newId, now, fresh = false, applyWallpaper = false, applyProfile = false, cardIdMap = new Map() }) {
     const summary = { sessionsAdded: 0, sessionsDup: 0, favMerged: 0, presetsAdded: 0, presetsDup: 0, stickersAdded: 0, stickersDup: 0,
-        stickersOmitted: false, photosAdded: 0, photosMissing: 0, photosOmitted: false, wallpaperApplied: [], profileApplied: false, renamed: [], skipped: [] };
+        stickersOmitted: false, photosAdded: 0, photosMissing: 0, photosFilled: 0, photosOmitted: false, wallpaperApplied: [], profileApplied: false, renamed: [], skipped: [] };
     const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, summary };
     if (!isObj(backupPhone)) return out;
     const nowMs = now.getTime();
@@ -413,6 +413,24 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
                     else { favChanged.set(base.id, next); summary.favMerged += r.added + r.filled; }
                 }
             }
+            // 补图（复核 2026-11-29 查出的）：先恢复过一份没带聊天图片的备份、再恢复带图的同一份时，会话判重命中（签名不看 image）、整条跳过，
+            // 图就永远补不回来。所以命中本机会话时：本机那个气泡是图片气泡、它的图不在本机存储里、备份里同一位置的气泡有图 → 给本机这个气泡补上图（新 id）。
+            // 对应关系按下标：签名相同 = 两边每条消息的 role / content / at 逐条相同、顺序相同，所以第 i 条就是第 i 条。本机图还在的一律不动（不翻倍、不换图）。
+            // 改过的会话和并收藏的走同一条路（favMerges：事务里核对快照再写，撤销时换回原样；新图是新键，撤销时删掉）
+            if (!hit.isNew) {
+                const base = favChanged.get(hit.session.id) ?? hit.session;
+                let msgs = null;
+                base.messages.forEach((lm, i) => {
+                    const img = isNonEmptyStr(lm.image) && !images.has(lm.image) && isNonEmptyStr(s.messages[i]?.image) ? photoData.get(s.messages[i].image) : null;
+                    if (!img) return;
+                    msgs ??= [...base.messages];
+                    const nid = newImageId();
+                    msgs[i] = { ...lm, image: nid };
+                    out.images.push({ ...img, id: nid });
+                    summary.photosFilled++;
+                });
+                if (msgs) favChanged.set(base.id, { ...base, messages: msgs });
+            }
             continue;
         }
         let id = newId(); while (sessionIds.has(id)) id = newId();
@@ -459,6 +477,7 @@ export function phoneSummaryBits(s) {
     if (s.stickersDup) bits.push(`${s.stickersDup} 个表情这里已经有了，跳过`);
     if (s.stickersOmitted) bits.push('这份备份没带表情包（导出时取消了勾选），聊天里的表情会显示成文字');
     if (s.photosAdded) bits.push(`带进来 ${s.photosAdded} 张聊天图片`);
+    if (s.photosFilled) bits.push(`给这里已有的手机会话补回了 ${s.photosFilled} 张聊天图片（之前恢复时没带）`);
     if (s.photosMissing) bits.push(s.photosOmitted
         ? `这份备份没带聊天图片（导出时取消了勾选），${s.photosMissing} 个图片气泡会显示「图片不在这台设备上」`
         : `${s.photosMissing} 张聊天图片备份里没有，会显示「图片不在这台设备上」`);
@@ -467,4 +486,4 @@ export function phoneSummaryBits(s) {
     return bits;
 }
 /** 摘要里算不算「带进来了东西」 */
-export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + s.presetsAdded + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0)) > 0;
+export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + (s.photosFilled ?? 0) + s.presetsAdded + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0)) > 0;

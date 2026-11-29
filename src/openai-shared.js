@@ -243,9 +243,19 @@ export function isMessageContent(c) {
 /** 这批消息里有没有带图片的（命令行类接口要拒绝：它们只吃文字） */
 export const hasImageContent = (messages) => Array.isArray(messages) && messages.some((m) => m && Array.isArray(m.content));
 
-/** 发给上游的消息：{role, content, name?} 原样（name 只在是非空字符串时保留）。 */
+/**
+ * 内容块按白名单重建（2026-11-29 复核加的）：text 块只留 {type, text}，image_url 块只留 {type, image_url: {url}}。
+ * 块上多挂的字段（detail、别的厂商的扩展、调用方塞进来的任何东西）一律不转发——只发我们认识、校验过的部分。
+ * 缓存标记 cache_control 是之后 applyPromptCache 自己加的，不从调用方那里收。调用前已经过 isMessageContent。
+ */
+const cleanPart = (p) => (p.type === 'text' ? { type: 'text', text: p.text } : { type: 'image_url', image_url: { url: p.image_url.url } });
+
+/** 发给上游的消息：{role, content, name?}（name 只在是非空字符串时保留）。content 是字符串时原样；是内容块数组时按白名单重建（cleanPart） */
 export const toUpstreamMessages = (messages) =>
-  messages.map((m) => (typeof m.name === 'string' && m.name ? { role: m.role, content: m.content, name: m.name } : { role: m.role, content: m.content }));
+  messages.map((m) => {
+    const content = Array.isArray(m.content) ? m.content.map(cleanPart) : m.content;
+    return typeof m.name === 'string' && m.name ? { role: m.role, content, name: m.name } : { role: m.role, content };
+  });
 
 // ───────────────────────── 提示缓存标记（OpenRouter + Anthropic 模型）─────────────────────────
 // 为什么：Anthropic 的模型只缓存「明确标了断点」的开头（cache_control），不标就完全没有缓存。经 OpenRouter 用 OpenAI 兼容格式调
