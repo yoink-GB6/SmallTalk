@@ -1855,7 +1855,7 @@ export {};
 //   主动消息（第 5 节）：2026-11-29 做了，见文件末尾「主动消息、约定」一节（开关和每日次数最后放在了 PhoneRecord.auto，不在 ChatPreset 上）。
 //   拉群（第 6 节）：PhoneSession.cards 已经是数组；PhoneMessage.from 认说话人；SplitReply 第 3 步改成按「名字：」分派；BuildPhonePrompt 的 cards 已经是数组。
 //     到时加：ChatPreset.group（群聊的格式说明）、「@某人 / 私聊用那张卡单独请求」的路由；删卡时只把那张卡从 cards 里去掉。
-//   朋友圈（第 7 节）：另起存储键（大概 'phonepost:<id>' → {cardId, at, content, comments: PhoneMessage 形状的数组}），不塞进会话；每日上限放 ChatPreset.moments。
+//   朋友圈（第 7 节）：2026-11-29 做了数据层，见文件末尾「朋友圈」一节（最后是一个 'phonemoments' 记录放全部帖子；每日轮次放在 PhoneRecord.auto.moments）。
 //   音乐（第 8 节）：音频存 Blob（新键，大概 'phonemusic:<id>'），备份时走 zip 里不加密的文件夹，和这里的 data URL 图片分开；播放器挂在 phone.js 的 .ph-persist；
 //     「正在听」经 PhonePromptArgs.extras 进最后那条 system。
 //   读书（第 9 节）：书另起存储键；书里的划线直接用 textsDoc + Highlight；「选一段丢给角色」= 发一个用户气泡（以后可能加 PhoneMessage.quote 之类的字段）或走 extras。
@@ -2142,3 +2142,135 @@ export {};
 //   PhoneSession.avatarSeen   见 C（跟着会话走，判重签名不看）
 //   PhoneIndexEntry.avatar    = chatAvatar.img（能重建）
 // ■ 本任务新增的自动请求只有 describeMyAvatar 一条（换头像那一下、最多一次）；B 的搜图 / 下载只在角色写了标记的那次平时请求的回复之后发生，不是模型请求。
+
+// ───────────────────────────── 朋友圈（Moments）（2026-11-29；纯逻辑 src/phone-moments.js，存储 src/ui/phone/moments-store.js，请求 src/ui/phone/moments-gen.js，调度并进 src/ui/phone/phone-auto.js） ─────────────────────────────
+//
+// 这一步只有数据层、提示拼装、生成和调度，【没有界面】（Chat 应用的 Moments 栏还是占位；界面要用的函数见 moments-store.js 的导出）。
+// 又是一个会自动花模型额度的功能，所以第一条规矩和主动消息一样：「绝不多发」，比功能完整更重要。
+//
+// ■ 谁参与、谁看得见什么
+//   - 只有好友（有单聊会话、卡还在的卡）参与；用户自己也能发。帖子、评论、点赞的作者 by = 'me' 或【卡 id】（不用会话 id：恢复备份时会话换新 id，卡有现成的映射）。
+//   - 角色发的帖子、角色的评论：用户和所有好友都看得见（好友之间互相看得见）。
+//   - 用户的帖子：发的时候选「对谁可见」——所有好友（vis 不写；含以后加的好友）/ 勾的几个（vis = 卡 id 列表）。用户帖子下面的评论和点赞，只有看得见这条帖子的角色能看到。
+//   - 【看不见某条帖子的角色，之后任何请求里都不带这条】（连同它下面的评论、点赞）：phone-moments.js canSee 是唯一的判断，事件、朋友圈请求的列表、回应的对象都过它。
+//
+// ■ 存储：'phonemoments' → MomentsRecord（IndexedDB smalltalk / kv；和别的手机键并列；第一次真写东西才建；记录空了删键）
+//   {v: 1, posts?: MomentPost[], readAt?: number, rounds?: {day, used, who?: 卡 id[]}, lastRound?: {[卡 id]: 毫秒}, roundAt?: number,
+//    pending?: {kind: 'react'|'reply', cardId, postId, commentId?}[]}
+//   MomentPost {id, by: 'me'|卡 id, text, at,
+//     images?: 'phoneimg:<id>' 的 id[]（只有用户的帖子；最多 9 张，处理规则同发图片 imagePlan kind 'photo'）,
+//     webimg?: {q, thumb?, full?, page?, title?, src?}（只有角色的帖子；同 PhoneMessage.webimg：现搜不存、只有关键词和地址，读入时 phone-web.js cleanWebImg 清洗）,
+//     vis?: 卡 id[]（只有用户的帖子；没有 = 所有好友；[] = 谁都看不见）,
+//     likes?: {by, at}[]（同一个人只有一个）, comments?: {id, by, text, at, re?: 回复的那条评论的 id}[]（按时间排）}
+//   【内容】：posts。【当前状态】（只在本机、不进备份、恢复时不动）：readAt（朋友圈已读到哪）、rounds（今天轮了几次「刷朋友圈」、轮到过谁）、
+//     lastRound（每张卡上一次轮到的时间，轮换用）、roundAt（上一轮的时间，两轮之间的间隔用）、pending（还没发的回应请求）。
+//   上限（phone-moments.js 的常量）：帖子最多 MAX_POSTS（200）条、每条最多 MAX_COMMENTS（50）条评论——【写的时候】裁（capMoments，丢最老的），
+//     被裁掉 / 删掉的帖子里的图在同一个事务里删掉（droppedMomentImages，「谁引用谁删」）。读入时不按它裁（恢复取并集时不能顺手删本机的东西），
+//     只有防坏数据的兜底（2000 条 / 500 条）。正文最长 1000 字、评论 300 字（按码点）。
+//   读入容错（normalizeMoments / normalizePost）：不是对象 = 没有；坏帖子（没有 id、作者、时间，或者没字没图没搜图）丢掉；id 重复丢后一个；图只认用户的、搜图只认角色的；
+//     坏评论 / 坏点赞丢掉；坏的状态字段当没有。不认识的字段原样保留（只挡 __proto__ 之类）。
+//   没用过朋友圈 / 没有好友的人：没有这个键（有好友后，每天的自动轮次第一次真发请求时会建这个键：要先把轮次落盘）。
+//
+// ■ 设置（PhoneRecord.auto 上，和主动消息的设置同一处；【当前选择】：存本机、不进备份；默认值不写）
+//   moments?: 0–10   每天最多几个角色轮到一次「刷朋友圈」，默认 2（不写）；0 = 关（朋友圈自己的开关就是它）
+//   react?: false    用户发帖 / 评论之后让好友回应，默认开（不写）；关着时用户在朋友圈的操作【一个请求都不发】
+//   【主动消息的总开关（auto.off）、好友的主动消息开关（PhoneSession.autoMsg）都不管朋友圈】（用户定的）。
+//   读写：moments-store.js momentsSettingsNow() / setMomentsSettings({daily, react})（内部是 phone-store.js setAutoSettings 的 moments / react）。
+//
+// ■ 并进每个角色平时的聊天请求（phone-gen.js phonePromptFor → args.momentEvents → phone-prompt.js buildPhonePrompt）
+//   - 这个角色看得见的每一件事一条事件（phone-moments.js momentEvents）：帖子、评论、回复、点赞各一行，开头是「[朋友圈] 」，比如
+//       [朋友圈] 阿明发了一条朋友圈：今天去爬山了（配了 2 张图）
+//       [朋友圈] 我评论了阿明的朋友圈「今天去爬山了」：好厉害
+//       [朋友圈] 阿明在阿明的朋友圈「今天去爬山了」下回复我：哈哈
+//       [朋友圈] 阿强赞了我的朋友圈「新买的相机」
+//     名字：这个角色自己 =「我」；用户 = 发给模型的「我」的名字（profile.name，没有就是「对方」）；别的角色 = 卡名（没有 =「一位好友」）。「……」里是帖子正文的前 12 字（没有字 =「[图片]」）。
+//   - 和聊天气泡合在一起按时间排（phone-moments.js mergeTimeline：气泡顺序不动，事件插在第一条比它晚的气泡前面，同一时刻气泡在前），
+//     相邻的几件事合成一条 role 'system' 的消息（用 '\n' 连），一起受 preset.history（「保留气泡数」）管：最后 N 条里事件和气泡一起数。
+//   - 【提示缓存】：事件的文字只由这件事本身的数据决定——新评论 / 新点赞是新的一行，旧的那一行逐字不变，历史的前缀稳定。（删帖会让它那几行一起消失，这是唯一会改历史的情况。）
+//   - 别的角色的人设、和用户的聊天一概不进来，只有名字和公开的帖子 / 评论。图不发给模型（只有「配了 N 张图」「配图：关键词」）。
+//   - 事件【不进宏的 chat、不参与世界书扫描】（那是别人写的公开动态，不该触发这张卡的世界书条目）。
+//   - 一条事件都没有时 phonePromptFor 不放 momentEvents，请求和以前【逐字节一致】。
+//   - 聊天回复里模型照抄的「[朋友圈] ……」行不变成气泡（phone-reply.js splitReply，isMomentEchoLine）。
+//
+// ■ 三种朋友圈请求（moments-gen.js momentsRequest；全部走平时手机聊天的同一条路：phonePromptFor（按「自动请求」拼：不拼约定 / 换头像规则、不带图、不抓网页）
+//   + buildPhonePrompt + llm.js generate（同一个手机模型、同一套 key 规矩，usageLog: false）；同一个忙碌标记 phoneGen.busy——同一时间整个手机只有一个请求）
+//   提示 = 这个角色平时的提示（自己的人设、和用户的聊天、它看得见的朋友圈事件）+ 最后那条 system 末尾的一段说明（args.autoNote，phone-moments.js momentsView）：
+//   说明里列出这次可以操作的帖子和评论，用【临时编号】指代（只在这一次请求里有效；帖子 1、2、3……新的在前；评论「帖子编号-这条帖子下的第几条」）。
+//   1. 'round'（每天的自动「刷朋友圈」）：列它看得见的最近 15 条帖子（每条最近 20 条评论、点赞的人）；可以自己发一条、评论 / 回复 / 点赞、或什么都不做。
+//   2. 'react'（用户发了帖子）：只列这一条；可以点赞、评论（1 条），或不理。
+//   3. 'reply'（用户评论了角色的帖子 / 回复了角色的评论）：只列那条帖子；可以回复（1 条）、点赞，或不回。
+//   标记（每样单独一行；半角 / 全角括号冒号、【】都认；编号前可以带 # 或【】）：
+//     [发朋友圈:内容]        发一条（只有 round；最多 ROUND_MAX_POSTS = 1 条）
+//     [配图:关键词]          给这次的新帖配一张网上的图（只有 round、而且这次有新帖；关键词规则同角色搜图；聊天预设的「让对方可以发网上的图片」关着时不搜）
+//     [评论:编号:内容]        评论一条帖子
+//     [回复:编号-第几条:内容]  回复一条评论
+//     [点赞:编号]            点赞
+//     [不发]                什么都不做
+//   上限：round 评论 + 回复 + 点赞合计最多 ROUND_MAX_REACTS（3）个；react / reply 评论 + 回复最多 1 条、点赞最多 1 个。
+//   【同一条帖子下，同一个角色最多说 REPLIES_PER_POST（2）句】（评论 + 回复合计，之前说过的也算；点赞不算）：超出的丢掉（写入时在事务里按现读的记录再查，applyMomentActions）。
+//   回复【只认标记，其余文字全部丢掉】（它不是聊天：一个字都不变成气泡，也不存）；格式不对的行整行丢；编号在这次的编号表里找不到的丢；看不见 / 已经点过赞的丢；
+//     思维链 / 状态栏（<think>、<details>）里的不算。朋友圈请求的回复不产生约定、不换头像（不看那两种标记）、不抓网页；可以搜图（[配图:…]）。
+//   给角色的说明原文（round；react / reply 是同样的口吻，只给那几个动作）：
+//     （这不是对方发来的消息。）现在是 <时间>，你在刷朋友圈。你能看到的最近的朋友圈（编号只在这一次有效，新的在前）：
+//     【1】<谁>（<M月D日 HH:MM>）：<正文>（配了 N 张图）
+//       【1-1】<谁>：<评论>
+//       【1-2】<谁>回复<谁>：<评论>
+//       赞：<谁>、<谁>
+//     你可以按你的性格和你们的关系做这些事（每样单独一行，都可以不做）：
+//     自己发一条朋友圈：[发朋友圈:内容]（最多 1 条）；想配一张网上的图，再单独写一行 [配图:关键词]（关键词规则和发图片一样）
+//     评论一条：[评论:编号:内容]，比如 [评论:1:真好看]；回复一条评论：[回复:编号:内容]，比如 [回复:1-2:哈哈]；点赞：[点赞:编号]
+//     评论、回复和点赞加起来最多 3 个；同一条朋友圈下你最多说 2 句话（之前说过的也算）。什么都不想做就只回一行 [不发]。
+//     这次不是聊天：不要写聊天消息，只写上面说的标记行，每行一个，别的什么都不要写。
+//
+// ■ 时间戳（模拟的，phone-moments.js actionAt）
+//   round：同主动消息——[现在 − 2 小时, 现在 − 1 分钟] 里的随机一刻，但不早于它回应的那条内容（+1 毫秒）；新帖还不早于时间线上最后一条帖子（保持从旧到新）。
+//   react / reply：[max(被回应的那条之后, 现在 − 3 分钟), 现在] 里的随机一刻（几个好友的回应时间错开，不是同一秒）。
+//   评论一律不早于这条帖子下已有的最后一条评论（+1，评论永远接在后面）；角色的东西一律不早于 readAt + 1（一定算未读）。
+//
+// ■ 未读（phone-moments.js momentsUnread；moments-store.js momentsUnreadCount / markMomentsRead）
+//   算未读：角色发的新帖、角色给用户的帖子点的赞 / 写的评论、角色回复用户的评论（at > readAt）。角色之间互相评论 / 点赞不算（不是冲着用户来的）。
+//   也算进 phone-store.js unreadTotal()（Chat 图标 / 顶栏手机图标的角标）。标已读：readAt = 现在和最新一件事里晚的那个。
+//
+// ■ 所有会发请求的路径、各自的上界和挡着多发的检查
+//   A. 自动轮次（唯一不是用户亲手触发的）：phone-auto.js runAutoCheck 的第 3 步（在约定、主动消息之后），检查时机和主动消息完全一样（启动就绪后一次、回到页面 ≥ 10 分钟一次），不另起检查。
+//      每次检查最多一轮；轮到谁在本地决定（phone-moments.js roundCandidates，不花钱）：今天还有剩下的轮次、距上一轮 ≥ MOMENTS_ROUND_GAP_MS（2 小时，一天的几轮散开）、
+//      单聊且卡还在、加好友满 MOMENTS_FRIEND_MIN_AGE_MS（2 小时）、今天还没轮到过它；最久没轮到的优先（从没轮到过的最先），一样按卡 id。
+//      发之前：baseGate（只读 / 停止保存 / 正在恢复、手机或 RP 正在生成 / 切换存档、手机用的模型没配好；【不看】主动消息的总开关）、用户发帖的回应还在排队时这次不轮；
+//      然后【先把轮次落盘】（moments-store.js bumpRoundCount：rounds +1、记下轮到了谁和时间，写成功才发）。请求失败 / 回复是空的也算这一轮（不重试）。
+//      它的回复（新帖、评论）【不触发任何别的请求】（不链式：别的角色只在自己的轮次里才会看到它）。
+//      【最坏情况下一天自动发的朋友圈请求 = 每天轮次（≤ 10，默认 2）】（「两轮之间至少 2 小时」只会让它更少）。刷新 / 崩溃不会多发（计数先落盘）。
+//   B. 用户发帖后的回应（用户亲手触发，不算每日轮次）：publishPost 在写帖子的【同一个事务】里把「看得见它的好友」写进待发清单 pending（最多 REACT_MAX_TARGETS = 30 个；
+//      反应开关关着 = 一个都不写）；界面在发布前用 reactionCountFor(visibleTo) 显示「会发 N 次请求」。之后 moments-gen.js drainReactions 串行发：
+//      每发一个之前先把它从清单里划掉（落盘成功才发）；手机或 RP 正在生成 / 接口列表还在读 → 每秒看一次、最多等 5 分钟，等不到丢掉剩下的；
+//      只读 / 停止保存 / 正在恢复 / 模型没配好 / 反应开关关了 → 不发、丢掉剩下的；一个失败不影响下一个；失败不重试、不打扰（控制台一行）。
+//      用户可以中途停掉（stopReactions：清空清单，正在发的那一个是朋友圈的才停）。
+//      【页面刷新 / 崩溃后，清单里剩下的不续发】：第一次把记录读进来时丢掉（控制台记一行）——续发更贴心，但请求挂着时刷新的那一个可能已经花了钱，再发就是重复花钱。
+//      所以一条帖子最多 30 次请求，每个好友最多 1 次。
+//   C. 用户评论后的回应（用户亲手触发，不算每日轮次）：addMyComment 在写评论的同一个事务里最多排【1】个请求：
+//      回复的是某个角色的评论 → 那个角色；评论的是角色的帖子 → 发帖的角色；其余（在自己的帖子下自言自语）→ 不发。
+//      那个角色还得是现在的好友、看得见这条帖子、在这条帖子下还没说满 2 句（满了就不发请求）；反应开关关着不发。发的路径同 B。
+//      用户给角色的帖子点赞【不发请求】。
+//   D. 恢复备份、读入、删好友、删帖、清空：【不发任何请求】。
+//
+// ■ 删好友 / 删卡 / 清空
+//   删好友（phone-store.js deleteSession 删的是这张卡最后一个单聊会话）：它发的帖子（连同下面所有评论）、它在别人帖子下的评论和点赞、轮次记录里的它、给它的待发请求，
+//     和删会话在【同一个事务】里去掉（phone-moments.js removeAuthor；角色的帖子没有本机存的图，不涉及删图）。用户帖子 vis 里的这个卡 id 留着不要紧。
+//   删卡（会话留着、只能看）：朋友圈不动；它不再参与轮次和回应（不是「卡还在的好友」）。
+//   「清空所有数据」删库里的全部键，'phonemoments' 一起没了。
+//   孤儿图：phone-data.js orphanImageIds 多了第 4 个参数（朋友圈记录），帖子里的图不算孤儿。
+//
+// ■ 备份和恢复（phone-backup.js phoneForBackup / planPhoneImport；ui/backup.js 的恢复事务）
+//   PhoneBackup 加一个可选字段 moments: {posts: MomentPost[]}（只有帖子；状态一样都不带）。用户帖子的图进 phone.photos（和聊天图片同一个勾「带上表情包和聊天图片」，
+//     取消时 photosOmitted）。没有帖子 = 没有这个字段（没用过朋友圈的人备份和以前逐字相同）。countPhone 多一个 moments（帖子数）。
+//   恢复 = 并集（phone-moments.js planMomentsImport）：帖子判重 = 作者（换算后）+ 正文 + 时间；重复的把备份里多出来的评论（作者 + 文字 + 时间判重；回复关系跟着换）和点赞（按作者）
+//     并进本机那条，别的一律不动；新的换新 id，作者 / vis 里的卡 id 用 planBackupImport 的 maps.cards 换算（映射不到的原样留着），评论换新 id，
+//     图每张各给一个新图片 id（备份里有 → 写进去；没有 → 指向不存在的 id = 显示「图片不在这台设备上」）。进来的东西都算已读（readAt 推到它们之后）。
+//     不按 MAX_POSTS 裁（下一次写朋友圈时才裁）。轮次、待发清单、已读位置不从备份拿，所以【恢复不触发任何请求】。同一份导两遍：第二遍零写入。
+//   写入：'phonemoments' 和手机其它要改的记录在同一个事务里现读、和第 1 步的快照核对（变了就中止），读回校验，失败撤销时换回写之前的值。
+//   「空浏览器」判定：有 'phonemoments' 键 = 有手机数据（hasPhoneData）。
+//
+// ■ 给界面用的入口（src/ui/phone/moments-store.js；写入口被拒时抛 Error，message 是给人看的原因；只读标签页能看不能写）
+//   ensureMomentsLoaded() / listMoments() / momentImage(id) / momentsFriends() / reactionCountFor(visibleTo) / publishPost({text, photos, visibleTo}) / deleteMyPost(id) /
+//   toggleMyLike(id) / addMyComment(postId, text, {replyTo}) / deleteMyComment(postId, commentId) / momentsUnreadCount() / markMomentsRead() / onMomentsChange(fn) /
+//   momentsSettingsNow() / setMomentsSettings({daily, react}) / pendingReactionCount() / stopReactions()。
+//   测试 / 调试：moments-gen.js momentsIdle()、lastMomentsResults()；自动轮次的时钟同主动消息（phone-auto.js runAutoCheck({now, rand})），用户触发的回应用 autoClock。

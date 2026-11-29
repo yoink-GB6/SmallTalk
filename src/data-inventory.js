@@ -295,7 +295,8 @@ export const STORE_KEYS = {
         how: '导出时不带（phoneForBackup 不写）；恢复时永不从备份拿、本机的不动；空浏览器 = 没有（跟着 RP 的模型、默认预设）。只有这两样的 phone 记录不算「有数据」（hasPhoneData）',
     },
     phoneAuto: {
-        key: 'phone', what: 'PhoneRecord.auto：主动消息的总开关和每天的判断次数 {off?: true, daily?: 0–10}（2026-11-29；默认开、2 次，默认值不写；Me →「聊天设置」→「自动消息」）',
+        key: 'phone', what: 'PhoneRecord.auto：主动消息的总开关和每天的判断次数 {off?: true, daily?: 0–10}（2026-11-29；默认开、2 次，默认值不写；Me →「聊天设置」→「自动消息」）；'
+            + '朋友圈的两样 moments?: 每天几轮「刷朋友圈」0–10（默认 2）、react?: false（用户发帖 / 评论后不让好友回应；默认开），和主动消息的总开关互不相干',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '是行为开关（CLAUDE.md：当前选择包括行为开关）：存本机，导出时不带（phoneForBackup 只挑预设 / 表情 / 壁纸 / 资料 / 会话），恢复时本机的不动（planPhoneImport 以本机记录为底子）；'
             + '空浏览器 = 默认（开、每天 2 次）。总开关关着 = 主动消息和约定都不触发、平时的请求里不拼约定规则。规则见 types.js「主动消息、约定」',
@@ -343,6 +344,24 @@ export const STORE_KEYS = {
         key: 'phoneindex', what: '手机会话目录（每个会话的卡、预览、条数、未读、收藏数 fav、预设 id），会话列表、「收藏」页和未读角标只读它',
         kind: 'pointer', backup: 'no', restore: 'none', fresh: 'remap', export: null,
         how: '能从会话记录重建（对不上时 phone-store.js 读全部会话重建）；和会话写在同一个事务里；恢复时按「本机的会话 + 新会话」整份重算',
+    },
+    // ── 朋友圈（2026-11-29；契约 types.js「朋友圈」，纯逻辑 src/phone-moments.js，读写 src/ui/phone/moments-store.js）。一条记录里两类都有，分两行登记（key 相同）──
+    phonemoments: {
+        key: 'phonemoments', what: '朋友圈的帖子（posts：[{id, by: \'me\' | 卡 id, text, at, images?: 用户帖子的图片 id（图在 phoneimg:）, webimg?: 角色帖子搜的图（只有关键词和地址）, '
+            + 'vis?: 用户帖子「对谁可见」的卡 id（没有 = 所有好友）, likes?: [{by, at}], comments?: [{id, by, text, at, re?: 回复的评论 id}]}]）。没用过朋友圈 = 没有这个键',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '进备份的顶层 phone.moments.posts（只有帖子；用户帖子的图进 phone.photos，和聊天图片同一个勾）。恢复时并集：帖子按「作者（换算后）+ 正文 + 时间」判重，'
+            + '重复的把备份里多出来的评论（作者 + 文字 + 时间判重）和点赞并进本机那条；新的换新 id，作者 / 可见范围的卡 id 用 planBackupImport 的 maps.cards 换算，图换新 id；'
+            + '进来的都算已读；不按上限裁（下一次写朋友圈时才裁到 200 条）。恢复不触发任何请求。删好友（这张卡最后一个会话）时它的帖子、评论、点赞同一个事务删掉；'
+            + '删帖 / 超出上限被裁掉的帖子的图同一个事务删掉。会发给模型：每个角色平时的请求里带它【看得见的】帖子 / 评论 / 点赞（每件事一行「[朋友圈] ……」，和聊天气泡按时间排）；'
+            + '图不发。前端卡和脚本读不到',
+    },
+    phoneMomentsState: {
+        key: 'phonemoments', what: '朋友圈记录上只在本机的状态：readAt（朋友圈已读到哪）、rounds（今天轮了几次「刷朋友圈」、轮到过谁）、lastRound（每张卡上一次轮到的时间，轮换用）、'
+            + 'roundAt（上一轮的时间）、pending（用户发帖 / 评论后还没发的回应请求清单）',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '当前状态：不进备份（phone-moments.js momentsForBackup 只带帖子）、恢复时本机的不动（恢复进来的帖子另把 readAt 推到它们之后 = 算已读）、空浏览器 = 没有。'
+            + '轮次在发请求【之前】写；pending 和帖子 / 评论同一个事务写，每发一个之前先划掉；页面刷新后剩下的不续发、第一次读进来时丢掉',
     },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',

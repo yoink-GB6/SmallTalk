@@ -536,14 +536,16 @@ export function usedImageIds(rec) {
 /**
  * 孤儿图：'phoneimg:*' 里没有被表情目录、壁纸、头像或任何会话的图片气泡（sessions 里 messages[].image，2026-11-29）指着的 id。
  * 【不自动删】（B 阶段定的）：所有写入都是一个事务里同时写目录和图片，正常不会出现孤儿；真出现了多半是记录读坏了，这时删图就是丢数据。
- * 只给界面 / 以后的「清理」按钮用。sessions 不给 = 只看 'phone' 记录（那样聊天图片全算孤儿，所以要清理时一定要把全部会话传进来）。
+ * 只给界面 / 以后的「清理」按钮用。sessions 不给 = 只看 'phone' 记录（那样聊天图片全算孤儿，所以要清理时一定要把全部会话传进来）；moments 同理（朋友圈的记录）。
  */
-export function orphanImageIds(rec, imageIds, sessions = []) {
+export function orphanImageIds(rec, imageIds, sessions = [], moments = null) {
     const used = usedImageIds(rec);
     for (const s of Array.isArray(sessions) ? sessions : []) {
         for (const m of Array.isArray(s?.messages) ? s.messages : []) if (isNonEmptyStr(m?.image)) used.add(m.image);
         if (isNonEmptyStr(s?.chatAvatar?.img)) used.add(s.chatAvatar.img);   // 角色的聊天头像（2026-11-29）
     }
+    // 朋友圈里用户帖子的图（'phonemoments' 的 posts[].images，2026-11-29）：要清理时也要把朋友圈记录传进来，不然它们全算孤儿
+    for (const p of Array.isArray(moments?.posts) ? moments.posts : []) for (const id of Array.isArray(p?.images) ? p.images : []) if (isNonEmptyStr(id)) used.add(id);
     return [...imageIds].filter(id => !used.has(id));
 }
 

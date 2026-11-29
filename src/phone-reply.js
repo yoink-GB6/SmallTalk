@@ -14,6 +14,7 @@ import { findSticker, stickerToken, splitInput } from './phone-data.js';
 import { parseWebImageLine, webImageToken } from './phone-web.js';
 import { stripAppointTokens } from './phone-auto.js';
 import { stripAvatarTokens, isAvatarTokenPrefix } from './phone-avatar.js';
+import { isMomentEchoLine } from './phone-moments.js';
 
 /** 一行里的表情标记：[表情:名字] 或 [表情：名字]（全角冒号）。名字里不能有 ] 和换行 */
 export const STICKER_TOKEN = /\[表情[:：]\s*([^\]\n]*?)\s*\]/g;
@@ -147,6 +148,8 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         const raw = av.line;
         const line = cleanLine(raw, charName);
         if (!line || isTagLine(line)) continue;
+        // 朋友圈（2026-11-29）：历史里有「[朋友圈] ……」这种事件行，模型偶尔会照抄一行到聊天回复里——这种行不是聊天，不变成气泡
+        if (isMomentEchoLine(line)) continue;
         const q = webImage ? parseWebImageLine(line) : null;
         if (q) { bubbles.push({ content: webImageToken(q), webq: q }); continue; }
         bubbles.push(...splitStickers(line, stickers));

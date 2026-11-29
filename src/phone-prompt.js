@@ -13,6 +13,9 @@
 //   头像（2026-11-29，types.js「头像」）：平时的请求在约定规则之后再拼换头像的规则（args.avatarRule）；角色聊天头像的描述（args.charAvatarDesc）接在 {{description}} 后面；
 //   「对方刚换了头像」（args.avatarNote）放进最后那条 system（时间那句之后、自动请求的说明之前）。
 // 会变的东西（新气泡、时间）都在后面，前面的部分每次一样——接口的前缀缓存才命中得上。
+// 朋友圈（2026-11-29，types.js「朋友圈」）：args.momentEvents（这个角色能看见的朋友圈动态，phone-moments.js momentEvents）和聊天气泡合在一起按时间排进历史，
+//   每件事一行「[朋友圈] ……」，相邻的几行合成一条 system 消息；总条数一起受 preset.history 管。没有动态时请求和以前逐字节一致。
+//   「刷朋友圈」/ 回应朋友圈的请求也走这里：调用方（ui/phone/moments-gen.js）把说明放进 args.autoNote，和主动消息一样只在最末尾。
 
 import { substitute } from './macros.js';
 import { scanWorldInfo, effectiveWiSettings } from './worldinfo.js';
@@ -23,6 +26,7 @@ import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
 import { WEB_IMAGE_RULE, pagesBlock } from './phone-web.js';
 import { phoneTimeText } from './phone-auto.js';
 import { charAvatarLine, cleanAvatarDesc } from './phone-avatar.js';
+import { mergeTimeline } from './phone-moments.js';
 
 const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -52,18 +56,26 @@ export function withCharAvatar(description, desc) {
  * 返回的每条另带 bubbles（合并了几个气泡），预算丢楼时数「丢了几个气泡」用；
  * 另带 pieces：合并前每个气泡的 {text, image?}（image = 图片气泡的图片 id，2026-11-29），buildPhonePrompt 据此把要发的图插回原来的位置。
  * 图片气泡的 text 就是它的原文「[图片]」，所以 content 和以前的做法逐字相同。
+ * 朋友圈事件（role 'moment'，phone-moments.js mergeTimeline 并进来的，2026-11-29）：变成 role 'system' 的一条（另带 moment: true），相邻的几件事合成一条；
+ *   和气泡一起算进最后 n 条。
  */
 export function historyMessages(messages, n, { stickers, userName, charName }) {
     const byId = new Map(stickers.map(s => [s.id, s]));
-    const list = (Array.isArray(messages) ? messages : []).filter(m => m.role === 'user' || m.role === 'assistant');
+    const list = (Array.isArray(messages) ? messages : []).filter(m => m.role === 'user' || m.role === 'assistant' || m.role === 'moment');
     const recent = n > 0 ? list.slice(-n) : [];
     const out = [];
     for (const m of recent) {
+        if (m.role === 'moment') {
+            const prev = out[out.length - 1];
+            if (prev && prev.moment) { prev.content += '\n' + m.content; prev.bubbles++; prev.pieces.push({ text: m.content }); continue; }
+            out.push({ role: 'system', moment: true, name: '', content: m.content, bubbles: 1, pieces: [{ text: m.content }] });
+            continue;
+        }
         const st = m.sticker ? byId.get(m.sticker) : null;
         const text = st ? stickerToken(st.name) : m.content;
         const piece = m.image ? { text, image: m.image } : { text };
         const prev = out[out.length - 1];
-        if (prev && prev.role === m.role) { prev.content += '\n' + text; prev.bubbles++; prev.pieces.push(piece); continue; }
+        if (prev && prev.role === m.role && !prev.moment) { prev.content += '\n' + text; prev.bubbles++; prev.pieces.push(piece); continue; }
         out.push({ role: m.role, name: m.role === 'user' ? userName : charName, content: text, bubbles: 1, pieces: [piece] });
     }
     return out;
@@ -109,8 +121,9 @@ export function buildPhonePrompt(args) {
     const log = [];
     const info = message => log.push({ level: 'info', message });
 
-    // 2. 历史（先做，宏的 chat 和世界书扫描都要它）
-    const hist = historyMessages(args.messages, preset.history, { stickers, userName, charName });
+    // 2. 历史（先做，宏的 chat 和世界书扫描都要它）。朋友圈动态（args.momentEvents）按时间并进来；没有 = 和以前一样
+    const timeline = mergeTimeline(args.messages, args.momentEvents);
+    const hist = historyMessages(timeline, preset.history, { stickers, userName, charName });
     // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（freshPhotoIds）
     const given = args.images instanceof Map ? args.images : new Map(Object.entries(args.images ?? {}));
     const fresh = freshPhotoIds(args.messages);
@@ -122,7 +135,8 @@ export function buildPhonePrompt(args) {
     const ctx = {
         user: userName, char: charName,
         description: withCharAvatar(card.description ?? '', args.charAvatarDesc), personality: card.personality ?? '', scenario: card.scenario ?? '', persona: persona.description ?? '',
-        chat: hist.map(({ role, name, content }) => ({ role, name, content })),
+        // 朋友圈事件不进宏的 chat、不参与世界书扫描：那是别人写的公开动态，不该去触发这张卡的世界书条目（没有动态时和以前一样）
+        chat: hist.filter(e => !e.moment).map(({ role, name, content }) => ({ role, name, content })),
         variables, outlets: {}, now, seed: args.seed ?? '',
     };
     const sub = text => substitute(String(text ?? ''), ctx);

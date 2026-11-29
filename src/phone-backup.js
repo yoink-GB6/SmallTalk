@@ -22,6 +22,7 @@ import {
     stickerNamer, buildPhoneIndex, phoneDoc, phoneRecordHasContent, usedImageIds, builtinPreset, WALLPAPER_SLOTS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, MAX_STICKERS,
 } from './phone-data.js';
 import { mergeHighlights } from './highlight.js';
+import { MOMENTS_KEY, normalizeMoments, momentsForBackup, momentsImageIds, planMomentsImport, momentsSummaryBits } from './phone-moments.js';
 import { makeUniqueNamer } from './migrate.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -35,25 +36,26 @@ export const SESSION_PREFIX = 'phonechat:';
 export const IMAGE_PREFIX = 'phoneimg:';
 export const sessionKey = id => `${SESSION_PREFIX}${id}`;
 export const imageKey = id => `${IMAGE_PREFIX}${id}`;
-/** 进整体备份的手机键（目录 'phoneindex' 能重建，不算） */
-export const isPhoneBackupKey = k => k === PHONE_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX);
+/** 进整体备份的手机键（目录 'phoneindex' 能重建，不算）。朋友圈 'phonemoments'（2026-11-29）：只有帖子进备份，记录上的状态不带（phoneForBackup） */
+export const isPhoneBackupKey = k => k === PHONE_KEY || k === MOMENTS_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX);
 /** 所有手机键（含目录）。「空浏览器」判定、清理用 */
 export const isPhoneKey = k => isPhoneBackupKey(k) || k === PHONE_INDEX_KEY;
 
 /** 键 = 前缀 + 记录里的 id：对不上的记录（手改的）不认，同 backup.js buildBackup 对 card: / chat: 的处理 */
 const idOf = (key, prefix, value) => (isObj(value) && key === `${prefix}${value.id}` ? value.id : null);
 
-/** 键值表里拆出手机的三样（规范化过）：{record, sessions: PhoneSession[], images: Map<id, PhoneImage>} */
+/** 键值表里拆出手机的几样（规范化过）：{record, sessions: PhoneSession[], images: Map<id, PhoneImage>, moments: 'phonemoments' 记录|null} */
 export function phoneEntriesFrom(entries) {
-    let record = null;
+    let record = null, moments = null;
     const sessions = [], images = new Map();
     for (const [k, v] of Object.entries(entries ?? {})) {
         if (k === PHONE_KEY) record = normalizePhoneRecord(v, { newId: fallbackId });
+        else if (k === MOMENTS_KEY) moments = normalizeMoments(v);
         else if (k.startsWith(SESSION_PREFIX) && idOf(k, SESSION_PREFIX, v)) { const s = normalizeSession(v); if (s) sessions.push(s); }
         else if (k.startsWith(IMAGE_PREFIX) && idOf(k, IMAGE_PREFIX, v)) { const img = normalizeImage(v); if (img) images.set(img.id, img); }
     }
     sessions.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || (a.id < b.id ? -1 : 1));
-    return { record, sessions, images };
+    return { record, sessions, images, moments };
 }
 // 读档时预设 id 重复（手改的数据）要换一个新 id；这里只在导出 / 计划时用到，给一个确定的就行
 let fallbackSeq = 0;
@@ -66,7 +68,7 @@ const fallbackId = () => `p-dup-${++fallbackSeq}`;
  * @param {any} phoneRecord 存储里 'phone' 的值
  */
 export const hasPhoneData = (keys, phoneRecord) =>
-    keys.some(k => k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX)) || phoneRecordHasContent(normalizePhoneRecord(phoneRecord, { newId: fallbackId }));
+    keys.some(k => k === MOMENTS_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX)) || phoneRecordHasContent(normalizePhoneRecord(phoneRecord, { newId: fallbackId }));
 
 // ───────────────────────────── 导出 ─────────────────────────────
 
@@ -83,7 +85,7 @@ export const hasPhoneData = (keys, phoneRecord) =>
  * @param {{stickers?: boolean}} [opts]
  */
 export function phoneForBackup(entries, { stickers = true } = {}) {
-    const { record, sessions, images } = phoneEntriesFrom(entries);
+    const { record, sessions, images, moments } = phoneEntriesFrom(entries);
     const out = {};
     if (record?.presets?.length) out.presets = structuredClone(record.presets);
     if (sessions.length) out.sessions = structuredClone(sessions);
@@ -102,7 +104,11 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
     }
     // 聊天图片：按会话、按气泡的顺序，同一个 id 只带一次
     // 角色的聊天头像（2026-11-29，types.js「头像」）也跟着这一组走（同一个勾）：id 和 sessions 里的 chatAvatar.img 对得上
-    const photoIds = [...new Set(sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : [])]))].filter(id => images.has(id));
+    // 朋友圈（2026-11-29，types.js「朋友圈」）：只带帖子（moments.posts）；用户帖子里的图也跟着这一组走（同一个勾），id 和 posts[].images 对得上
+    const mom = momentsForBackup(moments);
+    if (mom) out.moments = mom;
+    const photoIds = [...new Set([...sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : [])]),
+        ...momentsImageIds(moments)])].filter(id => images.has(id));
     if (photoIds.length) {
         if (stickers) out.photos = photoIds.map(id => ({ id, ...inlineImage(images.get(id)) }));
         else out.photosOmitted = true;
@@ -134,6 +140,7 @@ export function countPhone(p) {
         stickersOmitted: ok && p.stickersOmitted === true,
         photos: ok && Array.isArray(p.photos) ? p.photos.length : 0,
         photosOmitted: ok && p.photosOmitted === true,
+        moments: ok && isObj(p.moments) && Array.isArray(p.moments.posts) ? p.moments.posts.length : 0,
     };
 }
 
@@ -298,13 +305,14 @@ export function unionStickers(mine, images, theirs, { newId, now }) {
  *   index: Object|null,         要写的新 'phoneindex'（会话有变化时；null = 不用写）
  *   wallpaperApplied: string[], 换了哪几个位置
  *   profileApplied: boolean,    个人资料换成了备份的
+ *   moments: Object|null,       要写的新 'phonemoments'（朋友圈并进来了东西时；null = 不用写。2026-11-29）
  *   summary: Object,
  * }}
  */
 export function planPhoneImport(backupPhone, local, { newId, now, fresh = false, applyWallpaper = false, applyProfile = false, cardIdMap = new Map() }) {
     const summary = { sessionsAdded: 0, sessionsDup: 0, favMerged: 0, presetsAdded: 0, presetsDup: 0, stickersAdded: 0, stickersDup: 0,
-        stickersOmitted: false, photosAdded: 0, photosMissing: 0, photosFilled: 0, photosOmitted: false, wallpaperApplied: [], profileApplied: false, renamed: [], skipped: [] };
-    const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, summary };
+        stickersOmitted: false, photosAdded: 0, photosMissing: 0, photosFilled: 0, photosOmitted: false, wallpaperApplied: [], profileApplied: false, renamed: [], skipped: [], moments: null };
+    const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, moments: null, summary };
     if (!isObj(backupPhone)) return out;
     const nowMs = now.getTime();
     const mine = local?.record ?? null;
@@ -472,6 +480,12 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         summary.sessionsAdded++;
     }
     out.favMerges = [...favChanged].map(([id, session]) => ({ id, session }));
+
+    // ── 朋友圈（2026-11-29，types.js「朋友圈」）：帖子取并集（作者 + 正文 + 时间判重），作者 / 可见范围用卡 id 映射换算，图换新 id；
+    // 轮次、待发清单、已读位置不从备份拿（恢复不会触发任何请求）。进来的东西都算已读 ──
+    const mp = planMomentsImport(backupPhone.moments, local?.moments ?? null, { mapCard, newId, newImageId, photoData });
+    if (mp.rec) { out.moments = mp.rec; out.images.push(...mp.images); }
+    if (mp.summary.postsAdded || mp.summary.postsDup || mp.summary.commentsAdded || mp.summary.likesAdded) summary.moments = mp.summary;
     if (out.sessions.length || out.favMerges.length) {
         const merged = localSessions.map(s => favChanged.get(s.id) ?? s);
         out.index = buildPhoneIndex([...merged, ...out.sessions]);
@@ -495,9 +509,11 @@ export function phoneSummaryBits(s) {
     if (s.photosMissing) bits.push(s.photosOmitted
         ? `这份备份没带聊天图片（导出时取消了勾选），${s.photosMissing} 个图片气泡会显示「图片不在这台设备上」`
         : `${s.photosMissing} 张聊天图片备份里没有，会显示「图片不在这台设备上」`);
+    bits.push(...momentsSummaryBits(s.moments));
     // 换了壁纸 / 个人资料不在这里说：它们是设置，summaryText 的「已应用备份里的……」那一句里已经有「手机壁纸」「手机个人资料」
     // （settingsApplied 的 'phoneWallpaper' / 'phoneProfile'）
     return bits;
 }
 /** 摘要里算不算「带进来了东西」 */
-export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + (s.photosFilled ?? 0) + s.presetsAdded + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0)) > 0;
+export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + (s.photosFilled ?? 0) + s.presetsAdded + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0)
+    + (s.moments ? s.moments.postsAdded + s.moments.commentsAdded + s.moments.likesAdded : 0)) > 0;
