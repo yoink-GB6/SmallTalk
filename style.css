@@ -971,7 +971,7 @@
    深浅两色共用同一份图形，颜色全由下面的变量给（用 CSS mask 取形状）：
      ::before = 山体的剪影（themes/senorita/ridge-body.svg），涂「雪面」色；
      ::after  = 岩面 + 轮廓 + 前景山坡（themes/senorita/ridge-rock.svg），涂「岩面」色，叠在雪面上。
-   天上的东西画在 #inspector 自己的背景层里（在两层山的后面）：浅色是巨大的星体（themes/senorita/planet.svg：程序生成的岩石星球表面：分形的海和高地、几百个环形山、放射纹和山脉细线，2026-11-30 第三轮；大到装不下，压得很低），深色是稀疏几颗星；
+   天上的东西画在 #inspector 自己的背景层里（在两层山的后面）：浅色是巨大的星体（themes/senorita/planet.svg：程序生成的岩石星球表面：分形的海和高地、几百个环形山、放射纹和山脉细线，2026-11-30 第三轮；第四轮叠了光影：左上来光的明暗渐变 + 交界弧、大片柔和高光、亮边、外圈一层薄辉光；大到装不下，压得很低），深色是稀疏几颗星；
    深色（夜）山顶有一个很小的玫红色光点（像观测站亮着的灯；2026-11-30 用户定：白天不要它，所以它写在深色的 --se-sky 里）。都在面板内容后面（z-index:-1 + isolation），浅色里卡片有底色，图只在空白处露出来。
    深色里没有星体，浅色里没有星星（用户定的）。窄屏抽屉里整体缩小。 */
 :root[data-theme="senorita"] {
@@ -981,8 +981,8 @@
   --se-snow-op: 1;
   --se-rock: #b8c5d7;              /* 岩面 / 山坡：灰蓝（不透明：后面的巨大星体要被山挡住，不能透出来；颜色 ≈ 原来 #8ea1bd 半透明压在天色上的样子） */
   --se-rock-op: 1;
-  --se-veil: linear-gradient(rgb(233 239 247 / .68), rgb(233 239 247 / .68));   /* 面板里给星体蒙一层半透明的面板底色：形状照样清楚，但 .dim 小字压在最深的"海"+ 背光渐暗最深处也有 4.5:1（第三轮星体更密更深，从 .5 提到 .68；手机锁屏 / 桌面不蒙） */
-  --se-sky: url("themes/senorita/planet.svg") left -190px bottom -170px / 820px 820px no-repeat;   /* 大到装不下：压得很低、左边和底边被裁掉，占掉山后面大半个天空 */
+  --se-veil: linear-gradient(rgb(233 239 247 / .72), rgb(233 239 247 / .72));   /* 面板里给星体蒙一层半透明的面板底色：形状照样清楚，但 .dim 小字压在最深的"海"+ 背光渐暗最深处也有 4.5:1（第三轮星体更密更深，从 .5 提到 .68；第四轮叠了明暗渐变、背光一侧更暗，再提到 .72；手机锁屏 / 桌面不蒙） */
+  --se-sky: url("themes/senorita/planet.svg") left -231px bottom -211px / 902px 902px no-repeat;   /* 大到装不下：压得很低、左边和底边被裁掉，占掉山后面大半个天空。星体本身直径 820px：图四周各留了 1/22 给外圈辉光（660 里的 30），所以图是 902、位置各往外挪 41 */
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] {
@@ -1027,7 +1027,7 @@
 @media (max-width: 900px) {
   /* 窄屏抽屉：山缩小，星体 / 星星跟着往下挪（玫红小点照新宽度算：-6 + 339/1080×320 ≈ 94，高 110 − 6） */
   :root[data-theme="senorita"] { --se-mtn-w: 320px; --se-mtn-left: -6px; --se-dot-x: 88px; --se-dot-y: 98px; }
-  :root[data-theme="senorita"] { --se-sky: url("themes/senorita/planet.svg") left -140px bottom -120px / 580px 580px no-repeat; }
+  :root[data-theme="senorita"] { --se-sky: url("themes/senorita/planet.svg") left -169px bottom -149px / 638px 638px no-repeat; }   /* 星体直径 580px，同上加辉光的留白 */
 }
 @media (max-width: 900px) and (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] {

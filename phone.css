@@ -1321,7 +1321,7 @@ button.ph-notice:hover { background: var(--panel); }
    · 天：.ph-wall 自己的背景层。浅色是带蓝的天色 + 山后面的巨大星体（planet.svg）；深色是夜空蓝黑 + 稀疏的星（大小 / 亮度不一，几颗带一点光晕）。
    · 山：和右侧面板同一份图形（themes/senorita/ridge-*.svg），::before = 雪面、::after = 岩面 + 前景山坡，颜色是面板那组变量（--se-snow / --se-rock …），
      宽度按屏幕宽度的百分比定、aspect-ratio 锁住比例、贴底——宽屏的手机壳和窄屏全屏两种比例下山都不会被拉变形。
-   · 星体按屏幕【高度】定大小（background-size: auto 62%），竖直位置 94.7% ≈ 顶边落在屏幕高度的 36%（时钟和日期的下面、桌面两排图标的下面），
+   · 星体按屏幕【高度】定大小（星体直径 = 屏幕高的 62%；图带着外圈辉光的留白，写成 auto 68.2% / 103.4%），顶边落在屏幕高度的 36%（时钟和日期的下面、桌面两排图标的下面），
      底下大半被山挡住、左右被屏幕边缘切掉：大到装不下。
    · 深色山顶的玫红小点画在 ::after 里（位置是山那一层自己的百分比，跟着山走）；浅色没有。
    · 用户在 Settings 里设了锁屏 / 桌面壁纸时，壁纸段的 #phone[data-wall-xxx] 规则（优先级更高）换掉背景图、藏掉两层山，这里不用管；清掉就回到这里。
@@ -1330,7 +1330,7 @@ button.ph-notice:hover { background: var(--panel); }
   --se-ph-mtn-w: 190%;              /* 山的宽度（相对屏幕宽度）：高约屏幕的三分之一；只露出主峰和左边的山脊，右边那座小峰被切在屏幕外 */
   --se-ph-mtn-left: -22%;
   background:
-    url("themes/senorita/planet.svg") 60% 94.7% / auto 62% no-repeat,
+    url("themes/senorita/planet.svg") 60% 103.4% / auto 68.2% no-repeat,   /* 星体本身高 62%、顶边在 36%：图四周各留 1/22 给外圈辉光，所以图高 62 × 660/600 = 68.2%，竖直位置跟着换算 */
     linear-gradient(180deg, #d9e5f2 0%, #e4ecf6 38%, #eef3f9 72%, #f4f7fb 100%);   /* 带蓝的天：上面蓝一点，近地平线发白 */
 }
 :root[data-theme="senorita"] .ph-wall::before,
