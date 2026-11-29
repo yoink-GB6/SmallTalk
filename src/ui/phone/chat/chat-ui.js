@@ -135,9 +135,17 @@ const gridCache = new Map();
 /** 把一张图（data URL）读成 Image；读不出来 = null */
 const loadImg = src => new Promise(res => { if (!src) { res(null); return; } const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = src; });
 
+/** 简单的字符串哈希（FNV-1a，32 位）：九宫格缓存的钥匙里代替「头像地址的长度 + 末尾 48 字」（那样两张只有中间不同的图会撞） */
+function hashStr(str) {
+    let x = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; }
+    return x.toString(36);
+}
+
 /**
  * 群的默认头像：成员头像拼的九宫格（微信那样，phone-group.js gridLayout），画成一张 PNG 的 data URL，界面各处当一张普通头像用。
- * 成员变了 / 某个成员换了头像，钥匙就变，自然重画。头像都是本机的 data URL（同源），画布不会被「污染」。没头像的成员画名字的第一个字。
+ * 成员变了 / 某个成员换了头像，钥匙就变（头像地址取哈希，不是长度加末尾），自然重画。没头像的成员画名字的第一个字。
+ * 成员头像是跨源的图（卡头像若是外链）时画布会被「污染」、toDataURL 抛错：那时换一块新画布、整个退回「全是名字首字」的拼图（不让群头像变空）。
  * @param {string[]} memberIds
  * @param {Map<string, {name: string, avatar: string}>} cards
  */
@@ -146,35 +154,39 @@ export async function gridAvatarUrl(memberIds, cards) {
     const names = new Map(memberIds.map(id => [id, cards.get(id)?.name ?? '?']));
     const cardAvatar = new Map(memberIds.map(id => [id, cards.get(id)?.avatar ?? '']));
     const src = gridAvatarSources(memberIds, { privateAvatar: priv, cardAvatar, names });
-    const key = src.map(x => `${x.cardId}|${x.img ?? ''}|${x.url ? x.url.length + x.url.slice(-48) : ''}|${x.name}`).join(';');
+    const key = src.map(x => `${x.cardId}|${x.img ?? ''}|${x.url ? `${x.url.length}:${hashStr(x.url)}` : ''}|${x.name}`).join(';');
     if (gridCache.has(key)) return gridCache.get(key);
     const p = (async () => {
         const urls = await Promise.all(src.map(x => themAvatarUrl(x.img, x.url ?? '')));
         const imgs = await Promise.all(urls.map(loadImg));
         const S = 132;
-        const cv = document.createElement('canvas');
-        cv.width = S; cv.height = S;
-        const g = cv.getContext('2d');
-        if (!g) return '';
-        g.fillStyle = '#dedede';
-        g.fillRect(0, 0, S, S);
-        gridLayout(src.length).forEach((c, i) => {
-            const x = c.x * S, y = c.y * S, w = c.size * S;
-            const im = imgs[i];
-            if (im) {
-                const r = Math.min(im.width, im.height);   // 居中裁成正方形（cover）
-                g.drawImage(im, (im.width - r) / 2, (im.height - r) / 2, r, r, x, y, w, w);
-            } else {
-                g.fillStyle = '#a9a9a9';
-                g.fillRect(x, y, w, w);
-                g.fillStyle = '#fff';
-                g.font = `${Math.round(w * 0.5)}px sans-serif`;
-                g.textAlign = 'center';
-                g.textBaseline = 'middle';
-                g.fillText(Array.from(String(src[i].name || '?').trim())[0] ?? '?', x + w / 2, y + w / 2 + 1);
-            }
-        });
-        try { return cv.toDataURL('image/png'); } catch { return ''; }
+        // 在一块新画布上画；useImgs = false：全部画名字首字。画好返回 PNG，画不了 / 导出抛错返回 null
+        const render = useImgs => {
+            const cv = document.createElement('canvas');
+            cv.width = S; cv.height = S;
+            const g = cv.getContext('2d');
+            if (!g) return null;
+            g.fillStyle = '#dedede';
+            g.fillRect(0, 0, S, S);
+            gridLayout(src.length).forEach((c, i) => {
+                const x = c.x * S, y = c.y * S, w = c.size * S;
+                const im = useImgs ? imgs[i] : null;
+                if (im) {
+                    const r = Math.min(im.width, im.height);   // 居中裁成正方形（cover）
+                    g.drawImage(im, (im.width - r) / 2, (im.height - r) / 2, r, r, x, y, w, w);
+                } else {
+                    g.fillStyle = '#a9a9a9';
+                    g.fillRect(x, y, w, w);
+                    g.fillStyle = '#fff';
+                    g.font = `${Math.round(w * 0.5)}px sans-serif`;
+                    g.textAlign = 'center';
+                    g.textBaseline = 'middle';
+                    g.fillText(Array.from(String(src[i].name || '?').trim())[0] ?? '?', x + w / 2, y + w / 2 + 1);
+                }
+            });
+            try { return cv.toDataURL('image/png'); } catch { return null; }   // 被跨源图污染的画布导出会抛错
+        };
+        return render(true) ?? render(false) ?? '';
     })();
     if (gridCache.size > 50) gridCache.clear();
     gridCache.set(key, p);

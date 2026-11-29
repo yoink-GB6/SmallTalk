@@ -105,7 +105,7 @@ async function loadAll() {
     const [rec, idx] = await readKeys([PHONE_KEY, PHONE_INDEX_KEY]);
     phoneMem.record = normalizePhoneRecord(rec, { newId: uid });
     if (phoneIndexValid(idx, sessionIds)) {
-        phoneMem.index = idx;
+        phoneMem.index = await repairGroupFlags(idx);
     } else {
         // 目录丢了 / 对不上：把所有会话读一遍重建（同 archive.js loadIndex）。有写权限就顺手写回去，写不成也不要紧（下次再建）
         const raws = await readKeys(sessionIds.map(sessionKey));
@@ -124,6 +124,44 @@ async function loadAll() {
     if (!reloading) ensureMomentsLoaded().catch(e => console.warn('朋友圈的数据没读出来', e?.message ?? e));
 }
 let reloading = false;
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * 启动时对一下目录里的「群」标记（2026-11-30 复核后）：【数据以会话记录为准，目录只是缓存】。
+ * 离线缓存没更新的旧页面写回目录条目时会丢掉 group: true（旧代码不认识这个字段），而「一卡一私聊」、删好友的 stillFriend、主动消息 / 日历 / 群消息并进私聊都只信目录。
+ * 只读【可疑】的条目的会话记录，不把所有会话都读一遍：没有群标记、而且 cards 不是恰好一张（多成员的群）、或者同一张卡有两个以上没标记的单卡条目（一卡一私聊被破坏，
+ * 多半是只剩一个成员的群丢了标记；恢复备份也可能造成，那时读两条记录而已）。记录上有 group 对象 = 补回条目（照 sessionIndexEntry 重算）。
+ * 补完顺手写回目录（写不成不要紧，下次启动再补）。群在两边同时丢标记又只剩一个成员、且那张卡只有这一个单卡条目——认不出来，也不会误判成两个私聊（和以前版本一样）。
+ */
+async function repairGroupFlags(idx) {
+    const ents = Object.entries(idx.sessions ?? {});
+    const single = new Map();
+    for (const [, e] of ents) if (!e?.group && Array.isArray(e?.cards) && e.cards.length === 1) single.set(e.cards[0], (single.get(e.cards[0]) ?? 0) + 1);
+    const sus = ents.filter(([, e]) => !e?.group && (!Array.isArray(e?.cards) || e.cards.length !== 1 || single.get(e.cards[0]) > 1)).map(([id]) => id);
+    if (!sus.length) return idx;
+    try {
+        const raws = await readKeys(sus.map(sessionKey));
+        const fixed = {};
+        raws.forEach((r, i) => {
+            if (!r || r.id !== sus[i] || !isObj(r.group)) return;
+            const ns = normalizeSession(r);
+            if (ns && isGroupChat(ns)) { fixed[ns.id] = sessionIndexEntry(ns); phoneMem.sessions.set(ns.id, ns); }
+        });
+        const ids = Object.keys(fixed);
+        if (!ids.length) return idx;
+        if (!phoneWriteBlocked()) {
+            patchPhone([PHONE_INDEX_KEY], ([cur]) => {
+                const base = cur?.sessions ?? {};
+                const upd = Object.fromEntries(ids.filter(id => base[id] && !base[id].group).map(id => [id, fixed[id]]));
+                return Object.keys(upd).length ? [{ set: PHONE_INDEX_KEY, value: { ...cur, sessions: { ...base, ...upd } } }] : [];
+            }).catch(e => console.warn('补回手机会话目录里的群标记没写成', e?.message ?? e));
+        }
+        return { ...idx, sessions: { ...idx.sessions, ...fixed } };
+    } catch (e) {
+        console.warn('核对目录里的群标记没成', e?.message ?? e);
+        return idx;
+    }
+}
 
 /** 恢复备份写完之后：缓存全部作废、从存储重读，通知界面 */
 export async function reloadPhoneFromStore() {

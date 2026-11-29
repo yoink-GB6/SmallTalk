@@ -42,7 +42,7 @@ import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt, fixedRules } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
 import { isGroupChat } from '../../phone-kind.js';
-import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles } from '../../phone-group.js';
+import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName } from '../../phone-group.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, freshUserTexts, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
@@ -150,19 +150,23 @@ async function groupPromptParts(session) {
 }
 
 /**
- * 私聊请求里要并进时间线的群消息（2026-11-30，types.js「群聊」：成员私聊时知道群里聊了什么）：这张卡【现在】是成员的那些群的消息。
+ * 私聊请求里要并进时间线的群消息（2026-11-30，types.js「群聊」：成员私聊时知道群里聊了什么）：这张卡【在群期间】（群的 group.spans，没有记录 = 现成员从头就在）的那些消息。
+ * 被移出的成员也要找得到它在群期间的消息，所以读的是【全部群】（群很少，读会话记录很便宜），再由 groupEvents 按它的在群区间筛。
+ * 群的称呼：群名；没起群名 = 固定序号（unnamedGroupLabels，要看全部群的建群顺序，所以这里读全部群）。
  * 没有群 / 读不出来 = []（请求和没有群时逐字节一致；群坏了不能让私聊发不出去）。
  */
 async function groupEventsFor(cardId, userName) {
     try {
-        const ids = Object.entries(phoneMem.index.sessions ?? {}).filter(([, e]) => isGroupChat(e) && e.cards?.includes(cardId)).map(([id]) => id);
+        const ids = Object.entries(phoneMem.index.sessions ?? {}).filter(([, e]) => isGroupChat(e)).map(([id]) => id);
         if (!ids.length) return [];
-        const groups = (await Promise.all(ids.map(id => getSession(id).catch(() => null)))).filter(Boolean);
-        const all = [...new Set(groups.flatMap(g => [...g.cards, ...g.messages.map(m => m.from).filter(Boolean)]))];
+        const groups = (await Promise.all(ids.map(id => getSession(id).catch(() => null)))).filter(g => g && isGroupChat(g));
+        const mine = groups.filter(g => memberSpans(g, cardId).length);
+        if (!mine.length) return [];
+        const all = [...new Set(mine.flatMap(g => [...g.cards, ...g.messages.map(m => m.from).filter(Boolean)]))];
         const names = new Map();
         for (const id of all) { const c = await readCard(id); if (c?.name) names.set(id, c.name); }
-        const labelsOf = g => new Map(g.cards.filter(id => names.has(id)).map(id => [id, names.get(id)]));
-        return groupEvents(groups, cardId, { userName, names, groupName: g => groupPromptName(g, memberLabels([...labelsOf(g)].map(([id, name]) => ({ id, name })))) });
+        const suffix = unnamedGroupLabels(groups);
+        return groupEvents(mine, cardId, { userName, names, groupName: g => cleanGroupName(g.group?.name) || suffix.get(g.id) || '' });
     } catch (e) {
         console.warn('[群聊] 群消息没读出来，这次私聊请求不带', e?.message ?? e);
         return [];

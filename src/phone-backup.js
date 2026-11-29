@@ -205,12 +205,20 @@ export function sessionSig(s, mapCard = x => x) {
     return canonical(isGroupChat(s) ? [...body, 'group'] : body);
 }
 
-/** 群设定里的卡 id 换算：noDesc 里的卡 id；noWi 的钥匙里卡自带的那种（'c:<卡 id>:<uid>'）。书名的钥匙原样 */
+/** 群设定里的卡 id 换算：noDesc 里的卡 id；spans（成员的在群区间）的键 = 卡 id（换算后撞在一起的并起来）；noWi 的钥匙里卡自带的那种（'c:<卡 id>:<uid>'）。书名的钥匙原样 */
 function mapGroup(g, mapCard) {
     if (!isObj(g)) return g;
     const out = { ...g };
     if (Array.isArray(g.noDesc)) out.noDesc = g.noDesc.map(id => (isNonEmptyStr(id) ? mapCard(id) : id));
     if (Array.isArray(g.noWi)) out.noWi = g.noWi.map(k => { const m = /^c:([^:]*):(.*)$/s.exec(String(k)); return m ? `c:${mapCard(m[1])}:${m[2]}` : k; });
+    if (isObj(g.spans)) {
+        const spans = {};
+        for (const [id, list] of Object.entries(g.spans)) {
+            const to = mapCard(id);
+            if (Array.isArray(list)) spans[to] = [...(spans[to] ?? []), ...list];
+        }
+        out.spans = spans;
+    }
     return out;
 }
 

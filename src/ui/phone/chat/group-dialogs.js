@@ -10,18 +10,21 @@ import {
     phoneWriteBlocked, getSession, groupCandidates, createGroup, setGroupOptions, addGroupMembersTo, removeGroupMemberFrom, groupWorldChoices, deleteSession,
 } from '../phone-store.js';
 import { INTRO_MAX } from '../../../phone-data.js';
-import { GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, GROUP_NAME_MAX } from '../../../phone-group.js';
+import { GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, GROUP_NAME_MAX, mergeOffKeys } from '../../../phone-group.js';
 import { avatarEl, cardInfo, openDialog, askConfirm, memberAvatarUrl } from './chat-ui.js';
 import { openChatSession } from './chat-app.js';
 import { startReply, roomSessionId, roomLeftAndBack } from './chat-room.js';
 
 /**
  * 一页群设定（建群的第二步、「群设定」共用）。返回 {node, read}：read() = {name, noDesc, noWi}（没勾的成员描述 / 世界书条目）。
+ * 保存时「没勾的集合」= (旧的 − 这次列表里出现过的) ∪ 这次勾掉的（phone-group.js mergeOffKeys）：这次没出现在列表里的条目（那本书暂时停用 / 改了范围、成员的卡关了自带世界书……），
+ *   以前取消过的状态原样保留；取条目列表出错时不改 noWi（read() 的结果里没有 noWi，而不是当成空列表）。
  * 世界书条目：这些成员能用到的、去重后的（phone-store.js groupWorldChoices，和私聊同一个函数逐成员取），默认全勾；
  *   一项可能来自好几处（同一本书 / 内容完全相同），勾掉时它的全部「来源钥匙」都记进 noWi。
  */
 async function settingsForm({ cardIds, cards, name = '', noDesc = [], noWi = [], withIntro = false }) {
-    const choices = await groupWorldChoices(cardIds).catch(() => []);
+    let wiFailed = false;
+    const choices = await groupWorldChoices(cardIds).catch(e => { wiFailed = true; console.warn('[群聊] 世界书条目没取出来', e?.message ?? e); return []; });
     const off = new Set(noWi), noD = new Set(noDesc);
     const nameIn = h('input', { type: 'text', class: 'ph-me-input ph-grp-name', 'data-fk': 'grp-name', maxLength: GROUP_NAME_MAX, value: name,
         placeholder: cardIds.map(id => cards.get(id)?.name ?? '').filter(Boolean).join('、') });
@@ -44,12 +47,13 @@ async function settingsForm({ cardIds, cards, name = '', noDesc = [], noWi = [],
         h('div', { class: 'ph-grp-list', 'data-fk': 'grp-desc-list' }, descBoxes),
         h('p', { class: 'imp-lead' }, `世界书条目（${choices.length} 条，已去重；取消的永远不参与）：`),
         h('div', { class: 'ph-grp-list ph-grp-wi', 'data-fk': 'grp-wi-list' },
-            wiBoxes.length ? wiBoxes : [h('p', { class: 'dim', 'data-fk': 'grp-wi-none' }, '这些成员没有能用的世界书条目。')]));
+            wiFailed ? [h('p', { class: 'dim', 'data-fk': 'grp-wi-failed' }, '世界书条目没读出来（这次保存不会改世界书的勾选）。')]
+                : wiBoxes.length ? wiBoxes : [h('p', { class: 'dim', 'data-fk': 'grp-wi-none' }, '这些成员没有能用的世界书条目。')]));
     const read = () => ({
         name: nameIn.value,
         ...(intro ? { intro: intro.value } : {}),
-        noDesc: descBoxes.map(l => l.querySelector('input')).filter(cb => !cb.checked).map(cb => cb.value),
-        noWi: wiBoxes.map(l => l.querySelector('input')).filter(cb => !cb.checked).flatMap(cb => cb.dataset.keys.split('\n')),
+        noDesc: mergeOffKeys(noDesc, cardIds, descBoxes.map(l => l.querySelector('input')).filter(cb => !cb.checked).map(cb => cb.value)),
+        ...(wiFailed ? {} : { noWi: mergeOffKeys(noWi, choices.flatMap(it => it.keys), wiBoxes.map(l => l.querySelector('input')).filter(cb => !cb.checked).flatMap(cb => cb.dataset.keys.split('\n'))) }),
     });
     return { node, read };
 }

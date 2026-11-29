@@ -23,6 +23,8 @@ export const GROUP_MAX_MEMBERS = 9;
 export const GROUP_NAME_MAX = 40;
 /** 「没勾的世界书条目」最多记多少个（防坏数据；正常一个群几十上百条） */
 export const GROUP_WI_KEYS_MAX = 5000;
+/** 一个成员在群里的「在群区间」最多记几段（进出进出……；防坏数据） */
+export const GROUP_SPANS_MAX = 20;
 /** 群消息并进成员私聊的时间线时，每条最长几个字（按码点；群里是短消息，超长的多半是粘贴进来的） */
 export const GROUP_EVENT_TEXT_MAX = 300;
 /** 群消息事件行的开头（「[群聊 周末小队] 阿明：好啊」）；私聊回复里模型照抄这种行时丢掉（phone-reply.js） */
@@ -52,7 +54,7 @@ export function normalizeGroup(g, cards) {
     if (!isObj(g)) return null;
     const out = {};
     for (const [k, v] of Object.entries(g)) {
-        if (k === 'name' || k === 'noDesc' || k === 'noWi' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (k === 'name' || k === 'noDesc' || k === 'noWi' || k === 'spans' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
         out[k] = v;
     }
     const name = cleanGroupName(g.name);
@@ -62,7 +64,47 @@ export function normalizeGroup(g, cards) {
     if (noDesc.length) out.noDesc = noDesc;
     const noWi = uniqStrs(g.noWi, GROUP_WI_KEYS_MAX);
     if (noWi.length) out.noWi = noWi;
+    const spans = cleanSpans(g.spans);
+    if (spans) out.spans = spans;
     return out;
+}
+
+// ═══════════════════════════ 成员「在群区间」（2026-11-30：成员只知道自己在群里期间的消息） ═══════════════════════════
+
+/**
+ * PhoneSession.group.spans：{卡 id: [[加入, 离开|null], ...]}（毫秒；离开是 null = 现在还在群里）。
+ * 【只记「不是从建群起一直在」的成员】：建群时的成员、没被动过的老群 = 没有这一项 = 从头到现在都在群里（memberSpans）。
+ * 加人时新增一段 [now, null]；移人时把它最后那段（没有就补一段 [0, now]）合上；再加回来时再加一段。
+ * 读入容错：不是对象 = 没有；每段两头必须是有限数字（离开可以是 null），其余的丢掉；每人最多 GROUP_SPANS_MAX 段（留最近的），最多 GROUP_MAX_MEMBERS × 4 个人；空不写。
+ * @returns {Record<string, [number, number|null][]>|null}
+ */
+function cleanSpans(v) {
+    if (!isObj(v)) return null;
+    const out = {};
+    for (const [id, list] of Object.entries(v).slice(0, GROUP_MAX_MEMBERS * 4)) {
+        if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype' || !Array.isArray(list)) continue;
+        const spans = list.filter(p => Array.isArray(p) && Number.isFinite(p[0]) && (p[1] === null || Number.isFinite(p[1]))).map(p => [p[0], p[1]]).slice(-GROUP_SPANS_MAX);
+        if (spans.length) out[id] = spans;
+    }
+    return Object.keys(out).length ? out : null;
+}
+
+/**
+ * 一个人在这个群里的「在群区间」。有记录（spans）按记录；没记录：现在是成员 = 一直在（[[0, null]]：消息的时间戳不会比 0 还早），不是成员 = 从没在 / 老版本移出的（[]）。
+ * @param {{cards?: string[], group?: {spans?: Object}}} g
+ * @param {string} cardId
+ * @returns {[number, number|null][]}
+ */
+export function memberSpans(g, cardId) {
+    const rec = g?.group?.spans?.[cardId];
+    if (Array.isArray(rec) && rec.length) return rec;
+    return Array.isArray(g?.cards) && g.cards.includes(cardId) ? [[0, null]] : [];
+}
+
+/** 这个时间点（毫秒）在不在某人的在群区间里：加入时刻（含）到离开时刻（不含）。时间不是有限数字（坏消息）按 0 算 */
+export function inSpans(spans, at) {
+    const t = Number.isFinite(at) ? at : 0;
+    return spans.some(([from, to]) => t >= from && (to === null || t < to));
 }
 
 // ═══════════════════════════ 名字 ═══════════════════════════
@@ -156,6 +198,19 @@ export function worldItems(members, books) {
     return items;
 }
 
+/**
+ * 保存群设定时算新的「没勾的集合」（noWi / noDesc 共用）：新 = (旧 − 这次列表里出现过的全部钥匙) ∪ 这次勾掉的。
+ * 为什么不能只取这次画出来的勾选框：以前取消过、但这次列表里没有的条目（那本书暂时停用 / 改了范围 / 解绑、成员的卡关了自带世界书、卡被删）保存后钥匙会丢，
+ * 书恢复后条目就进了群的请求，违反「取消的永远不参与」。这次列表里没出现的，旧的取消状态原样保留。
+ * @param {string[]} oldOff    旧的没勾钥匙
+ * @param {string[]} shown     这次列表里出现的全部钥匙（勾着的和没勾的都算）
+ * @param {string[]} nowOff    这次没勾的钥匙
+ */
+export function mergeOffKeys(oldOff, shown, nowOff) {
+    const seen = new Set(shown ?? []);
+    return [...new Set([...(oldOff ?? []).filter(k => !seen.has(k)), ...(nowOff ?? [])])];
+}
+
 /** 这一项被勾掉了吗（它的任何一把钥匙在 noWi 里） */
 export const itemOff = (item, noWi) => { const off = noWi instanceof Set ? noWi : new Set(noWi ?? []); return item.keys.some(k => off.has(k)); };
 
@@ -191,7 +246,9 @@ export function speakerOf(line, members, userName) {
     const cands = [...(members ?? []).map(m => ({ id: m.id, label: m.label })), ...(isNonEmptyStr(userName) ? [{ user: true, label: userName }] : [])]
         .filter(c => isNonEmptyStr(c.label)).sort((a, b) => b.label.length - a.label.length);
     for (const c of cands) {
-        const re = new RegExp(`^(?:\\*\\*|【)?\\s*${esc(c.label)}\\s*(?:\\*\\*|】)?\\s*[:：]\\s*`);
+        // 括号半角全角都认：重名的标签是「阿明（2）」，模型常写成半角的「阿明(2)：」
+        const pat = esc(c.label).replace(/（/g, '[（(]').replace(/）/g, '[）)]');
+        const re = new RegExp(`^(?:\\*\\*|【)?\\s*${pat}\\s*(?:\\*\\*|】)?\\s*[:：]\\s*`);
         const m = re.exec(s);
         if (!m) continue;
         // 成员优先：用户和某个成员同名时，上面排序后成员在前（同长度时 sort 稳定，成员先放进去）
@@ -236,10 +293,29 @@ export function groupFormatText(max, example, userName) {
 // ═══════════════════════════ 群消息并进成员的私聊 ═══════════════════════════
 
 /**
+ * 没起群名的群，在成员私聊事件行里的固定称呼（2026-11-30 复核后）：以前用「成员名字拼起来」，加人 / 移人 / 成员卡改名都会让所有旧行跟着变，打断私聊的提示缓存。
+ * 现在：事件行开头第一个没名字的群是「[群聊]」，第二个起「[群聊 2]」「[群聊 3]」……（返回的是接在「群聊」后面的序号，第一个是 ''）按【建群顺序】（createdAt，一样时按会话 id）排；
+ * 排的是手机里【全部】没名字的群（不看谁在不在里面），所以成员增减不会改任何一个称呼。
+ * 仍然会改旧行的情况（如实写明）：给群起名 / 改名（那是用户在换称呼）；删掉一个更早建的没名字的群（后面的序号往前挪）。
+ * @param {{id: string, createdAt?: string, group?: {name?: string}}[]} groups
+ * @returns {Map<string, string>}  会话 id → 序号后缀（'' / '2' / '3'……，只含没名字的群）
+ */
+export function unnamedGroupLabels(groups) {
+    const list = (Array.isArray(groups) ? groups : []).filter(g => isGroupChat(g) && isNonEmptyStr(g.id) && !cleanGroupName(g.group?.name))
+        .sort((x, y) => String(x.createdAt ?? '') < String(y.createdAt ?? '') ? -1 : String(x.createdAt ?? '') > String(y.createdAt ?? '') ? 1 : x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+    return new Map(list.map((g, i) => [g.id, i === 0 ? '' : String(i + 1)]));
+}
+
+/**
  * 某个成员（viewer）和用户私聊时，要并进它时间线的群消息（用户定的：「群里聊的内容，成员在和用户私聊时知道」）。
- * 只看它【现在】是成员的那些群；每条群消息（不算 system 灰字）一条事件：
- *   「[群聊 <群名>] <谁>：<内容>」——谁 = 它自己 →「我」；用户 → 发给模型的「我」的名字（profile.name，没有是「对方」）；别的成员 → 卡名（没有 = 「一位群成员」）。
- * 【事件的文字只由这条消息本身决定】（同朋友圈事件）：新消息是新的一行，旧的一行不变，私聊的历史前缀稳定。群改名会让这些行一起变（和删帖一样，是唯一会改历史的情况）。
+ * 【成员只知道自己在群里期间的消息】（2026-11-30 复核后，像真实的群）：只取时间落在它「在群区间」（memberSpans）里的消息——
+ *   新加进群的人看不到进群之前的；被移出后新消息看不到、但自己在群期间的那些还记得；移出又加回来，中间那段看不到。没有区间记录的老群 = 现成员从头就在。
+ * 每条群消息（不算 system 灰字）一条事件：
+ *   「[群聊 <群称呼>] <谁>：<内容>」——群称呼由 o.groupName(群) 给：群名；没起群名是固定的序号（'' / '2' / '3'，unnamedGroupLabels；'' 时整行是「[群聊] …」），不随成员变；
+ *   谁 = 它自己 →「我」；用户 → 发给模型的「我」的名字（profile.name，没有是「对方」）；别的成员 → 卡名（没有 = 「一位群成员」）。
+ * 【事件的文字只由这条消息本身决定】（同朋友圈事件）：新消息是新的一行，旧的一行不变，私聊的历史前缀稳定。
+ *   会改旧行的情况（如实写明）：给群起名 / 改名；删掉更早建的没名字的群；说话人的卡改名或被删（行里的名字是现读卡名，卡没了变「一位群成员」）。
+ *   加人 / 移人不会改旧行。
  * 内容压成一行、最长 GROUP_EVENT_TEXT_MAX 字；图片 / 表情 / 搜图按原文（「[图片]」「[表情:名字]」「[图片:关键词]」），图不发。
  * 返回按时间排好；条数上限由 phone-prompt.js 按「保留气泡数」裁（和私聊自己的气泡分开计数）。反过来私聊的内容不进群（群的请求根本不调这里）。
  * @param {Object[]} groups   规范化过的群会话
@@ -251,21 +327,25 @@ export function groupEvents(groups, viewer, { userName, names = new Map(), group
     const out = [];
     let k = 0;
     for (const g of Array.isArray(groups) ? groups : []) {
-        if (!isGroupChat(g) || !g.cards?.includes(viewer)) continue;
+        if (!isGroupChat(g)) continue;
+        const spans = memberSpans(g, viewer);
+        if (!spans.length) continue;
         const gname = groupName(g);
         for (const m of g.messages ?? []) {
             if (m.role !== 'user' && m.role !== 'assistant') continue;
-            const who = m.role === 'user' ? (userName || '对方') : (m.from || g.cards[0]) === viewer ? '我' : (names.get(m.from || g.cards[0]) || '一位群成员');
+            if (!inSpans(spans, m.at)) continue;
+            const from = m.from || g.cards[0];
+            const who = m.role === 'user' ? (userName || '对方') : from === viewer ? '我' : (names.get(from) || '一位群成员');
             const text = Array.from(String(m.content ?? '').replace(/\s+/g, ' ').trim()).slice(0, GROUP_EVENT_TEXT_MAX).join('');
             if (!text) continue;
-            out.push({ at: Number.isFinite(m.at) ? m.at : 0, k: k++, text: `${GROUP_EVENT_PREFIX} ${gname}] ${who}：${text}` });
+            out.push({ at: Number.isFinite(m.at) ? m.at : 0, k: k++, text: `${GROUP_EVENT_PREFIX}${gname ? ` ${gname}` : ''}] ${who}：${text}` });
         }
     }
     return out.sort((a, b) => a.at - b.at || a.k - b.k).map(({ at, text }) => ({ at, text }));
 }
 
 /** 私聊回复里模型照抄的群消息事件行（「[群聊 周末小队] 我：……」）：不变成气泡 */
-export const isGroupEchoLine = line => isStr(line) && line.trim().startsWith(GROUP_EVENT_PREFIX + ' ');
+export const isGroupEchoLine = line => isStr(line) && /^\[群聊[ \]]/.test(line.trim());
 
 // ═══════════════════════════ 群头像：九宫格 ═══════════════════════════
 
@@ -315,21 +395,30 @@ export function gridLayout(n) {
  * 加成员：只加还不是成员的；总数不超过 GROUP_MAX_MEMBERS（超了 = {error}）。新成员的描述默认勾着（不进 noDesc）。
  * @returns {{session: Object}|{error: string}}
  */
-export function addGroupMembers(s, ids) {
+export function addGroupMembers(s, ids, now = Date.now()) {
     const add = uniqStrs(ids, GROUP_MAX_MEMBERS * 2).filter(id => !s.cards.includes(id));
     if (!add.length) return { session: s };
     if (s.cards.length + add.length > GROUP_MAX_MEMBERS) return { error: `一个群最多 ${GROUP_MAX_MEMBERS} 个成员` };
-    return { session: { ...s, cards: [...s.cards, ...add] } };
+    // 新成员（或被移出又加回来的）从这一刻起「在群里」：记一段 [now, null]；之前的消息它不知道（「成员只知道自己在群里期间的消息」）
+    const spans = { ...(s.group?.spans ?? {}) };
+    for (const id of add) spans[id] = [...(spans[id] ?? []), [now, null]].slice(-GROUP_SPANS_MAX);
+    const cards = [...s.cards, ...add];
+    return { session: { ...s, cards, group: normalizeGroup({ ...(s.group ?? {}), spans }, cards) ?? {} } };
 }
 
 /**
  * 移除一个成员：它以前说过的话留着（气泡上的 from 不动，界面照常显示它的名字和头像）。noDesc 里的它一起去掉。
  * 移到一个都不剩由调用方先确认、改成删群（这里返回 cards 为空的会话，phone-store.js 据此删群）。
  */
-export function removeGroupMember(s, cardId) {
+export function removeGroupMember(s, cardId, now = Date.now()) {
     if (!s.cards.includes(cardId)) return s;
     const cards = s.cards.filter(id => id !== cardId);
-    return { ...s, cards, group: normalizeGroup(s.group, cards) ?? {} };
+    // 合上它最后一段在群区间（没记录 = 从头一直在：补一段 [0, now]）：它仍然记得自己在群里那段时间的消息，之后的新消息它不知道
+    const cur = memberSpans(s, cardId).map(p => [...p]);
+    const last = cur[cur.length - 1];
+    if (last && last[1] === null) last[1] = now;
+    const spans = { ...(s.group?.spans ?? {}), [cardId]: cur };
+    return { ...s, cards, group: normalizeGroup({ ...(s.group ?? {}), spans }, cards) ?? {} };
 }
 
 /**

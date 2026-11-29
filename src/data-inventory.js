@@ -336,12 +336,12 @@ export const STORE_KEYS = {
             + '换头像 / 换回 / 删好友时旧头像图同一个事务删掉（phone-photo.js photoIdsOf 把它算作这个会话引用的图）',
     },
     phoneGroup: {
-        key: 'phonechat:<sessionId>', what: '群聊（2026-11-30，types.js「群聊」）：会话上的 group {name?: 群名, noDesc?: 不进提示的成员描述（卡 id）, noWi?: 没勾的世界书条目（来源钥匙）}、'
+        key: 'phonechat:<sessionId>', what: '群聊（2026-11-30，types.js「群聊」）：会话上的 group {name?: 群名, noDesc?: 不进提示的成员描述（卡 id）, noWi?: 没勾的世界书条目（来源钥匙）, spans?: 成员的在群区间（卡 id → [[加入, 离开|null]]，毫秒）}、'
             + 'cards = 群成员（2–9 个）、消息上的说话人 from（卡 id）；目录条目上的 group: true / gname。私聊会话上的备注名 title（只影响显示，不进提示；群没有备注）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '群就是一个会话，跟着 phonechat 那一行走：进备份、恢复时并集，判重签名多一个 \'group\' 标记（成员 + 消息，不看群名和勾选）；'
-            + '新加的群里成员、说话人、noDesc、noWi 里卡自带条目的钥匙用 maps.cards 换算（映射不到的成员 = 卡不在本机，不进提示）。日历里给群的事项（\'g:<会话 id>\'）按会话 id 的映射换算。'
-            + '会发给模型：群的请求里有群名、成员名字、勾了的成员描述、勾了的世界书条目、群消息（「名字：内容」）；成员的私聊请求里带它所在群的消息（每行「[群聊 群名] 谁：内容」）。'
+            + '新加的群里成员、说话人、noDesc、spans 的键、noWi 里卡自带条目的钥匙用 maps.cards 换算（映射不到的成员 = 卡不在本机，不进提示）。日历里给群的事项（\'g:<会话 id>\'）按会话 id 的映射换算。'
+            + '会发给模型：群的请求里有群名、成员名字、勾了的成员描述、勾了的世界书条目、群消息（「名字：内容」）；成员的私聊请求里带它【在群期间】的群消息（每行「[群聊 群名] 谁：内容」，没起名的群是「[群聊]」「[群聊 2]」）。'
             + '备注名不发给模型。前端卡和脚本读不到',
     },
     phoneimg: {

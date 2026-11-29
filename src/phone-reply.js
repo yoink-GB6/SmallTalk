@@ -177,7 +177,8 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     const cap = Math.max((Number(maxBubbles) || 0) * 2, MIN_HARD_CAP);
     if (bubbles.length > cap) {
         const extra = bubbles.splice(cap - 1);
-        bubbles.push({ content: extra.map(b => b.content).join('\n'), ...(group ? { from: extra[0].from } : {}) });   // 并起来的那个不再是表情气泡
+        // 群聊里并起来的那个气泡算【最后一个被并进去的行的说话人】（2026-11-30 复核后；以前算第一个——几个人的话塞进一个人的气泡，换人说话的最后一段更接近「现在谁在说」）
+        bubbles.push({ content: extra.map(b => b.content).join('\n'), ...(group ? { from: extra[extra.length - 1].from } : {}) });   // 并起来的那个不再是表情气泡
     }
     // 群聊：没写完的那行也先认一下说话人（界面把「正在输入」画在这个人头上）；名字还没写完（「阿」）的照样当「正在输入」
     let pendingFrom = group ? (cur ?? fallback) : null;

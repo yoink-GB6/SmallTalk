@@ -203,10 +203,14 @@ export function buildPhonePrompt(args) {
     ctx.outlets = worldInfo.outlets ?? {};   // {{outlet::名字}} 在后面的文字里才取得到
     // 发网址（args.webPages）：抓到的网页正文附在【最后一条历史消息】（= 这一批还没被回过的用户气泡合成的那条）后面，只这一次请求有。
     // 放在世界书扫描【之后】：网页正文是别人写的东西，不该去触发世界书条目；放在上限估算之前：它要算进 token
-    if (Array.isArray(args.webPages) && args.webPages.length && hist.length && hist[hist.length - 1].role === 'user') {
+    // 2026-11-30：贴到【最后一条用户消息】上，不要求它是历史的最后一条——群消息 / 朋友圈事件按时间可能排在用户那条后面（历史末尾是 system 灰字），
+    // 以前要求「最后一条是 user」会让网页白抓一次、模型没看到正文。（发的图不受影响：photoOf 是按每条里的图片气泡算的，和位置无关）
+    let lastUser = -1;
+    for (let i = hist.length - 1; i >= 0; i--) { if (hist[i].role === 'assistant') break; if (hist[i].role === 'user') { lastUser = i; break; } }   // 它后面已经有回复 = 没有新用户消息，不附
+    if (Array.isArray(args.webPages) && args.webPages.length && lastUser >= 0) {
         const block = pagesBlock(args.webPages);
         if (block) {
-            const last = hist.length - 1;
+            const last = lastUser;
             hist[last].content += NL2 + block;
             const pc = photoOf[last];
             if (pc) pc.content.push({ type: 'text', text: NL2 + block });   // 带图的那条是内容块数组：多加一个文字块
