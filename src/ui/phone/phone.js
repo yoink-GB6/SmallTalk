@@ -57,6 +57,8 @@ import { createStatusBar } from './statusbar.js';
 import { APPS, SETTINGS_PAGES, buildAppView } from './apps.js';
 import { initWallpaper } from './wallpaper.js';
 import { onPhoneChange, unreadTotal, ensurePhoneLoaded } from './phone-store.js';
+import { initPlayer } from './music/player.js';       // Music 的 <audio> 放进常驻层（initPhone 里）
+import { createNowBar } from './music/now-bar.js';    // 桌面 / 锁屏上的「正在播放」小条
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -381,6 +383,7 @@ function buildLock(extra) {
     extra.lockDate = h('div', { class: 'ph-lock-date' });
     return h('section', { class: 'ph-view ph-lock', 'data-view': 'lock' },
         h('div', { class: 'ph-lock-clock' }, extra.lockTime, extra.lockDate),
+        createNowBar({ where: 'lock' }),     // 正在放歌时才出现（music/now-bar.js）
         h('div', { class: 'ph-lock-foot' }, finger));   // 不写提示文字，只留指纹图标（aria-label 给读屏用）
 }
 
@@ -391,7 +394,7 @@ function buildHome() {
     }, h('span', { class: 'ph-tile-plate' }, icon(app.icon), h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }),   // 红点见 setSettingsBadge
         app.id === 'chat' ? h('span', { class: 'ph-count', hidden: true, 'aria-hidden': 'true' }) : null),   // Chat 的未读数，见 syncBadges
         h('span', { class: 'ph-tile-name' }, app.name)));
-    return h('section', { class: 'ph-view ph-home', 'data-view': 'home', hidden: true }, h('div', { class: 'ph-grid' }, tiles));
+    return h('section', { class: 'ph-view ph-home', 'data-view': 'home', hidden: true }, h('div', { class: 'ph-grid' }, tiles), createNowBar({ where: 'home' }));
 }
 
 export function initPhone() {
@@ -412,6 +415,7 @@ export function initPhone() {
                 h('button', { class: 'ph-homebar', type: 'button', onclick: togglePhone }, h('span', { class: 'ph-homebar-line' })),
                 h('div', { class: 'ph-persist', 'aria-hidden': 'true' }))));   // ★ 常驻层：见文件头
     document.body.append(root);
+    initPlayer(root.querySelector('.ph-persist'));   // ★ 音乐的 <audio> 住在常驻层里，收起手机 / 切应用都不会停
     initWallpaper(root);   // 三张壁纸接到 #phone 的 CSS 变量上（wallpaper.js）
     bindDrag(status);
     toggleBtn?.append(h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }));   // 顶栏图标上的红点

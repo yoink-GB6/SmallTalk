@@ -2142,3 +2142,39 @@ export {};
 //   PhoneSession.avatarSeen   见 C（跟着会话走，判重签名不看）
 //   PhoneIndexEntry.avatar    = chatAvatar.img（能重建）
 // ■ 本任务新增的自动请求只有 describeMyAvatar 一条（换头像那一下、最多一次）；B 的搜图 / 下载只在角色写了标记的那次平时请求的回复之后发生，不是模型请求。
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 音乐（2026-11-29，手机 Music 应用）
+// ═══════════════════════════════════════════════════════════════════════════
+// 范围：手机里的一个小播放器——上传本机音频、建歌单、播放器自己写（不引库）、带歌词文件时知道唱到哪一句。
+// 不登录任何音乐平台、不从网上拉歌、歌词也不会自动从网上找；不发任何模型请求、不出外网。
+// 纯函数在 src/music.js（ID3v2 / LRC 解析、播放顺序、读入容错），数据层 src/ui/phone/music/music-store.js，
+// 播放器 player.js（<audio> 住在 #phone 的常驻层 .ph-persist 里，所以离开应用 / 收起手机都不断），界面 music-app.js、桌面和锁屏的小条 now-bar.js。
+//
+// ■ 存储（IndexedDB 的键；没用过 Music 的人一个都没有；播放 / 切歌 / 改歌单只写小记录，绝不重写音频）
+//   musicindex     MusicIndex = {version: 1, tracks: MusicTrack[], lists: MusicList[]}
+//   musicstate     MusicState = {trackId?, listId?, pos?, mode?, volume?}   上次播放到哪（当前选择；只读标签页 / 写被拒时静默不写）
+//   music:<id>     音频本体 Blob（≤ 40 MB；类型取文件的 MIME，没有就按扩展名猜）
+//   musicart:<id>  封面 Blob（长边 ≤ 512 的 JPEG；没有内嵌封面就没有这个键）
+//   musiclrc:<id>  歌词原文 string（≤ 20 万字；没有歌词就没有这个键）
+//   一首歌的「索引条目 + 音频 + 封面 + 歌词」在同一个事务里写（ui/state.js patchPhone → store.transact）：配额满时整个作废，不留半截数据；
+//   删歌时索引、所有歌单、三种本体、正好记着的 musicstate.trackId 同一个事务里一起去掉。
+//   整体备份这一版【没接】（data-inventory.js 登记为「暂不进备份（待接入）」；ui/backup.js 的 isBackupKey 是白名单，music* 不在里面）。
+//   「清空所有数据」删库里的全部键，音乐也在其中。
+//
+// ■ 类型
+//   MusicTrack = {id, title, artist, album, dur: 秒(0=未知), bytes, type: MIME, cover: boolean, lyric: 0 无 | 1 纯文本 | 2 带时间戳, addedAt}
+//   MusicList  = {id, name, ids: 曲目 id[]（顺序就是播放顺序）}   「全部歌曲」是内置的，不存；删歌单不删歌；歌单里的 id 读入时整理，不在曲库里的丢掉
+//   MusicState.mode = 'seq'（顺序，放到最后停）| 'one'（单曲循环）| 'shuffle'（随机，一轮不重复）；volume 0–1；pos 秒
+//
+// ■ 歌名 / 歌手 / 专辑的来源：先读文件开头的 ID3v2 标签（TIT2 / TPE1 / TALB；v2.2 / 2.3 / 2.4；Latin-1、UTF-16、UTF-8 都认，标成 Latin-1 的 UTF-8 / GBK 会猜），
+//   读不到就用文件名（「歌手 - 歌名」拆开）；都可以在歌曲详情里手改。封面取 APIC（优先「封面」类型）、内嵌歌词取 USLT。
+//   别的格式（m4a / ogg / flac 的标签）这一版读不到，用文件名。
+// ■ 歌词：.lrc（[mm:ss.xx]，一行多个时间戳、[ti:] 等头信息、[offset:±毫秒]）和纯文本。来源只有三种：添加时同一批里同名的 .lrc、歌曲详情里选 .lrc / 粘贴、标签里的 USLT。
+//   带时间戳的会滚动并高亮当前这句，点某一句跳到那里；纯文本只显示。
+//
+// ■ 给角色知道在听什么的接口（这次只留接口，不接进任何提示 / 请求）
+//   player.js 导出 nowPlaying() → null | {title: string, artist: string, lyric?: string, playing: true}
+//   只在正在播放（没暂停、没放完）时返回；lyric 是此刻这一句（只有带时间戳的歌词、已经唱到某句、那句不是空的才有）；artist 没有时是空字符串。纯读取，同步。
+//
+// ■ 写入被拒（只读标签页、停止保存之后、正在恢复备份）：能播放已有的歌；添加 / 删除 / 改歌单 / 挂歌词 / 改歌名的入口禁用并写明原因；播放位置静默不存。

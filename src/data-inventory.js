@@ -344,6 +344,35 @@ export const STORE_KEYS = {
         kind: 'pointer', backup: 'no', restore: 'none', fresh: 'remap', export: null,
         how: '能从会话记录重建（对不上时 phone-store.js 读全部会话重建）；和会话写在同一个事务里；恢复时按「本机的会话 + 新会话」整份重算',
     },
+    // ── 音乐（2026-11-29，手机 Music 应用；契约 types.js「音乐」）──
+    // 这五行都是「内容」，但【这一版整体备份还没接】（之后专门的任务会把音乐做成 zip 备份）：backup = 'no'、restore = 'none'。
+    // 所以现在换设备 / 清站点数据，歌就没了；曲库页底部写着「音乐暂时不在整体备份里」。「清空所有数据」删库里全部键，音乐也在里面。
+    // isBackupKey（ui/backup.js）是白名单（global / card: / chat: / preset: / cardvars: / 手机的键），music* 一个都不在里面，备份不会误带、也不会被恢复碰到。
+    music: {
+        key: 'music:<trackId>', what: '一首歌的音频本体（Blob；单曲 ≤ 40 MB；mp3 / m4a / aac / ogg / opus / wav / flac，以浏览器 <audio> 能播为准）',
+        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '暂不进整体备份（待接入）。和索引条目、封面、歌词在【同一个事务】里写，配额满时整个作废，不会留下「索引里有、音频没写进去」的半截数据；删歌时同一个事务里一起删。不发给模型、前端卡和脚本读不到',
+    },
+    musicindex: {
+        key: 'musicindex', what: '曲库索引 {version, tracks: [{id, title, artist, album, dur, bytes, type, cover, lyric(0 无 / 1 纯文本 / 2 带时间戳), addedAt}], lists: [{id, name, ids}]}（小，只写它不重写音频）',
+        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '暂不进整体备份（待接入）。读入时整理（music.js normalizeMusicIndex：坏条目丢掉、歌单里指向不存在的歌的 id 去掉、重复 id 去掉），坏了也不会让页面打不开。没用过 Music 的人没有这个键',
+    },
+    musicstate: {
+        key: 'musicstate', what: '上次播放到哪：{trackId, listId, pos, mode, volume}（播放中每 5 秒、暂停时、页面隐藏时写一次，只读标签页静默不写）',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '是「当前选择」（当前听哪首、播放模式、音量）：永远不进备份，恢复时不动，空浏览器 = 什么都不记得。只有真的播放过才会有这个键',
+    },
+    musicart: {
+        key: 'musicart:<trackId>', what: '一首歌的封面（缩到长边 ≤ 512 的 JPEG Blob；歌里没有内嵌封面就没有这个键）',
+        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '暂不进整体备份（待接入）；跟着歌走（同一个事务写入 / 删除）',
+    },
+    musiclrc: {
+        key: 'musiclrc:<trackId>', what: '一首歌的歌词原文（字符串，≤ 20 万字；.lrc 或纯文本；没有歌词就没有这个键）。来源只有用户自己选的 .lrc 文件、粘贴的文本和音频标签里的内嵌歌词，不会从网上找',
+        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '暂不进整体备份（待接入）；跟着歌走。播放时才解析（music.js parseLrc）',
+    },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',
         kind: 'legacy', backup: 'no', restore: 'none', fresh: 'none', export: null,
