@@ -5,6 +5,8 @@
 // 要「现在几点」「随机数」的函数都从参数拿（now / rand），测试可以随便造时间，不用真等。
 
 // 不 import 别的模块：phone-calendar.js、phone-reply.js、phone-prompt.js 都要 import 这里，反过来会成环。
+// 唯一的例外是 phone-kind.js（私聊 / 群聊的判断，2026-11-30 拉群）：它自己不 import 任何东西，不会成环。
+import { isGroupChat, isPrivateChat } from './phone-kind.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyStr = v => typeof v === 'string' && v !== '';
@@ -166,8 +168,11 @@ export const friendAutoOn = session => session?.autoMsg !== false;
 /** 这个好友的自动请求开着吗：总开关开 + 这个好友的开关开（日历事项的触发、平时请求里拼「约定」规则都看它） */
 export const appointOn = (record, session) => autoSettings(record).on && friendAutoOn(session);
 
-/** 单聊、而且卡还在 */
-const liveSingle = (s, cardIds) => Array.isArray(s?.cards) && s.cards.length === 1 && isNonEmptyStr(s.cards[0]) && cardIds.has(s.cards[0]);
+/**
+ * 能自动发消息的会话：私聊且卡还在；或者群聊且至少还有一个成员的卡在（2026-11-30 拉群：群整体当成一个会话加入同一个轮换、共用每日次数）。
+ * 群里卡被删了的成员只是不再出现在提示里（phone-gen.js），整个群只在一个成员都不剩时才「只能看」。
+ */
+export const liveChat = (s, cardIds) => (isGroupChat(s) ? Array.isArray(s.cards) && s.cards.some(id => isNonEmptyStr(id) && cardIds.has(id)) : isPrivateChat(s) && cardIds.has(s.cards[0]));
 
 /**
  * 这次检查里有资格被问「要不要主动找对方」的会话，按谁先轮到排好（契约「主动消息」的资格 1–5 和排序）。
@@ -181,7 +186,7 @@ export function proactiveCandidates(sessions, { now, record, cardIds, skip = new
     const t = now.getTime();
     const who = new Set(usageToday(record?.autoUsage, now).who);
     return (Array.isArray(sessions) ? sessions : [])
-        .filter(s => s && liveSingle(s, cardIds) && friendAutoOn(s) && !skip.has(s.id) && !who.has(s.id)
+        .filter(s => s && liveChat(s, cardIds) && friendAutoOn(s) && !skip.has(s.id) && !who.has(s.id)
             && t - lastActivityAt(s) >= AUTO_GAP_MS && unansweredAutoBatches(s.messages) < AUTO_MAX_UNANSWERED)
         .sort((a, b) => lastActivityAt(b) - lastActivityAt(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

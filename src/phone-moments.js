@@ -10,6 +10,7 @@
 // 只 import phone-web.js（搜图气泡的地址清洗）和 phone-auto.js（时间、本地日期、模拟时间戳）：phone-reply.js / phone-prompt.js / phone-backup.js 都要 import 这里，反过来会成环。
 
 import { cleanWebImg, parseSourced, BUILTIN_SOURCES } from './phone-web.js';
+import { isPrivateChat } from './phone-kind.js';   // 群聊不参与朋友圈（2026-11-30 拉群：群不是朋友圈里的角色，成员各自作为好友照旧参与）
 import { localDay, phoneTimeText, simulatedAt, MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings } from './phone-auto.js';
 
 export { MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings };
@@ -534,7 +535,7 @@ export function roundCandidates(sessions, { now, phoneRecord, moments, cardIds }
     const list = (Array.isArray(sessions) ? sessions : []).filter(Boolean)
         .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || (a.id < b.id ? -1 : 1));
     for (const s of list) {
-        if (!Array.isArray(s.cards) || s.cards.length !== 1 || !isNonEmptyStr(s.cards[0]) || !cardIds.has(s.cards[0])) continue;
+        if (!isPrivateChat(s) || !cardIds.has(s.cards[0])) continue;
         const cardId = s.cards[0];
         if (byCard.has(cardId) || who.has(cardId)) continue;
         const made = Date.parse(s.createdAt ?? '');

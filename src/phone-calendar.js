@@ -12,7 +12,8 @@
 // 要「现在几点」的函数都从参数拿（now），测试可以随便造时间。重复事项按本地时间展开（每天 8 点就是本地的 8 点；夏令时的那一小时不特别处理）。
 // 只 import phone-auto.js（它不 import 任何东西）：phone-data.js 要 import 这里（会话的规范化），反过来会成环。
 
-import { phoneTimeText, lastActivityAt, autoSettings, friendAutoOn, SKIP_TOKEN, unansweredAutoBatches, AUTO_MAX_UNANSWERED } from './phone-auto.js';
+import { phoneTimeText, lastActivityAt, autoSettings, friendAutoOn, SKIP_TOKEN, unansweredAutoBatches, AUTO_MAX_UNANSWERED, liveChat } from './phone-auto.js';
+import { isPrivateChat, isGroupTarget, sessionTarget } from './phone-kind.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -187,7 +188,8 @@ export function lastAtOrBefore(ev, t) {
 // ═══════════════════════════ 「已结束」「到点了」 ═══════════════════════════
 
 /** 这个事项和这张卡有关吗（所有好友 / 列表里有它） */
-export const eventFor = (ev, cardId) => ev.who === 'all' || (Array.isArray(ev.who) && ev.who.includes(cardId));
+// 2026-11-30 拉群：对象可以是卡 id（私聊好友）或 'g:<会话 id>'（群，phone-kind.js groupTarget）。「所有好友」【不包含群】（用户定的），群要单独勾上
+export const eventFor = (ev, target) => (ev.who === 'all' ? !isGroupTarget(target) : Array.isArray(ev.who) && ev.who.includes(target));
 
 /** 会话建的时间（毫秒；读不出来 = 0） */
 const createdMs = s => { const t = Date.parse(s?.createdAt ?? ''); return Number.isFinite(t) ? t : 0; };
@@ -236,8 +238,8 @@ export function dueFor(events, cardId, floor, now) {
     return out.sort((a, b) => a.last - b.last || (a.ev.id < b.ev.id ? -1 : 1));
 }
 
-/** 单聊、而且卡还在 */
-const liveSingle = (s, cardIds) => Array.isArray(s?.cards) && s.cards.length === 1 && isNonEmptyStr(s.cards[0]) && cardIds.has(s.cards[0]);
+/** 能收日历提醒的会话的「对象」：私聊且卡还在 → 卡 id；群里至少还有一个成员的卡在 → 'g:<会话 id>'（phone-auto.js liveChat）；别的 = null */
+const liveTarget = (s, cardIds) => (s && liveChat(s, cardIds) ? sessionTarget(s) : null);
 
 /** 这个好友连着 AUTO_MAX_UNANSWERED 批自动消息没回：日历到点也先不发（见 dueSessions） */
 export const calendarHeld = s => unansweredAutoBatches(s?.messages) >= AUTO_MAX_UNANSWERED;
@@ -260,9 +262,9 @@ export function dueSessions(events, sessions, { now, record, cardIds, skip = new
     const t = now.getTime();
     const seen = new Set(), out = [];
     for (const s of Array.isArray(sessions) ? sessions : []) {
-        if (!s || !liveSingle(s, cardIds)) continue;
-        const cardId = s.cards[0];
-        if (seen.has(cardId)) continue;
+        // cardId 沿用旧名字，值是「对象」：私聊 = 卡 id，群 = 'g:<会话 id>'（2026-11-30 拉群）
+        const cardId = liveTarget(s, cardIds);
+        if (!cardId || seen.has(cardId)) continue;
         seen.add(cardId);
         if (!friendAutoOn(s) || skip.has(s.id) || calendarHeld(s)) continue;
         const items = dueFor(events, cardId, handledAt(s), t);
@@ -291,9 +293,10 @@ export const dueBubbleAt = (items, now) => Math.min(Math.max(...items.map(x => x
 export function agendaView(events, sessions, { now, cardIds }) {
     const friends = [], seen = new Set();
     for (const s of Array.isArray(sessions) ? sessions : []) {
-        if (!liveSingle(s, cardIds) || seen.has(s.cards[0])) continue;
-        seen.add(s.cards[0]);
-        friends.push({ cardId: s.cards[0], floor: handledAt(s) });
+        const target = liveTarget(s, cardIds);
+        if (!target || seen.has(target)) continue;
+        seen.add(target);
+        friends.push({ cardId: target, floor: handledAt(s) });
     }
     const upcoming = [], ended = [];
     for (const ev of Array.isArray(events) ? events : []) {
@@ -353,7 +356,7 @@ export function calendarDueNote(items, now) {
  * @param {Date} now
  */
 export function calendarPromptNote(events, session, now) {
-    const cardId = session?.cards?.length === 1 ? session.cards[0] : null;
+    const cardId = sessionTarget(session);   // 私聊 = 卡 id；群 = 'g:<会话 id>'（2026-11-30）
     if (!cardId || !events?.length) return '';
     const t = now.getTime();
     const mine = events.filter(ev => eventFor(ev, cardId));
@@ -594,7 +597,7 @@ export function migrateAppointments(rec, sessions, { newId }) {
     const sigs = new Set(events.map(eventSig));
     const out = [];
     for (const s of todo) {
-        const cardId = s.cards?.length === 1 ? s.cards[0] : null;
+        const cardId = isPrivateChat(s) ? s.cards[0] : null;
         if (cardId) for (const ev of legacyToEvents(s, cardId, newId)) { if (!sigs.has(eventSig(ev))) { sigs.add(eventSig(ev)); events.push(ev); } }
         const { appointments: _a, ...rest } = s;
         out.push(rest);

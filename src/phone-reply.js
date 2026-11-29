@@ -15,6 +15,7 @@ import { parseWebImageMark, webImageToken, BUILTIN_SOURCES } from './phone-web.j
 import { stripAppointTokens } from './phone-calendar.js';
 import { stripAvatarTokens, isAvatarTokenPrefix } from './phone-avatar.js';
 import { isMomentEchoLine } from './phone-moments.js';
+import { speakerOf, isGroupEchoLine } from './phone-group.js';
 
 /** 一行里的表情标记：[表情:名字] 或 [表情：名字]（全角冒号）。名字里不能有 ] 和换行 */
 export const STICKER_TOKEN = /\[表情[:：]\s*([^\]\n]*?)\s*\]/g;
@@ -135,14 +136,29 @@ export function userParts(text, stickers, opts) {
  * @param {{maxBubbles?: number, stickers?: {id: string, name: string}[], charName?: string, partial?: boolean, webImage?: boolean, webSources?: {code: string, kind: string}[]}} [opts]
  * @returns {{bubbles: {content: string, sticker?: string, webq?: string, webvia?: string}[], pending: string, appointments: string[], avatar: {kind: string, arg: string}[]}}
  */
-export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '', partial = false, webImage = false, webSources = BUILTIN_SOURCES } = {}) {
+export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '', partial = false, webImage = false, webSources = BUILTIN_SOURCES, members = null, lastSpeaker = null, userName = '' } = {}) {
     const body = stripWrappers(text);
     const lines = body.split(LINE_SPLIT);
     // 流式中：最后一段还没遇到换行 = 没写完，单独放进 pending（它可能是半个表情标记，先不切）
     let pendingRaw = '';
     if (partial) pendingRaw = lines.pop() ?? '';
     const bubbles = [], appointments = [], avatar = [];
-    for (const raw0 of lines) {
+    // 群聊（2026-11-30，types.js「群聊」的「说话人归属」）：members = [{id, label}]。每行先认开头的「名字：」（phone-group.js speakerOf），
+    // 认出来的记成当前说话人、去掉前缀再走下面同一套切法；认不出名字的行归给当前说话人（这一批里上一个说话的人），
+    // 这一批第一行就认不出 → 会话里最近说过话、而且还是成员的那位（lastSpeaker），再没有 → 第一个成员。
+    // 模型替用户说话的行（「<用户名>：……」）整行丢掉。切出来的每个气泡带 from（卡 id）。私聊（members 为 null）完全照旧
+    const group = Array.isArray(members) && members.length ? members : null;
+    const fallback = group ? (group.some(m => m.id === lastSpeaker) ? lastSpeaker : group[0].id) : null;
+    let cur = null;
+    for (const line0 of lines) {
+        let raw0 = line0;
+        if (group) {
+            const sp = speakerOf(raw0, group, userName);
+            if (sp?.user) continue;
+            if (sp) { cur = sp.id; raw0 = sp.rest; }
+            else if (!cur && raw0.trim()) cur = fallback;
+        }
+        const n0 = bubbles.length;
         const st = stripAppointTokens(raw0);
         appointments.push(...st.tokens);
         const av = stripAvatarTokens(st.line);
@@ -151,16 +167,24 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         const line = cleanLine(raw, charName);
         if (!line || isTagLine(line)) continue;
         // 朋友圈（2026-11-29）：历史里有「[朋友圈] ……」这种事件行，模型偶尔会照抄一行到聊天回复里——这种行不是聊天，不变成气泡
-        if (isMomentEchoLine(line)) continue;
+        if (isMomentEchoLine(line) || isGroupEchoLine(line)) continue;   // 群消息事件行（「[群聊 …] …」，2026-11-30）同理
         const wm = webImage ? parseWebImageMark(line, webSources) : null;
-        if (wm) { bubbles.push({ content: webImageToken(wm.q, wm.via), webq: wm.q, ...(wm.via ? { webvia: wm.via } : {}) }); continue; }
-        bubbles.push(...splitStickers(line, stickers));
+        if (wm) bubbles.push({ content: webImageToken(wm.q, wm.via), webq: wm.q, ...(wm.via ? { webvia: wm.via } : {}) });
+        else bubbles.push(...splitStickers(line, stickers));
+        if (group) for (let i = n0; i < bubbles.length; i++) bubbles[i].from = cur ?? fallback;
     }
     // 第 5 步：不硬卡 maxBubbles（模型常多一两条，丢了反而怪）；太多了才把多出来的并进最后一个
     const cap = Math.max((Number(maxBubbles) || 0) * 2, MIN_HARD_CAP);
     if (bubbles.length > cap) {
         const extra = bubbles.splice(cap - 1);
-        bubbles.push({ content: extra.map(b => b.content).join('\n') });   // 并起来的那个不再是表情气泡
+        bubbles.push({ content: extra.map(b => b.content).join('\n'), ...(group ? { from: extra[0].from } : {}) });   // 并起来的那个不再是表情气泡
+    }
+    // 群聊：没写完的那行也先认一下说话人（界面把「正在输入」画在这个人头上）；名字还没写完（「阿」）的照样当「正在输入」
+    let pendingFrom = group ? (cur ?? fallback) : null;
+    if (group && partial) {
+        const sp = speakerOf(pendingRaw, group, userName);
+        if (sp?.user) pendingRaw = '';
+        else if (sp) { pendingFrom = sp.id; pendingRaw = sp.rest; }
     }
     // 没写完的那行：已经是一个完整标签、或像是标签写到一半（<di、</div）→ 先不画「正在输入」，等这行写完再判断
     let pending = partial ? cleanLine(stripAvatarTokens(stripAppointTokens(pendingRaw).line).line, charName) : '';
@@ -168,5 +192,5 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     // 写到一半的「[约」「[约定」（冒号还没来）：也先不当「正在输入」的内容（它多半是约定标记，界面上只画三个点，这里只是不把半截字交出去）
     if (/^[[［【]\s*约?定?$/.test(pending)) pending = '';
     if (isAvatarTokenPrefix(pending)) pending = '';   // 「[换」「[搜图换头」：换头像标记写到一半，同样不交出去
-    return { bubbles, pending, appointments, avatar };
+    return group ? { bubbles, pending, appointments, avatar, pendingFrom } : { bubbles, pending, appointments, avatar };
 }

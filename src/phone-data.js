@@ -16,6 +16,9 @@ import { cleanWebImg } from './phone-web.js';
 import { normalizeAutoSettings, normalizeAutoUsage } from './phone-auto.js';
 import { normalizeLegacyAppointments, normalizeHandledUntil } from './phone-calendar.js';
 import { cleanAvatarDesc, normalizeChatAvatar, normalizeAvatarSeen, userAvatarLine } from './phone-avatar.js';
+import { isGroupChat, isPrivateChat } from './phone-kind.js';
+import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS } from './phone-group.js';
+export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -607,7 +610,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /** 好友验证消息最长几个字（按码点） */
@@ -632,6 +635,9 @@ export function normalizeSession(s) {
     const cards = [...new Set(Array.isArray(s.cards) ? s.cards.filter(isNonEmptyStr) : [])];
     const messages = normalizeMessages(s.messages);
     const out = { id: s.id, cards };
+    // 群聊（2026-11-30，types.js「群聊」）：group 是对象 = 群；不是对象（没有 / 坏了）= 不是群（私聊照旧，存储形状一个字不变）
+    const group = normalizeGroup(s.group, cards);
+    if (group) out.group = group;
     const intro = cleanIntro(s.intro);
     if (intro) out.intro = intro;
     if (isNonEmptyStr(s.presetId) && s.presetId !== DEFAULT_PRESET_ID) out.presetId = s.presetId;
@@ -682,6 +688,22 @@ export function newSession({ id, cardId, intro, presetId, now, newId }) {
 }
 
 /**
+ * 建群（2026-11-30，types.js「群聊」）：成员 = 选的好友（卡 id，按选的顺序，去重；GROUP_MIN_MEMBERS–GROUP_MAX_MEMBERS 个，不对 = 抛错）；
+ * group = {name?, noDesc?, noWi?}（勾选页的结果，默认值不写）；intro（我的介绍，和私聊的好友验证消息同一个字段）非空时同样作为第一个用户气泡。
+ * @param {{id: string, cardIds: string[], name?: string, intro?: string, noDesc?: string[], noWi?: string[], presetId?: string, now: Date, newId?: () => string}} spec
+ */
+export function newGroupSession({ id, cardIds, name, intro, noDesc, noWi, presetId, now, newId }) {
+    const cards = [...new Set((Array.isArray(cardIds) ? cardIds : []).filter(isNonEmptyStr))];
+    if (cards.length < GROUP_MIN_MEMBERS) throw new Error(`建群至少要选 ${GROUP_MIN_MEMBERS} 个好友`);
+    if (cards.length > GROUP_MAX_MEMBERS) throw new Error(`一个群最多 ${GROUP_MAX_MEMBERS} 个成员`);
+    const s = newSession({ id, cardId: cards[0], intro, presetId, now, newId });
+    s.cards = cards;
+    // 字段顺序和 normalizeSession 一样（id、cards、group、……），读回来再写不会无谓地变
+    const { id: _i, cards: _c, ...rest } = s;
+    return { id, cards, group: normalizeGroup({ name: cleanGroupName(name), noDesc, noWi }, cards) ?? {}, ...rest };
+}
+
+/**
  * 「一张卡只有一个会话」（2026-11-29 用户定的）：哪些卡已经有单聊会话。按目录算（cards 恰好是一张卡的条目；以后的群聊不算）。
  * 恢复备份时可能出现一张卡两个会话（并集不丢内容），这里照样只算「有」。
  * @param {{sessions?: Record<string, {cards?: string[]}>}} index   'phoneindex'
@@ -690,7 +712,7 @@ export function newSession({ id, cardId, intro, presetId, now, newId }) {
 export function cardsWithSession(index) {
     const out = new Set();
     for (const e of Object.values(isObj(index?.sessions) ? index.sessions : {})) {
-        if (Array.isArray(e?.cards) && e.cards.length === 1 && isNonEmptyStr(e.cards[0])) out.add(e.cards[0]);
+        if (isPrivateChat(e)) out.add(e.cards[0]);   // 群聊不算（2026-11-30：目录条目上 group 是 true）
     }
     return out;
 }
@@ -704,6 +726,8 @@ export function cardsWithSession(index) {
 export function sessionCardsMissing(session, cardIds) {
     const cards = Array.isArray(session?.cards) ? session.cards : [];
     if (!cards.length) return [''];
+    // 群聊（2026-11-30）：卡被删的成员只是不再出现在提示里，还剩至少一个成员的卡在就能聊；一个都不剩才「只能看」（返回全部缺的）
+    if (isGroupChat(session)) return cards.some(id => cardIds.has(id)) ? [] : [...cards];
     return cards.filter(id => !cardIds.has(id));
 }
 
@@ -763,6 +787,8 @@ export function sessionIndexEntry(s) {
     const msgs = Array.isArray(s.messages) ? s.messages : [];
     const last = [...msgs].reverse().find(m => m.role !== 'system');
     const e = { cards: [...(s.cards ?? [])] };
+    // 群聊（2026-11-30）：目录条目上记 group: true（「一张卡一个私聊」、朋友圈的好友列表都按目录认）和群名 gname（列表显示用）。私聊的条目一个字不变
+    if (isGroupChat(s)) { e.group = true; if (s.group.name) e.gname = s.group.name; }
     if (s.title) e.title = s.title;
     Object.assign(e, { updatedAt: s.updatedAt ?? '', count: msgs.length, last: previewOf(last), lastAt: last ? last.at : 0, unread: unreadCount(s) });
     const fav = countHighlights(s.favorites);
@@ -836,7 +862,9 @@ export function makeBubbles(role, parts, { newId, now, gen, from, auto = false }
         if (p.sticker) m.sticker = p.sticker;
         if (p.image && role === 'user') m.image = p.image;
         if (p.webimg && role === 'assistant') { const wi = cleanWebImg(p.webimg); if (wi) m.webimg = wi; }
-        if (from) m.from = from;
+        // 说话人：群聊里每个气泡各自的（splitReply 切出来的 p.from，2026-11-30），没有就用统一给的 from；私聊两样都没有 = 不写
+        const f = role === 'assistant' && isNonEmptyStr(p.from) ? p.from : from;
+        if (f) m.from = f;
         return m;
     });
 }
@@ -912,6 +940,7 @@ export function favoriteItems(session) {
             const it = { id: h.id, index: h.from.floor, text: m.webimg ? PHOTO_TOKEN : m.content, role: m.role, at: m.at, favAt: h.at ?? 0 };
             if (m.sticker) it.sticker = m.sticker;
             if (m.image) it.image = m.image;   // 图片气泡（收藏页画缩略图用）
+            if (m.from) it.from = m.from;      // 群聊里是谁说的（2026-11-30；私聊的气泡没有 from）
             if (h.note) it.note = h.note;
             return it;
         })

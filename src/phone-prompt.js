@@ -27,9 +27,10 @@ import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS,
 import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
 import { webImageRule, pagesBlock } from './phone-web.js';
 import { phoneTimeText } from './phone-auto.js';
-import { charAvatarLine, cleanAvatarDesc, avatarRule } from './phone-avatar.js';
+import { charAvatarLine, cleanAvatarDesc, avatarRule, groupAvatarRule } from './phone-avatar.js';
 import { mergeTimeline } from './phone-moments.js';
 import { CALENDAR_RULE } from './phone-calendar.js';
+import { groupIntroText, groupAvatarLine, groupFormatText, groupMaxBubbles } from './phone-group.js';
 
 const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -40,8 +41,9 @@ const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
  * @param {{appoint: boolean, webImage: boolean}} o   appoint：这个会话的日历功能开着（phone-auto.js appointOn）；webImage：「让对方可以发网上的图片」开着
  * @returns {{appointRule?: string, avatarRule: string}}
  */
-export function fixedRules({ appoint, webImage }) {
-    return { ...(appoint ? { appointRule: CALENDAR_RULE } : {}), avatarRule: avatarRule(!!webImage) };
+export function fixedRules({ appoint, webImage, group = false }) {
+    // 群聊（2026-11-30）：换头像的标记换的是【群头像】，规则换成群的那一版（groupAvatarRule）；同样平时 / 自动都拼
+    return { ...(appoint ? { appointRule: CALENDAR_RULE } : {}), avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage) };
 }
 
 /** 「对方正在听歌」进请求时的长度上限（按码点）：歌名、歌手各 80，当前那句歌词 100（歌词文件是用户导入的，一行可能很长） */
@@ -63,6 +65,29 @@ export function stickerListText(stickers, withDesc) {
     return stickers.map(s => (withDesc && s.desc ? `${s.name}（${s.desc}）` : s.name)).join('、');
 }
 
+/**
+ * 群聊第一条 system 的开头一段（代替私聊的 preset.system；types.js「群聊」的提示结构）：
+ *   开头说明（群名、成员名单、「你同时扮演这几位」）+ 群头像的描述（有才加）
+ *   + 每个勾了描述的成员一段「关于 <名字>：」（卡的 description / personality / scenario，宏按【那个成员】替换：{{char}} = 它的名字）
+ *   + 「关于 <我>：」（发给模型的「我」：网名、签名、头像描述、这个群的「我的介绍」；都没有就不写这段）。
+ * 只由群设定和这几样决定：同一个群、设定不变时逐字节相同。
+ */
+function groupHeadText(group, { ctx, persona, userName }) {
+    const lines = [groupIntroText({ name: group.realName ?? '', labels: group.members.map(m => m.label), userName })];
+    const av = cleanAvatarDesc(group.avatarDesc);
+    if (av) lines.push(groupAvatarLine(av));
+    const blocks = [lines.join('\n')];
+    for (const m of group.members) {
+        if (!m.withDesc) continue;
+        const mctx = { ...ctx, char: m.label, description: m.description ?? '', personality: m.personality ?? '', scenario: m.scenario ?? '' };
+        const body = squeezeBlankLines(substitute(`${m.description ?? ''}\n${m.personality ?? ''}\n\n${m.scenario ?? ''}`, mctx));
+        blocks.push(body ? `关于${m.label}：\n${body}` : `关于${m.label}：（没有写设定）`);
+    }
+    const me = squeezeBlankLines(persona.description ?? '');
+    if (me) blocks.push(`关于${userName}：\n${me}`);
+    return blocks.join('\n\n');
+}
+
 /** 卡的 description 后面接一行「你现在的聊天头像：…」（有描述才接；卡的 description 空着就只有这一行） */
 export function withCharAvatar(description, desc) {
     const d = cleanAvatarDesc(desc);
@@ -78,10 +103,12 @@ export function withCharAvatar(description, desc) {
  * 朋友圈事件（role 'moment'，phone-moments.js mergeTimeline 并进来的，2026-11-29）：变成 role 'system' 的一条（另带 moment: true），相邻的几件事合成一条；
  *   和气泡一起算进最后 n 条。
  */
-export function historyMessages(messages, n, { stickers, userName, charName }) {
+export function historyMessages(messages, n, { stickers, userName, charName, speakerLabel = null, extraEvents = null }) {
     const byId = new Map(stickers.map(s => [s.id, s]));
     const list = (Array.isArray(messages) ? messages : []).filter(m => m.role === 'user' || m.role === 'assistant' || m.role === 'moment');
-    const recent = n > 0 ? list.slice(-n) : [];
+    let recent = n > 0 ? list.slice(-n) : [];
+    // 群消息（2026-11-30，types.js「群聊」：成员私聊时知道群里聊了什么）：和私聊自己的气泡【分开计数】——私聊照旧取最后 n 条，群消息另取最后 n 条，再按时间并进来
+    if (Array.isArray(extraEvents) && extraEvents.length && n > 0) recent = mergeTimeline(recent, extraEvents.slice(-n));
     const out = [];
     for (const m of recent) {
         if (m.role === 'moment') {
@@ -91,7 +118,9 @@ export function historyMessages(messages, n, { stickers, userName, charName }) {
             continue;
         }
         const st = m.sticker ? byId.get(m.sticker) : null;
-        const text = st ? stickerToken(st.name) : m.content;
+        const raw = st ? stickerToken(st.name) : m.content;
+        // 群聊：成员说的每一行写成「名字：内容」（和要它输出的格式一样，示范比说明管用）；用户的照旧
+        const text = speakerLabel && m.role === 'assistant' ? `${speakerLabel(m.from)}：${raw}` : raw;
         const piece = m.image ? { text, image: m.image } : { text };
         const prev = out[out.length - 1];
         if (prev && prev.role === m.role && !prev.moment) { prev.content += '\n' + text; prev.bubbles++; prev.pieces.push(piece); continue; }
@@ -132,7 +161,13 @@ export function buildPhonePrompt(args) {
     const card = args.cards?.[0] ?? {};
     const persona = args.persona ?? { name: 'User', description: '' };
     const userName = persona.name || 'User';
-    const charName = card.name || 'Assistant';
+    // 群聊（2026-11-30，types.js「群聊」）：args.group = {name, members: [{id, label, description, personality, scenario, withDesc}], labels: Map(卡 id → 名字，含退了群的), avatarDesc?}。
+    // 没有 args.group = 私聊，下面每一步都和以前逐字节一样
+    const group = args.group && Array.isArray(args.group.members) && args.group.members.length ? args.group : null;
+    const memberNames = group ? group.members.map(m => m.label) : [];
+    // {{char}} 在群里 = 成员名字用顿号连起来（世界书条目、表情提示这些群一级的文字里）；每个成员自己那段「关于」里 = 那个成员
+    const charName = group ? memberNames.join('、') : card.name || 'Assistant';
+    const speakerLabel = group ? (from => group.labels?.get(from) || group.members.find(m => m.id === from)?.label || (from ? '一位前成员' : group.members[0].label)) : null;
     const stickers = Array.isArray(args.stickers) ? args.stickers : [];
     const est = args.estimateTokens ?? defaultEstimate;
     const tokensOf = m => messageTokens(m, est);
@@ -142,7 +177,7 @@ export function buildPhonePrompt(args) {
 
     // 2. 历史（先做，宏的 chat 和世界书扫描都要它）。朋友圈动态（args.momentEvents）按时间并进来；没有 = 和以前一样
     const timeline = mergeTimeline(args.messages, args.momentEvents);
-    const hist = historyMessages(timeline, preset.history, { stickers, userName, charName });
+    const hist = historyMessages(timeline, preset.history, { stickers, userName, charName, speakerLabel, extraEvents: args.groupEvents });
     // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（freshPhotoIds）
     const given = args.images instanceof Map ? args.images : new Map(Object.entries(args.images ?? {}));
     const fresh = freshPhotoIds(args.messages);
@@ -153,7 +188,7 @@ export function buildPhonePrompt(args) {
     const variables = { local: {}, global: structuredClone(args.globalVariables ?? {}) };
     const ctx = {
         user: userName, char: charName,
-        description: withCharAvatar(card.description ?? '', args.charAvatarDesc), personality: card.personality ?? '', scenario: card.scenario ?? '', persona: persona.description ?? '',
+        description: group ? '' : withCharAvatar(card.description ?? '', args.charAvatarDesc), personality: group ? '' : card.personality ?? '', scenario: group ? '' : card.scenario ?? '', persona: persona.description ?? '',
         // 朋友圈事件不进宏的 chat、不参与世界书扫描：那是别人写的公开动态，不该去触发这张卡的世界书条目（没有动态时和以前一样）
         chat: hist.filter(e => !e.moment).map(({ role, name, content }) => ({ role, name, content })),
         variables, outlets: {}, now, seed: args.seed ?? '',
@@ -183,9 +218,11 @@ export function buildPhonePrompt(args) {
     if ((worldInfo.examplesBefore?.length ?? 0) + (worldInfo.examplesAfter?.length ?? 0)) info('世界书里「示例对话前 / 后」位置的条目在手机聊天里不用，没发');
 
     // 4. 第一条 system。我们自己的占位符先换掉，再交给宏（宏不认识它们）
-    const parts = [squeezeBlankLines(sub(preset.system))];
+    const parts = [group ? groupHeadText(group, { ctx, persona, userName }) : squeezeBlankLines(sub(preset.system))];
     if (wiText) parts.push(wiText);
-    parts.push(squeezeBlankLines(sub(preset.format.replaceAll('{{maxBubbles}}', String(preset.maxBubbles)))));
+    // 群里「怎么回」：固定的群格式（每行「名字：内容」），不用预设的 format（那段写着「不在前面写名字」）。条数上限 = groupMaxBubbles(预设的 maxBubbles)
+    if (group) parts.push(groupFormatText(groupMaxBubbles(preset.maxBubbles), memberNames[0], userName));
+    else parts.push(squeezeBlankLines(sub(preset.format.replaceAll('{{maxBubbles}}', String(preset.maxBubbles)))));
     // 角色搜图的规则（args.webImage，开关开着才有）：固定的字，放在「怎么回」后面、会变的表情列表前面——每次一样，不破坏前缀缓存。不写进聊天预设正文
     // 2026-11-30：规则里列出这次能用的来源（args.webSources，phone-web.js buildWebSources；不给 = 只有必应和维基）。来源没变时一字不差
     if (args.webImage) parts.push(webImageRule(args.webSources));

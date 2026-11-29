@@ -21,6 +21,7 @@ import {
     normalizePhoneRecord, normalizeSession, normalizeChatPreset, normalizeImage, normalizeStickers, normalizeWallpaper, normalizeProfile, cleanStickerName, cleanStickerDesc,
     stickerNamer, buildPhoneIndex, phoneDoc, phoneRecordHasContent, usedImageIds, builtinPreset, WALLPAPER_SLOTS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, MAX_STICKERS,
 } from './phone-data.js';
+import { isGroupChat, isGroupTarget, targetSessionId, groupTarget } from './phone-kind.js';
 import { mergeHighlights } from './highlight.js';
 import { MOMENTS_KEY, normalizeMoments, momentsForBackup, momentsImageIds, planMomentsImport, momentsSummaryBits } from './phone-moments.js';
 import { makeUniqueNamer } from './migrate.js';
@@ -198,7 +199,19 @@ export function chatPresetSig(p) {
  * @param {(id: string) => string} mapCard   卡 id 换算（本机这一边原样）
  */
 export function sessionSig(s, mapCard = x => x) {
-    return canonical([s.cards.map(mapCard), s.messages.map(m => [m.role, m.content, m.at, m.from ? mapCard(m.from) : null])]);
+    const body = [s.cards.map(mapCard), s.messages.map(m => [m.role, m.content, m.at, m.from ? mapCard(m.from) : null])];
+    // 群聊（2026-11-30，types.js「群聊」）：签名里多一个 'group' 标记（成员集合 + 消息照旧），只剩一个成员的群不会和那张卡的私聊撞成「重复」。
+    // 群名、勾选（noDesc / noWi）、备注不算内容。私聊的签名一个字不变
+    return canonical(isGroupChat(s) ? [...body, 'group'] : body);
+}
+
+/** 群设定里的卡 id 换算：noDesc 里的卡 id；noWi 的钥匙里卡自带的那种（'c:<卡 id>:<uid>'）。书名的钥匙原样 */
+function mapGroup(g, mapCard) {
+    if (!isObj(g)) return g;
+    const out = { ...g };
+    if (Array.isArray(g.noDesc)) out.noDesc = g.noDesc.map(id => (isNonEmptyStr(id) ? mapCard(id) : id));
+    if (Array.isArray(g.noWi)) out.noWi = g.noWi.map(k => { const m = /^c:([^:]*):(.*)$/s.exec(String(k)); return m ? `c:${mapCard(m[1])}:${m[2]}` : k; });
+    return out;
 }
 
 // ───────────────────────────── 壁纸（设置） ─────────────────────────────
@@ -420,12 +433,14 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
     const favChanged = new Map();   // 本机会话 id → 并好收藏的新记录
     const legacyEvents = [];        // 旧备份会话上的约定转出来的日历事项（2026-11-30）
     const sessionIds = new Set(localSessions.map(s => s.id));
+    const sessionIdMap = new Map();   // 备份里的会话 id → 本机的（新加的 = 新 id，重复的 = 本机那个）；日历里「给群」的事项（'g:<会话 id>'）按它换算
     for (const raw of Array.isArray(backupPhone.sessions) ? backupPhone.sessions : []) {
         const s = normalizeSession(raw);
         if (!s) { summary.skipped.push('1 个手机会话（格式不对）'); continue; }
         const sig = sessionSig(s, mapCard);
         const hit = bySig.get(sig);
         if (hit) {
+            sessionIdMap.set(s.id, hit.session.id);   // 日历里给这个群的事项换算到本机那个会话（2026-11-30）
             summary.sessionsDup++;
             if (s.favorites?.length) {
                 const base = hit.isNew ? hit.session : (favChanged.get(hit.session.id) ?? hit.session);
@@ -458,9 +473,13 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         }
         let id = newId(); while (sessionIds.has(id)) id = newId();
         sessionIds.add(id);
+        sessionIdMap.set(s.id, id);
         const lastAt = s.messages.length ? s.messages[s.messages.length - 1].at : 0;
         const rec = {
             ...s, id,
+            // 群聊（2026-11-30）：成员照私聊的规矩换算（映射不到的原样留着：那个成员的卡在本机没有 = 当作卡被删了的成员，不进提示；
+            // 一个成员都不剩的群「只能看」，phone-data.js sessionCardsMissing）。群设定里的卡 id 一起换算
+            ...(isGroupChat(s) ? { group: mapGroup(s.group, mapCard) } : {}),
             cards: s.cards.map(mapCard),
             messages: s.messages.map(m => {
                 const n = { ...m };
@@ -478,7 +497,7 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         if (s.presetId) { const p = presetMap.get(s.presetId); if (p && p !== DEFAULT_PRESET_ID) rec.presetId = p; else delete rec.presetId; }
         // 日历（2026-11-30）：旧备份会话上的约定转成日历事项（给换算后的卡、since = 恢复那一刻 = 不触发），会话上去掉；
         // 「已处理到」从恢复那一刻起（handledUntil = now）：恢复进来的数据不触发任何请求
-        if (rec.appointments) { if (rec.cards.length === 1) legacyEvents.push(...legacyToEvents(rec, rec.cards[0], newId, nowMs)); delete rec.appointments; }
+        if (rec.appointments) { if (!isGroupChat(rec) && rec.cards.length === 1) legacyEvents.push(...legacyToEvents(rec, rec.cards[0], newId, nowMs)); delete rec.appointments; }
         rec.handledUntil = nowMs;
         // 角色的聊天头像（2026-11-29）：另给一个新图片 id；备份里没带这张图（没勾图片 / 图丢了）→ 去掉聊天头像（回到角色卡的头像）
         if (s.chatAvatar) {
@@ -511,7 +530,9 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
     }
     if (mp.summary.postsAdded || mp.summary.postsDup || mp.summary.commentsAdded || mp.summary.likesAdded || mp.summary.postsOver || mp.summary.keepRaised) summary.moments = mp.summary;
     // ── 日历（2026-11-30，types.js「Calendar」）：事项取并集（给谁（换算后）+ 时间 + 事由 + 重复规则判重），进来的 since = 恢复那一刻（不触发任何请求）──
-    const cp = planCalendarImport(backupPhone.calendar, local?.calendar ?? null, { mapCard, newId, now: nowMs, extra: legacyEvents });
+    // 给群的事项（'g:<备份里的会话 id>'）换成本机的会话 id；映射不到（备份里没有这个群的会话）的原样留着 = 对不上任何群，不触发
+    const mapTarget = t => (isGroupTarget(t) ? (sessionIdMap.has(targetSessionId(t)) ? groupTarget(sessionIdMap.get(targetSessionId(t))) : t) : mapCard(t));
+    const cp = planCalendarImport(backupPhone.calendar, local?.calendar ?? null, { mapCard: mapTarget, newId, now: nowMs, extra: legacyEvents });
     if (cp.rec) out.calendar = cp.rec;
     summary.calendarAdded = cp.added; summary.calendarDup = cp.dup; summary.calendarOver = cp.over ?? 0;
     if (out.sessions.length || out.favMerges.length) {
