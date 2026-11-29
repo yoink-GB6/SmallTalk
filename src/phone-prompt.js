@@ -12,6 +12,7 @@
 //   约定功能开着时（2026-11-29）第一条 system 里还多一段固定的约定规则（args.appointRule），见 types.js「主动消息、约定」
 //   头像（2026-11-29，types.js「头像」）：平时的请求在约定规则之后再拼换头像的规则（args.avatarRule）；角色聊天头像的描述（args.charAvatarDesc）接在 {{description}} 后面；
 //   「对方刚换了头像」（args.avatarNote）放进最后那条 system（时间那句之后、自动请求的说明之前）。
+//   日历（2026-11-30）：这个好友的日程（args.calendarNote）也放在最后那条 system 里，紧跟着时间那句。
 // 会变的东西（新气泡、时间）都在后面，前面的部分每次一样——接口的前缀缓存才命中得上。
 // 朋友圈（2026-11-29，types.js「朋友圈」）：args.momentEvents（这个角色能看见的朋友圈动态，phone-moments.js momentEvents）和聊天气泡合在一起按时间排进历史，
 //   每件事一行「[朋友圈] ……」，相邻的几行合成一条 system 消息；总条数一起受 preset.history 管。没有动态时请求和以前逐字节一致。
@@ -182,8 +183,12 @@ export function buildPhonePrompt(args) {
 
     // 6. 最后一条 system：时间 + extras
     const tailLines = [];
-    // forceTime（2026-11-29）：约定功能开着时角色要靠这一句算「明天」是几号，预设关了 timeHint 也照样带
-    if (preset.timeHint || args.forceTime) tailLines.push(`现在是 ${phoneTimeText(now)}。`);
+    // forceTime（2026-11-29）：约定功能开着时角色要靠这一句算「明天」是几号，预设关了 timeHint 也照样带。有日程（args.calendarNote）时也带：日程里写的是绝对时间
+    const calNote = typeof args.calendarNote === 'string' ? args.calendarNote : '';
+    if (preset.timeHint || args.forceTime || calNote) tailLines.push(`现在是 ${phoneTimeText(now)}。`);
+    // 日历（2026-11-30，types.js「Calendar」）：这个好友接下来的事项 / 已经到点还没提过的（phone-calendar.js calendarPromptNote，phone-gen.js 只在平时的请求里给）。
+    // 放在时间那句后面、最后那条 system 里，前缀不动；一个事项都没有 = 不放，请求和以前逐字节一致
+    if (calNote) tailLines.push(calNote);
     for (const x of Array.isArray(args.extras) ? args.extras : []) if (x && x.text) tailLines.push(`${x.label}：${x.text}`);
     // 「对方刚换了头像」（args.avatarNote，只带一次，phone-gen.js 判断要不要带）：放在末尾，前缀不动
     if (typeof args.avatarNote === 'string' && args.avatarNote) tailLines.push(args.avatarNote);

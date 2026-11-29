@@ -307,7 +307,7 @@ export const STORE_KEYS = {
         how: '这台设备的状态：导出时去掉（phone-backup.js profileForBackup），恢复个人资料时随整份资料换掉（= 没有：不提醒、也不会补问）；只在有头像时认，清除头像一起没了。不发给模型（avatarAt 只决定要不要带那句提醒）',
     },
     phoneAutoUsage: {
-        key: 'phone', what: 'PhoneRecord.autoUsage：今天已经做了几次主动消息判断、问过谁、约定触发了几次请求 {day: 本地日期, used, who?: 会话 id[], appts?: 次数（每天最多 6 次，2026-11-29 复核后加的）}（2026-11-29）',
+        key: 'phone', what: 'PhoneRecord.autoUsage：今天已经做了几次主动消息判断、问过谁 {day: 本地日期, used, who?: 会话 id[]}（2026-11-29；旧版本的 appts「约定每天的次数」2026-11-30 随约定一起废了，读到就丢）',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '当前状态，不是内容也不是设置：不进备份、恢复时不动、空浏览器 = 今天还没问过。只在真要发一次主动消息判断【之前】写（先落盘再花钱）；翻日后第一次要发时整个换成新的一天。'
             + '没用过 = 不写。上一次检查的时间只在内存里，不落盘',
@@ -315,7 +315,8 @@ export const STORE_KEYS = {
     phonechat: {
         key: 'phonechat:<sessionId>', what: '一个手机会话（PhoneSession）：引用的卡 cards（数组，单聊一张；一张卡只有一个会话，恢复时容忍多个）、好友验证消息 intro（每次发送都进提示）、聊天预设 presetId（不写 = 默认）、'
             + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
-            + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、偷偷存的约定 appointments（[{id, at, what, made, tries?, failed?}]，最多 3 条、满了顶掉最早存进来的；失败的留着下次再试一次、一条最多 2 次请求；2026-11-29）',
+            + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、日历的「已处理到」handledUntil（2026-11-30，当前状态，见 phoneCalHandled 那一行）；'
+            + '旧版本的 appointments（2026-11-29 偷偷存的约定）读到时留着，第一次读日历时迁进 phonecal、从会话上去掉（新代码不再写它）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '恢复时并集：判重只比「换算后的卡 + 每条消息的角色 / 原文 / 时间 / 说话人」，不看 id、标题、intro、预设的选择、readAt、置顶、收藏、消息 id、表情 id。'
             + '重复的不新增，备份里的收藏并进本机那个（mergeHighlights），别的一律不动。新加的换新 id，引用换算：卡（planBackupImport 的 maps.cards；映射不到的原样留着 = 「角色卡已删除」的会话，只能看）、'
@@ -326,8 +327,8 @@ export const STORE_KEYS = {
             + '图只在「新发的、模型还没回过」那一次请求里作为图片内容发给这次手机聊天选的接口（能看图的才发），之后只发「[图片]」。'
             + '角色搜图的气泡（2026-11-29，assistant 消息上的 webimg = {q, thumb?, full?, page?, title?}：关键词和维基共享资源的地址，不是本机存储的图；content 是「[图片:关键词]」）：跟着会话进备份，判重签名不看它；'
             + '读入时地址必须是 upload / thumb.wikimedia.org、必应缩略图域名（th.bing.com / *.mm.bing.net）开头的，文件页必须是 commons.wikimedia.org 开头的，否则丢掉（缩略图丢了 = 显示成「图片加载失败」的占位）；历史里发给模型的就是 content 那一行原文。'
-            + '主动消息（2026-11-29）：autoMsg、appointments、消息上的 auto 都跟着会话进备份，判重签名不看它们（恢复时已有会话的约定不动，新会话带着自己的约定进来）；'
-            + '约定界面上哪都不显示，只在到点那次请求的末尾说明里发给模型（事由和时间）；清空聊天记录 / 删除好友时跟着没。规则见 types.js「主动消息、约定」。'
+            + '主动消息（2026-11-29）：autoMsg、消息上的 auto 都跟着会话进备份，判重签名不看它们；handledUntil 和旧的 appointments 不进备份（旧约定转成日历事项进 phone.calendar；'
+            + '恢复旧备份时会话上的约定转成日历事项、从会话上去掉）。日历见 phonecal 那一行、types.js「Calendar」。'
             + '头像（2026-11-29，types.js「头像」）：chatAvatar {img, desc?}（角色经回复里的标记换的聊天头像，图另存一份在 phoneimg:，只影响手机 Chat 的显示；desc 作为「关于角色」里的一行发给模型）、'
             + 'avatarSeen（「对方刚换了头像」已经告知到哪一次）：都跟着会话进备份，判重签名不看；头像的图进 phone.photos（同一个勾），恢复时换新 id、备份里没带图就去掉聊天头像；已经存在的会话恢复时不动它的头像。'
             + '换头像 / 换回 / 删好友时旧头像图同一个事务删掉（phone-photo.js photoIdsOf 把它算作这个会话引用的图）',
@@ -362,6 +363,21 @@ export const STORE_KEYS = {
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '当前状态：不进备份（phone-moments.js momentsForBackup 只带帖子）、恢复时本机的不动（恢复进来的帖子另把 readAt 推到它们之后 = 算已读）、空浏览器 = 没有。'
             + '轮次在发请求【之前】写；pending 和帖子 / 评论同一个事务写，每发一个之前先划掉；页面刷新后剩下的不续发、第一次读进来时丢掉',
+    },
+    // ── 日历（2026-11-30；契约 types.js「Calendar」，纯逻辑 src/phone-calendar.js，读写 src/ui/phone/calendar-store.js）──
+    phonecal: {
+        key: 'phonecal', what: '手机 Chat 的日历事项 {v: 1, events: [{id, at（第一次的时间，毫秒）, what（事由，≤ 60 字）, who: \'all\' | 卡 id[], rep?: {unit: hour|day|week|month, n?}, by: \'me\' | \'char\', since}]}：'
+            + '用户在 Calendar 页加的、角色在聊天里用 [约定:…] 订的（2026-11-29 的偷偷存的约定改成看得见的）。since = 存下 / 改时间 / 恢复进来的时刻（早于它的各次算已结束，不花钱）。没用过 = 没有这个键',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '进备份的 phone.calendar.events（不带 id、since；会话上还没迁走的旧约定一起转过去）。恢复时并集：判重 = 给谁（卡 id 换算后）+ 时间 + 事由 + 重复规则；本机的不删不改；'
+            + '进来的换新 id、since = 恢复那一刻（【恢复进来的数据不触发任何请求】：早于恢复那一刻的各次都算已结束）；在恢复事务里写，读回校验，失败撤销时换回写之前的值。'
+            + '删好友（这张卡最后一个会话）时只属于它的事项同一个事务删掉、几个好友的去掉它，「所有好友」的留着；清空聊天记录不动事项。写的时候最多 500 条（先丢最早的已结束的）。'
+            + '会发给模型：平时的请求最后那条 system 里带这个好友接下来 7 天内的事（最多 5 条）和已经到点还没提过的；到点时给这个好友发一次请求（规则见 types.js「Calendar」）。前端卡和脚本读不到',
+    },
+    phoneCalHandled: {
+        key: 'phonechat:<sessionId>', what: 'PhoneSession.handledUntil：日历的「已处理到」里由我们写的那一部分（毫秒）。因事项发请求之前推到「现在」（先落盘再花钱）、清空聊天记录时设成现在',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '当前状态：不进备份（phoneForBackup 去掉）；恢复时已有会话的不动，新建的会话 = 恢复那一刻；没写过 = 不写（「已处理到」照样按最后一条消息 / 建会话的时间算）',
     },
     // ── 读书（2026-11-29 手机 Reading 应用；契约 types.js「读书」，纯逻辑 src/reading.js，读写 src/ui/phone/reading/reading-store.js）──
     // 三种键都【暂时不进整体备份（待接入）】：这一版里主目录有别的改动正在动备份代码，所以先不接，避免冲突；Reading 书架底部有一行小字如实说明。

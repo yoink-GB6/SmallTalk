@@ -21,8 +21,9 @@
 //   - 自动请求（opts.auto，只有 phone-auto.js 的调度会传）走的就是这一条路：同一套拼提示、同一个模型、同一套 key 规矩，没有另写的发请求代码。
 //     和平时的区别：不抓网页、不带图（那两样只认用户刚发的一批）；最后那条 system 的末尾多一段说明（auto.note）；回复里的 [不发] 行去掉，
 //     只剩它 = 不写任何东西；写回的气泡带 auto: true、时间用 auto.at（事务里再夹一次，见 phone-store.js appendReply）。
-//   - 约定：总开关和这个好友的开关都开着时（phone-auto.js appointOn），平时的请求也在系统提示里拼固定的约定规则、末尾一定带「现在是……」；
-//     回复里的 [约定:…] 行 splitReply 不管开关一律去掉不显示，开着时认得出的和气泡在同一次写里存进会话（偷偷存，界面哪都不显示）。
+//   - 日历（2026-11-30，types.js「Calendar」；原来的「约定」）：总开关和这个好友的开关都开着时（phone-auto.js appointOn），平时的请求也在系统提示里拼固定的规则（CALENDAR_RULE）、
+//     末尾一定带「现在是……」；回复里的 [约定:…] 行 splitReply 不管开关一律去掉不显示，开着时认得出的和气泡在同一个事务里存进日历（appendReply 的 calendarMarks）。
+//     平时的请求（不管开关）末尾带这个好友的日程（calendarPromptNote：接下来的事、已经到点还没提过的事）；一个事项都没有 = 不带，请求逐字节不变。
 // 头像（2026-11-29，types.js「头像」）：
 //   - 平时的请求拼换头像的规则（avatarRule）；回复里的换头像标记 splitReply 一律去掉不显示，平时的请求里第一个认得出的由这里执行（resolveAvatar），
 //     结果和气泡在同一次写里换上（appendReply 的 avatar）。自动请求（主动消息 / 约定）不拼规则、不执行标记。
@@ -42,7 +43,9 @@ import { splitReply } from '../../phone-reply.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, freshUserTexts, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
-import { appointOn, APPOINT_RULE, parseAppointment, isSkipBubble } from '../../phone-auto.js';
+import { appointOn, isSkipBubble } from '../../phone-auto.js';
+import { CALENDAR_RULE, parseCalendarMark, calendarPromptNote } from '../../phone-calendar.js';
+import { calMem, ensureCalendarLoaded } from './calendar-store.js';   // 循环依赖：只在函数体里调用
 import { searchWebImage, webSourcesNow } from './web-image.js';
 import { avatarRule, avatarNoteDue, avatarChangedNote, pickAvatarAction, recentUserPhoto, avatarDescMessages, AVATAR_DESC_PARAMS, descFromReply } from '../../phone-avatar.js';
 import { dataUrlToAvatarImage, webHitToAvatarImage } from './avatar-image.js';
@@ -82,7 +85,8 @@ export function stopPhoneReply() { phoneGen.abort?.abort(); }
  * 图片（2026-11-29）：通道能看图（canSeeImages）时，把还没被回过的图片气泡（freshPhotoIds）的图读出来放进 args.images（读不到的不放，那个气泡就只是「[图片]」）；
  *   不能看图时不读，notes 里加 NO_VISION_NOTE。photos = 这次本来该带几张（不管能不能看）。
  * 自动请求（auto，2026-11-29）：不认网址、不读图（发网址 / 发图片只认用户刚发的一批）；args.autoNote = auto.note；args.now = auto.now（测试注入的时钟）。
- * 约定功能对这个会话开着（appointOn）：args.appointRule = APPOINT_RULE、args.forceTime = true；appoint = true。
+ * 约定功能对这个会话开着（appointOn）：args.appointRule = CALENDAR_RULE、args.forceTime = true；appoint = true。
+ * 日历（2026-11-30）：平时的请求 args.calendarNote = 这个好友的日程（有才放）；自动请求不放（因事项触发的那次自己的说明在 auto.note 里）。
  * @param {Object} session
  * @param {{auto?: {note: string, now?: Date}}} [o]
  * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[], photos: number, urls: string[], appoint: boolean}>}
@@ -115,7 +119,12 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     // 自动请求（主动消息判断、约定到点）里【不拼约定规则、回复里的约定标记也不存】（2026-11-29 复核：约定触发的那次若还能写新约定，模型每次都给自己续一条，
     // 约定触发的请求又不计每日次数——每次检查都会花钱）。自动请求里都不产生新约定
     const appoint = !auto && appointOn(phoneMem.record, session);
-    if (appoint) { args.appointRule = APPOINT_RULE; args.forceTime = true; }
+    if (appoint) { args.appointRule = CALENDAR_RULE; args.forceTime = true; }
+    if (!auto) {
+        try { await ensureCalendarLoaded(); } catch { /* 日历读不出来：当没有日程 */ }
+        const note = calendarPromptNote(calMem.record?.events ?? [], session, args.now);
+        if (note) args.calendarNote = note;
+    }
     if (auto?.note) args.autoNote = auto.note;
     // 头像：角色聊天头像的描述（有才带）；平时的请求拼换头像的规则（自动请求不拼）；用户刚换了头像、这个好友还没被告知过 → 末尾带一句（只这一次）
     if (session.chatAvatar?.desc) args.charAvatarDesc = session.chatAvatar.desc;
@@ -172,12 +181,11 @@ async function resolveAvatar(action, session, signal) {
 /**
  * 给一个会话生成一批回复。
  * @param {string} sessionId
- * @param {{regenerate?: boolean, markAsRead?: boolean, auto?: {kind: string, note: string, at: number, now?: Date, apptId?: string},onNotes?: (notes: string[]) => void, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string, replaces: string[]}) => void}} [opts]
+ * @param {{regenerate?: boolean, markAsRead?: boolean, auto?: {kind: string, note: string, at: number, now?: Date},onNotes?: (notes: string[]) => void, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string, replaces: string[]}) => void}} [opts]
  *   regenerate：替换最后一批（PHONE_CHOICES.regenerate）——请求成功拿到非空回复时才在写回的同一次里删旧的，失败 / 空回复时旧的原样留着；
  *   markAsRead：会话正开着时传 true（新气泡不算未读）；
  *   onNotes：提示（notes）一算出来、请求发出去【之前】就调一次（2026-11-29：以前要等整次回复结束才看得到，用户以为没提示）；返回值里的 notes 照旧也给；
- *   auto（2026-11-29，只有 phone-auto.js 的调度传）：{kind: 'proactive'|'appointment', note: 末尾说明, at: 气泡想要的时间, now?: 现在（测试注入）, apptId?: 约定 id}。
- *     apptId：约定触发的那次；写下气泡时在同一次写里把这条约定删掉（appendReply 的 doneAppt）。
+ *   auto（2026-11-29，只有 phone-auto.js 的调度传）：{kind: 'proactive'|'calendar', note: 末尾说明, at: 气泡想要的时间, now?: 现在（测试注入）}。
  *     见文件头「主动消息 / 约定」；回复只有 [不发] = 什么都不写，返回 {ok: true, added: 0, skipped: true}。
  *   onProgress：流式中每来一段调一次（splitReply partial 的结果），界面据此画「已经写完的气泡 + 正在输入」。
  *     replaces = 这次要替换掉的旧气泡 id（不是重新生成 = []）：流式期间它们【还在会话里】，界面想在流式时把它们藏起来 / 画淡可以按这个认
@@ -233,9 +241,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         // 自动请求：模型回的 [不发] 行去掉（只剩它 = 不想发，下面按「什么都不写」走，但不算出错）
         const skipLines = auto ? split.bubbles.filter(isSkipBubble).length : 0;
         const bubbles = skipLines ? split.bubbles.filter(b => !isSkipBubble(b)) : split.bubbles;
-        // 约定：功能开着才认、才存（关着时 splitReply 已经把标记行去掉了，这里直接丢）。认不出的整条丢掉
-        const appointNow = ctx.args.now;
-        const appointments = ctx.appoint ? split.appointments.map(b => parseAppointment(b, appointNow)).filter(Boolean) : [];
+        // 日历的标记：功能开着才认、才存（关着时 / 自动请求里 splitReply 已经把标记行去掉了，这里直接丢）。认不出的整条丢掉
+        const calendarMarks = ctx.appoint ? split.appointments.map(b => parseCalendarMark(b, ctx.args.now)).filter(Boolean) : [];
         await resolveWebImages(bubbles, phoneGen.abort.signal);   // [图片:关键词] 的行：搜图，把结果记进气泡（没有这种行 = 什么都不做）
         // 换头像的标记：只在平时的请求里、而且这次真的要写下气泡时才执行（一次回复只认第一个）
         const avatar = !auto && bubbles.length ? await resolveAvatar(pickAvatarAction(split.avatar, { webImage: ctx.args.webImage, ...(ctx.args.webSources ? { sources: ctx.args.webSources } : {}) }), session, phoneGen.abort.signal) : null;
@@ -246,8 +253,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
         const replaced = replaceIds.filter(id => still.has(id)).length;
-        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && !auto, replaceIds, appointments, avatar, avatarSeen: ctx.avatarNoteAt,
-            ...(auto ? { auto: true, at: auto.at, ...(auto.apptId ? { doneAppt: auto.apptId } : {}) } : {}) });
+        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && !auto, replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt,
+            ...(auto ? { auto: true, at: auto.at } : {}) });
         return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {
         return { ok: false, added: 0, replaced: 0, error: scrubImageData(e?.message ?? String(e)), notes };

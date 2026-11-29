@@ -1,4 +1,4 @@
-// 手机里的 Chat 应用：外壳（标题栏 + 底部三栏 Chats / Moments / Me）和「从别处跳进某个会话」的入口。
+// 手机里的 Chat 应用：外壳（标题栏 + 底部四栏 Chats / Moments / Calendar / Me）和「从别处跳进某个会话」的入口。
 //
 // 画面结构（apps.js 的 buildAppView 遇到 chat 时交给这里建）：
 //   section.ph-view.ph-app.ph-chat-app[data-view=chat]
@@ -6,9 +6,10 @@
 //     div.ph-app-body.ph-chat-body
 //       .ph-chat-pane[data-pane=chats]     会话列表（chat-list.js）
 //       .ph-chat-pane[data-pane=moments]   朋友圈（moments.js 时间线 + moments-compose.js 发帖页；发帖页开着时标题栏换成「发朋友圈」、底部三栏藏起来）
+//       .ph-chat-pane[data-pane=calendar]  日历（calendar.js 议程 + calendar-edit.js 添加 / 编辑页；编辑页开着时标题栏换成「添加事项 / 编辑事项」、底部栏藏起来。2026-11-30）
 //       .ph-chat-pane[data-pane=me]        个人设置（me.js，另一个人做的；这里只调它导出的三个函数）
 //       .ph-chat-pane[data-pane=room]      聊天画面（chat-room.js）
-//     nav.ph-chat-tabs          底部三栏（进了会话、或在 Me 的下一页里时藏起来，照常见聊天软件）
+//     nav.ph-chat-tabs          底部四栏（进了会话、或在 Me 的下一页里时藏起来，照常见聊天软件）
 //
 // 标题栏归这里管：别的部分只通过 ctx（下面 buildChatView 里那个对象）/ setHeader 告诉它要显示什么。
 //   - 会话里：chat-room.js 调 ctx.setRoomHeader({avatar, name, onMenu})；返回 = 回会话列表。
@@ -29,10 +30,12 @@ import { buildRoom, openRoom, roomSessionId, roomShown, roomLeft } from './chat-
 import { cardInfo, menuBelow } from './chat-ui.js';
 import { buildMoments, momentsShown, momentsLeft, momentsComposing, startCompose, leaveCompose, momentsBlocked } from './moments.js';
 import { momentsUnreadCount, onMomentsChange } from '../moments-store.js';
+import { buildCalendar, calendarShown, calendarLeft, calendarEditing, calendarEditTitle, startAddEvent, leaveCalendarEdit, calendarBlocked } from './calendar.js';
 
 const TABS = [
     { id: 'chats', name: 'Chats', icon: 'chat' },
     { id: 'moments', name: 'Moments', icon: 'chat-moments' },
+    { id: 'calendar', name: 'Calendar', icon: 'chat-calendar' },
     { id: 'me', name: 'Me', icon: 'chat-person' },
 ];
 
@@ -54,6 +57,7 @@ export function isShowingSession(id) {
 function paintChrome() {
     const meSub = tab === 'me' && !!meHeader.onBack;
     const composing = tab === 'moments' && !inRoom && momentsComposing();
+    const calEditing = tab === 'calendar' && !inRoom && calendarEditing();
     el.title.replaceChildren();
     el.right.replaceChildren();
     let backLabel = '返回桌面';
@@ -68,12 +72,20 @@ function paintChrome() {
     } else if (tab === 'moments' && composing) {
         el.title.textContent = '发朋友圈';
         backLabel = '返回朋友圈';
+    } else if (calEditing) {
+        el.title.textContent = calendarEditTitle();
+        backLabel = '返回日历';
     } else {
         el.title.textContent = TABS.find(t => t.id === tab).name;
         if (tab === 'moments') {
             const why = momentsBlocked();
             const cam = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-moments-post', 'aria-label': '发朋友圈', title: why || '发朋友圈', disabled: !!why, onclick: startCompose }, icon('chat-camera'));
             el.right.append(cam);
+        }
+        if (tab === 'calendar') {
+            const why = calendarBlocked();
+            const add = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-cal-add', 'aria-label': '添加事项', title: why || '添加事项', disabled: !!why, onclick: startAddEvent }, icon('chat-plus'));
+            el.right.append(add);
         }
         if (tab === 'chats') {
             const plus = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-plus', 'aria-label': '添加', title: '添加朋友 / 新建群聊', onclick: () => onPlus?.(plus) }, icon('chat-plus'));
@@ -85,7 +97,7 @@ function paintChrome() {
     section.dataset.tab = tab;
     section.dataset.room = inRoom ? '1' : '0';
     for (const [id, pane] of Object.entries(el.panes)) pane.hidden = inRoom ? id !== 'room' : id !== tab;
-    el.tabs.hidden = inRoom || meSub || composing;
+    el.tabs.hidden = inRoom || meSub || composing || calEditing;
     for (const b of el.tabs.children) {
         const on = b.dataset.tab === tab;
         b.classList.toggle('on', on);
@@ -96,6 +108,7 @@ function paintChrome() {
 function onBack() {
     if (inRoom) leaveRoom();
     else if (tab === 'moments' && momentsComposing()) leaveCompose();
+    else if (tab === 'calendar' && calendarEditing()) leaveCalendarEdit();
     else if (tab === 'me' && meHeader.onBack) meHeader.onBack();
     else appNav.back();
 }
@@ -126,11 +139,13 @@ function paintMomentsBadge() {
 function switchTab(id) {
     if (inRoom) { inRoom = false; roomHead = null; roomLeft(); }
     if (tab === 'moments' && id !== 'moments') momentsLeft();
+    if (tab === 'calendar' && id !== 'calendar') calendarLeft();
     tab = id;
     if (id === 'me') { meHeader = { title: 'Me', onBack: null }; renderMePage(); }
     paintChrome();
     if (id === 'chats') renderChatList();
     if (id === 'moments') momentsShown();
+    if (id === 'calendar') calendarShown();
     el.body.scrollTop = 0;
 }
 
@@ -153,6 +168,8 @@ export function buildChatView(app, nav) {
         /** 朋友圈（moments.js）用：重画标题栏 / 现在是不是正看着朋友圈 */
         repaint: paintChrome,
         isMomentsShowing: () => isPhoneOpen() && phoneView() === 'chat' && tab === 'moments' && !inRoom,
+        /** 日历（calendar.js）用：现在是不是正看着这一栏 */
+        isCalendarShowing: () => isPhoneOpen() && phoneView() === 'chat' && tab === 'calendar' && !inRoom,
         /** 表情面板的「管理」：切到 Me 栏、进表情包那一页 */
         openStickerManager() { switchTab('me'); openMeSub('stickers'); },
         openSession: (id, i) => openChatSession(id, i),
@@ -163,6 +180,7 @@ export function buildChatView(app, nav) {
     el.panes = {
         chats: buildChatList(ctx),
         moments: buildMoments(ctx),
+        calendar: buildCalendar(ctx),
         me: h('div', { class: 'ph-chat-pane ph-chat-pane-me', 'data-pane': 'me' }, buildMePage({
             openSession: (id, i) => openChatSession(id, i),
             setHeader(hd) { meHeader = { title: hd?.title || 'Me', onBack: hd?.onBack ?? null }; if (tab === 'me' && !inRoom) paintChrome(); },
@@ -170,7 +188,7 @@ export function buildChatView(app, nav) {
         room: buildRoom(ctx),
     };
     el.body = h('div', { class: 'ph-app-body ph-chat-body' }, Object.values(el.panes));
-    el.tabs = h('nav', { class: 'ph-chat-tabs', 'aria-label': 'Chat 的三栏' }, TABS.map(t => h('button', {
+    el.tabs = h('nav', { class: 'ph-chat-tabs', 'aria-label': 'Chat 的四栏' }, TABS.map(t => h('button', {
         type: 'button', class: 'ph-chat-tab', 'data-tab': t.id, 'data-fk': `chat-tab-${t.id}`, onclick: () => switchTab(t.id),
     }, icon(t.icon), h('span', null, t.name))));
     section = h('section', { class: 'ph-view ph-app ph-chat-app', 'data-view': app.id, hidden: true },
@@ -189,6 +207,7 @@ export function buildChatView(app, nav) {
             if (inRoom) roomShown();
             else if (tab === 'chats') renderChatList();
             else if (tab === 'moments') momentsShown();
+            else if (tab === 'calendar') calendarShown();
         });
     });
     return section;

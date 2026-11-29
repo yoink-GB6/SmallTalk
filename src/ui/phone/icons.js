@@ -33,6 +33,10 @@ const ICONS = {
     'chat-image': wrap('<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 17.5 5-4.5 3.5 3 2.5-2 4 3.5"/>'),
     // 朋友圈的发帖按钮：一台相机
     'chat-camera': wrap('<path d="M4.5 8h3l1.5-2.5h6L16.5 8h3A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-8A1.5 1.5 0 0 1 4.5 8Z"/><circle cx="12" cy="13.4" r="3.4"/>'),
+    // 日历（2026-11-30）：一页台历，上面两个挂环、中间一道横线、下面几个小方点
+    'chat-calendar': wrap('<rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/><path d="M8 13.5h.01M12 13.5h.01M16 13.5h.01M8 16.8h.01M12 16.8h.01" stroke-width="2.2"/>'),
+    // 重复（日历里重复的事项）：一个首尾相接的循环箭头
+    'chat-repeat': wrap('<path d="M5 11a7 7 0 0 1 12-4.5L19 8"/><path d="M19 4v4h-4"/><path d="M19 13a7 7 0 0 1-12 4.5L5 16"/><path d="M5 20v-4h4"/>'),
     'chat-person': wrap('<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.6-3.6 3.4-6 7-6s6.4 2.4 7 6"/>'),
     // ── Music 应用（2026-11-29）：名字都带 mu- 前缀 ──
     'mu-play': wrap('<path d="M8 5.5v13l11-6.5z" fill="currentColor"/>'),

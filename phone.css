@@ -994,3 +994,50 @@ button.ph-notice:hover { background: var(--panel); }
 .ph-mo-compose-msg { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
 #phone button.ph-mo-publish:disabled { opacity: .45; cursor: not-allowed; }
 /* ═══ Moments 段结束 ═══ */
+/* ═══ Calendar 段（Chat 底部的日历栏：议程列表、添加 / 编辑页）。2026-11-30。只有做这一块的人改这一段 ═══ */
+/* 颜色全走主题变量；头像沿用 .ph-chat-av。栏本身：纵向 flex，列表自己滚，编辑页盖在上面（同朋友圈的发帖页） */
+.ph-chat-pane.ph-cal-pane { display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.ph-cal-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.ph-cal-list { padding: 4px 0 16px; }
+.ph-cal-empty { padding: 40px 20px; }
+.ph-cal-day { margin: 0; padding: 12px 14px 4px; font-size: 12px; font-weight: 600; color: var(--dim); }
+.ph-cal-day.due { color: var(--accent); }
+#phone button.ph-cal-row { display: flex; gap: 12px; width: 100%; padding: 9px 14px; border: 0; border-bottom: var(--border-width) solid var(--line); background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+#phone button.ph-cal-row:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.ph-cal-time { flex: none; min-width: 44px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--accent); padding-top: 1px; }
+.ph-cal-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ph-cal-what { font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.ph-cal-tag { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; line-height: 16px; vertical-align: 1px; color: var(--dim); border: var(--border-width) solid var(--line); }
+.ph-cal-tag.due { color: var(--accent); border-color: var(--accent); }
+.ph-cal-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--dim); }
+.ph-cal-who { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.ph-cal-av.ph-chat-av { width: 18px; height: 18px; font-size: 10px; }
+.ph-cal-av .ph-ico svg { width: 12px; height: 12px; }
+.ph-cal-rep { display: inline-flex; align-items: center; gap: 2px; }
+.ph-cal-rep .ph-ico svg { width: 13px; height: 13px; }
+.ph-cal-none { padding: 8px 14px; }
+.ph-cal-ended { margin-top: 10px; }
+.ph-cal-ended > summary { padding: 10px 14px; font-size: 13px; color: var(--dim); cursor: pointer; }
+.ph-cal-ended .ph-cal-row { opacity: .7; }
+.ph-cal-dim { margin: 4px 0; font-size: 12px; color: var(--dim); }
+/* 添加 / 编辑页 */
+.ph-cal-edit { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; background: var(--bg); }
+.ph-cal-edit-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
+.ph-cal-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; }
+.ph-cal-label { font-size: 13px; font-weight: 600; }
+#phone .ph-cal-input { box-sizing: border-box; max-width: 100%; padding: 6px 8px; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); color: var(--text); font: inherit; font-size: 14px; }
+.ph-cal-when { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#phone .ph-cal-n { width: 70px; }
+.ph-cal-radio, .ph-cal-friend { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; cursor: pointer; }
+.ph-cal-friends { margin: 2px 0 0 4px; padding-left: 10px; border-left: var(--border-width) solid var(--line); max-height: 200px; overflow-y: auto; }
+.ph-cal-block { margin: 0 0 10px; padding: 6px 10px; font-size: 12px; border-radius: var(--radius-card); color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--panel)); }
+.ph-cal-msg { margin: 0; font-size: 12px; color: var(--bad); }
+.ph-cal-msg:empty { display: none; }
+.ph-cal-edit-foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel); border-top: var(--border-width) solid var(--line); }
+.ph-cal-grow { flex: 1; }
+#phone button.ph-cal-btn { min-height: 32px; padding: 0 14px; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+#phone button.ph-cal-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+#phone button.ph-cal-btn.danger { color: var(--bad); }
+#phone button.ph-cal-btn:disabled { opacity: .45; cursor: not-allowed; }
+.ph-cal-edit [hidden] { display: none !important; }
+/* ═══ Calendar 段结束 ═══ */

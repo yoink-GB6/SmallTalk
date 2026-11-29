@@ -24,6 +24,7 @@ import {
 import { mergeHighlights } from './highlight.js';
 import { MOMENTS_KEY, normalizeMoments, momentsForBackup, momentsImageIds, planMomentsImport, momentsSummaryBits } from './phone-moments.js';
 import { makeUniqueNamer } from './migrate.js';
+import { CAL_KEY, normalizeCalendar, calendarForBackup, planCalendarImport, migrateAppointments, legacyToEvents } from './phone-calendar.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyStr = v => typeof v === 'string' && v !== '';
@@ -37,25 +38,27 @@ export const IMAGE_PREFIX = 'phoneimg:';
 export const sessionKey = id => `${SESSION_PREFIX}${id}`;
 export const imageKey = id => `${IMAGE_PREFIX}${id}`;
 /** 进整体备份的手机键（目录 'phoneindex' 能重建，不算）。朋友圈 'phonemoments'（2026-11-29）：只有帖子进备份，记录上的状态不带（phoneForBackup） */
-export const isPhoneBackupKey = k => k === PHONE_KEY || k === MOMENTS_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX);
+// 日历 'phonecal'（2026-11-30）：只有事项进备份（不带 id、since），phoneForBackup 处理
+export const isPhoneBackupKey = k => k === PHONE_KEY || k === MOMENTS_KEY || k === CAL_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX);
 /** 所有手机键（含目录）。「空浏览器」判定、清理用 */
 export const isPhoneKey = k => isPhoneBackupKey(k) || k === PHONE_INDEX_KEY;
 
 /** 键 = 前缀 + 记录里的 id：对不上的记录（手改的）不认，同 backup.js buildBackup 对 card: / chat: 的处理 */
 const idOf = (key, prefix, value) => (isObj(value) && key === `${prefix}${value.id}` ? value.id : null);
 
-/** 键值表里拆出手机的几样（规范化过）：{record, sessions: PhoneSession[], images: Map<id, PhoneImage>, moments: 'phonemoments' 记录|null} */
+/** 键值表里拆出手机的几样（规范化过）：{record, sessions: PhoneSession[], images: Map<id, PhoneImage>, moments: 'phonemoments' 记录|null, calendar: 'phonecal' 记录|null} */
 export function phoneEntriesFrom(entries) {
-    let record = null, moments = null;
+    let record = null, moments = null, calendar = null;
     const sessions = [], images = new Map();
     for (const [k, v] of Object.entries(entries ?? {})) {
         if (k === PHONE_KEY) record = normalizePhoneRecord(v, { newId: fallbackId });
         else if (k === MOMENTS_KEY) moments = normalizeMoments(v);
+        else if (k === CAL_KEY) calendar = normalizeCalendar(v);
         else if (k.startsWith(SESSION_PREFIX) && idOf(k, SESSION_PREFIX, v)) { const s = normalizeSession(v); if (s) sessions.push(s); }
         else if (k.startsWith(IMAGE_PREFIX) && idOf(k, IMAGE_PREFIX, v)) { const img = normalizeImage(v); if (img) images.set(img.id, img); }
     }
     sessions.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || (a.id < b.id ? -1 : 1));
-    return { record, sessions, images, moments };
+    return { record, sessions, images, moments, calendar };
 }
 // 读档时预设 id 重复（手改的数据）要换一个新 id；这里只在导出 / 计划时用到，给一个确定的就行
 let fallbackSeq = 0;
@@ -68,7 +71,7 @@ const fallbackId = () => `p-dup-${++fallbackSeq}`;
  * @param {any} phoneRecord 存储里 'phone' 的值
  */
 export const hasPhoneData = (keys, phoneRecord) =>
-    keys.some(k => k === MOMENTS_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX)) || phoneRecordHasContent(normalizePhoneRecord(phoneRecord, { newId: fallbackId }));
+    keys.some(k => k === MOMENTS_KEY || k === CAL_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX)) || phoneRecordHasContent(normalizePhoneRecord(phoneRecord, { newId: fallbackId }));
 
 // ───────────────────────────── 导出 ─────────────────────────────
 
@@ -85,10 +88,11 @@ export const hasPhoneData = (keys, phoneRecord) =>
  * @param {{stickers?: boolean}} [opts]
  */
 export function phoneForBackup(entries, { stickers = true } = {}) {
-    const { record, sessions, images, moments } = phoneEntriesFrom(entries);
+    const { record, sessions, images, moments, calendar } = phoneEntriesFrom(entries);
     const out = {};
     if (record?.presets?.length) out.presets = structuredClone(record.presets);
-    if (sessions.length) out.sessions = structuredClone(sessions);
+    // 会话上不带 handledUntil（日历的「已处理到」，这台设备的状态）和旧的 appointments（2026-11-30：还没迁走的旧约定转成日历事项一起带，见下面 calendar）
+    if (sessions.length) out.sessions = structuredClone(sessions).map(({ handledUntil: _h, appointments: _a, ...s }) => s);
     const wp = normalizeWallpaper(record?.wallpaper);
     if (wp) {
         const w = {};
@@ -107,6 +111,10 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
     // 朋友圈（2026-11-29，types.js「朋友圈」）：只带帖子（moments.posts）；用户帖子里的图也跟着这一组走（同一个勾），id 和 posts[].images 对得上
     const mom = momentsForBackup(moments);
     if (mom) out.moments = mom;
+    // 日历（2026-11-30，types.js「Calendar」）：只带事项 {at, what, who, rep?, by}；会话上还没迁走的旧约定先在内存里迁过来再一起带
+    let legacySeq = 0;
+    const cal = calendarForBackup(migrateAppointments(calendar, sessions, { newId: () => `legacy-${++legacySeq}` }).rec);
+    if (cal) out.calendar = cal;
     const photoIds = [...new Set([...sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : [])]),
         ...momentsImageIds(moments)])].filter(id => images.has(id));
     if (photoIds.length) {
@@ -141,6 +149,7 @@ export function countPhone(p) {
         photos: ok && Array.isArray(p.photos) ? p.photos.length : 0,
         photosOmitted: ok && p.photosOmitted === true,
         moments: ok && isObj(p.moments) && Array.isArray(p.moments.posts) ? p.moments.posts.length : 0,
+        calendar: ok && isObj(p.calendar) && Array.isArray(p.calendar.events) ? p.calendar.events.length : 0,
     };
 }
 
@@ -311,8 +320,8 @@ export function unionStickers(mine, images, theirs, { newId, now }) {
  */
 export function planPhoneImport(backupPhone, local, { newId, now, fresh = false, applyWallpaper = false, applyProfile = false, cardIdMap = new Map() }) {
     const summary = { sessionsAdded: 0, sessionsDup: 0, favMerged: 0, presetsAdded: 0, presetsDup: 0, stickersAdded: 0, stickersDup: 0,
-        stickersOmitted: false, photosAdded: 0, photosMissing: 0, photosFilled: 0, photosOmitted: false, wallpaperApplied: [], profileApplied: false, renamed: [], skipped: [], moments: null };
-    const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, moments: null, summary };
+        stickersOmitted: false, photosAdded: 0, photosMissing: 0, photosFilled: 0, photosOmitted: false, wallpaperApplied: [], profileApplied: false, renamed: [], skipped: [], moments: null, calendarAdded: 0, calendarDup: 0 };
+    const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, moments: null, calendar: null, summary };
     if (!isObj(backupPhone)) return out;
     const nowMs = now.getTime();
     const mine = local?.record ?? null;
@@ -408,6 +417,7 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
     const bySig = new Map();   // 签名 → {session, isNew, local}
     for (const s of localSessions) { const k = sessionSig(s); if (!bySig.has(k)) bySig.set(k, { session: s, isNew: false }); }
     const favChanged = new Map();   // 本机会话 id → 并好收藏的新记录
+    const legacyEvents = [];        // 旧备份会话上的约定转出来的日历事项（2026-11-30）
     const sessionIds = new Set(localSessions.map(s => s.id));
     for (const raw of Array.isArray(backupPhone.sessions) ? backupPhone.sessions : []) {
         const s = normalizeSession(raw);
@@ -465,11 +475,10 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
             readAt: lastAt,   // 恢复进来的都算已读
         };
         if (s.presetId) { const p = presetMap.get(s.presetId); if (p && p !== DEFAULT_PRESET_ID) rec.presetId = p; else delete rec.presetId; }
-        // 约定（2026-11-29 复核后加的）：恢复那一刻已经到点 / 过期的（at <= now）并入时丢掉——不让别人给的一份备份一恢复就触发请求
-        if (rec.appointments) {
-            const keep = rec.appointments.filter(a => a.at > nowMs);
-            if (keep.length) rec.appointments = keep; else delete rec.appointments;
-        }
+        // 日历（2026-11-30）：旧备份会话上的约定转成日历事项（给换算后的卡、since = 恢复那一刻 = 不触发），会话上去掉；
+        // 「已处理到」从恢复那一刻起（handledUntil = now）：恢复进来的数据不触发任何请求
+        if (rec.appointments) { if (rec.cards.length === 1) legacyEvents.push(...legacyToEvents(rec, rec.cards[0], newId, nowMs)); delete rec.appointments; }
+        rec.handledUntil = nowMs;
         // 角色的聊天头像（2026-11-29）：另给一个新图片 id；备份里没带这张图（没勾图片 / 图丢了）→ 去掉聊天头像（回到角色卡的头像）
         if (s.chatAvatar) {
             const img = photoData.get(s.chatAvatar.img);
@@ -486,6 +495,10 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
     const mp = planMomentsImport(backupPhone.moments, local?.moments ?? null, { mapCard, newId, newImageId, photoData });
     if (mp.rec) { out.moments = mp.rec; out.images.push(...mp.images); }
     if (mp.summary.postsAdded || mp.summary.postsDup || mp.summary.commentsAdded || mp.summary.likesAdded) summary.moments = mp.summary;
+    // ── 日历（2026-11-30，types.js「Calendar」）：事项取并集（给谁（换算后）+ 时间 + 事由 + 重复规则判重），进来的 since = 恢复那一刻（不触发任何请求）──
+    const cp = planCalendarImport(backupPhone.calendar, local?.calendar ?? null, { mapCard, newId, now: nowMs, extra: legacyEvents });
+    if (cp.rec) out.calendar = cp.rec;
+    summary.calendarAdded = cp.added; summary.calendarDup = cp.dup;
     if (out.sessions.length || out.favMerges.length) {
         const merged = localSessions.map(s => favChanged.get(s.id) ?? s);
         out.index = buildPhoneIndex([...merged, ...out.sessions]);
@@ -510,10 +523,11 @@ export function phoneSummaryBits(s) {
         ? `这份备份没带聊天图片（导出时取消了勾选），${s.photosMissing} 个图片气泡会显示「图片不在这台设备上」`
         : `${s.photosMissing} 张聊天图片备份里没有，会显示「图片不在这台设备上」`);
     bits.push(...momentsSummaryBits(s.moments));
+    if (s.calendarAdded) bits.push(`新增 ${s.calendarAdded} 个日历事项`);
     // 换了壁纸 / 个人资料不在这里说：它们是设置，summaryText 的「已应用备份里的……」那一句里已经有「手机壁纸」「手机个人资料」
     // （settingsApplied 的 'phoneWallpaper' / 'phoneProfile'）
     return bits;
 }
 /** 摘要里算不算「带进来了东西」 */
 export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + (s.photosFilled ?? 0) + s.presetsAdded + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0)
-    + (s.moments ? s.moments.postsAdded + s.moments.commentsAdded + s.moments.likesAdded : 0)) > 0;
+    + (s.moments ? s.moments.postsAdded + s.moments.commentsAdded + s.moments.likesAdded : 0) + (s.calendarAdded ?? 0)) > 0;

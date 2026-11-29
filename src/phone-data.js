@@ -13,7 +13,8 @@ import { pickParams } from './openai-shared.js';
 import { makeUniqueNamer } from './migrate.js';
 import { isSensitivePresetField } from './preset-sanitize.js';
 import { cleanWebImg } from './phone-web.js';
-import { normalizeAutoSettings, normalizeAutoUsage, normalizeAppointments } from './phone-auto.js';
+import { normalizeAutoSettings, normalizeAutoUsage } from './phone-auto.js';
+import { normalizeLegacyAppointments, normalizeHandledUntil } from './phone-calendar.js';
 import { cleanAvatarDesc, normalizeChatAvatar, normalizeAvatarSeen, userAvatarLine } from './phone-avatar.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -606,7 +607,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /** 好友验证消息最长几个字（按码点） */
@@ -645,10 +646,15 @@ export function normalizeSession(s) {
     const whole = fav ? fav.filter(h => h.whole === true) : [];
     if (whole.length) out.favorites = whole;
     if (s.pinned === true) out.pinned = true;
-    // 主动消息（2026-11-29）：这个好友的开关只在关掉时写 false；约定（偷偷存的）坏项丢掉、最多 3 条、空了不写
+    // 主动消息（2026-11-29）：这个好友的开关只在关掉时写 false
     if (s.autoMsg === false) out.autoMsg = false;
-    const appts = normalizeAppointments(s.appointments);
+    // 旧版本的「约定」（2026-11-29 那一版，偷偷存在会话上）：2026-11-30 改成了日历（'phonecal'，types.js「Calendar」）。
+    // 读到时原样（清洗过）留着，等 ui/phone/calendar-store.js 第一次读日历时迁走（迁完会话上就没有这个字段了）；新代码不再写它
+    const appts = normalizeLegacyAppointments(s.appointments);
     if (appts.length) out.appointments = appts;
+    // 日历的「已处理到」里由我们写的那一部分（2026-11-30）：因事项发请求之前、清空聊天记录时推进；当前状态，不进备份
+    const hu = normalizeHandledUntil(s.handledUntil);
+    if (hu) out.handledUntil = hu;
     // 头像（2026-11-29，types.js「头像」）：角色在 Chat 里的聊天头像 {img, desc?}、「对方换头像」已经告知到哪一次；坏了 = 没有
     const av = normalizeChatAvatar(s.chatAvatar);
     if (av) out.chatAvatar = av;
@@ -880,13 +886,14 @@ export function deleteMessages(session, indexes, { now }) {
 export const deleteMessage = (session, i, deps) => deleteMessages(session, [i], deps);
 
 /**
- * 清空聊天记录（2026-11-29）：messages 清成 []、收藏跟着没（删掉 favorites 键）、偷偷存的约定也跟着没（删掉 appointments 键）；
- * intro、预设、标题、置顶、这个好友的主动消息开关都留着。本来就是空的（也没有收藏、没有约定）→ changed = false（不写）。
+ * 清空聊天记录（2026-11-29）：messages 清成 []、收藏跟着没（删掉 favorites 键）；
+ * intro、预设、标题、置顶、这个好友的主动消息开关都留着。本来就是空的（也没有收藏）→ changed = false（不写）。
+ * 日历（2026-11-30）：事项不动（它是日历，不是会话的附属），但 handledUntil 设成现在——不然清空后「最后一条消息的时间」没了，旧事项会全部重新算成没提过、再触发一遍。
  */
 export function clearMessages(session, { now }) {
-    if (!session.messages.length && !session.favorites?.length && !session.appointments?.length) return { session, changed: false };
-    const { appointments: _a, ...rest } = session;
-    return { session: withFavorites({ ...rest, messages: [], updatedAt: now.toISOString() }, null), changed: true };
+    if (!session.messages.length && !session.favorites?.length) return { session, changed: false };
+    const hu = Math.max(now.getTime(), normalizeHandledUntil(session.handledUntil) ?? 0);
+    return { session: withFavorites({ ...session, messages: [], updatedAt: now.toISOString(), handledUntil: hu }, null), changed: true };
 }
 
 /**

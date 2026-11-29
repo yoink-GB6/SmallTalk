@@ -36,7 +36,9 @@ import {
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
-import { autoBaseAt, addAppointments, withAppointments, removeAppointment, normalizeAutoSettings, bumpUsage, bumpApptUsage, startAppointmentTry, failAppointment } from '../../phone-auto.js';
+import { autoBaseAt, normalizeAutoSettings, bumpUsage } from '../../phone-auto.js';
+import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
+import { adoptCalendar, reloadCalendarFromStore } from './calendar-store.js';   // 循环依赖（calendar-store 也 import 这里）：只在函数体里调用
 import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage, MAX_PHOTOS_PER_SEND } from '../../phone-photo.js';
 import { cleanAvatarDesc } from '../../phone-avatar.js';
 import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
@@ -131,6 +133,8 @@ export async function reloadPhoneFromStore() {
     reloading = true;
     try { await ensurePhoneLoaded(); } finally { reloading = false; }
     await reloadMomentsFromStore().catch(e => console.warn('朋友圈的数据没重读出来', e?.message ?? e));
+    // 日历（2026-11-30）：同样重读（恢复进来的事项、会话的 handledUntil = 恢复那一刻，不触发请求）
+    await reloadCalendarFromStore().catch(e => console.warn('日历没重读出来', e?.message ?? e));
     emit('reload');
 }
 
@@ -213,17 +217,18 @@ function indexWith(idx, id, entry) {
  * 聊天图片（2026-11-29，types.js「发图片」）「谁引用谁删」：改之前引用、改之后不再引用的图片（phone-photo.js droppedPhotoIds）在【同一个事务】里删掉——
  *   删气泡、从这条往后全删、清空聊天记录都自动带上，不用各自记得删图。被表情 / 壁纸 / 头像指着的 id 不删（兜底）。
  * newImages：这次要一起写进去的新图（发图片时），只在会话真的写了的时候写。
+ * calendar（2026-11-30）：要和这个会话在【同一个事务】里一起改的日历（'phonecal'）：calendar(现读的日历记录, 改完的会话) 返回新记录（原对象 = 不用改；null = 删键）。只在会话真的写了的时候写。
  * @param {string} id
  * @param {(s: Object) => Object|null} mutate
- * @param {{newImages?: Object[]}} [o]
+ * @param {{newImages?: Object[], calendar?: (rec: Object|null, next: Object) => Object|null}} [o]
  * @returns {Promise<Object|null>} 写完之后的会话（没写就是读到的那份；会话不在了 = null）
  */
-async function updateSession(id, mutate, { newImages = [] } = {}) {
+async function updateSession(id, mutate, { newImages = [], calendar = null } = {}) {
     guard();
     await ensurePhoneLoaded();
-    let result = null, index = null, dropped = [];
-    const wrote = await patchPhone([sessionKey(id), PHONE_INDEX_KEY], ([raw, idx]) => {
-        result = null; index = null; dropped = [];
+    let result = null, index = null, dropped = [], calNext;
+    const wrote = await patchPhone([sessionKey(id), PHONE_INDEX_KEY, ...(calendar ? [CAL_KEY] : [])], ([raw, idx, calRaw]) => {
+        result = null; index = null; dropped = []; calNext = undefined;
         const s = raw && raw.id === id ? normalizeSession(raw) : null;
         if (!s) return [];
         result = s;
@@ -232,14 +237,21 @@ async function updateSession(id, mutate, { newImages = [] } = {}) {
         result = next;
         index = indexWith(idx, id, sessionIndexEntry(next));
         dropped = droppedPhotoIds(s, next, usedImageIds(phoneMem.record));
+        const calOps = [];
+        if (calendar) {
+            const cur = normalizeCalendar(calRaw);
+            const n = calendar(cur, next);
+            if (n !== cur) { calNext = n; calOps.push(n ? { set: CAL_KEY, value: n } : { del: CAL_KEY }); }
+        }
         return [{ set: sessionKey(id), value: next }, { set: PHONE_INDEX_KEY, value: index },
-            ...newImages.map(img => ({ set: imageKey(img.id), value: img })), ...dropped.map(x => ({ del: imageKey(x) }))];
+            ...newImages.map(img => ({ set: imageKey(img.id), value: img })), ...dropped.map(x => ({ del: imageKey(x) })), ...calOps];
     });
     if (result) phoneMem.sessions.set(id, result); else phoneMem.sessions.delete(id);
     if (wrote) {
         phoneMem.index = index;
         for (const img of newImages) phoneMem.images.set(img.id, img);
         for (const x of dropped) phoneMem.images.delete(x);
+        if (calNext !== undefined) adoptCalendar(calNext);
         emit('session', id);
     }
     return result;
@@ -302,6 +314,7 @@ export async function addFriend({ cardId, intro, presetId }) {
 
 /**
  * 删一个会话（连同它的收藏和聊天图片：图片气泡引用的图在同一个事务里删掉，2026-11-29）。卡被删了的会话也能删。
+ * 日历（2026-11-30，types.js「Calendar」）：同样在删好友时，只属于它的事项删掉、几个好友的去掉它，「所有好友」的留着（removeFriendEvents）。
  * 朋友圈（2026-11-29，types.js「朋友圈」）：删的是这张卡最后一个会话（= 删好友）时，它发的朋友圈（连同下面的评论）、它在别人帖子下的评论和点赞、
  *   给它的待发回应请求在【同一个事务】里一起去掉（phone-moments.js removeAuthor；角色的帖子没有本机存的图，不涉及删图）。
  */
@@ -309,10 +322,10 @@ export async function deleteSession(id) {
     guard();
     await ensurePhoneLoaded();
     await ensureMomentsLoaded().catch(() => {});
-    let index = null, dropped = [], moments;
-    await patchPhone([PHONE_INDEX_KEY, sessionKey(id), MOMENTS_KEY], ([idx, raw, momRaw]) => {
+    let index = null, dropped = [], moments, cal;
+    await patchPhone([PHONE_INDEX_KEY, sessionKey(id), MOMENTS_KEY, CAL_KEY], ([idx, raw, momRaw, calRaw]) => {
         index = indexWith(idx, id, null);
-        moments = undefined;
+        moments = undefined; cal = undefined;
         // 会话记录事务里现读：坏记录（读不出来）就没有图可删，照样把记录和目录条目删掉
         const s = raw && raw.id === id ? normalizeSession(raw) : null;
         dropped = s ? droppedPhotoIds(s, null, usedImageIds(phoneMem.record)) : [];
@@ -326,12 +339,19 @@ export async function deleteSession(id) {
             const next = removeAuthor(cur, cardId);
             if (next !== cur) { moments = next; ops.push(momentsEmpty(next) ? { del: MOMENTS_KEY } : { set: MOMENTS_KEY, value: next }); }
         }
+        // 日历（2026-11-30）：只属于它的事项删掉、几个好友的去掉它；「所有好友」的留着。同一个事务
+        const curCal = normalizeCalendar(calRaw);
+        if (cardId && !stillFriend && curCal) {
+            const next = removeFriendEvents(curCal, cardId);
+            if (next !== curCal) { cal = next; ops.push(next ? { set: CAL_KEY, value: next } : { del: CAL_KEY }); }
+        }
         return ops;
     });
     phoneMem.sessions.delete(id);
     for (const x of dropped) phoneMem.images.delete(x);
     phoneMem.index = index;
     if (moments !== undefined) adoptMoments(moments);
+    if (cal !== undefined) adoptCalendar(cal);
     emit('index');
 }
 
@@ -403,16 +423,16 @@ export async function sendUserSticker(id, stickerId) {
  * markAsRead：会话正开着（用户看得到）时传 true。
  * replaceIds：重新生成时要替换掉的旧气泡 id（phone-data.js regenerateIds）。删旧的和接新的在【同一次】写里（replaceBatch）；
  *   期间用户已经删掉的 id 就跳过。parts 为空时什么都不做——旧的一批也不删（失败 / 空回复不能把旧回复弄丢）。
- * 主动消息 / 约定（2026-11-29，types.js「主动消息、约定」）：
- *   at：这批气泡想要的时间（模拟的 / 约定时间；不给 = 现在）。在事务里按【现读的】会话再夹一次（phone-auto.js autoBaseAt：不早于最后一条、不早于已读位置），顺序不会乱；
+ * 主动消息 / 日历事项（2026-11-29，types.js「主动消息、约定」）：
+ *   at：这批气泡想要的时间（模拟的 / 事项到点的时间；不给 = 现在）。在事务里按【现读的】会话再夹一次（phone-auto.js autoBaseAt：不早于最后一条、不早于已读位置），顺序不会乱；
  *   auto：气泡标上 auto: true（数「连着主动发了几批没回」用）；
- *   appointments：这次回复里认出来的约定（phone-auto.js parseAppointment 的结果），和气泡在同一次写里存进会话（最多 3 条）。parts 为空时同样不存。
+ *   calendarMarks（2026-11-30，types.js「Calendar」）：这次回复里角色订的事项（phone-calendar.js parseCalendarMark 的结果），和气泡在【同一个事务】里存进日历（给这个会话的卡）。parts 为空时同样不存。
  * 头像（2026-11-29，types.js「头像」）：
  *   avatar：角色在这次回复里换了聊天头像——{img: PhoneImage（新 id，另存的一份）, desc?} = 换上；{clear: true} = 换回角色卡的头像。
  *     和气泡在同一次写里；旧头像图（不再被这个会话引用）由 updateSession 在同一个事务里删掉。parts 为空时同样不换。
  *   avatarSeen：这次请求带了「对方刚换了头像」的提醒（值 = 那次换头像的时间）：记到会话上，下一次就不再带。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, appointments = [], doneAppt = null, avatar = null, avatarSeen = 0 } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0 } = {}) {
     if (!parts.length) return getSession(id);
     const now = new Date();
     const newImages = avatar?.img ? [avatar.img] : [];
@@ -420,13 +440,10 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         const base = at == null ? now.getTime() : autoBaseAt(at, s);
         const msgs = makeBubbles('assistant', parts, { newId: uid, now: base, gen, auto });
         let n = replaceBatch(s, replaceIds, msgs, { now, newId: uid });
-        // 约定触发的这次写下了气泡 = 成功：约定和气泡在同一次写里删掉（写完气泡、还没删约定时崩溃，下次就会重复发）
-        if (doneAppt) n = removeAppointment(n, doneAppt);
-        if (appointments.length) n = withAppointments(n, addAppointments(n.appointments, appointments, { now: now.getTime(), newId: uid }));
         n = withChatAvatar(n, avatar);
         if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
         return markAsRead ? markRead(n) : n;
-    }, { newImages });
+    }, { newImages, ...(calendarMarks.length ? { calendar: (rec, s) => (s.cards.length === 1 ? addCharEvents(rec, calendarMarks, { cardId: s.cards[0], now: now.getTime(), newId: uid }) : rec) } : {}) });
 }
 
 /** 会话换上 / 去掉聊天头像（avatar 见 appendReply）；不用变 = 原对象 */
@@ -440,26 +457,13 @@ function withChatAvatar(s, avatar) {
 }
 
 /**
- * 到点的约定要发请求之前：先把「第几次尝试」写进去（phone-auto.js startAppointmentTry），【落盘成功才发】。
- * 2026-11-29 用户改的规则：失败了留着、下一次检查再试一次；试满 2 次（APPOINT_MAX_TRIES）就不再发。
- * @returns {Promise<number>} 这一次是第几次（1 / 2）；0 = 约定已经不在了 / 已经试满了，调用方就不发
+ * 日历的事项到点、要给这个好友发请求之前（phone-auto.js）：把「已处理到」（PhoneSession.handledUntil）推到 t，【落盘成功才返回 true】（调用方拿到 true 才发）。
+ * 这样不管请求成功、失败、[不发]、刷新、崩溃，这一批到点的事都不会再触发第二次（失败不重试，用户 2026-11-30 同意的）。会话不在了 = false（不发）。
+ * 已经 ≥ t = 不写，照样返回 true。不动 updatedAt。
  */
-export async function startAppointment(id, apptId) {
-    let tries = 0;
-    await updateSession(id, s => {
-        const r = startAppointmentTry(s, apptId);
-        tries = r ? r.tries : 0;
-        return r ? r.session : null;
-    });
-    return tries;
-}
-
-/**
- * 约定那次请求结束之后：成功（phone-auto.js appointAttemptOk）= 删掉；失败 = 留着、标上 failed。约定已经不在了 = 不写。
- * 写失败只是少一个标记：tries 在发之前就落过盘，不会因此多发。
- */
-export function finishAppointment(id, apptId, ok) {
-    return updateSession(id, s => (ok ? removeAppointment(s, apptId) : failAppointment(s, apptId)));
+export async function setHandledUntil(id, t) {
+    const s = await updateSession(id, cur => ((normalizeHandledUntil(cur.handledUntil) ?? 0) >= t ? cur : { ...cur, handledUntil: Math.round(t) }));
+    return !!s && (normalizeHandledUntil(s.handledUntil) ?? 0) >= t;
 }
 
 /** 编辑第 i 个气泡（收藏不动）。卡被删了的会话不能编辑；图片气泡不能编辑（2026-11-29） */
@@ -478,6 +482,7 @@ export const truncateBubbles = (id, i) => updateSession(id, s => truncateFrom(s,
 
 /**
  * 清空聊天记录（2026-11-29）：消息清空、收藏跟着没；intro、预设、标题、置顶留着。卡被删了的会话也能清（和删气泡一样）。
+ * 日历的事项不动，但 handledUntil 设成现在（phone-data.js clearMessages），清空后旧事项不会再触发一遍。
  * 本来就是空的 = 不写。「删除好友」是另一回事 = deleteSession。
  */
 export const clearSessionMessages = id => updateSession(id, s => clearMessages(s, { now: new Date() }).session);
@@ -640,15 +645,6 @@ export function setAutoSettings(patch) {
  */
 export async function bumpAutoUsage(sessionId, now) {
     await updateRecord(r => ({ record: { ...r, autoUsage: bumpUsage(r.autoUsage, sessionId, now) } }));
-    return true;
-}
-
-/**
- * 要为一条到点的约定发请求之前：今天的约定计数 +1（phone-auto.js bumpApptUsage，2026-11-29 复核后加的每日硬上限），【写成功才返回】（写失败 = 抛错 = 不发）。
- * 和每日主动消息的次数分开计；当前状态，不进备份。
- */
-export async function bumpApptCount(now) {
-    await updateRecord(r => ({ record: { ...r, autoUsage: bumpApptUsage(r.autoUsage, now) } }));
     return true;
 }
 

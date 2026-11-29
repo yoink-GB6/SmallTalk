@@ -12,7 +12,7 @@
 
 import { findSticker, stickerToken, splitInput } from './phone-data.js';
 import { parseWebImageMark, webImageToken, BUILTIN_SOURCES } from './phone-web.js';
-import { stripAppointTokens } from './phone-auto.js';
+import { stripAppointTokens } from './phone-calendar.js';
 import { stripAvatarTokens, isAvatarTokenPrefix } from './phone-avatar.js';
 import { isMomentEchoLine } from './phone-moments.js';
 
