@@ -1038,6 +1038,66 @@ button.ph-notice:hover { background: var(--panel); }
 #phone button.ph-cal-btn:disabled { opacity: .45; cursor: not-allowed; }
 .ph-cal-edit [hidden] { display: none !important; }
 /* ═══ Calendar 段结束 ═══ */
+/* ═══ Princesse：给 2026-11-29 / 30 新加的手机界面补齐样子（Moments、Calendar、Me 各页、Reading、Music）。2026-11-30 ═══
+   和 RP 页面同一套规矩：方角、没有灰色填充块（浅色用象牙白 --panel-2，深色只用细线）、次要按钮只留一条底线、主按钮是强调色实心
+   （浅色黑底白字、深色金底黑字）、禁用不用整体半透明（字会掉到对比度以下）而是换成禁用色 + 虚线底线；当前项浅色用黑、深色用金（--pr-current）。 */
+/* 各应用自己重画的按钮：只留底线 */
+:root[data-theme="princesse"] :is(#phone button.mu-btn, #phone button.rd-tbtn, #phone button.ph-cal-btn, #phone .ph-me button.ph-me-btn, #phone .ph-me button.ph-me-seg,
+  #phone button.rd-popbtn, #phone button.rd-rename, #phone button.ph-mo-more, #phone .ph-chat-notice button:not(.ph-chat-notice-x), #phone button.ph-chat-st-manage) {
+  background: transparent; border-style: solid; border-color: var(--control-line); border-width: 0 0 var(--border-width); border-radius: 0; box-shadow: none;
+}
+:root[data-theme="princesse"] :is(#phone button.mu-btn, #phone button.rd-tbtn, #phone button.ph-cal-btn, #phone .ph-me button.ph-me-btn, #phone .ph-me button.ph-me-seg, #phone button.rd-popbtn, #phone button.rd-rename):hover:not(:disabled) {
+  border-color: var(--text); box-shadow: inset 0 -1px 0 var(--text) !important;
+}
+:root[data-theme="princesse"] #phone button.rd-popbtn.ghost { border-color: transparent; }
+/* 主按钮：强调色实心（浅色黑底白字，深色金底黑字），和 RP 页面的主按钮同一个意思 */
+:root[data-theme="princesse"] :is(#phone button.mu-btn.primary, #phone button.rd-tbtn.primary, #phone button.ph-cal-btn.primary, #phone .ph-me button.ph-me-btn.primary,
+  #phone .ph-me button.ph-me-seg[aria-pressed="true"], #phone button.rd-popbtn.primary) {
+  background: var(--accent); color: var(--accent-text); border-color: var(--accent); border-width: var(--border-width); letter-spacing: .06em;
+}
+/* 危险操作：深红字，底线也是深红 */
+:root[data-theme="princesse"] :is(#phone button.mu-btn.danger, #phone button.rd-tbtn.danger, #phone button.ph-cal-btn.danger, #phone .ph-me button.ph-me-btn.danger) { color: var(--bad); border-color: var(--bad); }
+/* 禁用：不半透明，换成禁用色 + 虚线底线 */
+:root[data-theme="princesse"] :is(#phone button.mu-btn, #phone button.rd-tbtn, #phone button.ph-cal-btn, #phone .ph-me button.ph-me-btn, #phone .ph-me button.ph-me-seg,
+  #phone button.rd-popbtn, #phone button.rd-rename, #phone button.ph-mo-publish, #phone button.ph-mo-del, #phone button.mu-ibtn):disabled {
+  opacity: 1; color: var(--pr-disabled); border-bottom-style: dashed; border-bottom-color: var(--pr-disabled); background: transparent;
+}
+/* 「发表」：文字按钮，当前项色 */
+:root[data-theme="princesse"] #phone button.ph-mo-publish:not(:disabled) { color: var(--pr-current); letter-spacing: .1em; }
+/* 底部三栏的当前栏、Me 里被按下的那一档：浅色黑、深色金（金色小字在象牙白上不够 4.5:1） */
+:root[data-theme="princesse"] #phone button.ph-chat-tab.on { color: var(--pr-current); box-shadow: inset 0 2px 0 var(--pr-gold) !important; }
+/* 圆的东西改方：发送、播放、计数、小 × */
+:root[data-theme="princesse"] :is(#phone button.ph-chat-send, #phone button.mu-play, #phone button.ph-chat-attach-x, #phone button.ph-mo-compose-x, .ph-chat-count, .ph-tile-plate .ph-count, .ph-chat-tab .ph-mo-count, .rd-pct, .rd-cover, .ph-cal-tag, button.ph-notice, .mu-art) { border-radius: 0; }
+:root[data-theme="princesse"] #phone button.mu-play { background: var(--accent); color: var(--accent-text); }
+:root[data-theme="princesse"] .mu-art { box-shadow: none; }
+/* 灰色的填充块换掉：浅色是象牙白，深色是透明 + 细线 */
+:root[data-theme="princesse"] .ph-mo-reacts { background: var(--panel-2); border-radius: 0; }
+:root[data-theme="princesse"] #phone button.ph-mo-dots { background: transparent; border: var(--border-width) solid var(--line); border-radius: 0; color: var(--text); }
+:root[data-theme="princesse"] :is(.ph-mo-img, .ph-mo-webimg, .ph-bub-photo, .ph-bub-imgfail, .ph-mo-compose-img img, .ph-me-fav-photo, .ph-me-stk-img, .mu-tabs) { border-radius: 0; }
+/* 输入框：和 RP 页面一样只留底线（多行的大框保留一圈很淡的线） */
+:root[data-theme="princesse"] :is(#phone .ph-cal-input, #phone .ph-chat-input) { background: transparent; border-width: 0 0 var(--border-width); border-color: var(--control-line); border-radius: 0; }
+:root[data-theme="princesse"] :is(#phone .ph-cal-input, #phone .ph-chat-input):focus { border-bottom-color: var(--pr-gold); box-shadow: inset 0 -1px 0 var(--pr-gold); outline: none; }
+:root[data-theme="princesse"] #phone textarea.ph-mo-compose-text { border-color: var(--line) var(--line) var(--control-line); border-radius: 0; }
+/* 小标题：和应用标题栏一个调子（Music 子页面的标题、日历的日期、朋友圈的名字） */
+:root[data-theme="princesse"] .mu-sub-title { font-weight: 400; letter-spacing: .2em; }
+:root[data-theme="princesse"] .mu-p-title { font-weight: 400; letter-spacing: .08em; }
+:root[data-theme="princesse"] .ph-cal-day { font-weight: 400; letter-spacing: .12em; }
+:root[data-theme="princesse"] #phone button.mu-ly-line.cur { color: var(--pr-current); }
+:root[data-theme="princesse"] .mu-seek { accent-color: var(--pr-gold); }
+:root[data-theme="princesse"] .rd-bar-fill { background: var(--pr-gold); }
+:root[data-theme="princesse"] .rd-book.picked, :root[data-theme="princesse"] .rdx-item.picked, :root[data-theme="princesse"] .mu-row.selected { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--pr-current); }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="princesse"] .ph-mo-reacts { background: transparent; border: var(--border-width) solid var(--line); }
+  :root[data-theme="princesse"] :is(.rd-book, .rdx-item, .mu-bar, .ph-me-imgs-form, #phone button.ph-mo-compose-add, .ph-cal-block, .ph-chat-notice, .rd-pop, .rd-selbar, .rd-toc-head, .mu-pick-row) { background: transparent; }
+  :root[data-theme="princesse"] .rd-book.picked, :root[data-theme="princesse"] .rdx-item.picked, :root[data-theme="princesse"] .mu-row.selected { background: transparent; }
+  :root[data-theme="princesse"] .rd-cover { background: transparent; }
+  :root[data-theme="princesse"] :is(.rd-pop, .rd-selbar) { background: #000; border-color: var(--pr-strong-line); }
+}
+@media (prefers-color-scheme: dark) {
+  /* 深色的 --bad 是浅珊瑚色：上面的白字不够对比度，换成黑字（未读数、停止按钮） */
+  :root[data-theme="princesse"] :is(.ph-tile-plate .ph-count, .ph-chat-tab .ph-mo-count, #phone button.ph-chat-stop) { color: #000; }
+}
+/* ═══ Princesse 补齐 段结束 ═══ */
 /* ═════════════════════════════════════════════════════════════════
    mi vida（style.css 里同名主题的手机部分）：机身是一段片边（左右两排齿孔），图标底板是方形小包装（上下两道封边压纹），
    壁纸浅色是灯箱 + 一条斜放的底片，深色是暗房 + 安全灯的红光；气泡：对方 = 印样上的一格（上下片边 + 齿孔），我 = 半透明片基 + 细高光；
@@ -1298,4 +1358,9 @@ button.ph-notice:hover { background: var(--panel); }
 @media (prefers-color-scheme: dark) {
   /* 深色的 --bad 是浅红：未读数、停止按钮上用深色字（白字不够对比度） */
   :root[data-theme="senorita"] :is(.ph-chat-tab .ph-mo-count, #phone button.ph-chat-stop) { color: #180510; }   /* 桌面 Chat 图标上的未读数是玫红底，白字够，不改 */
+}
+/* ═══ 默认主题的深色：给新加的手机界面补的一处（2026-11-30）。默认浅色一个像素都不动（这一段只在深色、且没有 data-theme 时生效） ═══ */
+@media (prefers-color-scheme: dark) {
+  /* 深色的 --bad 是浅珊瑚色（#ef7b6c）：未读数、停止按钮上的白字只有约 2.7:1，换成深色字 */
+  :root:not([data-theme]) :is(.ph-tile-plate .ph-count, .ph-chat-tab .ph-mo-count, #phone button.ph-chat-stop) { color: #1a1310; }
 }
