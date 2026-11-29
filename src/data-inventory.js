@@ -256,11 +256,12 @@ export const STORE_KEYS = {
     // ── 手机（2026-11-28 手机第一步；契约 types.js「手机第一步」，纯逻辑 src/phone-data.js / src/phone-backup.js，读写 src/ui/phone/phone-store.js）──
     // 'phone' 这一条记录里三类都有，所以按「这条记录里的哪一部分」分三行登记（key 相同）
     phone: {
-        key: 'phone', what: '手机这一层的小记录（PhoneRecord）里的【内容】：聊天预设 presets（含改过的「默认聊天预设」，id \'default\'）、表情库目录 stickers（名字、描述；图在 phoneimg:*）',
+        key: 'phone', what: '手机这一层的小记录（PhoneRecord）里的【内容】：聊天预设 presets（含改过的「默认聊天预设」，id \'default\'；预设上有两个默认开的开关 webImage「让对方可以发网上的图片」、webPage「发链接时让对方看网页内容」，只在关掉时写 false）、表情库目录 stickers（名字、描述；图在 phoneimg:*）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '表情包：单独导出 / 导入一个 JSON 文件（{format: \'smalltalk-stickers\', version: 1, stickers: [{name, desc?, dataUrl}]}，导入 = 并集）；聊天预设没有单独的导出',
         how: '第一次真写东西时才建这条记录；可选字段规范化后是空的就不写。进备份的顶层 phone 字段（phone-backup.js phoneForBackup）。'
             + '恢复时并集（planPhoneImport）：聊天预设去掉 id / 名字 / 时间后内容相同的跳过，撞名加「 (2)」；备份里改过的默认和本机生效的默认不同 → 作为普通预设加进来（「默认聊天预设（来自备份）」），不改本机的默认；'
             + '表情按图片（dataUrl）判重，相同的保留本机的名字和描述，撞名加「 (2)」。空浏览器：原样（备份里的 \'default\' 还是默认）。'
+            + '两个开关跟着预设走（内容相同才判重，所以开关不同的预设算两份；没动过它们的人存储形状不变）。webImage 开着时发送那一刻自动往系统提示里拼一条固定规则（不写进预设正文）；webPage 开着时网址会发给第三方网页转文字服务。'
             + '会发给模型的：聊天预设的文字；表情只发名字（描述不发，用户定的）。图片永远不发。前端卡和脚本读不到',
     },
     phoneWallpaper: {
@@ -292,7 +293,9 @@ export const STORE_KEYS = {
             + '世界书不存在会话里：每次生成时按这张卡在 RP 里现在生效的现算（books.js entriesForCard，用户定的「和 RP 是通的」）；旧数据里的 worlds 字段读到就丢掉。'
             + '删卡时不删会话（会话留着、只能看，按「卡在不在」现算，不落盘）。会发给模型：最近的消息（ChatPreset.history 条、受上下文上限约束）、intro。收藏不发；前端卡和脚本读不到。'
             + '图片气泡（2026-11-29，messages[].image = 图片 id，content 固定「[图片]」）：恢复时每个图片气泡各给一个新图片 id（备份里没带图的指向不存在的新 id = 显示「图片不在这台设备上」）；'
-            + '图只在「新发的、模型还没回过」那一次请求里作为图片内容发给这次手机聊天选的接口（能看图的才发），之后只发「[图片]」',
+            + '图只在「新发的、模型还没回过」那一次请求里作为图片内容发给这次手机聊天选的接口（能看图的才发），之后只发「[图片]」。'
+            + '角色搜图的气泡（2026-11-29，assistant 消息上的 webimg = {q, thumb?, full?, page?, title?}：关键词和维基共享资源的地址，不是本机存储的图；content 是「[图片:关键词]」）：跟着会话进备份，判重签名不看它；'
+            + '读入时地址必须是 upload / thumb / commons.wikimedia.org 开头的，否则丢掉（缩略图丢了 = 显示成「没找到」那句话）；历史里发给模型的就是 content 那一行原文',
     },
     phoneimg: {
         key: 'phoneimg:<imageId>', what: '手机里的一张图（PhoneImage：data URL + 宽高）：一个表情、一张壁纸、个人头像，或聊天里用户发的一张图片（2026-11-29）。静态图超尺寸会缩（表情和头像 512、壁纸 2048、聊天图片 1536），动图（GIF、动态 WebP）原样',

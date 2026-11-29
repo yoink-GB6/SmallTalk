@@ -17,6 +17,7 @@ import { messageTokens } from './assemble.js';
 import { estimateTokens as defaultEstimate } from './tokens.js';
 import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES } from './phone-data.js';
 import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
+import { WEB_IMAGE_RULE } from './phone-web.js';
 
 const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 const pad2 = n => String(n).padStart(2, '0');
@@ -132,6 +133,8 @@ export function buildPhonePrompt(args) {
     const parts = [squeezeBlankLines(sub(preset.system))];
     if (wiText) parts.push(wiText);
     parts.push(squeezeBlankLines(sub(preset.format.replaceAll('{{maxBubbles}}', String(preset.maxBubbles)))));
+    // 角色搜图的规则（args.webImage，开关开着才有）：固定的字，放在「怎么回」后面、会变的表情列表前面——每次一样，不破坏前缀缓存。不写进聊天预设正文
+    if (args.webImage) parts.push(WEB_IMAGE_RULE);
     if (preset.stickers && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
         parts.push(squeezeBlankLines(sub(preset.stickerHint.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));

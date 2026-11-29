@@ -35,6 +35,7 @@ import { showPhoneNotice } from './chat-notify.js';
 import { openAssembly } from './chat-assembly.js';
 import { fileToPhoneImage } from '../pick-image.js';
 import { MAX_PHOTOS_PER_SEND } from '../../../phone-photo.js';
+import { webImageMissText, WEB_IMAGE_SOURCE_NOTE } from '../../../phone-web.js';
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
@@ -92,8 +93,12 @@ export function buildRoom(c) {
     el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.attach, el.row, el.stickers);
     // 看大图的查看层：盖在聊天画面上（在手机壳里面），点一下或 Esc 关
     el.viewImg = h('img', { alt: '图片', draggable: false });
+    el.viewImg.referrerPolicy = 'no-referrer';   // 搜来的图是网上的地址：同样不带来源页、不带 cookie（本机的 data URL 不受影响）
+    el.viewImg.crossOrigin = 'anonymous';
+    // 来源行：只有角色搜来的图（维基共享资源）才有，署名要求；链接点了不关查看层
+    el.viewSrc = h('div', { class: 'ph-photo-src', 'data-fk': 'chat-photo-source', hidden: true });
     el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'chat-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true, onclick: closeViewer,
-        onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg);
+        onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg, el.viewSrc);
     el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose, el.viewer);
 
     el.ta.addEventListener('input', () => { fitInput(); if (sid) drafts.set(sid, el.ta.value); });
@@ -224,9 +229,28 @@ function photoContent(m) {
     return { node: img, sticker: false, photo: true };
 }
 
-/** 气泡里的内容：图片 = 缩略图，表情 = 图，认不出的表情 = 灰字，其余 = 原文 */
+/**
+ * 角色搜图的气泡（PhoneMessage.webimg，types.js「角色搜图」）：有缩略图地址 → 直接用这个地址显示（现搜不存，没有本机的图）；点开看大图（带来源行）；
+ * 没有地址（没搜到）、或地址加载失败（失效 / 断网）→ 换成一句灰色的文字，不出坏图。
+ */
+function webImageContent(m) {
+    const wi = m.webimg;
+    const miss = () => h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-webimg-miss' }, webImageMissText(wi.q));
+    if (!wi.thumb) return { node: miss(), sticker: false };
+    const img = h('img', { class: 'ph-bub-photo ph-bub-webphoto', alt: wi.title || wi.q, draggable: false, 'data-fk': 'bub-webimg' });
+    img.referrerPolicy = 'no-referrer';   // 不把我们的网址告诉图片服务器
+    img.crossOrigin = 'anonymous';        // 跨域图片默认会带上那个站自己的 cookie；anonymous = 不带（Wikimedia 的图片服务器回 access-control-allow-origin: *，所以能正常显示）
+    img.loading = 'lazy';
+    img.addEventListener('error', () => img.replaceWith(miss()), { once: true });
+    img.src = wi.thumb;
+    img.addEventListener('click', e => { e.stopPropagation(); if (img.src) openViewer(img.src, wi); });
+    return { node: img, sticker: false, photo: true };
+}
+
+/** 气泡里的内容：图片 = 缩略图，搜来的图 = 网上的缩略图，表情 = 图，认不出的表情 = 灰字，其余 = 原文 */
 function bubbleContent(m) {
     if (m.image) return photoContent(m);
+    if (m.webimg) return webImageContent(m);
     const st = stickerFor(m);
     if (st) {
         const img = h('img', { class: 'ph-bub-img', alt: `[表情:${st.name}]`, title: st.name, draggable: false });
@@ -317,7 +341,8 @@ function paintLive() {
     const av = k => (k === 0 && !prevThem ? avatarEl(card?.avatar ?? '', nameNow(sessionNow())) : avatarGap());
     const cls = k => `ph-bub-row them live${k === 0 && !prevThem ? ' grp-first' : ' cont'}`;
     const rows = live.bubbles.map((b, k) => h('div', { class: cls(k) }, av(k),
-        h('div', { class: 'ph-bub' }, b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content))));
+        h('div', { class: 'ph-bub' }, b.webq ? h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-webimg-live' }, `正在找图：${b.webq}`)
+            : b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content))));
     // 没写完的那一行：只画三个点（不逐字蹦，用户定的）。一个字都还没来时也画，告诉用户 TA 在打字
     rows.push(h('div', { class: cls(live.bubbles.length) + ' grp-last' }, av(live.bubbles.length),
         h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i'))));
@@ -535,8 +560,15 @@ function paintAttach() {
         h('span', { class: 'dim' }, `${list.length} / ${MAX_PHOTOS_PER_SEND} 张，点发送和文字一起发`));
 }
 
-function openViewer(src) {
+function openViewer(src, webimg) {
     el.viewImg.src = src;
+    // 搜来的图：下面一行小字「来源：维基共享资源」，有文件页地址就能点过去（署名要求）；本机的图没有这一行
+    if (webimg) {
+        el.viewSrc.replaceChildren(webimg.page
+            ? h('a', { href: webimg.page, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', 'data-fk': 'chat-photo-source-link', onclick: e => e.stopPropagation() }, WEB_IMAGE_SOURCE_NOTE)
+            : WEB_IMAGE_SOURCE_NOTE);
+        el.viewSrc.hidden = false;
+    } else { el.viewSrc.replaceChildren(); el.viewSrc.hidden = true; }
     el.viewer.hidden = false;
     el.viewer.focus({ preventScroll: true });
 }
@@ -612,9 +644,10 @@ function bubbleMenu(mid, at) {
     const gone = () => { const j = indexOf(mid); if (j < 0 || sid !== id) toast('这条消息已经不在了'); return j; };
     // 图片气泡：没有「复制」「编辑」（原文只是「[图片]」这个占位）；删除时图片跟着删（数据层）
     const photo = !!m.image;
+    const noText = photo || !!m.webimg;   // 搜来的图（webimg）同样没有复制 / 编辑：原文只是「[图片:关键词]」
     popupMenu(at, [
-        photo ? null : { label: '复制', fk: 'bub-copy', onclick: async () => toast((await copyText(m.content)) ? '已复制' : '复制失败', '') },
-        photo ? null : { label: '编辑', fk: 'bub-edit', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能编辑' : ''),
+        noText ? null : { label: '复制', fk: 'bub-copy', onclick: async () => toast((await copyText(m.content)) ? '已复制' : '复制失败', '') },
+        noText ? null : { label: '编辑', fk: 'bub-edit', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能编辑' : ''),
             onclick: async () => {
                 const text = await askText({ title: '编辑这条消息', value: m.content, rows: 4 });
                 if (text == null || text === m.content) return;

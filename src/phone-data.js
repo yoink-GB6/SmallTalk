@@ -12,6 +12,7 @@ import { textsDoc, storedHighlights, newHighlight, addHighlight, removeHighlight
 import { pickParams } from './openai-shared.js';
 import { makeUniqueNamer } from './migrate.js';
 import { isSensitivePresetField } from './preset-sanitize.js';
+import { cleanWebImg } from './phone-web.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -97,7 +98,8 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
 // 以后加的字段（现在不做，读到就原样保留——keepUnknown）：
 //   memory：手机聊天的外置记忆（用户的想法：复用 RP 那套，改成「每 10 轮对话压一段」，大概 {enabled, every: 10}）；
 //   proactive / moments / group：主动消息、朋友圈、拉群
-const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'format', 'maxBubbles', 'stickers', 'stickerHint', 'history', 'contextTokens', 'timeHint', 'params']);
+// webImage（2026-11-29，types.js「角色搜图」）：两个开关，默认开；只在关掉时才写 false（默认值不写字段，没动过它们的人存储形状不变）
+const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'format', 'maxBubbles', 'stickers', 'stickerHint', 'history', 'contextTokens', 'timeHint', 'params', 'webImage']);
 
 /** 数字字段：不是有限数 = 默认值；有小数的取整；超范围夹回来 */
 function clampInt(v, { min, max, def }) {
@@ -130,6 +132,7 @@ export function normalizeChatPreset(p) {
         // params 缺了 = 默认那份；给了就以给的为准（用户删掉温度 = 让接口用它自己的默认，这是允许的）
         params: isObj(p.params) ? pickParams(p.params) : { ...d.params },
     };
+    if (p.webImage === false) out.webImage = false;
     // 不认识的字段原样保留，但酒馆的连接信息（反代地址 / 密码、凭据类字段名，清单见 preset-sanitize.js）一律不留：
     // 手改的 / 别人给的备份里带着它们，存下来再随导出带走就泄露了（和 RP 预设同一条规矩，复用同一份清单）
     const kept = keepUnknown({}, p, PRESET_KNOWN);
@@ -512,7 +515,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -542,6 +545,8 @@ export function normalizeMessages(list) {
         prevAt = at;
         const e = { id, role: m.role, content: m.content, at };
         for (const k2 of ['gen', 'sticker', 'from', 'image']) if (isNonEmptyStr(m[k2])) e[k2] = m[k2];
+        // 角色搜图的气泡（2026-11-29）：只有对方（assistant）的气泡会有；读入时校验地址（phone-web.js cleanWebImg），不合格就当没搜到 / 普通文字
+        if (m.role === 'assistant') { const wi = cleanWebImg(m.webimg); if (wi) e.webimg = wi; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -681,7 +686,7 @@ export const PREVIEW_MAX = 40;
 /** 列表上那一行的预览：表情气泡 = 「[表情]」；图片气泡 = 「[图片]」；其余压成一行、最多 PREVIEW_MAX 字（按码点） */
 export function previewOf(m) {
     if (!m) return '';
-    if (m.image) return PHOTO_TOKEN;
+    if (m.image || m.webimg) return PHOTO_TOKEN;
     if (m.sticker || /^\[表情[:：][^\]]*\]$/.test(m.content)) return '[表情]';
     const flat = String(m.content).replace(/\s+/g, ' ').trim();
     const chars = Array.from(flat);
@@ -755,7 +760,7 @@ export function splitInput(text, { mode = PHONE_CHOICES.sendMode } = {}) {
 /**
  * 造一批气泡（用户发的、或 splitReply 切出来的）。at 从 now 起每条 +1 毫秒，保证同一批里严格递增（排序稳定、主动消息往回填时也不会撞）。
  * @param {'user'|'assistant'} role
- * @param {{content: string, sticker?: string, image?: string}[]} parts   image：图片气泡的图片 id（只给 user 的）
+ * @param {{content: string, sticker?: string, image?: string, webimg?: object}[]} parts   image：图片气泡的图片 id（只给 user 的）；webimg：角色搜图的结果（只给 assistant 的）
  * @param {{newId: () => string, now: number, gen?: string, from?: string}} deps   gen 只给 assistant 的
  * @returns {import('./types.js').PhoneMessage[]}
  */
@@ -765,6 +770,7 @@ export function makeBubbles(role, parts, { newId, now, gen, from }) {
         if (role === 'assistant' && gen) m.gen = gen;
         if (p.sticker) m.sticker = p.sticker;
         if (p.image && role === 'user') m.image = p.image;
+        if (p.webimg && role === 'assistant') { const wi = cleanWebImg(p.webimg); if (wi) m.webimg = wi; }
         if (from) m.from = from;
         return m;
     });
@@ -788,7 +794,8 @@ export function appendMessages(session, msgs, { now, newId }) {
 export function editMessage(session, i, content, { now }) {
     const m = session.messages[i];
     // 图片气泡不能编辑（2026-11-29）：它的 content 只是「[图片]」这个占位，改了字图也还在，没有意义；界面上没有这个入口
-    if (!m || !isStr(content) || m.content === content || m.image) return { session, changed: false };
+    // 角色搜图的气泡（webimg）同理：原文是「[图片:关键词]」，图是按它搜来的
+    if (!m || !isStr(content) || m.content === content || m.image || m.webimg) return { session, changed: false };
     const { sticker: _s, ...rest } = m;
     const next = [...session.messages];
     next[i] = { ...rest, content };
@@ -834,7 +841,8 @@ export function favoriteItems(session) {
         .filter(h => h.whole === true && msgs[h.from?.floor])
         .map(h => {
             const m = msgs[h.from.floor];
-            const it = { id: h.id, index: h.from.floor, text: m.content, role: m.role, at: m.at, favAt: h.at ?? 0 };
+            // 角色搜图的气泡：收藏页显示「[图片]」（和预览一致；现搜不存，没有缩略图可画）
+            const it = { id: h.id, index: h.from.floor, text: m.webimg ? PHOTO_TOKEN : m.content, role: m.role, at: m.at, favAt: h.at ?? 0 };
             if (m.sticker) it.sticker = m.sticker;
             if (m.image) it.image = m.image;   // 图片气泡（收藏页画缩略图用）
             if (h.note) it.note = h.note;

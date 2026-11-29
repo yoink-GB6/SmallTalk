@@ -11,6 +11,7 @@
 //   流式结束（或停止）时再调一次不带 partial 的：最后那行也算完整的，得到最终要存的气泡。
 
 import { findSticker, stickerToken, splitInput } from './phone-data.js';
+import { parseWebImageLine, webImageToken } from './phone-web.js';
 
 /** 一行里的表情标记：[表情:名字] 或 [表情：名字]（全角冒号）。名字里不能有 ] 和换行 */
 export const STICKER_TOKEN = /\[表情[:：]\s*([^\]\n]*?)\s*\]/g;
@@ -120,10 +121,12 @@ export function userParts(text, stickers, opts) {
 /**
  * 把回复切成气泡。规则按顺序见 types.js SplitReply。
  * @param {string} text   到目前为止的全文
- * @param {{maxBubbles?: number, stickers?: {id: string, name: string}[], charName?: string, partial?: boolean}} [opts]
- * @returns {{bubbles: {content: string, sticker?: string}[], pending: string}}
+ * webImage（2026-11-29，角色搜图开关开着时传 true）：整行恰好是 [图片:关键词] 的行切成一个带 webq（关键词）的气泡，
+ *   content 是规范的「[图片:关键词]」；真的去搜、把结果写成 webimg 是 phone-gen.js 的事（这里是纯函数，不碰网络）。关着时这种行和普通文字一样。
+ * @param {{maxBubbles?: number, stickers?: {id: string, name: string}[], charName?: string, partial?: boolean, webImage?: boolean}} [opts]
+ * @returns {{bubbles: {content: string, sticker?: string, webq?: string}[], pending: string}}
  */
-export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '', partial = false } = {}) {
+export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '', partial = false, webImage = false } = {}) {
     const body = stripWrappers(text);
     const lines = body.split(LINE_SPLIT);
     // 流式中：最后一段还没遇到换行 = 没写完，单独放进 pending（它可能是半个表情标记，先不切）
@@ -133,6 +136,8 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     for (const raw of lines) {
         const line = cleanLine(raw, charName);
         if (!line || isTagLine(line)) continue;
+        const q = webImage ? parseWebImageLine(line) : null;
+        if (q) { bubbles.push({ content: webImageToken(q), webq: q }); continue; }
         bubbles.push(...splitStickers(line, stickers));
     }
     // 第 5 步：不硬卡 maxBubbles（模型常多一两条，丢了反而怪）；太多了才把多出来的并进最后一个

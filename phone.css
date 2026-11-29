@@ -455,6 +455,9 @@
 .ph-chat-room > .ph-photo-view { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 12px; background: rgb(0 0 0 / .86); cursor: zoom-out; }
 .ph-photo-view img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px; }
 .ph-photo-view:focus { outline: none; }
+/* 角色搜来的图：看大图时底部的「来源：维基共享资源」（署名要求）；链接点了不关查看层 */
+.ph-photo-src { position: absolute; left: 0; right: 0; bottom: 8px; text-align: center; font-size: .75rem; color: rgb(255 255 255 / .75); cursor: default; }
+.ph-photo-src a { color: inherit; text-decoration: underline; }
 .ph-bub-flash { animation: ph-bub-flash 1.6s ease-out; }
 @keyframes ph-bub-flash { 0%, 40% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
 /* 正在输入：三个点轮流跳 */

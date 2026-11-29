@@ -12,6 +12,9 @@
 // 用户量：generate 带 usageLog: false，手机的请求不顶掉「拼装」页「上次请求」那一行（那是 RP 的）。
 // 发图片（2026-11-29，types.js「发图片」）：phonePromptFor 按「通道能不能看图」（phone-photo.js canSeeImages）把还没被回过的图（freshPhotoIds）读出来放进 args.images；
 //   不能看图 → 不读、不发，notes 里一句提示；带了图却失败 → 错误后面补一句「这个模型可能不能看图」，不自动重发不带图的。报错文字里的 base64 一律换掉（scrubImageData）。
+// 角色搜图（2026-11-29，types.js「角色搜图」；开关是聊天预设的 webImage，默认开）：
+//   角色搜图：splitReply 认出 [图片:关键词] 行（带 webq），回复结束后【搜一次】（searchWebImage，最多几张见 WEB_IMAGE_MAX_PER_REPLY），
+//     结果写进气泡的 webimg（只有关键词和地址，不下载、不存图）；搜不到的 webimg 只有关键词。
 
 import { store } from '../../store.js';
 import { cardKey } from '../../migrate.js';
@@ -22,8 +25,25 @@ import { buildPhonePrompt } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
+import { WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
+import { searchWebImage } from './web-image.js';
 import { state, persist } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked } from './phone-store.js';
+
+/**
+ * splitReply 切出来的 [图片:关键词] 气泡（带 webq）：搜图，写成 webimg（{q, thumb, full?, page?, title?}；没搜到 / 出错 / 被停止 / 超出一次回复的上限 = 只有 {q}），并去掉 webq。
+ * 最多 WEB_IMAGE_MAX_PER_REPLY 张并行搜；被停止时搜索会马上返回 null，气泡照样保存（显示成「没找到」那句）。原地改 bubbles。
+ */
+async function resolveWebImages(bubbles, signal) {
+    const todo = bubbles.filter(b => b.webq);
+    if (!todo.length) return;
+    await Promise.all(todo.map(async (b, k) => {
+        const q = b.webq;
+        const hit = k < WEB_IMAGE_MAX_PER_REPLY ? await searchWebImage(q, { signal }) : null;
+        b.webimg = hit ? { q, ...hit } : { q };
+        delete b.webq;
+    }));
+}
 
 /** 手机的忙碌标记（和 RP 的 ui.busy 分开）。sessionId：正在给哪个会话回；abort：停止用 */
 export const phoneGen = { busy: false, sessionId: null, abort: null };
@@ -52,6 +72,7 @@ export async function phonePromptFor(session) {
     const pr = resolvePreset(phoneMem.record, session.presetId);
     if (pr.missing) notes.push('原来选的聊天预设已删除，这次用的是默认聊天预设');
     const args = {
+        webImage: pr.preset.webImage !== false,
         preset: pr.preset, cards: [card], persona, messages: session.messages,
         worldEntries: entriesForCard(card, cardId, state.books),
         stickers: pr.preset.stickers ? (phoneMem.record?.stickers ?? []) : [],
@@ -103,7 +124,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         if (notes.length) { try { onNotes?.(notes); } catch (e) { console.error(e); } }
         stickers = ctx.args.stickers; maxBubbles = ctx.args.preset.maxBubbles; charName = ctx.args.cards[0].name ?? '';
         const prompt = buildPhonePrompt(ctx.args);
-        const opts = { stickers, maxBubbles, charName };
+        const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage };
         let error = null, aborted = false;
         try {
             text = await generate(prompt.messages, {
@@ -123,6 +144,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         }
         // 结束（或停止 / 出错）：收到多少存多少。最后一行也算写完了（不带 partial）
         const { bubbles } = splitReply(text, opts);
+        await resolveWebImages(bubbles, phoneGen.abort.signal);   // [图片:关键词] 的行：搜图，把结果记进气泡（没有这种行 = 什么都不做）
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
         if (!bubbles.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
         // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）

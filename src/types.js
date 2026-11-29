@@ -1498,6 +1498,7 @@ export {};
  * @property {number} contextTokens 这次请求的上下文上限（估算 token，tokens.js），给回复留 params.max_tokens（没有就留 400）。整数 1000–2000000，默认 16000。
  *                                  超了从最老的气泡开始丢（只影响这一次发送）；系统提示本身就超了 → 只发系统提示和最新的一条用户消息，并在界面上提示
  * @property {boolean} timeHint     在最后加一句「现在是几月几日 星期几 几点几分」（默认 true）。放在【最后】而不是系统提示里：放前面会让接口的前缀缓存每分钟断一次
+ * @property {false} [webImage]     「让对方可以发网上的图片」（角色搜图，见本节末尾）。默认开：不写字段 = 开，只在关掉时写 false（默认值不写字段）
  * @property {{temperature?: number, top_p?: number, frequency_penalty?: number, presence_penalty?: number, max_tokens?: number}} params
  *                                  采样参数，原样当 generate 的 params（openai-shared.js pickParams 白名单，命令行类接口忽略）。默认 {temperature: 0.9, max_tokens: 400}
  *   以后加的（这一步不做，读到就原样保留）：proactive（主动消息的开关 / 每日上限 / 间隔）、moments（朋友圈每日上限）、group（拉群时的格式说明）、
@@ -1612,6 +1613,9 @@ export {};
  *                                发给模型时：id 找得到就用它【现在】的名字拼「[表情:名字]」（改过名也对得上），找不到就用 content 原样
  * @property {string} [from]      说话人（CardRecord.id）。单聊不写（= cards[0]）；拉群时写
  * @property {string} [image]     图片气泡（2026-11-29 加的，见本节「发图片」）：'phoneimg:<id>' 的 id。只在用户的气泡上出现；content 固定是「[图片]」（PHOTO_TOKEN）
+ * @property {{q: string, thumb?: string, full?: string, page?: string, title?: string}} [webimg]   角色搜图的气泡（2026-11-29，见本节末尾「角色搜图」）：只在 assistant 的气泡上；
+ *                                content 是「[图片:关键词]」原文。q = 关键词；thumb = 搜到的缩略图地址、full = 原图地址、page = 维基共享资源的文件页、title = 标题；没有 thumb = 没搜到
+ *                                （显示成一句文字）。和 image 是两回事：这里没有本机存储的图，只有网址
  * 规范化：不是对象 / content 不是字符串 → 丢掉；role 认不出 → 丢掉；id 缺 / 重复 → 补确定的 'm-<下标>'；at 不是数字 → 前一条的 at（第一条 → 0）；
  *   gen / sticker / from / image 不是非空字符串 → 删掉。不认识的字段原样保留。
  *
@@ -1680,6 +1684,7 @@ export {};
  * @property {WorldEntry[]} worldEntries   这张卡这次参与扫描的条目 = books.js entriesForCard(卡, 卡 id, state.books)（和 RP 的 allEntries 同一条规则）
  * @property {{id: string, name: string, desc?: string}[]} stickers   表情库（preset.stickers 为 false 时调用方传 []）。只把名字发给模型（用户定的）
  * @property {WorldInfoSettings} [wi]      世界书扫描设置（调用方给 effectiveWiSettings(state.wi)，和 RP 共用扫描深度）
+ * @property {boolean} [webImage]          角色搜图开着（调用方给 preset.webImage !== false）：系统提示里「怎么回」之后拼一条固定的规则（phone-web.js WEB_IMAGE_RULE）。不给 = 不拼，请求和以前逐字节一致
  * @property {Record<string, any>} [globalVariables]   宏能读的全局变量（调用方给 state.variables.global 的【副本】）
  * @property {string} seed                 宏的种子：'phone:<sessionId>'（{{pick}} 按会话固定）
  * @property {Date} now
@@ -1895,3 +1900,28 @@ export {};
  *
  * 没用过这个功能的人：消息上没有 image 字段、没有图片键，存储形状不变。读入容错：image 不是非空字符串 → 删掉（剩下 content 的文字）；图读不出来 → 显示占位，不影响别的。
  */
+
+// ───────────────────────────── 角色搜图、发网址（2026-11-29；纯逻辑 src/phone-web.js，网络 src/ui/phone/web-image.js、web-page.js，串联 phone-gen.js，界面 chat-room.js / me-preset.js） ─────────────────────────────
+//
+// 两件事都是「页面直接向第三方请求」：不经本地服务端、不带任何 key / cookie / referrer（fetch 用 credentials: 'omit'、referrerPolicy: 'no-referrer'、不加自定义请求头）；
+// 离线缓存脚本对跨源请求本来就原样放行；页面没有内容安全策略（index.html、server.mjs、_headers 里都没有），所以没改任何放行。
+// 两个开关是聊天预设上的两个布尔（ChatPreset.webImage / webPage），默认开、关掉才写 false；放「Me」→「聊天预设」页（和「保留气泡数」「带上现在的时间」同一层）。
+//
+// ■ 角色搜图（普通聊天功能）
+//   角色在回复里单独写一行 [图片:关键词]（半角 / 全角冒号都认；整行恰好是它才算，夹在话里不算；「[图片]」没有冒号，是用户发的图片气泡，不混）。
+//   splitReply(…, {webImage: true}) 把这行切成带 webq 的气泡；回复结束后 phone-gen.js 对它们各搜一次（最多 3 张并行，多的当没找到）：
+//     Commons API：https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=<关键词>&gsrlimit=8&prop=imageinfo&iiprop=url|mime&iiurlwidth=640&format=json&formatversion=2&origin=*
+//     （2026-11-29 curl 实测：HTTP 200、access-control-allow-origin: *、返回 {query:{pages:[{title, index, imageinfo:[{thumburl, url, descriptionurl, mime, …}]}]}}；
+//      thumburl 在 thumb.wikimedia.org 下、url 在 upload.wikimedia.org 下、descriptionurl 在 commons.wikimedia.org 下）
+//     只要位图（jpeg / png / webp / gif），按搜索相关度取第一张。10 秒超时；任何失败 = 没找到。
+//   结果写进气泡的 webimg（PhoneMessage.webimg，只有关键词和地址）；【现搜不存】：不下载、不进 phoneimg:、不算孤儿图。搜不到 / 出错 / 超时 / 被停止 = webimg 只有 q，气泡显示成
+//   一句灰字「（想给你看一张“关键词”的图，没找到）」。图片地址加载失败（失效 / 断网）时同样换成这句话，不出坏图。
+//   读入容错：webimg.thumb / full 必须以 https://upload.wikimedia.org/ 或 https://thumb.wikimedia.org/ 开头、page 必须以 https://commons.wikimedia.org/ 开头，否则丢掉那个地址
+//   （缩略图丢了 = 没搜到）；不是对象 / 没有关键词 → 整个丢掉（气泡就是普通文字）；只有 assistant 的气泡认。
+//   显示：缩略图气泡（和用户发的图片气泡同样大小）；点开用同一个看大图层，下面多一行小字「来源：维基共享资源」，有文件页地址时能点过去（新标签页、rel=noopener noreferrer）。
+//   发给模型的历史里：就是 content「[图片:关键词]」这一行原文（不管搜没搜到、不发图）。会话列表预览 / 顶部通知 / 收藏页显示「[图片]」（phone-data.js previewOf、favoriteItems）；
+//   能删、能收藏、能重新生成，不能复制 / 编辑（phone-data.js editMessage 也拒）。
+//   规则：开关开着时，buildPhonePrompt（args.webImage）在系统提示里「怎么回」之后、表情提示之前拼一段固定的话（phone-web.js WEB_IMAGE_RULE）——每次一样的字、一样的位置，不破坏前缀缓存；
+//   不写进聊天预设正文。关着时不拼规则，[图片:…] 行也当普通文字（不搜）。
+//   备份 / 恢复：webimg 跟着会话走（会话整份进备份）；判重签名（phone-backup.js sessionSig）不看它。旧版本页面读到：它本来就按 content 的文字显示。
+//
