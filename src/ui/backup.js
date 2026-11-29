@@ -174,15 +174,21 @@ function passwordInputs(specs) {
 
 // ───────────────────────────── 导出 ─────────────────────────────
 
-/** 「备份全部数据」 */
+/**
+ * 「备份全部数据」
+ * 返回这次的结果（「清空所有数据」页的「先备份再清空」要知道备份是不是真的做完了；别的调用方不看返回值，行为不变）：
+ *   'done' = 文件已经交给浏览器下载；'cancelled' = 用户在对话框里取消了；'failed' = 没能导出（保存失败、不能加密、出错……，原因已经提示过）；
+ *   'busy' = 上一次备份还没结束，这次什么都没做
+ * @returns {Promise<'done'|'cancelled'|'failed'|'busy'>}
+ */
 export async function exportAll() {
-    if (exporting) return;
+    if (exporting) return 'busy';
     exporting = true;
     // 这几个变量里会有明文的备份和 key：只在这个函数里、只活到下载完成
     let full = null, secrets = [];
     try {
         const ro = persist.readOnly || persist.stopped;
-        if (!ro && !await flushNow()) { toast('当前内容没能保存，已取消备份（不然备份的不是最新的）', 'error'); return; }
+        if (!ro && !await flushNow()) { toast('当前内容没能保存，已取消备份（不然备份的不是最新的）', 'error'); return 'failed'; }
         const keys = await store.keys('');
         const entries = await readSnapshot(keys.filter(isBackupKey));
         // 旧版本的数据只看在不在，不读（可能很大），也不导出
@@ -211,7 +217,7 @@ export async function exportAll() {
         const canEncrypt = cryptoAvailable();
         if (hasKeys && !canEncrypt) {
             toast('这个浏览器现在不能加密（需要用 https:// 或 localhost / 127.0.0.1 打开页面）。备份里有 API key，不加密不能导出，所以没有导出。', 'error');
-            return;
+            return 'failed';
         }
 
         const result = await askExport({ n, hasKeys, server: kind === 'server', epError, canEncrypt, readOnly: persist.readOnly, stickers: stickerInfo, run: async (password, { withStickers = true } = {}) => {
@@ -253,7 +259,7 @@ export async function exportAll() {
             download(backupFileName(now, { hasKeys, encrypted: !!password }), out);
             return { value: { encrypted: !!password } };
         } });
-        if (!result) return;   // 取消：什么都不下载
+        if (!result) return 'cancelled';   // 取消：什么都不下载（对话框里导出出错时用户只能改了再试或取消，所以出错没下载也落到这里）
 
         const np = countPhone(full.phone);
         const phoneBit = np.sessions || np.presets || np.stickers || np.wallpapers || np.profile
@@ -266,9 +272,11 @@ export async function exportAll() {
         if (epError) bits.push(epError);
         if (persist.readOnly) bits.push('这个标签页是只读的：备份的是存储里已经保存的内容，这个页面上没保存的改动不在里面');
         toast(bits.join('；'), 'ok');
+        return 'done';
     } catch (e) {
         console.error('备份失败', e?.message ?? e);
         toast(`备份失败：${e instanceof BackupCryptoError ? e.message : (e?.message ?? e)}`, 'error');
+        return 'failed';
     } finally {
         full = null; secrets = [];
         exporting = false;

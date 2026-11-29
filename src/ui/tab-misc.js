@@ -11,7 +11,7 @@ import { $, h, toast } from './dom.js';
 import { state, ui, save, stopSaving, persist } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { backendKind } from '../llm.js';
-import { backupSection } from './backup.js';   // 「整体备份」一节（备份全部数据 / 从备份恢复；逻辑都在 backup.js）
+import { backupSection, exportAll } from './backup.js';   // 「整体备份」一节（备份全部数据 / 从备份恢复；逻辑都在 backup.js）；exportAll 给「先备份再清空」用（只在函数体里调用）
 import { tavernSection } from './tavern-ui.js'; // 「和酒馆整体互通」一节（酒馆整体备份 zip 的导入 / 导出成酒馆目录结构；逻辑都在 tavern-ui.js）
 import { pwaSection } from './pwa-ui.js';       // 「安装到主屏幕」一节（只在网页版显示；逻辑在 pwa-ui.js / src/pwa.js）
 import { renderProviderTab } from './tab-provider.js';   // 「接口」页（和 tab-provider.js 有循环依赖：这里只在函数体里调用）
@@ -42,12 +42,50 @@ function renderBackupPage() {
     $('#misc-rest-backup').replaceChildren(backupSection(), tavernSection());
 }
 
+/**
+ * 「清空所有数据」页。说明里的清单要和 resetAll 实际删的一致：resetAll 删的是这个浏览器 IndexedDB 里本站的【全部】键
+ * （data-inventory.js STORE_KEYS 登记的那些：卡、存档和目录、脚本变量、预设、global 里的人设 / 便签 / 世界书 / 正则 / 变量 / 各种设置、
+ * 手机的会话 / 图 / 预设 / 表情 / 壁纸 / 个人资料，网页版还有 'endpoints' 里的接口和 key）；划线挂在存档上，跟着一起没。
+ * 不删的：localStorage 里的界面偏好（LOCAL_STORAGE_PREFS：主题、面板收起、指引弹窗、脚本悬浮界面的隐藏、直通脚本的信任记录），
+ * 本地版服务端的接口配置（~/.smalltalk/config.json，页面碰不到），网页版的离线缓存（只有程序文件，没有数据）。
+ * 接口那一句按后端种类写（和 resetAll 确认框里的判断一样）；读到之前先不写那一句，读到了再补上。
+ */
 function renderResetPage() {
-    $('#misc-rest-reset').replaceChildren(
+    const box = $('#misc-rest-reset');
+    const epLine = h('li', { 'data-fk': 'reset-endpoints' });
+    box.replaceChildren(
         h('div', { class: 'section-title' }, '数据'),
+        h('div', { class: 'dim reset-desc', 'data-fk': 'reset-desc' },
+            h('div', null, '清空会删掉这个浏览器里 SmallTalk 的全部数据，删掉就找不回来了：'),
+            h('ul', { class: 'reset-list' },
+                h('li', null, '角色卡，所有存档和聊天记录（连同外置记忆、作者注释、划线 / 摘抄）'),
+                h('li', null, '预设、世界书、正则、人设和便签、变量'),
+                h('li', null, '手机里的好友和聊天、聊天预设、表情包、壁纸、个人资料'),
+                h('li', null, '各种设置（外置记忆、上下文上限、世界书扫描深度、选用的模型等）'),
+                epLine),
+            h('div', null, '不会被清的：主题、面板收起、提示弹窗的「不再提示」、脚本的显示和「允许直接操作页面」这几样——它们只是这台设备的界面偏好。')),
         h('div', { class: 'row' },
-            h('button', { onclick: resetAll }, '清空所有数据')),
+            h('button', { class: 'primary', 'data-fk': 'reset-with-backup', title: '先走「备份全部数据」（会问密码等）；备份文件真的下载了，才接着问要不要清空',
+                onclick: resetAfterBackup }, '先备份再清空（推荐）'),
+            h('button', { class: 'danger', 'data-fk': 'reset-now', title: '不备份，确认后直接清空', onclick: () => resetAll() }, '不备份直接清空')),
     );
+    backendKind().then(kind => {
+        epLine.textContent = kind === 'direct'
+            ? '接口列表和 API key（网页版存在这个浏览器里，清空后要重新添加接口、重新填 key）'
+            : '（本地版的接口和 API key 保存在本机程序里，不受影响）';
+    }, () => epLine.remove());
+}
+
+/**
+ * 「先备份再清空」：先走「备份」页「备份全部数据」同一个流程（backup.js exportAll，含密码框和表情包的勾），
+ * 它说文件确实交给浏览器下载了（'done'）才接着走 resetAll（确认框照旧）；取消、失败、上一次备份还没结束都不清空，并说一句。
+ * 只读标签页里一开始就拒绝（同 resetAll），免得白白备份一次之后才告诉用户清不了。
+ */
+async function resetAfterBackup() {
+    if (persist.readOnly) return toast('这个标签页是只读的（见页面顶上的说明），不能清空数据', 'error');
+    const r = await exportAll();
+    if (r !== 'done') return toast(r === 'cancelled' ? '备份取消了，没有清空' : '没能备份，没有清空', 'error');
+    await resetAll({ backedUp: true });
 }
 
 function renderMiscPage() {
@@ -76,13 +114,14 @@ export function renderMiscLog() {
     box.scrollTop = box.scrollHeight;
 }
 
-export async function resetAll() {
+/** @param {{backedUp?: boolean}} [o] backedUp：「先备份再清空」里备份刚做完，确认框开头说一句（别的不变） */
+export async function resetAll({ backedUp = false } = {}) {
     // 只读（比如另一个标签页正在写）时不能删：删了那边马上又会写回去一部分，留下残缺的数据
     if (persist.readOnly) return toast('这个标签页是只读的（见页面顶上的说明），不能清空数据', 'error');
     // 网页版（direct）的接口列表和 API key 存在同一个浏览器库的 'endpoints' 键里，下面「一次删光」会连它们一起删；
     // 本地服务版的接口配置在服务端文件里，不受影响。所以只有网页版要把这点写进确认框。
     const direct = await backendKind() === 'direct';
-    if (!confirm('清空角色卡、预设、世界书、正则和聊天记录？' + (direct ? '\n\n网页版里保存在浏览器中的接口列表和 API key 也会一并删除（之后要重新添加接口、重新填 key）。' : ''))) return;
+    if (!confirm((backedUp ? '备份文件已经下载（请确认它保存好了）。\n\n' : '') + '清空角色卡、预设、世界书、正则和聊天记录？' + (direct ? '\n\n网页版里保存在浏览器中的接口列表和 API key 也会一并删除（之后要重新添加接口、重新填 key）。' : ''))) return;
     // 先停掉保存（包括关页面时的那次），否则刷新前 state 又会被写回去
     await stopSaving();
     // 新布局的所有键（meta / global / card:* / chat:*）以及可能残留的旧 'state'：库里的东西全是我们的，一次删光

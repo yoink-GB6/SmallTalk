@@ -723,7 +723,7 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 
 /* ── 「存档」页：卡 → 存档的树，以及聊天工具栏里的当前存档名 ── */
 .arch-card.current { border-color: var(--accent); }
-.arch-card > header { flex-wrap: nowrap; cursor: default; }
+.arch-card > header { flex-wrap: nowrap; cursor: pointer; }   /* 整行是展开 / 收起存档列表的开关（tab-archive.js cardBlock） */
 .arch-card > header, .arch-chat > header { min-width: 0; }
 .arch-card > header > button, .arch-chat > header > button, .arch-card > header > .badge { flex: none; }
 .arch-card > header > .arch-main, .arch-chat > header > .arch-main { flex: 1; }
@@ -732,7 +732,6 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .arch-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
 .arch-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .arch-sub { font-size: var(--font-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.arch-toggle { width: 1.8em; padding: 2px 0; text-align: center; }
 .arch-avatar { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex: none; }
 .arch-avatar-none { display: grid; place-items: center; background: var(--panel-2); color: var(--dim); font-weight: 700; }
 .arch-card > .body { padding: 6px 8px 8px 30px; }
@@ -923,8 +922,6 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 }
 
 /* ── 酒馆格式导出 ── */
-/* 「存档」页卡片行里的小「JSON」按钮：紧挨着「导出卡」，字小一点、别抢眼 */
-.arch-head .export-json { font-size: var(--font-size-xs); padding-left: 6px; padding-right: 6px; }
 
 /* ── 整体备份 ── */
 /* 手机 Settings 的「整体备份」一节，以及导出 / 恢复对话框里的密码框、提醒、「正在加密…」（对话框本身复用 bk-overlay / bk-panel / imp-panel） */
@@ -1076,7 +1073,7 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 #tab-memory .mem-box-body .summary { margin-bottom: 0; }
 
 /* 界面精简：存档页 */
-.arch-pick { flex: none; width: 18px; height: 18px; margin: 0 2px; cursor: pointer; }
+.arch-pick, .arch-pick-chat { flex: none; width: 18px; height: 18px; margin: 0 2px; cursor: pointer; }
 .arch-last { flex: none; font-size: var(--font-size-sm); white-space: nowrap; padding: 0 4px; }
 .summary button.danger { color: var(--bad); border-color: var(--bad); }
 .summary select { max-width: 9em; }
@@ -1129,8 +1126,12 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 .an-slot { margin-top: 14px; }
 
 /* 批量：点整行选中 */
-.batch-row, .arch-card > header.batch-row { cursor: pointer; }   /* 后一个选择器是为了压过 .arch-card > header 的 cursor: default */
+.batch-row, .arch-card > header.batch-row { cursor: pointer; }
 .batch-row.batch-picked { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+
+/* 手机 Settings「清空所有数据」页：会删什么的说明（tab-misc.js renderResetPage） */
+.reset-desc { margin-bottom: 8px; line-height: 1.5; }
+.reset-list { margin: 4px 0 6px; padding-left: 1.4em; }
 
 /* 脚本页（src/ui/tab-scripts.js）：框沿用 .plist / .pitem（两个主题都已照顾到），这里只补框头、编辑区、文件夹的缩进 */
 .scr-bar { margin-bottom: 6px; }

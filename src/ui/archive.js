@@ -629,14 +629,15 @@ export async function editHighlightsAcross(edits) {
 /**
  * 删除存档。默认删当前存档（先让 state 离开它，再删）；指定了别的存档就只删它：
  * state 不动，当前存档不受影响，只是存储里少一条记录和目录里少一项。
+ * confirmed：Meetup 选择模式的批量删除已经统一确认过一次（tab-archive.js batchDelete），不再逐个问；别的行为（删当前存档时切到哪、删的是最后一个时新开一个）不变。
  */
-export const deleteChat = (cardId = persist.cardId, chatId = persist.chatId) => op(async () => {
-    if (cardId === persist.cardId && chatId === persist.chatId) return deleteCurrentChat();
+export const deleteChat = (cardId = persist.cardId, chatId = persist.chatId, { confirmed = false } = {}) => op(async () => {
+    if (cardId === persist.cardId && chatId === persist.chatId) return deleteCurrentChat(confirmed);
     const sameCard = cardId === persist.cardId && persist.index?.cardId === cardId;
     const index = sameCard ? persist.index : (await loadIndex(cardId)).index;
     const entry = index.chats[chatId];
     if (!entry) { toast('这个存档已经不在了', 'error'); return; }
-    if (!confirm(`删除存档「${entry.name}」（${entry.count} 楼）？删掉就找不回来了。`)) return;
+    if (!confirmed && !confirm(`删除存档「${entry.name}」（${entry.count} 楼）？删掉就找不回来了。`)) return;
     const key = chatKey(cardId, chatId);
     if (sameCard) {
         // 当前卡：内存里的目录是写入的依据，改它再和删存档放进同一次保存
@@ -657,10 +658,10 @@ export const deleteChat = (cardId = persist.cardId, chatId = persist.chatId) => 
     if (cardId === persist.cardId) emitTavernEvent('chat_deleted', chatId);   // 酒馆删别的聊天文件也发 CHAT_DELETED(名字)；别的卡的存档脚本看不到，不发
 });
 
-async function deleteCurrentChat() {
+async function deleteCurrentChat(confirmed = false) {
     if (!persist.chatId) { toast('这段聊天还没保存过，不用删', 'error'); return; }
     const n = state.chat.length;
-    if (!confirm(`删除存档「${persist.chatMeta.name}」（${n} 楼）？删掉就找不回来了。`)) return;
+    if (!confirmed && !confirm(`删除存档「${persist.chatMeta.name}」（${n} 楼）？删掉就找不回来了。`)) return;
     const oldId = persist.chatId;
     const rest = indexList(persist.index).filter(c => c.id !== oldId);
     const next = rest[0] ? await store.get(chatKey(persist.cardId, rest[0].id)) : null;

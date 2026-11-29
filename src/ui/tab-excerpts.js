@@ -10,7 +10,7 @@
 //     每条划线、每个存档、每个角色前出现勾选框（勾存档 = 它下面全部，勾角色 = 它下面全部），「全选 / 删除 / 取消」，删除前确认一次。
 //     批量模式下单击一行 / 存档头 / 角色头 = 勾选，不跳转（同 2026-11-23「批量模式点整行选中」）；▸ 箭头照旧展开 / 收起。
 //     全选和勾存档 / 角色只管【现在列出来的】（有搜索时 = 匹配的那些）；已经勾上、后来被搜索藏起来的照样算在「已选」里、照样删。
-//   - 当前存档和别的存档的划线都能直接删、直接改备注（archive.js editHighlightsAcross：当前的改内存，别的在一个事务里只换那条记录的 highlights）。
+//   - 当前存档和别的存档的划线都能批量删（每行的「删除」按钮 2026-11-29 去掉了）、直接改备注（archive.js editHighlightsAcross：当前的改内存，别的在一个事务里只换那条记录的 highlights）。
 //   搜索词、批量勾选、展开状态都只在内存里（view）。
 //
 // 数据怎么来（划线只存位置不存文字，所以文字都是现切的）：
@@ -47,7 +47,7 @@ let searchBox = null;          // 搜索框常驻（重画时挪回去，焦点�
 let clickTimer = null, clickKey = null;
 
 const isActive = () => isClippingsShown();   // 正显示在屏幕上才画；打开时 app.js 的 onPhoneView 会补一次
-/** 能不能改（只读、停止保存、恢复中 → 删除按钮、批量删除禁用；生成中这类临时状态不禁用，点了再说原因） */
+/** 能不能改（只读、停止保存、恢复中 → 批量删除禁用；生成中这类临时状态不禁用，点了再说原因） */
 const readOnlyNow = () => persist.readOnly || persist.stopped || restoreActive();
 
 /** 当前存档的划线有变化（highlight-ui.js 发现列表换了）：这页开着就刷新 */
@@ -135,14 +135,6 @@ async function applyEdits(edits) {
     await renderExcerptsTab(false);
     if (r?.gone) toast(`有 ${r.gone} 个存档已经不在了，跳过了它们`, 'error');
     return r;
-}
-
-/** 单条删除（当前存档和别的存档都行）。带备注的先确认 */
-async function removeOne(cardId, chatId, hl) {
-    const why = highlightEditBlocked([{ cardId, chatId }]);
-    if (why) return void toast(why, 'error');
-    if (hl.note && !confirm('这条划线带着备注，删除后备注也没了。确定删除？')) return;
-    await applyEdits([{ cardId, chatId, remove: [hl.id] }]);
 }
 
 /** 批量删除：勾选的全部（含被搜索藏起来的），确认一次，一个事务 */
@@ -237,7 +229,7 @@ function headOf({ cls, fk, openKey, open, label, count, keys, pickFk }) {
     return head;
 }
 
-function rowOf(g, c, it, ro) {
+function rowOf(g, c, it) {
     const hl = it.h, key = itemKey(g.cardId, c.chatId, hl.id);
     const picked = view.picked.has(key);
     const full = it.text === null ? '（原文已经不在了）' : it.text.slice(0, TITLE_TEXT_MAX) + (it.text.length > TITLE_TEXT_MAX ? '……' : '');
@@ -246,9 +238,8 @@ function rowOf(g, c, it, ro) {
         'data-fk': 'exc-item', 'data-id': hl.id, 'data-key': key, title },
         view.batch ? checkbox(picked ? 'all' : 'none', 'exc-pick', '选中这条划线', e => { if (e.target.checked) view.picked.add(key); else view.picked.delete(key); draw(); }) : null,
         h('span', { class: 'exc-name', 'data-fk': 'exc-name' }, excerptName(hl, it.text)),
-        h('span', { class: 'dim exc-floor' }, hl.from.floor === hl.to.floor ? `#${hl.from.floor}` : `#${hl.from.floor}–${hl.to.floor}`),
-        view.batch ? null : h('button', { class: 'ghost', 'data-fk': 'exc-del', type: 'button', disabled: ro,
-            title: ro ? (highlightEditBlocked() ?? '现在不能删') : '删除这条划线', onclick: e => { e.stopPropagation(); removeOne(g.cardId, c.chatId, hl); } }, '删除'));
+        h('span', { class: 'dim exc-floor' }, hl.from.floor === hl.to.floor ? `#${hl.from.floor}` : `#${hl.from.floor}–${hl.to.floor}`));
+    // 行尾的「删除」按钮 2026-11-29 去掉了（用户定的）：删划线走「批量 → 勾 → 删除」（全成或全不成），或在聊天里点已划的文字
     row.addEventListener('click', e => onRowClick(e, row, g, c, it));
     return row;
 }
@@ -305,7 +296,7 @@ function draw() {
             const hOpen = searching || isOpen(chatOpenKey(g, c), c.current);
             const chatBlock = [headOf({ cls: 'exc-chat-head', fk: 'exc-chat-head', openKey: chatOpenKey(g, c), open: hOpen,
                 label: `${c.name ?? '新对话'}${c.current ? '（当前）' : ''}`, count: c.items.length, keys: chatKeys(g, c), pickFk: 'exc-pick-chat' })];
-            if (hOpen) chatBlock.push(...c.items.map(it => rowOf(g, c, it, ro)));
+            if (hOpen) chatBlock.push(...c.items.map(it => rowOf(g, c, it)));
             block.push(h('div', { class: 'exc-chat', 'data-fk': 'exc-chat', 'data-chat': c.chatId, 'data-open': String(hOpen) }, ...chatBlock));
         }
         kids.push(h('div', { class: 'exc-card', 'data-fk': 'exc-card', 'data-card': g.cardId, 'data-open': String(cOpen) }, ...block));
