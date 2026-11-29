@@ -42,28 +42,55 @@ const SAFE_PATH = /^(?!\/)(?!.*\.\.)[A-Za-z0-9_./-]+$/;   // 只要相对路径�
 
 const FITS = ['corner', 'width'];
 
+/** 当前是不是深色（跟随系统；这个项目没有单独的深浅开关）。读不到时当浅色 */
+const isDark = () => { try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; } };
+
+/** 清单里适用于某个模式的项（mode 没写 = 两种都适用）。纯函数，单元测试用它 */
+export const decoCandidates = (images, mode) => (images || []).filter(p => p && (!p.mode || p.mode === mode));
+
+// 已经抽过的：key = 主题 id + 模式（清单里没有任何带 mode 的项时模式不进 key，所以 Princesse 切深浅不会重抽）。
+// 同一次打开、同一个模式内抽到的图不变（切页签、切主题再切回来、深浅来回切都不换），刷新才重抽。
+const picked = new Map();
+/** 忘掉已抽过的（测试里要反复抽样用；页面正常使用不会调） */
+export const resetDecoPicks = () => picked.clear();
+
 /**
  * 给带 decoPick 的主题各抽一张装饰图：路径设成 <html> 上的 CSS 变量（如 --pr-deco-pick: url("themes/princesse/cocktail-2.png")），
  * 摆法设成 <html> 上的属性（如 data-pr-deco-fit="width"），style.css 按它换尺寸和位置。
- * 只在页面启动时调一次：同一次打开期间不换（切页签、切存档、切主题再切回来都不重抽），刷新才重抽。
+ * 启动时调一次，之后深浅变化时由 watchDecoMode 再调（只对当前模式适用的项抽，已抽过的复用）。
  * 不管当前是不是这个主题都设：变量和属性只在该主题的样式里被引用，别的主题不受影响。
+ * 当前模式下没有可用的图时：把变量和属性去掉（和清单为空一样不显示、不发请求）。
  * 路径解析：在 JS 里设到元素 style 上的 url() 按【文档】的地址解析；index.html 和 style.css 在同一目录，
  * 所以和样式表里写的 url("themes/princesse/…") 指向同一个文件（网页版挂在子路径下也一样）。
  */
-export function pickThemeDecos(random = Math.random) {
+export function pickThemeDecos(random = Math.random, dark = isDark()) {
     const root = document.documentElement;
+    const mode = dark ? 'dark' : 'light';
     for (const t of THEMES) {
         const d = t.decoPick;
-        const list = (d?.images || []).filter(p => p && typeof p.src === 'string' && SAFE_PATH.test(p.src) && FITS.includes(p.fit));
-        if (!d || !/^--[a-z0-9-]+$/.test(d.cssVar || '') || !/^data-[a-z0-9-]+$/.test(d.fitAttr || '') || !list.length) continue;
-        const pick = list[Math.min(list.length - 1, Math.floor(random() * list.length))];
+        if (!d || !/^--[a-z0-9-]+$/.test(d.cssVar || '') || !/^data-[a-z0-9-]+$/.test(d.fitAttr || '')) continue;
+        const all = (d.images || []).filter(p => p && typeof p.src === 'string' && SAFE_PATH.test(p.src) && FITS.includes(p.fit));
+        const list = decoCandidates(all, mode);
+        if (!list.length) { root.style.removeProperty(d.cssVar); root.removeAttribute(d.fitAttr); continue; }
+        const key = t.id + ':' + (all.some(p => p.mode) ? mode : '*');
+        let pick = picked.get(key);
+        if (!pick || !list.includes(pick)) {
+            pick = list[Math.min(list.length - 1, Math.floor(random() * list.length))];
+            picked.set(key, pick);
+        }
         root.style.setProperty(d.cssVar, `url("${pick.src}")`);
         root.setAttribute(d.fitAttr, pick.fit);
     }
 }
 
+/** 系统深浅变了：按新模式重抽（用户在系统里切、或"跟随系统"的自动切换都会走到这里） */
+function watchDecoMode() {
+    try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => pickThemeDecos()); } catch { /* 老浏览器没有就算了 */ }
+}
+
 export function initTheme() {
     pickThemeDecos();
+    watchDecoMode();
     const stored = readStored();
     const id = themeOrDefault(stored);
     applyTheme(id);   // 内联脚本已经设过一次；这里再按清单校验一遍（清单里没有的 id 在这里被去掉）

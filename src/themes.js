@@ -14,13 +14,15 @@
 // 那段脚本不导入本模块、不校验 id，所以：值不在这个清单里时，后面 src/ui/theme.js 初始化时会把它当默认并把 data-theme 去掉。
 
 /**
- * @typedef {{src: string, fit: 'corner' | 'width'}} DecoImage
+ * @typedef {{src: string, fit: 'corner' | 'width', mode?: 'light' | 'dark'}} DecoImage
  * @typedef {{id: string, name: string, decoPick?: {cssVar: string, fitAttr: string, images: DecoImage[]}}} ThemeInfo
  * decoPick（可选）：每次打开页面从 images 里随机挑一张，由 src/ui/theme.js 的 initTheme 做；同一次打开期间不换，刷新才重抽。
  *   挑中的那张：路径设成 <html> 上的 CSS 变量 cssVar（值是 `url("…")`），摆法设成 <html> 上的属性 fitAttr（值是 fit）。
  *   样式表里用 `var(<cssVar>, url(兜底图))` 取图、用 `[<fitAttr>="width"]` 之类的选择器换摆法，所以没有 JS / 清单为空时也有图。
  *   fit：'corner' = 贴着面板一角、完整露出的一小幅；'width' = 宽度铺满面板、贴着底边、上面留白的一整幅淡背景（太高时顶部被裁到页签栏下沿）。每种摆法的尺寸 / 位置在 style.css 里。
  *     （这是 Princesse 的意思；mi vida 借同一个字段表示手机片条里的放法，见下面清单里它那一项的注释。）
+ *   mode（可选）：'light' / 'dark' = 这张只在白天 / 夜晚的模式下参与抽签；不写 = 两种都可以（Princesse 就没写，行为不变）。
+ *     切换深浅（跟随系统的变化）时 theme.js 会按新模式重抽；当前模式下没有可用的图 = 和清单为空一样，什么都不设。
  *   清单为空时什么都不设（不设变量、不设属性），样式表里引用它的规则要写成「没有这个属性就不显示」，免得出现空的 url()。
  *   路径相对页面（index.html 所在目录）写，网页版挂在子路径下也能用；
  *   只许字母、数字、_ - . / 组成的相对路径（theme.js 会再校验一遍），文件要放在 themes/ 下才会被打包、进离线缓存。
@@ -44,11 +46,12 @@ export const THEMES = [
     // 加图：把文件放进 themes/mivida/（黑色线条 / 色块 + 透明底的 SVG，或只有 alpha 的 PNG，当 mask 用、颜色跟主题走；几 KB 到四十 KB），再在下面 images 里加一项：
     //   { src: 'themes/mivida/xxx.svg', fit: 'corner' }   corner = 只放片条正中那一格（适合单只动物 / 一枝植物）；width = 一张横幅横跨整条片条（适合宽的全景图）。样子在 phone.css 的 mi vida 段「壁纸」。
     { id: 'mivida', name: 'mi vida', decoPick: { cssVar: '--mv-print-pick', fitAttr: 'data-mv-print-fit', images: [
-        { src: 'themes/mivida/cactus.svg', fit: 'width' },       // 沙漠：大小几株仙人掌 + 远山的天际线 + 一点像光的云
-        { src: 'themes/mivida/fox-bird.png', fit: 'corner' },    // 洞口探头的白狐狸，头顶站着一只小圆鸟（素描）
-        { src: 'themes/mivida/otter-cone.png', fit: 'corner' },  // 水里举着双手的海獭，头上扣着交通锥（素描）
-        { src: 'themes/mivida/sandcat.png', fit: 'corner' },     // 趴着的沙漠猫 + 身下一点影子和几道沙纹（素描）
-        { src: 'themes/mivida/birds.svg', fit: 'corner' },       // 两只鸟拉弓（一只拉弦，一只长脖子弯成弓、叼着第三只当箭）
+        // mode：用户 2026-11-30 定的——铅笔素描 PNG 在浅色下好看、深色下像底片，所以三张素描只在白天抽；两张线描留给夜晚。
+        { src: 'themes/mivida/cactus.svg', fit: 'width', mode: 'dark' },       // 沙漠：大小几株仙人掌 + 远山的天际线 + 一点像光的云
+        { src: 'themes/mivida/fox-bird.png', fit: 'corner', mode: 'light' },    // 洞口探头的白狐狸，头顶站着一只小圆鸟（素描）
+        { src: 'themes/mivida/otter-cone.png', fit: 'corner', mode: 'light' },  // 水里举着双手的海獭，头上扣着交通锥（素描）
+        { src: 'themes/mivida/sandcat.png', fit: 'corner', mode: 'light' },     // 趴着的沙漠猫 + 身下一点影子和几道沙纹（素描）
+        { src: 'themes/mivida/birds.svg', fit: 'corner', mode: 'dark' },       // 两只鸟拉弓（一只拉弦，一只长脖子弯成弓、叼着第三只当箭）
     ] } },
     // 雪山 / 夜空 / 一点墨西哥的热色：深色是夜空蓝黑 + 雪白的字，浅色是白里带蓝的雪原，玫红为主、万寿菊橙为辅。设想见 docs/theme-altitude-plan.md
     // 素材在 themes/senorita/：雪山（用户的照片描成色块再清理，深浅共用，CSS 上色）和白天的大星体；做法见 style.css 里 señorita 段末尾
