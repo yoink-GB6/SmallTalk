@@ -23,11 +23,11 @@ let listBox = null;
 let ctxRef = null;
 let drawing = 0;      // 防止旧的一次重画在新的一次之后才画完、把新内容盖掉
 
-/** 列表上显示的名字：会话自己起的名字 > 卡名 > 「角色卡已删除」 */
+/** 列表上显示的名字：会话自己起的名字 > 卡名 > 「还不是好友」（2026-11-30 用户改的文案） */
 function nameOf(entry, cards) {
     if (entry.title) return entry.title;
     const c = cards.get(entry.cards?.[0]);
-    return c?.name || '角色卡已删除';
+    return c?.name || '还不是好友';
 }
 
 /** 重画会话列表（进 Chat、切回这一栏、手机数据变了时调）。只在这一栏看得见时才真的画 */

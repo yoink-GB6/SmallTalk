@@ -35,7 +35,7 @@ export function makeFavorites(nav) {
             return;
         }
         list.replaceChildren(...groups.map(g => {
-            const friend = g.title || names.get(g.cardId) || '（角色卡已删除）';
+            const friend = g.title || names.get(g.cardId) || '（还不是好友）';
             return h('section', { class: 'ph-me-fav-group', 'data-session': g.sessionId },
                 h('h3', { class: 'ph-me-fav-head' }, `${friend} · ${g.items.length}`),
                 g.items.map(it => itemRow(g, it, friend)));

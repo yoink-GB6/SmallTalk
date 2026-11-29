@@ -6,7 +6,8 @@
 //
 // 画面结构（pane = chat-app.js 放进 Moments 栏的节点）：
 //   div.ph-chat-pane.ph-mo-pane[data-pane=moments]
-//     div.ph-mo-scroll              时间线（自己滚）：顶上「好友正在看你的朋友圈（还剩 N 个）· 停止」小条 + 一条一条的帖子 + 「加载更多」
+//     div.ph-mo-scroll              时间线（自己滚）：一条一条的帖子 + 「加载更多」（2026-11-30：顶上那条「好友正在看你的朋友圈 · 停止」小条去掉了；
+//                                   好友的回应在这一批全部结束后一次出现，压着的逻辑在 moments-store.js「回应一次出现」）
 //     div.ph-mo-bar                 评论输入条（点「评论」或点某条评论后出现，平时藏着）
 //     div.ph-mo-compose             发帖页（盖在时间线上面，moments-compose.js 建）
 //     div.ph-photo-view             看大图的层（点一下关）
@@ -23,9 +24,8 @@ import { icon } from '../icons.js';
 import { phoneMem, listSessions, phoneWriteBlocked, onPhoneChange } from '../phone-store.js';
 import {
     ensureMomentsLoaded, listMoments, momentImage, deleteMyPost, toggleMyLike, addMyComment, deleteMyComment,
-    markMomentsRead, onMomentsChange, pendingReactionCount, stopReactions,
+    markMomentsRead, onMomentsChange,
 } from '../moments-store.js';
-import { reactionsBusy } from '../moments-gen.js';
 import { WEB_IMAGE_FAIL_TEXT } from '../../../phone-web.js';
 import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, popupMenu, onLongPress, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
 import { sayError } from './me-common.js';
@@ -47,7 +47,6 @@ let me = { name: '', avatar: '' };
 let drawing = 0;           // 防止旧的一次重画在新的一次之后才画完
 let comment = null;        // 评论输入条正对着谁：{postId, replyTo?: 评论 id, replyName?: 名字}
 let compose = null;        // moments-compose.js 的 {el, open, close, isOpen, refresh}
-let pendTimer = null;
 let io = null;             // 图片懒加载
 
 /** 用户的网名（没起 = 占位 nickname，和 Me 页一致） */
@@ -61,9 +60,8 @@ const myName = () => phoneMem.record?.profile?.name || 'nickname';
  */
 export function buildMoments(c) {
     ctx = c;
-    el.pending = h('div', { class: 'ph-mo-pending', 'data-fk': 'mo-pending', role: 'status', hidden: true });
     el.list = h('div', { class: 'ph-mo-list', 'data-fk': 'mo-list' });
-    el.scroll = h('div', { class: 'ph-mo-scroll', 'data-fk': 'mo-scroll' }, el.pending, el.list);
+    el.scroll = h('div', { class: 'ph-mo-scroll', 'data-fk': 'mo-scroll' }, el.list);
     el.scroll.addEventListener('scroll', () => { if (el.scroll.scrollTop + el.scroll.clientHeight >= el.scroll.scrollHeight - 160) more(); }, { passive: true });
 
     el.ta = h('textarea', { class: 'ph-chat-input ph-mo-input', 'data-fk': 'mo-comment-input', rows: 1, maxLength: 300, placeholder: '评论', 'aria-label': '写评论' });
@@ -89,7 +87,7 @@ export function buildMoments(c) {
     pane = h('div', { class: 'ph-chat-pane ph-mo-pane', 'data-pane': 'moments' }, el.scroll, el.bar, compose.el, el.viewer);
 
     // 数据变了：看着这一栏就重画（并把新到的标已读）；手机整体的变化（改了网名 / 头像、写权限变了）也重画
-    onMomentsChange(() => { if (showing()) { render().then(() => readNow()); paintPending(); } });
+    onMomentsChange(() => { if (showing()) render().then(() => readNow()); });
     onPhoneChange(({ what }) => { if (showing() && (what === 'record' || what === 'index' || what === 'reload')) render(); });
     return pane;
 }
@@ -109,16 +107,12 @@ export const momentsBlocked = () => phoneWriteBlocked();
 export async function momentsShown() {
     if (!pane) return;
     shown = BATCH;
-    clearInterval(pendTimer);
-    pendTimer = setInterval(paintPending, 500);   // 回应的进度（还剩几个）：停在这一栏时每半秒看一眼，只在变了才动 DOM
     await render({ top: true });
     await readNow();
 }
 
 /** 离开这一栏：收起评论条、看大图层、发帖页（草稿留着），停掉进度的定时器 */
 export function momentsLeft() {
-    clearInterval(pendTimer);
-    pendTimer = null;
     if (!pane) return;
     closeBar();
     closeViewer();
@@ -132,7 +126,7 @@ async function readNow() {
 
 // ───────────────────────────── 画 ─────────────────────────────
 
-/** 卡 id → {name, avatar}：好友（会话）的名字和头像。角色卡删了的好友 = 「角色卡已删除」、没头像 */
+/** 卡 id → {name, avatar}：好友（会话）的名字和头像。角色卡删了的好友 = 「还不是好友」（2026-11-30 用户定的文案）、没头像 */
 async function readPeople() {
     const cards = await cardInfo().catch(() => new Map());
     const sessions = await listSessions();
@@ -141,7 +135,7 @@ async function readPeople() {
         const id = s.cards?.length === 1 ? s.cards[0] : null;
         if (!id || out.has(id)) continue;
         const c = cards.get(id);
-        out.set(id, { name: c?.name || s.title || '角色卡已删除', avatar: s.locked ? '' : await themAvatarUrl(s.avatar, c?.avatar ?? '') });
+        out.set(id, { name: c?.name || s.title || '还不是好友', avatar: s.locked ? '' : await themAvatarUrl(s.avatar, c?.avatar ?? '') });
     }
     return out;
 }
@@ -166,7 +160,6 @@ async function render({ top = false } = {}) {
     me = { name: myName(), avatar: av };
     const st = el.scroll.scrollTop;
     paintList();
-    paintPending();
     el.scroll.scrollTop = top ? 0 : st;
     // 评论条对着的帖子已经不在了（被删）：收起
     if (comment && !posts.some(p => p.id === comment.postId)) closeBar();
@@ -366,18 +359,4 @@ async function sendComment() {
 
 // ── 「好友正在看你的朋友圈」小条 ──
 
-/**
- * 回应还没发完时，时间线顶上一个不打扰的小条：还剩几个 + 「停止」。数字 = 清单里还没发的（pendingReactionCount）；
- * 清单空了但最后一个还在发 / 在等 = 1（数据层的清单只数「还没开始发的」，最后一个正在路上时清单已经是空的，小条不能这时就消失）。
- */
-function paintPending() {
-    if (!el.pending) return;
-    const left = Math.max(pendingReactionCount(), reactionsBusy() ? 1 : 0);
-    const key = String(left);
-    if (el.pending.dataset.left === key) return;   // 没变：不动 DOM（定时器每半秒来一次）
-    el.pending.dataset.left = key;
-    el.pending.hidden = left <= 0;
-    if (left <= 0) { el.pending.replaceChildren(); return; }
-    el.pending.replaceChildren(h('span', { 'data-fk': 'mo-pending-text' }, `好友正在看你的朋友圈（还剩 ${left} 个）`), ' · ',
-        h('button', { type: 'button', class: 'ph-mo-pending-stop', 'data-fk': 'mo-pending-stop', onclick: () => { stopReactions().then(paintPending, paintPending); } }, '停止'));
-}
+

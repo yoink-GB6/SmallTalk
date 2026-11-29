@@ -44,6 +44,7 @@ const listeners = new Set();
  */
 export function onMomentsChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function emit(what) {
+    updateHold();
     for (const fn of listeners) { try { fn({ what }); } catch (e) { console.error(e); } }
     try { notifyPhoneChange('moments'); } catch (e) { console.error(e); }
 }
@@ -108,7 +109,8 @@ export function adoptMoments(rec) {
  */
 export async function listMoments() {
     await ensureMomentsLoaded();
-    return structuredClone(momMem.record?.posts ?? []).reverse();
+    // 回应还在一个个回来时：先压着这一批新到的赞和评论（见下面「回应一次出现」）
+    return structuredClone(heldView(momMem.record)?.posts ?? []).reverse();
 }
 
 /** 一张帖子里的图（PhoneImage）；不在这台设备上 = null */
@@ -155,7 +157,52 @@ export async function reactionCountFor(visibleTo = null) {
 }
 
 /** 朋友圈的未读条数（同步，读内存；还没读进来 = 0）。角色发的新帖、角色给你的帖子点赞 / 评论、角色回复你的评论 */
-export const momentsUnreadCount = () => momentsUnread(momMem.record);
+export const momentsUnreadCount = () => momentsUnread(heldView(momMem.record));
+
+// ───────────────────────────── 回应一次出现（2026-11-30 用户定的） ─────────────────────────────
+// 用户发帖 / 评论之后，好友们的赞和评论【不一个个冒出来】：这一批回应全部结束之前（清单里还有没发的，或者还有一个在路上——和原来那条「还剩 N 个」小条同一个判断），
+// 界面上那条帖子不显示这批新到的赞和评论，未读角标也不亮；全部结束后一次性出现（像真的朋友圈过一会儿突然多了几条）。
+// 【只是界面上压着不画】：数据照常随到随存（applyActions 照写）；发给模型的东西（momentEventsFor）不经过这里；刷新页面后已存的照常显示（这个状态只在内存里）。
+// 做法：一批开始时（第一次发现「还在进行」）记下那一刻已有的赞和评论（快照）；进行期间只显示快照里的 + 用户自己的；结束后丢掉快照、通知重画。
+let hold = null;        // {likes: Set<'帖子 id|作者'>, comments: Set<评论 id>}；null = 没压着
+let holdTimer = null;
+const reactionsInProgress = () => (momMem.record?.pending?.length ?? 0) > 0 || reactionsBusy();
+function snapshotOf(rec) {
+    const likes = new Set(), comments = new Set();
+    for (const p of rec?.posts ?? []) {
+        for (const l of p.likes ?? []) likes.add(`${p.id}|${l.by}`);
+        for (const c of p.comments ?? []) comments.add(c.id);
+    }
+    return { likes, comments };
+}
+/** 每次朋友圈变了（emit）先看一眼：开始了就记快照、起一个半秒一次的小定时器等它结束（结束时可能没有任何写入，所以要自己看） */
+function updateHold() {
+    if (reactionsInProgress()) {
+        if (!hold) hold = snapshotOf(momMem.record);
+        if (!holdTimer) holdTimer = setInterval(() => { if (!reactionsInProgress()) { clearInterval(holdTimer); holdTimer = null; if (hold) { hold = null; emit('change'); } } }, 500);
+    } else if (hold && !holdTimer) { hold = null; }
+}
+/** moments-gen.js 一批回应发完（draining 清掉）的那一刻调：马上放出来（不等半秒一次的定时器），这样「回应都做完了」和「界面上出现了」是同一刻 */
+export function releaseHoldIfDone() {
+    if (!hold || reactionsInProgress()) return;
+    clearInterval(holdTimer); holdTimer = null; hold = null;
+    emit('change');
+}
+/** 现在压着这一批回应吗（界面 / 测试看） */
+export const reactionsHeld = () => !!hold;
+/** 界面上看到的样子：压着时去掉快照之后别人新加的赞和评论（用户自己的照常显示）；没压着 = 原样 */
+function heldView(rec) {
+    if (!hold || !rec?.posts) return rec;
+    return { ...rec, posts: rec.posts.map(p => {
+        const likes = (p.likes ?? []).filter(l => l.by === 'me' || hold.likes.has(`${p.id}|${l.by}`));
+        const comments = (p.comments ?? []).filter(c => c.by === 'me' || hold.comments.has(c.id));
+        if (likes.length === (p.likes ?? []).length && comments.length === (p.comments ?? []).length) return p;
+        const n = { ...p };
+        if (likes.length) n.likes = likes; else delete n.likes;
+        if (comments.length) n.comments = comments; else delete n.comments;
+        return n;
+    }) };
+}
 
 /** 还欠几个好友的回应请求（待发清单的长度；正在发的那一个不算） */
 export const pendingReactionCount = () => momMem.record?.pending?.length ?? 0;
@@ -288,10 +335,11 @@ export function deleteMyComment(postId, commentId) {
 
 /** 标已读（打开朋友圈时）：readAt = 现在和最新一件事里晚的那个。已经是已读的不写 */
 export function markMomentsRead() {
-    if (!momentsUnread(momMem.record)) return Promise.resolve();
+    if (!momentsUnread(heldView(momMem.record))) return Promise.resolve();
     return updateMoments(cur => {
         if (!cur) return null;
-        const t = Math.max(Date.now(), latestAt(cur));
+        // 压着回应时只标到「看得见的最新一件」：不然这期间标的已读会把还没显示出来的那批也算成已读，放出来时角标就不亮了
+        const t = hold ? latestAt(heldView(cur)) : Math.max(Date.now(), latestAt(cur));
         return t > (cur.readAt ?? 0) ? { rec: { ...cur, readAt: t } } : null;
     });
 }

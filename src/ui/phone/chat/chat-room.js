@@ -81,7 +81,7 @@ export function prefillDraft(id, text) {
 export function roomRefresh() { if (sid) render(); }
 const isNarrow = () => matchMedia(NARROW).matches;
 const sessionNow = () => (sid ? phoneMem.sessions.get(sid) ?? null : null);
-const nameNow = s => s?.title || card?.name || '角色卡已删除';
+const nameNow = s => s?.title || card?.name || '还不是好友';
 
 // ───────────────────────────── 建节点 ─────────────────────────────
 

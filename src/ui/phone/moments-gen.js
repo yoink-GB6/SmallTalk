@@ -16,7 +16,7 @@ import { generate } from '../../llm.js';
 import { state, ui } from '../state.js';
 import { phoneGen, phonePromptFor, phoneModelProblem } from './phone-gen.js';
 import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, phoneWriteBlocked } from './phone-store.js';
-import { momMem, ensureMomentsLoaded, takePending, clearPending, applyActions, cardNames, authorsOf } from './moments-store.js';
+import { momMem, ensureMomentsLoaded, takePending, clearPending, applyActions, cardNames, authorsOf, releaseHoldIfDone } from './moments-store.js';
 import { searchWebImage } from './web-image.js';
 import { autoClock } from './phone-auto.js';
 import { endpointsLoading } from '../model-picker.js';
@@ -137,7 +137,8 @@ export function drainReactions() {
     // 刚点了「停」、上一轮还没退出：等它退出再开一轮（不然停之后新发的帖子的回应会被那句「停」一起吞掉）
     if (draining) return stopAsked ? draining.then(() => drainReactions()) : draining;
     stopAsked = false;
-    draining = doDrain().finally(() => { draining = null; });
+    // 发完了：界面上压着的这一批回应马上放出来（moments-store.js「回应一次出现」，2026-11-30）
+    draining = doDrain().finally(() => { draining = null; try { releaseHoldIfDone(); } catch (e) { console.error(e); } });
     return draining;
 }
 
