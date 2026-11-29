@@ -40,6 +40,8 @@ import { autoBaseAt, addAppointments, withAppointments, removeAppointment, norma
 import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage, MAX_PHOTOS_PER_SEND } from '../../phone-photo.js';
 import { cleanAvatarDesc } from '../../phone-avatar.js';
 import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
+import { MOMENTS_KEY, normalizeMoments, removeAuthor, momentsEmpty } from '../../phone-moments.js';
+import { ensureMomentsLoaded, reloadMomentsFromStore, adoptMoments, momentsUnreadCount } from './moments-store.js';   // 循环依赖：只在函数体里调用
 
 /** 内存里的手机数据。别的模块只读它；改一律走下面的函数 */
 export const phoneMem = {
@@ -63,6 +65,8 @@ const listeners = new Set();
  */
 export function onPhoneChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function emit(what, id) { for (const fn of listeners) { try { fn({ what, id }); } catch (e) { console.error(e); } } }
+/** 朋友圈（moments-store.js）的数据变了：发一次 what 'moments' 的通知（角标跟着重算未读总数） */
+export const notifyPhoneChange = what => emit(what);
 
 /** 现在能不能改手机里的东西：能 = null，否则是给人看的原因 */
 export function phoneWriteBlocked() {
@@ -111,6 +115,8 @@ async function loadAll() {
     phoneMem.loaded = true;
     // 角标（未读总数）要在第一次读完时画出来；恢复后的重读由 reloadPhoneFromStore 发 'reload'，这里不重复发
     if (!reloading) emit('load');
+    // 朋友圈（2026-11-29）：顺手读进来（只读；未读数也算进角标）。读完它自己发 'moments' 通知；不等它
+    if (!reloading) ensureMomentsLoaded().catch(e => console.warn('朋友圈的数据没读出来', e?.message ?? e));
 }
 let reloading = false;
 
@@ -124,6 +130,7 @@ export async function reloadPhoneFromStore() {
     phoneMem.images.clear();
     reloading = true;
     try { await ensurePhoneLoaded(); } finally { reloading = false; }
+    await reloadMomentsFromStore().catch(e => console.warn('朋友圈的数据没重读出来', e?.message ?? e));
     emit('reload');
 }
 
@@ -134,7 +141,7 @@ export async function reloadPhoneFromStore() {
 export function unreadTotal() {
     let n = 0;
     for (const e of Object.values(phoneMem.index.sessions)) n += Number.isFinite(e?.unread) ? e.unread : 0;
-    return n;
+    return n + momentsUnreadCount();   // 朋友圈的未读（2026-11-29）也算进 Chat 图标 / 顶栏手机图标的角标
 }
 
 /** 一个会话（规范化过）；不在了 = null */
@@ -293,21 +300,38 @@ export async function addFriend({ cardId, intro, presetId }) {
     return s;
 }
 
-/** 删一个会话（连同它的收藏和聊天图片：图片气泡引用的图在同一个事务里删掉，2026-11-29）。卡被删了的会话也能删 */
+/**
+ * 删一个会话（连同它的收藏和聊天图片：图片气泡引用的图在同一个事务里删掉，2026-11-29）。卡被删了的会话也能删。
+ * 朋友圈（2026-11-29，types.js「朋友圈」）：删的是这张卡最后一个会话（= 删好友）时，它发的朋友圈（连同下面的评论）、它在别人帖子下的评论和点赞、
+ *   给它的待发回应请求在【同一个事务】里一起去掉（phone-moments.js removeAuthor；角色的帖子没有本机存的图，不涉及删图）。
+ */
 export async function deleteSession(id) {
     guard();
     await ensurePhoneLoaded();
-    let index = null, dropped = [];
-    await patchPhone([PHONE_INDEX_KEY, sessionKey(id)], ([idx, raw]) => {
+    await ensureMomentsLoaded().catch(() => {});
+    let index = null, dropped = [], moments;
+    await patchPhone([PHONE_INDEX_KEY, sessionKey(id), MOMENTS_KEY], ([idx, raw, momRaw]) => {
         index = indexWith(idx, id, null);
+        moments = undefined;
         // 会话记录事务里现读：坏记录（读不出来）就没有图可删，照样把记录和目录条目删掉
         const s = raw && raw.id === id ? normalizeSession(raw) : null;
         dropped = s ? droppedPhotoIds(s, null, usedImageIds(phoneMem.record)) : [];
-        return [{ del: sessionKey(id) }, { set: PHONE_INDEX_KEY, value: index }, ...dropped.map(x => ({ del: imageKey(x) }))];
+        const ops = [{ del: sessionKey(id) }, { set: PHONE_INDEX_KEY, value: index }, ...dropped.map(x => ({ del: imageKey(x) }))];
+        const old = phoneMem.index.sessions[id];
+        const cardId = s?.cards?.length === 1 ? s.cards[0] : (old?.cards?.length === 1 ? old.cards[0] : null);
+        // 同一张卡还有别的会话（恢复备份带来的）：它还是好友，朋友圈不动
+        const stillFriend = cardId && Object.values(index.sessions).some(e => Array.isArray(e?.cards) && e.cards.length === 1 && e.cards[0] === cardId);
+        const cur = normalizeMoments(momRaw);
+        if (cardId && !stillFriend && cur) {
+            const next = removeAuthor(cur, cardId);
+            if (next !== cur) { moments = next; ops.push(momentsEmpty(next) ? { del: MOMENTS_KEY } : { set: MOMENTS_KEY, value: next }); }
+        }
+        return ops;
     });
     phoneMem.sessions.delete(id);
     for (const x of dropped) phoneMem.images.delete(x);
     phoneMem.index = index;
+    if (moments !== undefined) adoptMoments(moments);
     emit('index');
 }
 
@@ -590,7 +614,9 @@ export function deleteChatPreset(id) {
 
 /**
  * 改主动消息的总开关 / 每天的判断次数（Me →「聊天设置」→「自动消息」）。当前选择：存本机、不进备份。默认值不写（都是默认 = 删掉 auto 键）；没变 = 不写。
- * @param {{on?: boolean, daily?: number}} patch
+ * 朋友圈的两样（2026-11-29，types.js「朋友圈」；界面走 moments-store.js setMomentsSettings）：moments = 每天几轮「刷朋友圈」（0–10，默认 2）、
+ *   react = 用户发帖 / 评论后让好友回应（默认开；false = 关）。和主动消息的总开关互不相干。
+ * @param {{on?: boolean, daily?: number, moments?: number, react?: boolean}} patch
  */
 export function setAutoSettings(patch) {
     return updateRecord(r => {
@@ -598,6 +624,8 @@ export function setAutoSettings(patch) {
         const want = { ...cur };
         if ('on' in patch) { if (patch.on === false) want.off = true; else delete want.off; }
         if ('daily' in patch) want.daily = patch.daily;
+        if ('moments' in patch) want.moments = patch.moments;
+        if ('react' in patch) { if (patch.react === false) want.react = false; else delete want.react; }
         const n = normalizeAutoSettings(want);
         const next = { ...r };
         if (n) next.auto = n; else delete next.auto;

@@ -52,6 +52,7 @@ import { invalidateArchiveTab } from './tab-archive.js';
 import { refreshEndpoints } from './tab-provider.js';   // 循环依赖：只在函数体里调用
 import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, profileChanged, countPhone, stickersBytes, photosBytes,
     PHONE_KEY, PHONE_INDEX_KEY, sessionKey, imageKey } from '../phone-backup.js';
+import { MOMENTS_KEY } from '../phone-moments.js';
 import { usedImageIds } from '../phone-data.js';
 import { reloadPhoneFromStore } from './phone/phone-store.js';   // 循环依赖：只在函数体里调用
 import { isPhoneBusy } from './phone/phone-gen.js';            // 同上
@@ -713,7 +714,7 @@ async function doImport(backup, { applySettings, fresh }) {
         plan.summary.skipped.push(...pp.summary.skipped);
         if (pp.wallpaperApplied.length) plan.summary.settingsApplied.push('phoneWallpaper');
         if (pp.profileApplied) plan.summary.settingsApplied.push('phoneProfile');
-        const phoneTouched = !!(pp.record || pp.index || pp.sessions.length || pp.images.length || pp.favMerges.length || pp.dropImages.length);
+        const phoneTouched = !!(pp.record || pp.index || pp.sessions.length || pp.images.length || pp.favMerges.length || pp.dropImages.length || pp.moments);
 
         const sets = [
             ...plan.presets.map(p => ({ set: presetKey(p.id), value: p })),
@@ -742,7 +743,8 @@ async function doImport(backup, { applySettings, fresh }) {
         // 都在这个事务里现读：和第 1 步的快照不一样（恢复期间被别处改了，按理不会）就中止，什么都不写；读到的值撤销时用
         const favKeys = pp.favMerges.map(m => sessionKey(m.id));
         const dropKeys = pp.dropImages.map(imageKey);
-        const phoneKeys = [PHONE_KEY, PHONE_INDEX_KEY, ...favKeys, ...dropKeys];
+        // 朋友圈（2026-11-29）'phonemoments' 也在这里：并进了帖子 / 评论时整条写新的（同样事务里核对没变、撤销时换回原样）
+        const phoneKeys = [PHONE_KEY, PHONE_INDEX_KEY, MOMENTS_KEY, ...favKeys, ...dropKeys];
         const readKeys = [...mergeKeys, ...cvKeys, ...hlKeys, ...phoneKeys, 'global'];
         const phoneBase = mergeKeys.length + cvKeys.length + hlKeys.length;
         const cvMerged = new Map();   // cardvars 键 → 合并后的值（读回校验、撤销用）
@@ -786,10 +788,11 @@ async function doImport(backup, { applySettings, fresh }) {
             // 手机：核对没变，再写
             if (phoneTouched) {
                 const same = (k, i) => JSON.stringify(values[phoneBase + i] ?? null) === JSON.stringify(snapshot[k] ?? null);
-                const watched = [PHONE_KEY, ...favKeys, ...dropKeys];
+                const watched = [PHONE_KEY, MOMENTS_KEY, ...favKeys, ...dropKeys];
                 if (!watched.every(k => same(k, phoneKeys.indexOf(k)))) throw new Error('就在刚才，手机里的数据在别处被改了。为了不覆盖它，没有导入，请重新选择备份文件');
                 if (pp.record) ops.push({ set: PHONE_KEY, value: pp.record });
                 if (pp.index) ops.push({ set: PHONE_INDEX_KEY, value: pp.index });
+                if (pp.moments) ops.push({ set: MOMENTS_KEY, value: pp.moments });
                 for (const m of pp.favMerges) ops.push({ set: sessionKey(m.id), value: m.session });
                 for (const k of dropKeys) ops.push({ del: k });
             }
@@ -816,6 +819,7 @@ async function doImport(backup, { applySettings, fresh }) {
             if (plan.global && JSON.stringify(await store.get('global')) !== JSON.stringify(plan.global)) throw new Error('读回校验不一致：global');
             if (pp.record && JSON.stringify(await store.get(PHONE_KEY)) !== JSON.stringify(pp.record)) throw new Error('读回校验不一致：phone');
             if (pp.index && JSON.stringify(await store.get(PHONE_INDEX_KEY)) !== JSON.stringify(pp.index)) throw new Error('读回校验不一致：phoneindex');
+            if (pp.moments && JSON.stringify(await store.get(MOMENTS_KEY)) !== JSON.stringify(pp.moments)) throw new Error('读回校验不一致：phonemoments');
             for (const m of pp.favMerges) if (JSON.stringify(await store.get(sessionKey(m.id))) !== JSON.stringify(m.session)) throw new Error(`读回校验不一致：${sessionKey(m.id)}`);
             for (const k of dropKeys) if (await store.get(k) !== undefined) throw new Error(`读回校验不一致：${k}`);
         } catch (e) {
@@ -835,6 +839,7 @@ async function doImport(backup, { applySettings, fresh }) {
                 const restore = (k, i) => { const old = before[phoneBase + i]; undo.push(old === undefined ? { del: k } : { set: k, value: old }); };
                 if (pp.record) restore(PHONE_KEY, 0);
                 if (pp.index) restore(PHONE_INDEX_KEY, 1);
+                if (pp.moments) restore(MOMENTS_KEY, 2);
                 favKeys.forEach(k => restore(k, phoneKeys.indexOf(k)));
                 dropKeys.forEach(k => restore(k, phoneKeys.indexOf(k)));
             }

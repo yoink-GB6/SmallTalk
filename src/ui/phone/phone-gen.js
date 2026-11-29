@@ -29,6 +29,8 @@
 //   - 角色聊天头像的描述进「关于角色」那段；用户头像的描述进「关于我」那段（phone-data.js phonePersona）；
 //     用户换了头像后，每个好友的下一次请求末尾带一句提醒（avatarNoteDue），写回时记 avatarSeen，只带这一次。
 //   - describeMyAvatar：用户换头像那一刻的「看头像写描述」请求——本模块里除 phoneReply 以外唯一发请求的地方，规矩见那个函数。
+// 朋友圈（2026-11-29，types.js「朋友圈」）：phonePromptFor 把这个角色能看见的朋友圈动态（moments-store.js momentEventsFor）放进 args.momentEvents，
+//   和聊天气泡按时间并进历史；没有动态 = 不放，请求和以前逐字节一致。朋友圈自己的请求在 moments-gen.js（同一个 phonePromptFor、同一个 phoneGen 忙碌标记）。
 
 import { store } from '../../store.js';
 import { cardKey } from '../../migrate.js';
@@ -48,6 +50,7 @@ import { endpointById, endpointsLoading, endpointsUnavailable, refProblem } from
 import { fetchWebPages } from './web-page.js';
 import { state, persist, ui } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc } from './phone-store.js';
+import { momentEventsFor } from './moments-store.js';   // 循环依赖（moments-store → moments-gen → 这里）：只在函数体里调用
 
 /**
  * splitReply 切出来的 [图片:关键词] 气泡（带 webq）：搜图，写成 webimg（{q, thumb, full?, page?, title?}；没搜到 / 出错 / 被停止 / 超出一次回复的上限 = 只有 {q}），并去掉 webq。
@@ -112,6 +115,9 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     if (auto?.note) args.autoNote = auto.note;
     // 头像：角色聊天头像的描述（有才带）；平时的请求拼换头像的规则（自动请求不拼）；用户刚换了头像、这个好友还没被告知过 → 末尾带一句（只这一次）
     if (session.chatAvatar?.desc) args.charAvatarDesc = session.chatAvatar.desc;
+    // 朋友圈动态：它看得见的帖子 / 评论 / 点赞，每件事一行，并进历史（看不见的一条都不带）
+    const events = await momentEventsFor(cardId, persona.name);
+    if (events.length) args.momentEvents = events;
     if (!auto) args.avatarRule = avatarRule(args.webImage);
     const profile = phoneMem.record?.profile ?? null;
     const avatarNoteAt = avatarNoteDue(profile, session);
@@ -244,6 +250,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
 }
 
 // ───────────────────────────── 「看头像写描述」（2026-11-29，types.js「头像」A） ─────────────────────────────
+
+/** 手机用的模型现在能不能用：能 = null，否则是原因（朋友圈的回应请求发之前问它） */
+export const phoneModelProblem = () => modelProblem(phoneModelRef(phoneMem.record, state.chatModel));
 
 /** 手机用的模型能不能用：能 = null（同 phone-auto.js 的判断） */
 function modelProblem(ref) {

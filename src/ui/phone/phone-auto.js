@@ -7,6 +7,9 @@
 //     唯一的「再试」是约定（2026-11-29 用户改的）：失败了留着，【下一次检查】再试一次，一条约定一生最多 2 次请求。
 //   - 花钱之前先落盘：主动消息先把「今天用了几次、轮到过谁」写下去，约定先把「这是第几次尝试」写下去；写不成就不发。刷新 / 崩溃最多让约定多试一次（总数仍 ≤ 2）。
 //   - 请求一律走 phone-gen.js phoneReply（opts.auto），不另写发请求的代码：同一个模型、同一套 key 规矩。
+//   - 朋友圈的自动轮次（2026-11-29，types.js「朋友圈」）也并在这次检查里（第 3 步，在约定和主动消息之后）：每次检查最多一轮、轮到谁在本地定
+//     （phone-moments.js roundCandidates），先把轮次落盘（moments-store.js bumpRoundCount）再发（moments-gen.js runMomentsRound）。
+//     【主动消息的总开关不管它】（用户定的）：总开关关着时只跳过第 1、2 步；朋友圈自己的开关 = 每天轮次设 0。其余「不检查」的条件（只读、忙、模型没配好）照样挡它。
 //
 // 给测试留的入口（模块导出，不挂 window）：autoClock（换掉「现在几点」和随机数）、runAutoCheck({now, rand})（手动触发一次检查，走的是同一条路）、lastAutoCheck()。
 //
@@ -16,6 +19,9 @@ import { state, ui } from '../state.js';
 import { endpointById, endpointsLoading, endpointsUnavailable, refProblem, onEndpointsChange } from '../model-picker.js';
 import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, phoneWriteBlocked, startAppointment, finishAppointment, bumpAutoUsage, bumpApptCount } from './phone-store.js';
 import { phoneReply, isPhoneBusy } from './phone-gen.js';
+import { momMem, ensureMomentsLoaded, bumpRoundCount } from './moments-store.js';
+import { runMomentsRound, reactionsBusy } from './moments-gen.js';
+import { roundsRemaining, roundCandidates } from '../../phone-moments.js';
 import { isShowingSession } from './chat/chat-app.js';
 import { roomRefresh } from './chat/chat-room.js';
 import { showPhoneNotice } from './chat/chat-notify.js';
@@ -47,13 +53,25 @@ function modelProblem() {
     return refProblem(ref);
 }
 
-/** 现在能不能自动发一个请求：能 = null，否则是原因。每个请求之前都查一遍 */
+/**
+ * 现在能不能自动发一个请求（不看主动消息的总开关）：能 = null，否则是原因。每个请求之前都查一遍。
+ * 朋友圈的轮次只看它（2026-11-29：主动消息的总开关不管朋友圈）；主动消息和约定再加上总开关（gate）。
+ */
+function baseGate() {
+    return phoneWriteBlocked()
+        ?? (isPhoneBusy() ? '手机正在回复' : null)
+        ?? (ui.busy ? 'RP 正在生成' : null)
+        ?? (ui.switching ? 'RP 正在切换存档' : null)
+        ?? modelProblem();
+}
+const OFF = '主动消息的总开关关着';
+/** 主动消息 / 约定的请求之前：baseGate + 总开关 */
 function gate() {
     return phoneWriteBlocked()
         ?? (isPhoneBusy() ? '手机正在回复' : null)
         ?? (ui.busy ? 'RP 正在生成' : null)
         ?? (ui.switching ? 'RP 正在切换存档' : null)
-        ?? (!autoSettings(phoneMem.record).on ? '主动消息的总开关关着' : null)
+        ?? (!autoSettings(phoneMem.record).on ? OFF : null)
         ?? modelProblem();
 }
 
@@ -101,45 +119,34 @@ async function doCheck({ now, rand, reason }) {
     try {
         await ensurePhoneLoaded();
         const stop = why => { out.stop = why; return out; };
-        let why = gate();
+        let why = baseGate();
         if (why) return stop(why);
         const ids = singleIds();
         if (!ids.length) return stop('一个好友都没有');
+        // 主动消息的总开关关着、朋友圈的轮次也是 0（或今天用完了）：什么都不用做
+        const autoOn = autoSettings(phoneMem.record).on;
+        await ensureMomentsLoaded();
+        const momentsWanted = roundsRemaining(phoneMem.record, momMem.record, clock()) > 0;
+        if (!autoOn && !momentsWanted) return stop(`${OFF}，朋友圈今天也没有剩下的轮次`);
         const cardIds = await existingCardIds();
         const load = async () => (await Promise.all(ids.map(id => getSession(id).catch(() => null)))).filter(Boolean);
         const skip = () => new Set(ids.filter(id => isShowingSession(id)));   // 正显示在屏幕上的好友这次跳过（用户正看着 / 正在打字）
-
-        // ── 1. 到点的约定：先把「第几次尝试」写下（落盘）再发；成功删掉、失败留着（下次再试一次，最多 2 次）；不算每日次数 ──
-        for (const { sessionId, appt } of dueAppointments(await load(), { now: clock(), record: phoneMem.record, cardIds, skip: skip() })) {
-            if ((why = gate())) return stop(why);
-            if (isShowingSession(sessionId)) continue;
-            const t = clock();
-            // 约定触发的请求每天的硬上限（APPOINT_DAILY_MAX，2026-11-29 复核后加的）：到了 = 今天到点的约定都留着不动（不加 tries、不算失败），第二天再说
-            if (apptRemainingToday(phoneMem.record, t) <= 0) { out.apptCapped = true; break; }
-            try { await bumpApptCount(t); } catch (e) { return stop(`约定的每日次数没写成：${e?.message ?? e}`); }   // 先落盘再花钱
-            let tries = 0;
-            try { tries = await startAppointment(sessionId, appt.id); } catch (e) { return stop(`约定的尝试次数没写成：${e?.message ?? e}`); }
-            if (!tries) continue;   // 已经不在了（别处清空了）/ 已经试满了：不发
-            const res = await sendAuto(sessionId, { kind: 'appointment', note: appointNote(appt, t), at: appt.at, now: t, apptId: appt.id });
-            res.tries = tries;
-            out.sent.push(res);
-            // 成功 = 删掉（写下了气泡的那种已经在同一次写里删过了）；失败 = 标上 failed 留着。这一步写不成不要紧：tries 已经落过盘
-            try { await finishAppointment(sessionId, appt.id, appointAttemptOk(res)); } catch (e) { console.warn('[主动消息] 约定的结果没写成', e?.message ?? e); }
+        if (autoOn) {
+            const r = await proactivePart({ out, clock, random, load, skip, cardIds });
+            if (r) return stop(r);
         }
-
-        // ── 2. 主动消息判断：轮到谁在本地定；先记次数（落盘）再发 ──
-        if (remainingToday(phoneMem.record, clock()) <= 0) return out;
-        const order = proactiveCandidates(await load(), { now: clock(), record: phoneMem.record, cardIds, skip: skip() });
-        for (const s0 of order) {
-            if ((why = gate())) return stop(why);
-            if (remainingToday(phoneMem.record, clock()) <= 0) break;
-            // 前面的请求花了点时间：按现读的会话再确认一次资格（期间用户可能回了消息 / 关了开关）
-            const s = await getSession(s0.id).catch(() => null);
+        // ── 3. 朋友圈的一轮（2026-11-29，types.js「朋友圈」）：每次检查最多一轮、轮到谁在本地定；先把轮次落盘再发；它的回复不触发任何别的请求 ──
+        if (momentsWanted) {
+            if ((why = baseGate())) return stop(why);
+            if (reactionsBusy()) return out;   // 用户刚发的帖子还在一个一个等回应：这次不轮（下次检查再说）
             const t = clock();
-            if (!s || !proactiveCandidates([s], { now: t, record: phoneMem.record, cardIds: await existingCardIds(), skip: skip() }).length) continue;
-            try { await bumpAutoUsage(s.id, t); } catch (e) { return stop(`次数没写成：${e?.message ?? e}`); }
-            const at = simulatedAt({ now: t, lastAt: lastActivityAt(s), rand: random });
-            out.sent.push(await sendAuto(s.id, { kind: 'proactive', note: proactiveNote(t), at, now: t }));
+            const pick = roundCandidates(await load(), { now: t, phoneRecord: phoneMem.record, moments: momMem.record, cardIds })[0];
+            if (pick) {
+                try { await bumpRoundCount(pick.cardId, t); } catch (e) { return stop(`朋友圈的轮次没写成：${e?.message ?? e}`); }   // 先落盘再花钱
+                const r = await runMomentsRound(pick.cardId, { now: t, rand: random });
+                try { roomRefresh(); } catch (e) { console.error(e); }
+                out.sent.push({ kind: 'moments', sessionId: pick.sessionId, cardId: pick.cardId, sent: r.sent, added: r.added ?? null, skipped: !!r.skipped, ...(r.error ? { error: r.error } : {}) });
+            }
         }
         return out;
     } catch (e) {
@@ -147,6 +154,46 @@ async function doCheck({ now, rand, reason }) {
         out.stop = `出错：${e?.message ?? e}`;
         return out;
     }
+}
+
+/**
+ * 检查里的第 1、2 步：到点的约定、主动消息判断（总开关开着才走到这里）。返回 null = 做完了（往下走朋友圈）；字符串 = 停下整次检查的原因。
+ */
+async function proactivePart({ out, clock, random, load, skip, cardIds }) {
+    let why;
+    // ── 1. 到点的约定：先把「第几次尝试」写下（落盘）再发；成功删掉、失败留着（下次再试一次，最多 2 次）；不算每日次数 ──
+    for (const { sessionId, appt } of dueAppointments(await load(), { now: clock(), record: phoneMem.record, cardIds, skip: skip() })) {
+        if ((why = gate())) return why;
+        if (isShowingSession(sessionId)) continue;
+        const t = clock();
+        // 约定触发的请求每天的硬上限（APPOINT_DAILY_MAX，2026-11-29 复核后加的）：到了 = 今天到点的约定都留着不动（不加 tries、不算失败），第二天再说
+        if (apptRemainingToday(phoneMem.record, t) <= 0) { out.apptCapped = true; break; }
+        try { await bumpApptCount(t); } catch (e) { return `约定的每日次数没写成：${e?.message ?? e}`; }   // 先落盘再花钱
+        let tries = 0;
+        try { tries = await startAppointment(sessionId, appt.id); } catch (e) { return `约定的尝试次数没写成：${e?.message ?? e}`; }
+        if (!tries) continue;   // 已经不在了（别处清空了）/ 已经试满了：不发
+        const res = await sendAuto(sessionId, { kind: 'appointment', note: appointNote(appt, t), at: appt.at, now: t, apptId: appt.id });
+        res.tries = tries;
+        out.sent.push(res);
+        // 成功 = 删掉（写下了气泡的那种已经在同一次写里删过了）；失败 = 标上 failed 留着。这一步写不成不要紧：tries 已经落过盘
+        try { await finishAppointment(sessionId, appt.id, appointAttemptOk(res)); } catch (e) { console.warn('[主动消息] 约定的结果没写成', e?.message ?? e); }
+    }
+
+    // ── 2. 主动消息判断：轮到谁在本地定；先记次数（落盘）再发 ──
+    if (remainingToday(phoneMem.record, clock()) <= 0) return null;
+    const order = proactiveCandidates(await load(), { now: clock(), record: phoneMem.record, cardIds, skip: skip() });
+    for (const s0 of order) {
+        if ((why = gate())) return why;
+        if (remainingToday(phoneMem.record, clock()) <= 0) break;
+        // 前面的请求花了点时间：按现读的会话再确认一次资格（期间用户可能回了消息 / 关了开关）
+        const s = await getSession(s0.id).catch(() => null);
+        const t = clock();
+        if (!s || !proactiveCandidates([s], { now: t, record: phoneMem.record, cardIds: await existingCardIds(), skip: skip() }).length) continue;
+        try { await bumpAutoUsage(s.id, t); } catch (e) { return `次数没写成：${e?.message ?? e}`; }
+        const at = simulatedAt({ now: t, lastAt: lastActivityAt(s), rand: random });
+        out.sent.push(await sendAuto(s.id, { kind: 'proactive', note: proactiveNote(t), at, now: t }));
+    }
+    return null;
 }
 
 /** 接口列表读回来（不再是「还在读」）之后才 resolve：刚打开页面时列表是异步读的，读回来之前判断不了模型能不能用 */
