@@ -56,6 +56,16 @@ export const THEMES = [
     // 雪山 / 夜空 / 一点墨西哥的热色：深色是夜空蓝黑 + 雪白的字，浅色是白里带蓝的雪原，玫红为主、万寿菊橙为辅。设想见 docs/theme-altitude-plan.md
     // 素材在 themes/senorita/：雪山（用户的照片描成色块再清理，深浅共用，CSS 上色）和白天的大星体；做法见 style.css 里 señorita 段末尾
     { id: 'senorita', name: 'señorita' },
+    // 骇客 + 游戏宅：复古游戏机、像素、故障、霓虹、口香糖泡泡。深色是近黑的深紫蓝底 + 霓虹紫（主）/ 电光蓝 / 泡泡糖粉，浅色是白天的游戏机外壳（淡灰紫）。
+    // 只用通用的视觉语言，不出现任何具体游戏 / 角色的名字、形象、标志。手机锁屏 / 桌面是网格地平线（themes/bubblegum/grid.svg + CSS）。
+    // decoPick：右侧面板左下角的像素小物件（每次打开随机一个），themes/bubblegum/ 下用方块拼的 SVG（只有 alpha 有信息，当 mask 用，颜色跟主题走）。
+    // 加图：画成同样的像素 SVG 放进 themes/bubblegum/，在下面加一项 { src, fit: 'corner' }（只用 corner：贴面板左下角，尺寸见 style.css 的 --gum-deco-*）。
+    { id: 'bubblegum', name: 'bubble gum', decoPick: { cssVar: '--gum-deco-pick', fitAttr: 'data-gum-deco-fit', images: [
+        { src: 'themes/bubblegum/bubble.svg', fit: 'corner' },     // 吹大的口香糖泡泡 + 亮斑 + 几颗碎泡和闪光
+        { src: 'themes/bubblegum/gamepad.svg', fit: 'corner' },    // 游戏手柄：十字键、两个圆钮、选择 / 开始
+        { src: 'themes/bubblegum/cat.svg', fit: 'corner' },        // 坐着的像素小猫，尾巴从右边绕上来
+        { src: 'themes/bubblegum/handheld.svg', fit: 'corner' },   // 竖的老式掌机，屏幕里一颗像素心
+    ] } },
 ];
 
 export const DEFAULT_THEME = 'default';

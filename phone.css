@@ -1453,3 +1453,206 @@ button.ph-notice:hover { background: var(--panel); }
   /* 深色的 --bad 是浅珊瑚色（#ef7b6c）：未读数、停止按钮上的白字只有约 2.7:1，换成深色字 */
   :root:not([data-theme]) :is(.ph-tile-plate .ph-count, .ph-chat-tab .ph-mo-count, #phone button.ph-chat-stop) { color: #1a1310; }
 }
+/* ⟦bubblegum⟧ */
+/* ═════════════════════════════════════════════════════════════════
+   bubble gum（style.css 里同名主题的手机部分）：像一台掌机。机身是游戏机外壳色（浅色淡紫灰塑料、深色深紫 + 一圈很淡的霓虹边），右下一格硬阴影；
+   锁屏 / 桌面是网格地平线（上半深紫到洋红的渐变天空 + 一个半落的复古霓虹太阳（下半截被横条切开）+ 一条发光的地平线 + 向远处收拢的霓虹网格地面）；
+   聊天背景是同一个构图淡化得多的版本（只剩底部很淡的网格和一条地平线）；图标底板是游戏卡带（方块、上沿一排防滑纹、中间一块贴纸、硬阴影）；
+   时间 / 计数是等宽的数值读数；按钮 / 输入框的画法在 style.css 的 bubble gum 段（对手机里那几种文字按钮、发送、播放同样生效）。
+   只改已有元素的样子，不加占位，不缩小可点区域。用户设了锁屏 / 桌面 / 聊天壁纸的那一处用用户的（壁纸段的 #phone[data-wall-xxx] 规则优先级更高）。
+   ═════════════════════════════════════════════════════════════════ */
+:root[data-theme="bubblegum"] #phone {
+  --ph-bezel: #cfc9e3;
+  --ph-bezel-w: 9px;
+  --ph-outline: #a59bcc;
+  --ph-r: 12px;
+  --ph-tile-r: 0;
+  --ph-focus: var(--gum-cyan);
+  --ph-shadow: 6px 6px 0 rgb(27 21 48 / .28);
+  /* 场景的颜色（浅色 = 白天：淡紫灰的天、淡一档的网格） */
+  --gum-sky: linear-gradient(180deg, #c9c1ea 0%, #d6cbee 45%, #e6cfee 72%, #f4d3e8 90%, #fbd8e6 100%);
+  --gum-ground: linear-gradient(180deg, #ece6f6 0%, #e2dcf1 100%);
+  --gum-horizon: 61%;               /* 地平线在屏幕高度的哪里 */
+  --gum-horizon-line: #e07ab8;
+  --gum-horizon-glow: rgb(255 140 200 / .45);
+  --gum-sun: linear-gradient(180deg, #ffd27a 0%, #ffa0b8 55%, #e879c6 100%);
+  --gum-sun-op: .82;
+  --gum-grid: linear-gradient(180deg, #d878bd 0%, #9a7be0 45%, #6aa4d8 100%);
+  --gum-grid-op: .55;
+  --gum-stars: transparent;
+  --gum-wall-scan: rgb(27 21 48 / .03);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="bubblegum"] #phone {
+    --ph-bezel: #1a1534;
+    --ph-outline: rgb(199 146 255 / .35);
+    --ph-shadow: 6px 6px 0 rgb(0 0 0 / .6);
+    --gum-sky: linear-gradient(180deg, #05031a 0%, #150940 34%, #2f0f5c 60%, #6a1a7e 76%, #b8308f 90%, #e8489f 100%);
+    --gum-ground: linear-gradient(180deg, #120724 0%, #0b0618 100%);
+    --gum-horizon-line: #ff9be0;
+    --gum-horizon-glow: rgb(255 95 184 / .5);
+    --gum-sun: linear-gradient(180deg, #ffe66e 0%, #ff9f5e 40%, #ff4fa8 80%, #d93aa0 100%);
+    --gum-sun-op: 1;
+    --gum-grid: linear-gradient(180deg, #ff5fb8 0%, #b46cff 40%, #3de0ff 100%);
+    --gum-grid-op: .85;
+    --gum-stars: #e9ecff;
+    --gum-wall-scan: rgb(0 0 0 / .18);
+  }
+}
+:root[data-theme="bubblegum"] .ph-frame { border-radius: var(--ph-r); }
+:root[data-theme="bubblegum"] .ph-screen { border-radius: 3px; }
+:root[data-theme="bubblegum"] .ph-statusbar { font-family: var(--gum-font-mono); font-weight: 600; letter-spacing: .06em; }
+:root[data-theme="bubblegum"] .ph-homebar-line { border-radius: 0; height: 4px; width: 96px; }
+
+/* 壁纸（锁屏 / 桌面的 .ph-wall）：网格地平线。全是 CSS 渐变 + 一个很小的 SVG（themes/bubblegum/grid.svg，当 mask 用，颜色由主题给）。
+   · .ph-wall 自己的背景层（从上到下）：扫描线（很淡、静态）、地平线的发光、地平线那一条亮线、几颗像素星星（只在夜里）、天空渐变（地平线以上）、地面（地平线以下）。
+   · ::before = 半落的太阳：宽 = 屏幕宽的 62%、高 = 宽的一半（只画上半个圆），底边贴着地平线；下半截被几道越来越宽的横条切开（mask 的交集）。
+   · ::after = 霓虹网格地面：从地平线铺到底，grid.svg 拉满（preserveAspectRatio="none" + non-scaling-stroke，宽屏手机壳和窄屏全屏两种比例都不变形），
+     靠近地平线的一段淡出（线太密）。
+   · 都按屏幕的百分比定位：太阳的顶在时钟 / 日期和两排图标的下面，图标区后面只有天空的暗部。
+   · Settings 里两页壁纸的小预览（.wp-preview 里的 .ph-wall）也是这一幅。 */
+:root[data-theme="bubblegum"] .ph-wall {
+  background:
+    repeating-linear-gradient(0deg, var(--gum-wall-scan) 0 1px, transparent 1px 3px),
+    radial-gradient(70% 9% at 50% var(--gum-horizon), var(--gum-horizon-glow), transparent 100%),
+    linear-gradient(var(--gum-horizon-line) 0 0) 0 var(--gum-horizon) / 100% 2px no-repeat,
+    linear-gradient(var(--gum-stars) 0 0) 14% 9% / 2px 2px no-repeat,
+    linear-gradient(var(--gum-stars) 0 0) 31% 21% / 2px 2px no-repeat,
+    linear-gradient(var(--gum-stars) 0 0) 78% 7% / 3px 3px no-repeat,
+    linear-gradient(var(--gum-stars) 0 0) 88% 26% / 2px 2px no-repeat,
+    linear-gradient(var(--gum-stars) 0 0) 57% 15% / 2px 2px no-repeat,
+    linear-gradient(var(--gum-stars) 0 0) 7% 33% / 2px 2px no-repeat,
+    linear-gradient(var(--gum-stars) 0 0) 66% 36% / 2px 2px no-repeat,
+    linear-gradient(var(--gum-stars) 0 0) 42% 4% / 2px 2px no-repeat,
+    var(--gum-sky) 0 0 / 100% var(--gum-horizon) no-repeat,
+    var(--gum-ground) 0 100% / 100% calc(100% - var(--gum-horizon)) no-repeat;
+}
+:root[data-theme="bubblegum"] .ph-wall::before {
+  inset: auto; left: 19%; width: 62%; bottom: calc(100% - var(--gum-horizon)); aspect-ratio: 2 / 1; height: auto; border: 0; border-radius: 0; pointer-events: none;
+  background: var(--gum-sun); opacity: var(--gum-sun-op);
+  -webkit-mask: radial-gradient(circle at 50% 100%, #000 0 70.5%, transparent 71%), linear-gradient(#000 0 50%, transparent 50% 55%, #000 55% 64%, transparent 64% 70%, #000 70% 78%, transparent 78% 85%, #000 85% 91%, transparent 91%);
+  -webkit-mask-composite: source-in;
+  mask: radial-gradient(circle at 50% 100%, #000 0 70.5%, transparent 71%) intersect, linear-gradient(#000 0 50%, transparent 50% 55%, #000 55% 64%, transparent 64% 70%, #000 70% 78%, transparent 78% 85%, #000 85% 91%, transparent 91%);
+}
+:root[data-theme="bubblegum"] .ph-wall::after {
+  inset: auto; left: 0; right: 0; bottom: 0; top: calc(var(--gum-horizon) + 1px); width: auto; height: auto; aspect-ratio: auto; border: 0; border-radius: 0; pointer-events: none;
+  background: var(--gum-grid); opacity: var(--gum-grid-op);
+  -webkit-mask: url("themes/bubblegum/grid.svg") 0 0 / 100% 100% no-repeat, linear-gradient(transparent 0, #000 22%);
+  -webkit-mask-composite: source-in;
+  mask: url("themes/bubblegum/grid.svg") 0 0 / 100% 100% no-repeat intersect, linear-gradient(transparent 0, #000 22%);
+}
+/* 聊天背景（Chat 的聊天画面，没设聊天背景图时）：同一个构图淡化得多——干净的底色，只在底部留很淡的一段网格和一条地平线。
+   画在 .ph-chat-room 自己的背景和 ::before 上（它不滚动；滚动的是里面的 .ph-chat-msgs），不随气泡重绘。设了聊天背景图（data-wall-chat）就整段不生效。 */
+:root[data-theme="bubblegum"] #phone:not([data-wall-chat]) .ph-chat-room {
+  background:
+    linear-gradient(color-mix(in srgb, var(--gum-horizon-line) 40%, transparent) 0 0) 0 68% / 100% 1px no-repeat,
+    linear-gradient(180deg, var(--bg) 0%, var(--bg) 68%, color-mix(in srgb, var(--accent) 6%, var(--bg)) 100%);
+}
+:root[data-theme="bubblegum"] #phone:not([data-wall-chat]) .ph-chat-room::before {
+  content: ""; position: absolute; z-index: 0; left: 0; right: 0; bottom: 0; top: 68%; pointer-events: none;
+  background: var(--gum-grid); opacity: .12;
+  -webkit-mask: url("themes/bubblegum/grid.svg") 0 0 / 100% 100% no-repeat, linear-gradient(transparent 0, #000 30%);
+  -webkit-mask-composite: source-in;
+  mask: url("themes/bubblegum/grid.svg") 0 0 / 100% 100% no-repeat intersect, linear-gradient(transparent 0, #000 30%);
+}
+:root[data-theme="bubblegum"] #phone:not([data-wall-chat]) .ph-me-bgprev { background-image: linear-gradient(180deg, var(--bg) 68%, color-mix(in srgb, var(--accent) 8%, var(--bg))); }   /* Me →「聊天设置」里的预览 */
+
+/* 锁屏：等宽大字的时钟，红蓝错位的影子（静态，像故障的屏幕）；日期是数值读数；指纹框是方的 */
+:root[data-theme="bubblegum"] .ph-lock-time { font-family: var(--gum-font-mono); font-weight: 700; letter-spacing: 0; font-size: 70px; text-shadow: -2px 0 rgb(208 36 127 / .45), 2px 0 rgb(8 145 178 / .45); }
+:root[data-theme="bubblegum"] .ph-lock-date { font-family: var(--gum-font-mono); text-transform: uppercase; letter-spacing: .14em; font-size: 12px; color: var(--ph-ink); }
+:root[data-theme="bubblegum"] #phone .ph-finger { border-radius: 0; border: 2px solid var(--gum-btn-edge); background: color-mix(in srgb, var(--panel) 80%, transparent); box-shadow: 3px 3px 0 var(--gum-shadow) !important; }
+:root[data-theme="bubblegum"] .ph-finger-ring { border-radius: 0; border-color: var(--gum-pink); }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="bubblegum"] .ph-lock-time { text-shadow: -3px 0 rgb(255 95 184 / .7), 3px 0 rgb(61 224 255 / .6); }
+}
+@media (max-width: 900px) { :root[data-theme="bubblegum"] .ph-lock-time { font-size: 84px; } }
+
+/* 桌面图标 = 游戏卡带：方块、2px 硬边、上沿一排防滑纹、中间一块淡紫的贴纸（图标贴在上面）、右下一格硬阴影 */
+:root[data-theme="bubblegum"] .ph-tile-plate {
+  border: 2px solid var(--gum-btn-edge); color: var(--accent);
+  background:
+    repeating-linear-gradient(90deg, var(--gum-btn-edge) 0 2px, transparent 2px 5px) 50% 3px / 64% 4px no-repeat,
+    linear-gradient(color-mix(in srgb, var(--accent) 14%, var(--panel)) 0 0) 50% calc(100% - 5px) / calc(100% - 10px) calc(100% - 15px) no-repeat,
+    var(--panel);
+  box-shadow: 3px 3px 0 var(--gum-shadow);
+}
+:root[data-theme="bubblegum"] .ph-tile-plate .ph-ico { margin-top: 5px; }
+:root[data-theme="bubblegum"] .ph-tile-name { font-family: var(--gum-font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: 10.5px; }
+:root[data-theme="bubblegum"] :is(.ph-tile-plate .ph-count, .ph-chat-tab .ph-mo-count, .ph-chat-count) { border-radius: 0; background: var(--gum-pink); color: var(--gum-on-pink); font-family: var(--gum-font-mono); }
+:root[data-theme="bubblegum"] .ph-tile-plate .ph-dot, :root[data-theme="bubblegum"] .ph-dot { border-radius: 0; }
+:root[data-theme="bubblegum"] .ph-app-head { border-bottom-color: transparent; background: linear-gradient(90deg, var(--gum-pink), var(--accent) 50%, var(--gum-cyan)) left bottom / 100% 1px no-repeat, var(--panel); }
+:root[data-theme="bubblegum"] .ph-app-title { font-family: var(--gum-font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: .08em; font-size: 15px; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="bubblegum"] .ph-app-title { text-shadow: -1px 0 rgb(255 95 184 / .55), 1px 0 rgb(61 224 255 / .5); }
+}
+:root[data-theme="bubblegum"] :is(.ph-menu, .ph-me-menu) { border-radius: 0; box-shadow: 3px 3px 0 var(--gum-shadow); }
+:root[data-theme="bubblegum"] :is(#phone button.ph-menu-row, #phone .ph-me button.ph-me-row):hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+
+/* Chat：底栏、会话列表、头像（方的） */
+:root[data-theme="bubblegum"] #phone button.ph-chat-tab { font-family: var(--gum-font-mono); text-transform: uppercase; letter-spacing: .06em; font-size: 10px; }
+:root[data-theme="bubblegum"] #phone button.ph-chat-tab.on { box-shadow: inset 0 2px 0 var(--accent) !important; }
+:root[data-theme="bubblegum"] :is(.ph-chat-av, .ph-chat-av-none) { border-radius: 0; }
+:root[data-theme="bubblegum"] .ph-chat-av-none { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); color: var(--text); font-family: var(--gum-font-mono); }
+:root[data-theme="bubblegum"] :is(.ph-chat-row-time, .ph-bub-meta, .ph-mo-time, .ph-cal-time, .mu-time, .rd-pct, .ph-me-fav-meta, .mu-row-dur, .ph-chat-day span, .ph-bub-sys, .ph-cal-day) {
+  font-family: var(--gum-font-mono); letter-spacing: .03em;
+}
+:root[data-theme="bubblegum"] :is(.ph-chat-day span, .ph-bub-sys, .ph-cal-day) { text-transform: uppercase; }
+:root[data-theme="bubblegum"] :is(.ph-chat-day span, .ph-bub-sys) { border-radius: 0; border: var(--border-width) solid var(--line); background: var(--panel); }
+:root[data-theme="bubblegum"] .ph-bub-meta { font-size: 10px; }
+
+/* 气泡：我 = 游戏对话框（直角、外面 1px 紫线 + 里面隔 2px 一道淡紫的线，都画在内边距里）；对方 = 素的方框。表情（图片）气泡没有框。
+   带 #gm-x：压过默认主题「成组气泡」那几条按位置改圆角的规则 */
+:root[data-theme="bubblegum"] .ph-bub-row .ph-bub:not(#gm-x) { border-radius: 0; }
+:root[data-theme="bubblegum"] .ph-bub-row.me .ph-bub:not(.ph-bub-sticker) {
+  background: var(--user-bg); border-color: var(--gum-me-edge);
+  box-shadow: inset 0 0 0 2px var(--user-bg), inset 0 0 0 3px var(--gum-me-inner);
+  padding-left: 10px; padding-right: 10px;
+}
+:root[data-theme="bubblegum"] .ph-bub-row.them .ph-bub:not(.ph-bub-sticker) { border-color: var(--line); }
+:root[data-theme="bubblegum"] :is(.ph-bub-photo, .ph-bub-img, .ph-bub-imgfail, .ph-photo-view img, .ph-chat-attach img) { border-radius: 0; }
+:root[data-theme="bubblegum"] .ph-bub-name { font-family: var(--gum-font-mono); font-weight: 700; color: var(--gum-cyan-text); letter-spacing: .02em; }   /* 群聊里说话人的名字 */
+:root[data-theme="bubblegum"] .ph-bub-typing i { border-radius: 0; }
+:root[data-theme="bubblegum"] .ph-chat-compose { border-top-color: transparent; background: linear-gradient(90deg, var(--gum-pink), var(--accent) 50%, var(--gum-cyan)) left top / 100% 1px no-repeat, var(--panel); }
+:root[data-theme="bubblegum"] :is(.ph-chat-menu, button.ph-notice, .ph-chat-notice) { border-radius: 0; border: 2px solid var(--gum-btn-edge); }
+:root[data-theme="bubblegum"] :is(.ph-chat-menu, button.ph-notice) { box-shadow: 4px 4px 0 var(--gum-pop-shadow); }
+:root[data-theme="bubblegum"] .ph-chat-notice { border-width: var(--border-width); }
+:root[data-theme="bubblegum"] #phone button.ph-chat-attach-x { border-radius: 0; }
+:root[data-theme="bubblegum"] #phone button.ph-chat-st { border-radius: 0; }
+:root[data-theme="bubblegum"] .ph-asm-msg { border-radius: 0; }
+
+/* Moments / Calendar */
+:root[data-theme="bubblegum"] .ph-mo-name { color: var(--accent); font-family: var(--gum-font-mono); font-weight: 700; }
+:root[data-theme="bubblegum"] :is(.ph-mo-img, .ph-mo-webimg, .ph-mo-compose-img img, .ph-mo-reacts) { border-radius: 0; }
+:root[data-theme="bubblegum"] .ph-mo-reacts { background: var(--panel-2); border-left: 2px solid var(--accent); }
+:root[data-theme="bubblegum"] :is(#phone button.ph-mo-dots, #phone button.ph-mo-compose-add, #phone button.ph-mo-more) { border-radius: 0; }
+:root[data-theme="bubblegum"] #phone button.ph-mo-publish:not(:disabled) { color: var(--accent); font-weight: 700; }
+:root[data-theme="bubblegum"] .ph-cal-day.due { color: var(--gum-pink-text); }
+:root[data-theme="bubblegum"] .ph-cal-time { color: var(--text); font-weight: 600; }
+:root[data-theme="bubblegum"] :is(.ph-cal-tag, .ph-cal-block) { border-radius: 0; }
+:root[data-theme="bubblegum"] .ph-cal-tag.due { color: var(--gum-pink-text); border-color: currentColor; }
+
+/* Me：头像是方的像素框（2px 边 + 硬阴影） */
+:root[data-theme="bubblegum"] #phone .ph-me button.ph-me-avatar { border-radius: 0; border: 2px solid var(--accent); box-shadow: 3px 3px 0 var(--gum-shadow) !important; }
+:root[data-theme="bubblegum"] .ph-me-name { font-family: var(--gum-font-mono); font-weight: 700; letter-spacing: .02em; font-size: 18px; }
+:root[data-theme="bubblegum"] .ph-me-bub.me { background: var(--gum-fill); color: var(--gum-on-fill); }
+:root[data-theme="bubblegum"] :is(.ph-me-fav-item, .ph-me-stk, .ph-me-stk-img, .ph-me-bgprev, .ph-me-bub, .ph-me-imgs-form, .ph-me-fav-photo) { border-radius: 0; }
+
+/* Reading */
+:root[data-theme="bubblegum"] :is(.rd-book, .rd-cover, .rd-selbar, #phone button.rd-selbtn, .rd-pop, .rdx-item, .rd-pct) { border-radius: 0; }
+:root[data-theme="bubblegum"] .rd-cover { background: var(--gum-fill); color: var(--gum-on-fill); border-color: var(--gum-fill-edge); font-family: var(--gum-font-mono); font-weight: 700; box-shadow: 2px 2px 0 var(--gum-shadow-fill); }
+:root[data-theme="bubblegum"] .rd-bar { border-radius: 0; height: 4px; }
+:root[data-theme="bubblegum"] .rd-bar-fill { background: repeating-linear-gradient(90deg, var(--gum-pink) 0 4px, transparent 4px 6px); }
+:root[data-theme="bubblegum"] .rd-toc-item.on, :root[data-theme="bubblegum"] #phone button.rd-toc-item.on { color: var(--accent); }
+
+/* Music：封面是带扫描线的方屏、硬阴影；进度条是粉色 */
+:root[data-theme="bubblegum"] :is(.mu-tabs, .mu-pick-row) { border-radius: 0; }
+:root[data-theme="bubblegum"] .mu-art {
+  border-radius: 0; border: 2px solid var(--gum-btn-edge); color: var(--accent); box-shadow: 4px 4px 0 var(--gum-shadow);
+  background: repeating-linear-gradient(0deg, var(--gum-scan) 0 1px, transparent 1px 3px), radial-gradient(80% 80% at 50% 40%, color-mix(in srgb, var(--accent) 22%, var(--panel-2)), var(--panel-2));
+}
+:root[data-theme="bubblegum"] .mu-p-title { font-family: var(--gum-font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+:root[data-theme="bubblegum"] .mu-seek { accent-color: var(--gum-pink); }
+:root[data-theme="bubblegum"] .mu-bar { border-radius: 0; border: 2px solid var(--gum-btn-edge); box-shadow: 3px 3px 0 var(--gum-shadow); }
+:root[data-theme="bubblegum"] .mu-bar-disc { color: var(--gum-pink-text); }
+:root[data-theme="bubblegum"] #phone button.mu-ly-line.cur { color: var(--accent); }
+/* ⟦/bubblegum⟧ */

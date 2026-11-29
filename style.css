@@ -1041,6 +1041,319 @@
   }
 }
 
+/* ⟦bubblegum⟧ */
+/* ───────────── bubble gum ─────────────
+   骇客 + 游戏宅：复古游戏机、像素、故障（glitch）、霓虹、口香糖泡泡。只借通用的视觉语言，不出现任何具体游戏 / 角色的名字、形象、标志。
+   深色（主打）= 近黑的深紫蓝底，霓虹紫为主、电光蓝和泡泡糖粉点缀，字是偏冷的白；霓虹只做线和点缀，大面积都是暗底。
+   浅色 = 白天的游戏机外壳：淡灰紫的底，同一套强调色压暗一档（够写字），按钮的硬阴影换成墨色。
+   · 字：小标签、时间、数值、表头、页签用等宽（系统字体凑，不下载字体）；标题等宽粗体 + 大写 + 字距，硬朗的方块感；正文和聊天正文照常用系统无衬线（中文好读）。
+   · 按钮 = 像素方块：直角、1px 硬边 + 一格（2px）偏移的实心阴影；按下时阴影收掉、按钮位移到阴影的位置（transform，不引起布局抖动）。
+     主按钮霓虹紫实心（深色是紫底深字、浅色是深紫底白字），次要按钮描边。悬停时字上有一下红蓝错位的"故障"（一次性，尊重 prefers-reduced-motion）。
+   · 输入框 = 终端输入栏：更深的内底 + 一道内凹的暗边 + 细的霓虹描边；聚焦时描边变亮、外面一圈很轻的光；聊天输入框聚焦时右下角一个闪烁的下划线光标（装饰，画在背景层里）。
+   · 勾选框 / 单选框是像素方块；进度条、未读数、徽标是方的（血条 / 方块）。
+   · 右侧面板（窄屏是抽屉）铺很淡的静态扫描线；左下角一个像素小物件（口香糖泡泡 / 游戏手柄 / 像素猫 / 掌机，每次打开随机一个，清单在 src/themes.js）。
+   · 手机：锁屏 / 桌面是网格地平线（phone.css 的 bubble gum 段），聊天背景是只留一点网格的淡化版；RP 的聊天区不铺背景。
+   规则全部写在 :root[data-theme="bubblegum"] 名下；自己的变量用 --gum-* 前缀。聊天里每一楼的规则在文件末尾「bubble gum（排在共用规则之后的部分）」。 */
+:root[data-theme="bubblegum"] {
+  --bg: #e9e6f2;                   /* 游戏机外壳的淡灰紫 */
+  --panel: #f7f5fc;
+  --panel-2: #dfdbec;
+  --line: #c4bedb;
+  --text: #1b1530;
+  --dim: #554d76;
+  --accent: #6d28d9;               /* 能写字的霓虹紫（压暗一档） */
+  --accent-text: #ffffff;
+  --user-bg: #e6defc;              /* 用户的楼 / 手机里我的气泡：淡紫的对话框 */
+  --bot-bg: #f7f5fc;
+  --gum-fill: #7c3aed;             /* 主按钮、发送、播放这类实心块 */
+  --gum-fill-hi: #8b4ff0;          /* 悬停时 */
+  --gum-fill-edge: #5b21b6;
+  --gum-on-fill: #ffffff;
+  --gum-cyan: #0891b2;             /* 电光蓝：只做线和点缀 */
+  --gum-cyan-text: #075e7c;        /* 电光蓝里能写字的那一档 */
+  --gum-pink: #d0247f;             /* 泡泡糖粉：未读数、当前项的点缀 */
+  --gum-pink-text: #b0186b;
+  --gum-on-pink: #ffffff;
+  --gum-shadow: #1b1530;           /* 按钮的一格硬阴影（浅色是墨色） */
+  --gum-shadow-fill: #1b1530;      /* 主按钮的硬阴影 */
+  --gum-pop-shadow: rgb(27 21 48 / .85);   /* 弹框 / 提示条 / 菜单的硬阴影 */
+  --gum-btn-edge: #8f84bd;         /* 次要按钮的描边 */
+  --gum-edge: #8f84bd;             /* 输入框的描边 */
+  --gum-input-bg: #fcfbff;         /* 输入框的内底 */
+  --gum-inset: rgb(27 21 48 / .09);   /* 输入框内凹的那道暗边 */
+  --gum-glow: rgb(124 58 237 / .3);   /* 聚焦时外面那圈光 */
+  --gum-label: #4f4870;            /* 等宽小字 */
+  --gum-scan: rgb(27 21 48 / .03); /* 扫描线 */
+  --gum-me-edge: #7c3aed;          /* 我的对话框：外框 */
+  --gum-me-inner: rgb(124 58 237 / .4);   /* 我的对话框：里面那一圈 */
+  --gum-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' shape-rendering='crispEdges'%3E%3Cpath fill='%23fff' d='M7 2h2v2H7zM6 4h2v2H6zM1 4h2v2H1zM2 6h2v2H2zM4 6h2v2H4zM3 7h2v2H3z'/%3E%3C/svg%3E");
+  --gum-deco-fill: linear-gradient(160deg, #d0247f 0%, #6d28d9 55%, #0891b2 100%);
+  --gum-deco-opacity: .2;
+  --hl-bg: rgb(124 58 237 / .18);
+  --hl-line: #6d28d9;
+  --hl-flash-bg: rgb(8 145 178 / .35);
+  --ok: #157a4a;
+  --bad: #c0263d;
+  --warn: #8a5a00;
+  --info: #2f5fc0;
+  --scrim: rgb(27 21 48 / .45);
+  --cmp-same: #157a4a;
+  --cmp-diff: #b5600a;
+  --level-always: #c0263d;
+  --level-chat: #b5600a;
+  --level-minute: #9a7a00;
+  --hint-neutral: #7f789c;
+  --src-prompt: #6d28d9;
+  --src-marker: #0b7285;
+  --src-chat: #554d76;
+  --src-worldinfo: #157a4a;
+  --src-depthPrompt: #8a5a00;
+  --src-example: #b0186b;
+  --src-utility: #7a7596;
+  --src-prefill: #c0263d;
+  --src-memory: #075e7c;
+  --src-authorNote: #2f5fc0;
+
+  --radius-control: 0;
+  --radius-card: 0;
+  --radius-message: 0;
+  --radius-large: 0;
+  --radius-small: 0;
+  --radius-tiny: 0;
+  --radius-pill: 0;
+  --shadow-control: none;
+  --shadow-card: none;
+  --shadow-pop: 3px 3px 0 var(--gum-pop-shadow);
+  --shadow-dialog: 6px 6px 0 var(--gum-pop-shadow);
+  --shadow-dropdown: 4px 4px 0 var(--gum-pop-shadow);
+  --shadow-drawer: -4px 0 0 rgb(27 21 48 / .2);
+  --control-line: var(--gum-btn-edge);
+
+  --gum-font-mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, ui-monospace, monospace;
+  --font-mono: var(--gum-font-mono);
+
+  accent-color: var(--gum-fill);
+  caret-color: var(--gum-cyan);
+  scrollbar-color: #a59bcc transparent;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="bubblegum"] {
+    /* 深色（主打）：近黑的深紫蓝底，冷白字；霓虹紫是线和主按钮，电光蓝、泡泡糖粉只在点缀上 */
+    --bg: #0b0918;
+    --panel: #121027;
+    --panel-2: #171332;
+    --line: #2d2754;
+    --text: #e9ecff;
+    --dim: #a5a1c9;
+    --accent: #c792ff;             /* 霓虹紫：能写字的亮度 */
+    --accent-text: #150a26;
+    --user-bg: #1e1744;
+    --bot-bg: #121027;
+    --gum-fill: #b46cff;           /* 主按钮：紫底深字（白字在霓虹紫上不够 4.5:1） */
+    --gum-fill-hi: #c28aff;
+    --gum-fill-edge: #d9b8ff;
+    --gum-on-fill: #12081f;
+    --gum-cyan: #3de0ff;
+    --gum-cyan-text: #6ae6ff;
+    --gum-pink: #ff5fb8;
+    --gum-pink-text: #ff8acb;
+    --gum-on-pink: #1a0716;
+    --gum-shadow: #3a2f74;         /* 次要按钮的硬阴影：比底色亮一档的紫（黑影在近黑底上看不见） */
+    --gum-shadow-fill: #ff5fb8;    /* 主按钮的硬阴影是泡泡糖粉：像红蓝错位 */
+    --gum-pop-shadow: rgb(0 0 0 / .7);
+    --gum-btn-edge: #5a4aa6;
+    --gum-edge: #4f4296;
+    --gum-input-bg: #08071a;
+    --gum-inset: rgb(0 0 0 / .45);
+    --gum-glow: rgb(199 146 255 / .38);
+    --gum-label: #aaa6d8;
+    --gum-scan: rgb(0 0 0 / .2);
+    --gum-me-edge: #9b6bff;
+    --gum-me-inner: rgb(155 107 255 / .38);
+    --gum-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' shape-rendering='crispEdges'%3E%3Cpath fill='%2312081f' d='M7 2h2v2H7zM6 4h2v2H6zM1 4h2v2H1zM2 6h2v2H2zM4 6h2v2H4zM3 7h2v2H3z'/%3E%3C/svg%3E");
+    --gum-deco-fill: linear-gradient(160deg, #ff5fb8 0%, #c792ff 55%, #3de0ff 100%);
+    --gum-deco-opacity: .3;
+    --hl-bg: rgb(199 146 255 / .26);
+    --hl-line: #c792ff;
+    --hl-flash-bg: rgb(61 224 255 / .38);
+    --ok: #4be3a0;
+    --bad: #ff7a90;
+    --warn: #ffc857;
+    --info: #7fb2ff;
+    --scrim: rgb(3 2 10 / .72);
+    --cmp-same: #4be3a0;
+    --cmp-diff: #ffa94d;
+    --level-always: #ff7a90;
+    --level-chat: #ffa94d;
+    --level-minute: #f2d45c;
+    --hint-neutral: #8a86b0;
+    --src-prompt: #c792ff;
+    --src-marker: #5fe1f0;
+    --src-chat: #a5a1c9;
+    --src-worldinfo: #4be3a0;
+    --src-depthPrompt: #ffc857;
+    --src-example: #ff8acb;
+    --src-utility: #a9a6c4;
+    --src-prefill: #ff7a90;
+    --src-memory: #6ae6ff;
+    --src-authorNote: #7fb2ff;
+    --shadow-drawer: -4px 0 0 rgb(0 0 0 / .5);
+    scrollbar-color: #3e3478 transparent;
+    color-scheme: dark;
+  }
+}
+
+/* ── bubble gum：字 ── 标题、页签、表头：等宽粗体大写（只对西文起作用，中文照常）；小标签、时间、数值：等宽 */
+:root[data-theme="bubblegum"] :is(.section-title, .bk-head, #tabs button, .mes_name, table.grid th) {
+  font-family: var(--gum-font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
+}
+:root[data-theme="bubblegum"] #tabs button { font-size: 13px; }
+:root[data-theme="bubblegum"] #tabs button:not(.active) { font-weight: 600; }
+:root[data-theme="bubblegum"] .section-title::before { content: "▮ "; color: var(--gum-pink); font-size: .8em; vertical-align: .08em; }   /* 一格方块光标打头 */
+:root[data-theme="bubblegum"] :is(.badge, .mes_idx, .arch-sub, .arch-last, .arch-count, .legend, .usage-pct, .mes_swipes .swipes_counter, .an-mark, .keys, .src, .seg > .seg-label) {
+  font-family: var(--gum-font-mono); letter-spacing: .02em;
+}
+:root[data-theme="bubblegum"] :is(.badge, table.grid th) { text-transform: uppercase; }
+:root[data-theme="bubblegum"] .mes_idx { color: var(--gum-label); font-size: 11px; }
+:root[data-theme="bubblegum"] .mes_idx::before { content: "F"; opacity: .7; }   /* 楼层号像帧号（只在手动模式下显示，规矩不变） */
+
+/* ── bubble gum：按钮 = 像素方块 ──
+   所有"像按钮的按钮"（页面上的普通按钮、Settings / Meetup / Clippings 里沿用页面样式的按钮、手机里各应用自己画的那几种文字按钮和发送 / 播放）统一画法：
+   直角、1px 硬边、右下一格（2px）实心阴影；按下时阴影收掉、按钮 translate(2px, 2px) 落到阴影的位置（不改盒子、不引起布局抖动）。
+   颜色全走 --gum-b-* 变量；状态（主按钮 / 危险 / ghost / 悬停 / 按下 / 禁用）只改变量，画法只写一处。
+   手机里的按钮被 phone.css 的「#phone button」抹掉了样子、阴影还是 !important 的 none，所以画法的阴影也用 !important（优先级比它高）。
+   不套用的（列表行、菜单项、页签、头像、贴纸、桌面图标、手机里的图标按钮、卡片内容里的按钮…）不在下面的选择器里或列在 :not(…) 里。 */
+:root[data-theme="bubblegum"] button {
+  --gum-b-bg: var(--control-bg);
+  --gum-b-edge: var(--gum-btn-edge);
+  --gum-b-sh: var(--gum-shadow);
+  --gum-b-shadow: 2px 2px 0 var(--gum-b-sh);
+  --gum-b-press: none;
+}
+:root[data-theme="bubblegum"] :is(button.primary, button.ph-chat-send, button.mu-play, button.ph-me-seg[aria-pressed="true"]) {
+  --gum-b-bg: var(--gum-fill); --gum-b-edge: var(--gum-fill-edge); --gum-b-sh: var(--gum-shadow-fill);
+}
+:root[data-theme="bubblegum"] :is(button.primary, button.ph-chat-send, button.mu-play, button.ph-me-seg[aria-pressed="true"]):hover:not(:disabled) { --gum-b-bg: var(--gum-fill-hi); }
+:root[data-theme="bubblegum"] button.ph-chat-stop { --gum-b-bg: var(--bad); --gum-b-edge: var(--bad); }
+:root[data-theme="bubblegum"] :is(button.danger, button.mp-warn) { --gum-b-edge: var(--bad); }
+:root[data-theme="bubblegum"] button.ghost { --gum-b-bg: transparent; --gum-b-edge: transparent; --gum-b-sh: transparent; }
+:root[data-theme="bubblegum"] button:hover:not(:disabled):not(.primary, .ph-chat-send, .mu-play, .ghost, .danger, .mp-warn) { --gum-b-edge: var(--accent); }
+:root[data-theme="bubblegum"] button.ghost:hover:not(:disabled) { --gum-b-edge: var(--line); }
+:root[data-theme="bubblegum"] button:active:not(:disabled) { --gum-b-shadow: 0 0 0 transparent; --gum-b-press: translate(2px, 2px); }
+:root[data-theme="bubblegum"] button:disabled { --gum-b-sh: transparent; }
+/* 画法（只写一处） */
+:root[data-theme="bubblegum"] :is(button:not(#phone button), .ph-settings button, #phone button:is(.ph-me-btn, .ph-me-seg, .ph-cal-btn, .rd-tbtn, .rd-popbtn, .mu-btn, .rd-rename, .ph-chat-st-manage, .ph-chat-send, .mu-play), #phone .ph-chat-notice button:not(.ph-chat-notice-x)):not(#tabs button, #phone-toggle, .arch-main, .cw-pick-item, .ic-pick-item, .ph-chat-pick, .ph-chat-menu-item, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .pwa-update-banner, .hl-btn, .ph-notice, .ph-me-link, .ph-menu-row, .ph-me-row, .mes_text button) {
+  border-radius: 0;
+  border-color: var(--gum-b-edge);
+  background: var(--gum-b-bg);
+  box-shadow: var(--gum-b-shadow) !important;
+  transform: var(--gum-b-press);
+}
+/* 实心块上的字色 */
+:root[data-theme="bubblegum"] :is(button.primary, button.ph-chat-send:not(.ph-chat-stop), button.mu-play, button.ph-me-seg[aria-pressed="true"]):not(#gm-x):not(#gm-y) { color: var(--gum-on-fill); font-weight: 700; }
+:root[data-theme="bubblegum"] button.ph-chat-stop:not(#gm-x):not(#gm-y) { color: var(--gum-on-pink); }
+:root[data-theme="bubblegum"] :is(button.danger, button.mp-warn):not(.primary):not(#gm-x) { color: var(--bad); }
+/* 悬停：字上一下红蓝错位的"故障"（一次性，约 0.3 秒；不改位置、不改尺寸） */
+@keyframes gum-glitch {
+  0% { text-shadow: -2px 0 var(--gum-pink), 2px 0 var(--gum-cyan); }
+  30% { text-shadow: 2px 0 var(--gum-pink), -1px 0 var(--gum-cyan); }
+  60% { text-shadow: -1px 0 var(--gum-pink), 1px 0 var(--gum-cyan); }
+  100% { text-shadow: none; }
+}
+:root[data-theme="bubblegum"] :is(button, .ph-tile):hover:not(:disabled) { animation: gum-glitch .3s steps(3) 1; }
+/* 聚焦：电光蓝的一圈（不被裁：outline 画在盒子外） */
+:root[data-theme="bubblegum"] :focus-visible { outline: 2px solid var(--gum-cyan); outline-offset: 2px; }
+:root[data-theme="bubblegum"] :is(.hl-btn, .pwa-update-banner) { background: var(--gum-fill); border-color: var(--gum-fill-edge); color: var(--gum-on-fill); border-radius: 0; box-shadow: 2px 2px 0 var(--gum-shadow-fill); }
+
+/* ── bubble gum：输入框 = 终端输入栏 ──
+   更深的内底 + 左上一道内凹的暗边（inset 阴影，画在原有内边距里）+ 细的霓虹描边；聚焦时描边变亮、外面一圈很轻的光。只改颜色 / 阴影 / 圆角，不改边框宽度和内边距。
+   两个 :not(#gm-x) 抬优先级：盖过手机里 #phone .ph-chat-input 之类的共用规则。记忆表格里那种"看起来像文字"的行内输入框（input.mem）不套。 */
+:root[data-theme="bubblegum"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(#gm-x):not(#gm-y):not(.mes_text *, .mem) {
+  border-style: solid; border-color: var(--gum-edge); border-radius: 0;
+  background-color: var(--gum-input-bg); background-image: none;
+  box-shadow: inset 2px 2px 0 var(--gum-inset);
+}
+:root[data-theme="bubblegum"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(#gm-x):not(#gm-y):not(.mes_text *, .mem):focus {
+  outline: none; border-color: var(--accent);
+  box-shadow: inset 2px 2px 0 var(--gum-inset), 0 0 0 1px var(--accent), 0 0 10px var(--gum-glow);
+}
+/* 聊天输入框（RP 的、手机 Chat 的、发朋友圈的）聚焦时：右下角一个闪烁的下划线光标（终端那种）。只是背景层里的一小条装饰，不碰输入本身 */
+@keyframes gum-cursor { 50% { background-size: 0 0; } }
+:root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):not(#gm-x):not(#gm-y):focus {
+  background-image: linear-gradient(var(--gum-cyan) 0 0); background-repeat: no-repeat; background-size: 8px 2px; background-position: right 7px bottom 6px;
+  animation: gum-cursor 1.06s steps(1) infinite;
+}
+:root[data-theme="bubblegum"] ::placeholder { color: var(--dim); opacity: .85; }
+:root[data-theme="bubblegum"] .mes_text pre { background: var(--gum-input-bg); }
+
+/* ── bubble gum：勾选框 / 单选框 = 像素方块 ──
+   自己画（appearance: none）：14px 的方块 + 2px 边；勾上 = 实心紫 + 一个像素对勾；单选 = 方块里一个实心小方块（像素 UI 的常见样子）。比浏览器自带的 13px 不小 */
+:root[data-theme="bubblegum"] input:is([type="checkbox"], [type="radio"]):not(.mes_text *) {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box; flex: none; display: inline-block;
+  width: 14px; height: 14px; border: 2px solid var(--gum-btn-edge); border-radius: 0; background: var(--gum-input-bg) no-repeat center / 10px 10px;
+  vertical-align: -2px; cursor: pointer;
+}
+:root[data-theme="bubblegum"] input[type="checkbox"]:checked:not(.mes_text *) { border-color: var(--gum-fill-edge); background-color: var(--gum-fill); background-image: var(--gum-check); }
+:root[data-theme="bubblegum"] input[type="radio"]:checked:not(.mes_text *) { border-color: var(--gum-fill-edge); background-color: var(--gum-fill); box-shadow: inset 0 0 0 2px var(--gum-input-bg); }
+:root[data-theme="bubblegum"] input:is([type="checkbox"], [type="radio"]):disabled { opacity: .5; cursor: default; }
+:root[data-theme="bubblegum"] input:is([type="checkbox"], [type="radio"]):hover:not(:disabled):not(:checked) { border-color: var(--accent); }
+
+/* ── bubble gum：顶栏、页签、当前项 ── */
+/* 顶栏底下一条霓虹渐变线（粉 → 紫 → 蓝），代替原来的灰线 */
+:root[data-theme="bubblegum"] #top-bar { border-bottom-color: transparent; background: linear-gradient(90deg, var(--gum-pink), var(--accent) 50%, var(--gum-cyan)) left bottom / 100% 1px no-repeat, var(--panel); }
+/* 当前页签：下面一条 3px 的紫（内阴影，不改尺寸），字是正文色 */
+:root[data-theme="bubblegum"] #tabs button.active { border-bottom-color: transparent; box-shadow: inset 0 -3px 0 var(--accent); }
+:root[data-theme="bubblegum"] :is(.arch-card.current, .arch-chat.current) { border-color: var(--line); box-shadow: inset 3px 0 0 var(--gum-pink); }
+:root[data-theme="bubblegum"] #tab-persona .persona-item.active { border-color: var(--line); box-shadow: inset 3px 0 0 var(--gum-pink); }
+:root[data-theme="bubblegum"] #tab-persona .persona-item.active > .persona-head { background: transparent; }
+:root[data-theme="bubblegum"] :is(.mp-item.active, .ep-model.using, .batch-row.batch-picked) { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+:root[data-theme="bubblegum"] ::selection { background: rgb(180 108 255 / .32); }
+:root[data-theme="bubblegum"] :is(.arch-avatar, .dot) { border-radius: 0; }
+:root[data-theme="bubblegum"] .mes.mes-hidden { opacity: .72; }
+
+/* ── bubble gum：进度条 = 像素血条 ── 一格一格的方块（重复渐变，静态） */
+:root[data-theme="bubblegum"] :is(.usage-bar, .budget-meter) { border-radius: 0; }
+:root[data-theme="bubblegum"] .budget-meter { height: 8px; border: var(--border-width) solid var(--line); }
+:root[data-theme="bubblegum"] .budget-meter > i { background: repeating-linear-gradient(90deg, var(--gum-cyan) 0 5px, transparent 5px 7px); }
+:root[data-theme="bubblegum"] .budget-meter.full > i { background: repeating-linear-gradient(90deg, var(--warn) 0 5px, transparent 5px 7px); }
+
+/* ── bubble gum：弹出的东西 ── 2px 的硬框 + 一格偏移的实心阴影（不用模糊） */
+:root[data-theme="bubblegum"] :is(.bk-panel, .mp-pop, .hl-pop, .import-menu, .fr-guide .fr-card) { border: 2px solid var(--gum-btn-edge); }
+:root[data-theme="bubblegum"] .bk-head { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 18%, var(--panel)), var(--panel) 70%); }
+:root[data-theme="bubblegum"] .toast { border: 2px solid var(--gum-btn-edge); border-left: var(--bar-width) solid var(--accent); }
+:root[data-theme="bubblegum"] .toast.error { border-left-color: var(--bad); }
+:root[data-theme="bubblegum"] .toast.ok { border-left-color: var(--ok); }
+:root[data-theme="bubblegum"] #gen-error { border-width: 2px 2px 2px var(--bar-width); }
+
+/* ── bubble gum：右侧面板（窄屏是抽屉）── 很淡的静态扫描线铺在面板底上（卡片、条目有自己的底，字不压在线上）；左下角一个像素小物件。
+   小物件：src/themes.js 里 bubblegum 的 decoPick 清单登记了图（themes/bubblegum/*.svg，像素方块拼的，只有 alpha 有信息），
+   页面启动时 src/ui/theme.js 随机抽一张设成 <html> 上的 --gum-deco-pick；样式表用 var(--gum-deco-pick, 兜底图) 取图，当 mask 用，
+   颜色是 --gum-deco-fill（粉 → 紫 → 蓝的渐变），整体调很淡。画法和 Princesse 的装饰图同一套：#inspector 的伪元素、z-index:-1 + isolation、不挡点击、不占布局。 */
+:root[data-theme="bubblegum"] {
+  --gum-deco-image: var(--gum-deco-pick, url("themes/bubblegum/bubble.svg"));
+  --gum-deco-size: 148px;
+  --gum-deco-left: 20px;
+  --gum-deco-bottom: 18px;
+}
+:root[data-theme="bubblegum"] #inspector {
+  isolation: isolate; overflow: hidden;
+  background: repeating-linear-gradient(0deg, var(--gum-scan) 0 1px, transparent 1px 3px), var(--panel-2);
+}
+:root[data-theme="bubblegum"] #inspector::after {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  left: var(--gum-deco-left); bottom: var(--gum-deco-bottom); width: var(--gum-deco-size); height: var(--gum-deco-size);
+  background: var(--gum-deco-fill); opacity: var(--gum-deco-opacity);
+  -webkit-mask: var(--gum-deco-image) left bottom / contain no-repeat; mask: var(--gum-deco-image) left bottom / contain no-repeat;
+}
+@media (min-width: 901px) { :root[data-theme="bubblegum"] #inspector { position: relative; } }
+@media (max-width: 900px) { :root[data-theme="bubblegum"] { --gum-deco-size: 104px; --gum-deco-left: 14px; --gum-deco-bottom: 12px; } }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="bubblegum"] :is(button, .ph-tile):hover:not(:disabled) { animation: none; }
+  :root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):not(#gm-x):not(#gm-y):focus { animation: none; }
+}
+/* ⟦/bubblegum⟧ */
+
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body {
@@ -1850,3 +2163,19 @@ details[open] > .scr-head::before { content: '▾'; }
 /* ───────────── señorita（排在共用规则之后的部分） ─────────────
    故意只有 .mes 的优先级（卡的美化照样压得过），所以写在共用的 .mes 规则之后。主题的其余规则在文件前面「主题」位置的 señorita 段。 */
 :where(:root[data-theme="senorita"]) .mes { border-color: transparent; box-shadow: 0 1px 0 var(--line); }
+/* ⟦bubblegum-tail⟧ */
+/* ───────────── bubble gum（排在共用规则之后的部分） ─────────────
+   聊天里的楼：故意用 :where 把主题前缀包起来、只剩 .mes 的优先级（卡的美化 `.mes { background: … }` 排在更后面照样压得过），所以写在共用的 .mes 规则之后。
+   「允许直接操作页面」的美化动了配色（#sheld 带 data-theme-linked）时不画对话框的双层边，让美化自己的样子露出来。
+   · 角色的楼 = 素的方框（直角、1px 细线）；
+   · 用户的楼 = 游戏对话框：直角、双层边（外面 1px 紫线 + 隔 2px 一道淡紫的里线，都是 inset 阴影画在内边距里，宽度不变）。
+   字多，所以不放滤镜、动画、渐变，几百楼也只是几条阴影。 */
+:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked])) .mes { border-color: var(--line); }
+:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked])) .mes:where([data-role="user"]) {
+  border-color: var(--gum-me-edge);
+  box-shadow: inset 0 0 0 2px var(--user-bg), inset 0 0 0 3px var(--gum-me-inner);
+}
+/* 名字：角色是霓虹紫、用户是电光蓝（能写字的那一档） */
+:where(:root[data-theme="bubblegum"]) .mes .mes_name { color: var(--accent); }
+:where(:root[data-theme="bubblegum"]) .mes:where([data-role="user"]) .mes_name { color: var(--gum-cyan-text); }
+/* ⟦/bubblegum-tail⟧ */
