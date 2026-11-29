@@ -80,3 +80,10 @@ export function picksToEdits(groups, picked) {
     }
     return { edits, count, chats: edits.length };
 }
+
+/**
+ * 手机 Reading 里书的划线在摘抄页里的「分组 id」：一个假的 cardId，不可能和真的卡 id（uuid）撞。
+ * 摘抄页（tab-excerpts.js）把所有有划线的书放进这一个分组，每本书当成它下面的一个「存档」（chatId = 书 id）；
+ * 勾选 / 删除 / 改备注的键和边（picksToEdits 产出的 {cardId, chatId, remove}）照聊天的形状走，tab-excerpts.js 按 cardId === BOOKS_GROUP 分流。
+ */
+export const BOOKS_GROUP = '__books__';

@@ -2274,3 +2274,40 @@ export {};
 //   toggleMyLike(id) / addMyComment(postId, text, {replyTo}) / deleteMyComment(postId, commentId) / momentsUnreadCount() / markMomentsRead() / onMomentsChange(fn) /
 //   momentsSettingsNow() / setMomentsSettings({daily, react}) / pendingReactionCount() / stopReactions()。
 //   测试 / 调试：moments-gen.js momentsIdle()、lastMomentsResults()；自动轮次的时钟同主动消息（phone-auto.js runAutoCheck({now, rand})），用户触发的回应用 autoClock。
+// ═══════════════════════════ 读书（手机 Reading 应用，2026-11-29） ═══════════════════════════
+// 用户定的范围：导入 txt、滚动着读、记住读到哪、划线、选一段丢给角色聊。epub 不做。整体备份这一版没接（见 data-inventory.js）。
+// 纯逻辑 src/reading.js；读写 src/ui/phone/reading/reading-store.js；界面 reading-app.js（外壳）/ reading-shelf.js（书架）/ reading-reader.js（阅读）/ reading-send.js（发给好友）。
+// 这个应用不发任何模型请求。
+//
+// ── 存储（三种键，各自多大）──
+//   'bookindex'      BookIndex   {v:1, books: BookEntry[], font?: 0–3}            很小（每本书几十字节）。滚动读书时只重写它
+//   'book:<id>'      BookRecord  {v:1, id, segs: string[], toc: BookTocItem[]}    正文，导入时写一次；最大 20 MB
+//   'bookmeta:<id>'  BookMeta    {v:1, id, highlights: BookHighlight[]}            这本书的划线；没有划线时没有这条键
+// 没用过 Reading 的人存储里一个键都不多。删书 = 三处一个事务删光。写入全走 state.js patchPhone（和手机共用写入链、同样的只读 / 停止保存 / 恢复中拒绝条件）。
+//
+// ── 书的切法 ──
+// 导入：解码（有 BOM 按 BOM；否则严格 UTF-8，失败再 GB18030）→ normalizeText → buildBook。切成一串「段」segs（每段约 3000 字，章节标题单独成行的书一章一段、长章再切）。
+// 划线和进度都以「第几段 + 段内第几个字」为坐标，段导入后不再变，所以坐标永远有效。目录 toc 指向每章第一段的下标；认不出章节时每段一项「第 N 段」。
+// 阅读时只把眼前附近的几段放进 DOM（窗口化，见 reading-reader.js 文件头），段里换行原样保留、用 white-space: pre-wrap 画。
+//
+// @typedef {{id: string, title: string, chars: number, segs: number, added: number, readAt: number, pct: number, hl: number, pos?: {seg: number, off: number}}} BookEntry
+//   chars 全书字数；segs 段数；added 导入时间（毫秒）；readAt 上次读的时间（毫秒，0 = 没读过）；pct 读到百分之几（0–100，一位小数）；
+//   hl 划线条数（摘抄页据此决定要不要读这本书的 bookmeta）；pos = 读到哪：屏幕顶边落在第 seg 段、占那一段高度的比例换成的字数 off（不用像素：字号一变像素就全错）
+// @typedef {{t: string, s: number}} BookTocItem   标题、这一章第一段的下标
+//
+// ── 划线 ──
+// BookHighlight = 聊天划线（Highlight，见「划线」一节）的同一个形状：from / to = {floor: 段号, swipe: 0, offset: 段内第几个字}，note?、at、id；多一个 q = 划的那段原文（跨段时各段用换行连）。
+// 位置运算全是 highlight.js 的（textsDoc：楼 = 段，候选 0）。q 的两个用处：摘抄页不读正文就能显示；打开书时拿 q 和按位置切出来的文字比对（reading.js anchorOk），
+// 对不上的划线不画、但不删（它还在 bookmeta 里、摘抄页照样列）。一条划线最多 5000 字；一次「发给…」最多带 2000 字。
+//
+// ── 摘抄页（Clippings）里的书 ──
+// 一个单独的「书」分组（excerpts.js BOOKS_GROUP，假的 cardId），每本有划线的书是它下面的一个「存档」（chatId = 书 id）。
+// 单击一条 = 打开手机里的 Reading、翻到那个位置、闪一下（openBookAt）；批量删除 / 改备注走 reading-store.js editBookHighlights（一个事务）。
+//
+// ── 发给角色聊 ──
+// 选中一段 →「发给…」→ 手机 Chat 里的好友列表 → 选一个 → 跳到那个会话，把「《书名》：\n「选中的原文」\n」填进输入框（chat-room.js prefillDraft，追加到没发出去的草稿后面），
+// 光标在末尾，由用户自己补一句、自己点发送；【不替用户发送】。没有好友 = 提示先去 Chat 添加。
+//
+// ── 暂定的取舍（实现者定的，用户没看过）──
+// 字号四档（15 / 17 / 20 / 24 px）存在 bookindex 的 font 上（只读标签页里只在本次打开期间生效）；书架按「最近读过 / 导入时间」排；
+// 章节标题的认法偏保守（reading.js isHeadingLine）；整体备份没接。
