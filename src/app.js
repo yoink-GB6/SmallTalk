@@ -15,7 +15,8 @@ import { refreshEndpoints } from './ui/tab-provider.js';
 import { initArchive, bindArchive, newChat } from './ui/archive.js';
 import { initDrawer } from './ui/drawer.js';
 import { initTheme } from './ui/theme.js';
-import { initPhone, openSettings, onSettingsPage, onPhoneView, openMeetup } from './ui/phone/phone.js';
+import { initPhone, openSettings, onSettingsPage, onPhoneView, openMeetup, onAppHome, openPhoneAtBoot } from './ui/phone/phone.js';
+import { writerOwnsTab, closeWriter } from './ui/card-writer.js';
 import { renderMiscTab } from './ui/tab-misc.js';
 import { renderArchiveTab } from './ui/tab-archive.js';
 import { renderExcerptsTab } from './ui/tab-excerpts.js';
@@ -119,12 +120,14 @@ onPhoneView(v => {   // 每次进入 Meetup / Clippings 都重画一遍（Meetup
     if (v === 'meetup') renderArchiveTab(true);
     else if (v === 'clippings') renderExcerptsTab(true);
 });
+onAppHome('meetup', () => { if (writerOwnsTab()) closeWriter(); });   // 从桌面点 Meetup：回卡的列表，不停在写卡页（closeWriter 会先把攒着的开场白改动写下去）
 initTheme();          // Settings 里的主题下拉框（<html data-theme> 的首屏设置在 index.html 的内联脚本里）
 bindArchive();
 bindChatSearch();     // 聊天区工具栏的「搜索」
 bindHighlights();      // 划线：选中文字出按钮、画高亮、点高亮出备注浮层（src/ui/highlight-ui.js）
 renderAll();
 scrollChatToEnd();
+openPhoneAtBoot();    // 打开页面先是手机锁屏（2026-11-29 用户定的；浏览器测试用一个 cookie 关掉它，见 phone.js）
 initPwaUi();          // 网页版：注册离线缓存、盯着有没有新版本（不 await，不挡启动；本地版什么都不做）
 refreshEndpoints();   // 读接口列表 → 「接口」页顶部 / 记忆页的模型选择器、手机图标上的红点和健康灯
 import('./ui/phone/phone-auto.js').then(m => m.initPhoneAuto());   // 手机的主动消息 / 约定：就绪后检查一次、回到页面时再查（规则见 types.js「主动消息、约定」）

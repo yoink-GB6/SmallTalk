@@ -558,8 +558,8 @@ function paintAttach() {
         ...list.map((p, i) => h('span', { class: 'ph-chat-attach-item', 'data-fk': 'chat-photo-item' },
             h('img', { src: p.dataUrl, alt: `待发送的图片 ${i + 1}`, draggable: false }),
             h('button', { type: 'button', class: 'ph-chat-attach-x', 'data-fk': 'chat-photo-remove', 'aria-label': `不发第 ${i + 1} 张图片`, title: '不发这张图片',
-                onclick: () => { const cur = pendingPhotos.get(id) ?? []; cur.splice(i, 1); if (cur.length) pendingPhotos.set(id, cur); else pendingPhotos.delete(id); paintAttach(); } }, '×'))),
-        h('span', { class: 'dim' }, `${list.length} / ${MAX_PHOTOS_PER_SEND} 张，点发送和文字一起发`));
+                onclick: () => { const cur = pendingPhotos.get(id) ?? []; cur.splice(i, 1); if (cur.length) pendingPhotos.set(id, cur); else pendingPhotos.delete(id); paintAttach(); } }, '×'))));
+    // 以前缩略图后面还有一句「N / 9 张，点发送和文字一起发」：2026-11-29 用户定的去掉，只留缩略图和 ×
 }
 
 function openViewer(src) {

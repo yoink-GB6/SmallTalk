@@ -40,10 +40,20 @@ export async function openAssembly(session) {
         built.photos ? `带 ${built.photos} 张图片` : null,
         `模型：${modelText(ctx.modelRef)}`].filter(Boolean);
     const { overlay, panel, close } = openDialog('chat-assembly-dialog', '拼装');
-    const list = h('div', { class: 'ph-asm-list', 'data-fk': 'chat-assembly-list' }, msgs.map((m, i) =>
-        h('section', { class: `ph-asm-msg ${m.role}`, 'data-i': i },
-            h('h4', null, `${i + 1} · ${ROLE_NAME[m.role] ?? m.role}`),
-            h('pre', null, m.content))));
+    // 三个框（2026-11-29 用户定的：以前一条消息一栏，300 个气泡就是 300 栏）：
+    //   开头的系统提示一个框；中间的全部历史一个框（按顺序，每条前面标「我 / 对方」，@深度插进来的世界书条目标「系统」，框里自己滚）；
+    //   末尾的系统说明（时间、主动消息说明、换头像的提醒……）一个框。没有末尾那条时只有两个框。
+    const hasTail = msgs.length > 1 && msgs[msgs.length - 1].role === 'system';
+    const head = msgs[0];
+    const middle = msgs.slice(1, hasTail ? -1 : undefined);
+    const box = (fk, title, ...kids) => h('section', { class: 'ph-asm-msg', 'data-fk': fk }, h('h4', null, title), ...kids);
+    const list = h('div', { class: 'ph-asm-list', 'data-fk': 'chat-assembly-list' },
+        head ? box('chat-assembly-head', '开头 · 系统提示', h('pre', null, head.content)) : null,
+        box('chat-assembly-history', `聊天记录 · ${middle.length} 条消息`,
+            h('div', { class: 'ph-asm-history' }, middle.length ? middle.map(m => h('div', { class: `ph-asm-line ${m.role}` },
+                h('b', { class: 'ph-asm-who' }, `${ROLE_NAME[m.role] ?? m.role}：`), h('span', { class: 'ph-asm-text' }, m.content)))
+                : h('p', { class: 'dim' }, '（没有聊天记录）'))),
+        hasTail ? box('chat-assembly-tail', '末尾 · 系统说明', h('pre', null, msgs[msgs.length - 1].content)) : null);
     const body = h('div', { class: 'bk-body imp-body' },
         h('p', { class: 'dim ph-asm-sum', 'data-fk': 'chat-assembly-summary' }, bits.join('，') + '。'),
         ctx.notes.length ? h('p', { class: 'dim' }, ctx.notes.join('；')) : null,

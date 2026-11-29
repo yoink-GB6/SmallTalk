@@ -18,7 +18,9 @@
 //   所以以后加东西进常驻层只管 append，别给 #phone 或 .ph-persist 加任何"收起时清空 / 重建"的逻辑。
 //
 // 导航（view 是当前显示哪一个子视图）：
-//   顶栏的手机图标 = togglePhone()：收起时 → 打开（没解过锁看锁屏，解过锁看桌面）；开着且在某个应用里 → 回桌面；开着且在桌面 / 锁屏 → 收起。
+//   打开页面时手机自动打开、停在锁屏（openPhoneAtBoot，2026-11-29；测试开关见那个函数上面）。
+//   从桌面点应用 = 回到那个应用的首页（openFromHome）；带目标的跳转不受影响。
+//   顶栏的手机图标 = togglePhone()：收起时 → 打开（没解过锁看锁屏，解过锁回到收起前的画面）；开着且在某个应用里 → 回桌面；开着且在桌面 / 锁屏 → 收起。
 //   底部的 home 指示条做同一件事（窄屏上手机铺满全屏、盖住了顶栏，所以手机里要有个等价的出口）。
 //   Esc = 收起（不抢输入框和别的弹框的 Esc）。
 //   Meetup 现在是个应用（原来「存档」页整页搬进来）：点了进它的页；在里面选卡 / 存档才收起手机进 RP（规则见 tab-archive.js enterRp）。
@@ -267,11 +269,17 @@ function placeDefault() {
     clampPos();
 }
 
+/**
+ * 打开手机。没解过锁 = 锁屏；解过锁 = 回到收起前停的那个画面（2026-11-29 用户定的「只是收起手机再打开（没回桌面）时保持原位」：
+ * 在应用里被收起——Esc、Meetup 里点了存档、Clippings 里跳转——再打开还是那个应用、那个位置；收起前在桌面就是桌面）。
+ */
 export function openPhone() {
     if (open) return;
     if (isNarrow()) closeDrawer();      // 窄屏：抽屉和手机都是铺满的，别叠着
     open = true;
-    showView(unlocked ? 'home' : 'lock');
+    showView(unlocked ? (view === 'lock' ? 'home' : view) : 'lock');
+    // 回到 Settings 的某一页：收着的时候状态可能变了（shell.js 只在看得见时重画），进来补画一次
+    if (view === 'settings' && settingsPage) pageListener?.(settingsPage);
     if (!isNarrow()) { if (!pos) placeDefault(); else clampPos(); }   // display 切回来之后才量得到尺寸，所以在 showView 之后摆位置
     // 焦点移进手机（读屏 / 键盘用户）：锁屏落在指纹上，桌面落在第一个应用上
     root.querySelector(view === 'lock' ? '.ph-finger' : '.ph-tile')?.focus({ preventScroll: true });
@@ -315,6 +323,37 @@ function unlock() {
     }, 450);
 }
 
+// ── 从桌面点进应用：每次都从固定的首页开始（2026-11-29 用户定的）──
+// Chat → Chats 栏的会话列表；Settings → 一级菜单；Meetup → 卡的列表（展开状态保留，但不停在写卡页）；Clippings → 列表顶。
+// 只有「从桌面点图标」走这里；带目标的打开（顶部通知、收藏跳转、openChatSession、openSettings(选择器)、openMeetup）不走，仍去目标；
+// 收起再打开（没回桌面）也不走（openPhone 回到原位）。
+// 各应用自己的「回首页」由它自己登记（phone.js 不导入它们，免得绕圈）：chat-app.js 登记 'chat'，app.js 登记 'meetup'（写卡页在 card-writer.js）。
+const homeResets = new Map();
+/** 登记某个应用「从桌面点进来时回到首页」要做的事（同一个 id 只留最后一次登记的） */
+export function onAppHome(id, fn) { homeResets.set(id, fn); }
+
+function openFromHome(id) {
+    try { homeResets.get(id)?.(); } catch (e) { console.error(e); }
+    if (id === 'settings' && settingsPage !== null) setSettingsPage(null);
+    showView(id);
+    const body = root.querySelector(`.ph-view[data-view="${id}"] .ph-app-body`);
+    if (body) body.scrollTop = 0;
+}
+
+// ── 打开页面先是手机锁屏（2026-11-29 用户定的）──
+// 每次打开 / 刷新页面，手机自动打开并停在锁屏（只读标签页也一样）；解锁进桌面，RP 从 Meetup 点进去，聊天从 Chat 点进去。
+// 【给测试留的开关】浏览器测试（browser-tests/harness.mjs 的 startEdge）在整个测试浏览器里放一个 cookie「smalltalk_test_phone_closed=1」，
+//   有它时启动这一下不打开手机（四十多个旧脚本都假定启动时手机是收起的）。只影响启动这一下，别的行为一概不变；
+//   真实用户的浏览器里没有这个 cookie（页面自己从不写它），不会误触发。要测「启动即锁屏」的脚本把它删掉再刷新。
+const TEST_NO_BOOT_COOKIE = 'smalltalk_test_phone_closed=1';
+const testNoBoot = () => { try { return document.cookie.split(/;\s*/).includes(TEST_NO_BOOT_COOKIE); } catch { return false; } };
+
+/** app.js 启动画完页面后调一次：打开手机、停在锁屏（测试开关见上） */
+export function openPhoneAtBoot() {
+    if (!root || testNoBoot()) return;
+    openPhone();
+}
+
 /** 电脑上抓状态栏拖动 */
 function bindDrag(handle) {
     let start = null;
@@ -348,7 +387,7 @@ function buildLock(extra) {
 function buildHome() {
     const tiles = APPS.map(app => h('button', {
         class: 'ph-tile', type: 'button', 'data-app': app.id, 'aria-label': app.name,
-        onclick: () => (app.kind === 'exit' ? closePhone() : showView(app.id)),
+        onclick: () => (app.kind === 'exit' ? closePhone() : openFromHome(app.id)),
     }, h('span', { class: 'ph-tile-plate' }, icon(app.icon), h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }),   // 红点见 setSettingsBadge
         app.id === 'chat' ? h('span', { class: 'ph-count', hidden: true, 'aria-hidden': 'true' }) : null),   // Chat 的未读数，见 syncBadges
         h('span', { class: 'ph-tile-name' }, app.name)));
@@ -390,6 +429,8 @@ export function initPhone() {
         const a = document.activeElement;
         if (a && a.closest('input, textarea, select, [contenteditable="true"]')) return;
         if (document.querySelector('.bk-overlay, .mp-pop')) return;
+        // 首次指引弹窗（first-run-guide.js，盖在手机上面）开着：Esc 归它（=「以后再说」），关掉它之后露出的是锁屏，手机不跟着收起
+        if ([...document.querySelectorAll('.fr-guide')].some(g => !g.hidden)) return;
         closePhone();
     });
 }

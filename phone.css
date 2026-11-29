@@ -503,6 +503,11 @@
 .ph-asm-msg { border: var(--border-width) solid var(--line); border-radius: var(--radius-control); padding: 6px 8px; min-width: 0; }
 .ph-asm-msg h4 { margin: 0 0 4px; font-size: 12px; color: var(--dim); font-weight: 600; }
 .ph-asm-msg pre { margin: 0; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12.5px; }
+/* 「拼装」中间那个框：全部历史在一个框里，自己滚（2026-11-29） */
+.ph-asm-history { max-height: 320px; overflow: auto; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.ph-asm-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ph-asm-line .ph-asm-who { font-weight: 600; color: var(--dim); }
+.ph-asm-line.user .ph-asm-who { color: var(--accent, var(--dim)); }
 /* 表情面板：输入框下方，格子 + 末尾一个「管理」 */
 .ph-chat-stickers { max-height: 190px; overflow-y: auto; padding-top: 8px; }
 .ph-chat-st-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); gap: 4px; }

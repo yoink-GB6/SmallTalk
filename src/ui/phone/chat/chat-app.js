@@ -15,13 +15,14 @@
 //   - Me 栏：me.js 调 nav.setHeader({title, onBack})；onBack 为 null = 在 Me 的首页，返回 = 回桌面。
 //
 // 「正在看某个会话」（新消息直接算已读、不弹顶部通知）= 手机开着 + 停在 Chat + 进了那个会话（isShowingSession）。
-// 应用里的导航状态（哪一栏、开着哪个会话）只在内存里，刷新就没了；收起手机再打开会回到原来的地方（像真手机一样）。
+// 应用里的导航状态（哪一栏、开着哪个会话）只在内存里，刷新就没了；收起手机再打开会回到原来的地方（像真手机一样）；
+// 从桌面点 Chat 图标进来则每次都回到 Chats 栏的会话列表（2026-11-29，phone.js onAppHome）。
 //
 // UI 模块之间有故意保留的循环依赖（phone.js → apps.js → 本文件 → phone.js 等）：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
 import { h, toast } from '../../dom.js';
 import { icon } from '../icons.js';
-import { isPhoneOpen, phoneView, openPhoneApp, onPhoneShown } from '../phone.js';
+import { isPhoneOpen, phoneView, openPhoneApp, onPhoneShown, onAppHome } from '../phone.js';
 import { buildMePage, renderMePage, openMeSub } from './me.js';
 import { buildChatList, renderChatList } from './chat-list.js';
 import { buildRoom, openRoom, roomSessionId, roomShown, roomLeft } from './chat-room.js';
@@ -147,6 +148,9 @@ export function buildChatView(app, nav) {
     section = h('section', { class: 'ph-view ph-app ph-chat-app', 'data-view': app.id, hidden: true },
         h('header', { class: 'ph-app-head' }, el.back, el.title, el.right), el.body, el.tabs);
     paintChrome();
+    // 从桌面点 Chat：每次都从 Chats 栏的会话列表开始（2026-11-29 用户定的；离开会话、Me 的下一页下次切过去时也回首页）。
+    // 带目标的打开（通知、收藏跳转、openChatSession）不走这里
+    onAppHome('chat', () => switchTab('chats'));
     // 每次进到 Chat 应用：卡名 / 头像重读一遍（可能刚在 Meetup 里导入 / 改了卡），再重画当前这一栏
     onPhoneShown(view => {
         if (view !== 'chat') return;
