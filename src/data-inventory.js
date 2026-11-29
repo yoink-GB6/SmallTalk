@@ -367,7 +367,7 @@ export const STORE_KEYS = {
     // 三种键都【暂时不进整体备份（待接入）】：这一版里主目录有别的改动正在动备份代码，所以先不接，避免冲突；Reading 书架底部有一行小字如实说明。
     // 接入时要定的事：书的并集判重（比如按「书名 + 字数 + 正文哈希」）、bookmeta 里的划线跟着书走、备份体积（书正文最大 20 MB）、isBackupKey 白名单加 book* 前缀。
     bookindex: {
-        key: 'bookindex', what: '读书的书架 {v:1, books: [{id, title, chars, segs, added, readAt, pct, hl, pos?}], font?}：每本书一条小记录（读到哪 pos、百分比、上次读的时间、划线条数 hl），以及字号档 font（默认不写）',
+        key: 'bookindex', what: '读书的书架 {v:1, books: [{id, title, chars, segs, added, readAt, pct, hl, pos?}]}：每本书一条小记录（读到哪 pos、百分比、上次读的时间、划线条数 hl）；旧版本的字号档 font 读入时忽略',
         kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
         how: '暂不进备份（待接入，见上）；恢复备份时不碰。滚动读书时只重写这一条（所以不放正文、不放划线）。没用过 Reading 的人没有这条键；删光最后一本书、字号又是默认时连它一起删。'
             + '读入容错 reading.js normalizeBookIndex：坏数据 = 空书架，坏条目丢掉，id 重复留第一个。「清空所有数据」整库清空，自然包括它。不发给模型；前端卡和脚本读不到',
@@ -398,7 +398,7 @@ export const STORE_KEYS = {
         how: '暂不进整体备份（待接入）。读入时整理（music.js normalizeMusicIndex：坏条目丢掉、歌单里指向不存在的歌的 id 去掉、重复 id 去掉），坏了也不会让页面打不开。没用过 Music 的人没有这个键',
     },
     musicstate: {
-        key: 'musicstate', what: '上次播放到哪：{trackId, listId, pos, mode, volume}（播放中每 5 秒、暂停时、页面隐藏时写一次，只读标签页静默不写）',
+        key: 'musicstate', what: '上次播放到哪：{trackId, listId, pos, mode}（旧版本的 volume 读入时忽略）（播放中每 5 秒、暂停时、页面隐藏时写一次，只读标签页静默不写）',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '是「当前选择」（当前听哪首、播放模式、音量）：永远不进备份，恢复时不动，空浏览器 = 什么都不记得。只有真的播放过才会有这个键',
     },

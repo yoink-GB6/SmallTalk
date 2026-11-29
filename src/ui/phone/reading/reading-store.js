@@ -1,7 +1,7 @@
-// Reading（读书）的存取：书架、书的正文、划线、读到哪、字号。纯逻辑在 src/reading.js，契约在 types.js「读书」一节。
+// Reading（读书）的存取：书架、书的正文、划线、读到哪。纯逻辑在 src/reading.js，契约在 types.js「读书」一节。
 //
 // ── 存什么、存在哪（三种键）──
-//   'bookindex'      书架：{v:1, books: BookEntry[], font?}。每本书一条小记录（书名、字数、读到哪、百分比、上次读的时间、划线条数）。
+//   'bookindex'      书架：{v:1, books: BookEntry[]}。每本书一条小记录（书名、字数、读到哪、百分比、上次读的时间、划线条数）。
 //                    【翻页 / 滚动时只写这一条】——所以它必须小：不放正文、不放划线。
 //   'book:<id>'      一本书的正文：{v:1, id, segs: string[], toc: [{t, s}]}。导入时写一次，之后只读不写（几 MB，别重写）。
 //   'bookmeta:<id>'  这本书的划线：{v:1, id, highlights: Highlight[]}（形状同聊天划线，多一个 q，见 reading.js）。没有划线时没有这条键。
@@ -14,9 +14,9 @@
 //   书已经被删了（事务里读到书架里没有它）= 什么都不写，不会把删掉的书复活。
 //   被拒 = 抛带原因的 Error（界面 toast）；「保存进度」例外：被拒就静默不写（只读标签页里照样能读书，不该一直弹错）。
 //
-// ── 摘抄页 ──
-//   listBookHighlightGroups 给 Clippings 读：只读书架里 hl > 0 的书的 bookmeta，不读几 MB 的正文（q 里存着原文）。
-//   editBookHighlights 给 Clippings 删 / 改备注：一个事务改完所有涉及的书，全成或全不成。
+// ── 摘抄页（Reading 里的，reading-excerpts.js）──
+//   listBookHighlightGroups 给它读：只读书架里 hl > 0 的书的 bookmeta，不读几 MB 的正文（q 里存着原文）。
+//   editBookHighlights 给它删 / 改备注：一个事务改完所有涉及的书，全成或全不成。
 //
 // 整体备份这一版还没接（登记在 data-inventory.js：暂不进备份）：isBackupKey 的白名单里没有这三种键，备份不带、恢复不碰。
 
@@ -26,7 +26,7 @@ import { patchPhone } from '../../state.js';
 import { phoneWriteBlocked } from '../phone-store.js';
 import { editHighlights } from '../../../highlight.js';
 import {
-    MAX_BOOKS, DEFAULT_FONT, FONT_LEVELS, normalizeBookIndex, normalizeBookRecord, normalizeBookHighlights, newBookEntry, cleanTitle,
+    MAX_BOOKS, normalizeBookIndex, normalizeBookRecord, normalizeBookHighlights, newBookEntry, cleanTitle,
 } from '../../../reading.js';
 
 export const INDEX_KEY = 'bookindex';
@@ -38,9 +38,6 @@ export const readingWriteBlocked = () => phoneWriteBlocked();
 
 /** 内存里的书架（读过一次就缓存；只在写成功之后换成新值，所以写失败时它和存储一样）。null = 还没读 */
 let mem = null;
-/** 字号：写失败（只读标签页）时也记在这里，本次打开期间照样生效，只是不落盘 */
-let fontLocal = null;
-
 const emptyIndex = () => normalizeBookIndex(null);
 
 /**
@@ -57,29 +54,8 @@ export async function loadIndex({ fresh = false } = {}) {
 export const listBooksNow = () => mem?.books ?? [];
 export const bookEntry = id => mem?.books.find(b => b.id === id) ?? null;
 
-/** 书架记录要写成什么：书和字号都没有（都是默认）= 删掉这条键 */
-const indexOp = next => (next.books.length || next.font !== undefined ? { set: INDEX_KEY, value: next } : { del: INDEX_KEY });
-
-// ───────────────────────────── 字号 ─────────────────────────────
-
-export const fontLevel = () => fontLocal ?? mem?.font ?? DEFAULT_FONT;
-
-/** 换字号：马上生效；能写就落盘（被拒不提示——字号不是什么要紧的东西） */
-export async function setFont(level) {
-    if (!Number.isInteger(level) || level < 0 || level >= FONT_LEVELS.length) return;
-    fontLocal = level;
-    if (readingWriteBlocked()) return;
-    let next = null;
-    try {
-        await patchPhone([INDEX_KEY], ([raw]) => {
-            const idx = normalizeBookIndex(raw);
-            const { font: _old, ...rest } = idx;
-            next = level === DEFAULT_FONT ? rest : { ...rest, font: level };
-            return [indexOp(next)];
-        });
-        mem = next;
-    } catch (e) { console.warn('字号没存下来', e?.message ?? e); }
-}
+/** 书架记录要写成什么：一本书都没有 = 删掉这条键 */
+const indexOp = next => (next.books.length ? { set: INDEX_KEY, value: next } : { del: INDEX_KEY });
 
 // ───────────────────────────── 书 ─────────────────────────────
 
@@ -196,7 +172,7 @@ export async function updateHighlights(id, fn) {
 }
 
 /**
- * 摘抄页要的：每本有划线的书一组 [{book: BookEntry, items: Highlight[]}]（按书架顺序）。只读 hl > 0 的书的 bookmeta。
+ * Reading 摘抄页要的：每本有划线的书一组 [{book: BookEntry, items: Highlight[]}]（按书架顺序）。只读 hl > 0 的书的 bookmeta。
  * 读不出来的那本跳过（不挡别的）。
  */
 export async function listBookHighlightGroups() {
@@ -213,7 +189,7 @@ export async function listBookHighlightGroups() {
 }
 
 /**
- * 摘抄页的删除 / 改备注：edits = [{chatId: 书 id, remove?: 划线 id[], notes?: {划线 id: 新备注}}]（形状同聊天划线的 edits，chatId 当书 id 用）。
+ * Reading 摘抄页的删除 / 改备注：edits = [{chatId: 书 id, remove?: 划线 id[], notes?: {划线 id: 新备注}}]（形状同聊天划线的 edits，chatId 当书 id 用）。
  * 一个事务里改完所有涉及的书，全成或全不成。
  * @returns {Promise<{removed: number, noted: number, gone: number}>}  gone：已经不在书架里、跳过的书数
  */

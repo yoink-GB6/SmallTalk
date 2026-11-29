@@ -2,12 +2,17 @@
 // 契约见 types.js 末尾「音乐」一节。
 //
 // 画面（同一时间一个，ui.screen）：
-//   library  曲库：顶上「歌曲 | 歌单」两个页签 + 添加 + 选择；歌曲页 = 全部歌曲；歌单页 = 歌单列表 + 新建；底部小字说明 + 「正在播放」小条
-//   list     一个歌单里的歌：播放全部、添加歌曲、改名、上移 / 下移、选择（移除）
+//   library  首页 = 歌单列表（default 在最前）+ 新建歌单 / 添加 / 选择；底部「正在播放」小条。歌曲不独立于歌单存在，没有「全部歌曲」
+//   list     一个歌单里的歌：播放全部、添加、改名（default 不能改名）、上移 / 下移、选择（移除 / 加入歌单）
 //   detail   歌曲详情：改歌名 / 歌手 / 专辑，挂歌词（选 .lrc 文件 / 粘贴文本 / 清除）
-//   player   播放画面：封面、进度条、上一首 / 播放 / 下一首、模式、音量、滚动歌词
+//   player   播放画面：封面、进度条、上一首 / 播放 / 下一首、模式、滚动歌词（没有音量调节：用手机 / 系统的音量）
+// 顶栏只有一条：首页用应用自己的那一栏（返回桌面 + Music）；进了歌单 / 详情 / 播放画面就只显示子页面自己的顶栏（返回 + 标题），
+//   应用那一栏藏起来（render 在 .ph-view 上设 data-sub，phone.css 据此藏 .ph-app-head）；选择模式里顶栏换成「已选 / 全选 / 操作 / 取消」同一行。
 // 删除一律走「选择」模式（和 Meetup / Clippings 一致），行上没有删除按钮。
-// 从桌面点进来每次回曲库首页（phone.js onAppHome）；收起手机再打开保持原位。
+// 从桌面点进来每次回首页（phone.js onAppHome）；收起手机再打开保持原位。
+//
+// 歌单的规矩：新添加的歌进「当前正在看的歌单」（在歌单页里 = 它，首页 = default）；一首歌可以在多个歌单里；删歌单时只在这个歌单里的歌挪进 default；
+//   从歌单移出一首歌，它不在任何歌单里了就挪进 default；在 default 里「移出」= 真的删除这首歌（先确认）；default 不能删、不能改名。
 //
 // 为什么画面一变就整屏重建（render）：曲库不大，写起来简单；有焦点的输入框（详情页）不重建——详情页只在自己的按钮动作之后才重画。
 // 播放画面的进度 / 歌词每秒几次的变化只改节点，不重建。
@@ -29,7 +34,7 @@ import {
 const MIME_BY_EXT = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', flac: 'audio/flac', weba: 'audio/webm', mp4: 'audio/mp4' };
 const LRC_MAX_BYTES = 1024 * 1024;   // .lrc 文件一般几 KB；超过 1 MB 肯定不是歌词
 
-const ui = { screen: 'library', tab: 'songs', listId: null, selecting: false, sel: new Set(), detailId: null, back: 'library' };
+const ui = { screen: 'library', listId: null, selecting: false, sel: new Set(), detailId: null, back: 'library' };
 let root = null, fileInput = null, lrcInput = null, mini = null;
 let pl = null;            // 播放画面的节点引用（renderPlayer 时建）
 let lastScreen = null;
@@ -43,7 +48,11 @@ const blockedWhy = () => MS.musicWriteBlocked();
 /** 从别处（桌面小条）跳到播放画面：phone.js 已经打开了 Music，这里只切画面 */
 export function showPlayerScreen() {
     if (!root) return;
-    ui.screen = 'player'; ui.back = 'library'; ui.selecting = false; ui.sel.clear();
+    ui.screen = 'player'; ui.selecting = false; ui.sel.clear();
+    // 返回键回到正在放的那个歌单；那个歌单不在了就回首页
+    const lid = PL.currentListId();
+    ui.back = MS.getList(lid) ? 'list' : 'library';
+    if (ui.back === 'list') ui.listId = lid;
     render();
 }
 
@@ -63,7 +72,7 @@ export function buildMusicBody() {
     });
     mini = createNowBar({ always: true, where: 'mini' });
     onPhoneShown(v => { if (v === 'music') render(); });
-    onAppHome('music', () => { ui.screen = 'library'; ui.tab = 'songs'; ui.selecting = false; ui.sel.clear(); });
+    onAppHome('music', () => { ui.screen = 'library'; ui.selecting = false; ui.sel.clear(); });
     MS.onMusicChange(ev => { if (shown()) onIndexChange(ev); });
     PL.onPlayerChange(what => { if (shown()) onPlayerEvent(what); });
     return h('div', { class: 'mu-wrap' }, root, fileInput, lrcInput);
@@ -80,11 +89,12 @@ function render() {
     }
     PL.restoreLast();   // 刷新后把上次的歌准备好（不播放）；只做一次，不等它
     // 画面指向的东西没了就退回曲库
-    if (ui.screen === 'list' && !MS.getList(ui.listId)) { ui.screen = 'library'; ui.tab = 'lists'; }
+    if (ui.screen === 'list' && !MS.getList(ui.listId)) ui.screen = 'library';
     if (ui.screen === 'detail' && !MS.getTrack(ui.detailId)) ui.screen = ui.back === 'list' ? 'list' : 'library';
     const keep = ui.screen === lastScreen ? root.querySelector('.mu-scroll')?.scrollTop : 0;
     lastScreen = ui.screen;
     root.dataset.screen = ui.screen;
+    root.closest('.ph-view')?.toggleAttribute('data-sub', ui.screen !== 'library');
     pl = null;
     ({ library: renderLibrary, list: renderList, detail: renderDetail, player: renderPlayer })[ui.screen]();
     const sc = root.querySelector('.mu-scroll');
@@ -149,10 +159,10 @@ function songRow(t, { listId, canMove, index, count }) {
 
 function rowClick(id, listId) {
     if (ui.selecting) { toggleSel(id); return; }
-    ui.back = listId && listId !== 'all' ? 'list' : 'library';
+    ui.back = 'list';
     ui.screen = 'player';
     render();
-    PL.playTrack(id, listId ?? 'all');
+    PL.playTrack(id, listId);
 }
 
 function toggleSel(id) {
@@ -161,8 +171,12 @@ function toggleSel(id) {
 }
 function endSelect() { ui.selecting = false; ui.sel.clear(); render(); }
 
-/** 选择模式的顶栏（已选几个、全选、取消）和底部的操作条 */
-function selectHead(allIds) {
+/**
+ * 选择模式的顶栏：已选几个、全选、各个操作、取消，全在同一行（放不下时才换行）。
+ * @param {string[]} allIds 能被选的 id（全选就是勾它们）
+ * @param {...Node} actions 操作按钮（加入歌单 / 删除 / 移除）
+ */
+function selectHead(allIds, ...actions) {
     return h('div', { class: 'mu-head mu-sel-head' },
         h('span', { class: 'mu-sel-count', 'data-fk': 'mu-sel-count' }, `已选 ${ui.sel.size}`),
         h('span', { class: 'mu-spacer' }),
@@ -170,65 +184,53 @@ function selectHead(allIds) {
             if (ui.sel.size === allIds.length) ui.sel.clear(); else for (const i of allIds) ui.sel.add(i);
             render();
         }),
+        ...actions,
         btn('取消', 'mu-sel-cancel', endSelect));
 }
-const actionBar = (...kids) => h('div', { class: 'mu-actions' }, kids);
 
 async function errToast(fn) {
     try { return await fn(); } catch (e) { toast(e?.message ?? String(e), 'error'); return undefined; }
 }
 
-// ───────────────────────────── 曲库 ─────────────────────────────
+// ───────────────────────────── 首页：歌单列表 ─────────────────────────────
 
 function renderLibrary() {
     const idx = MS.getIndex();
     const why = blockedWhy();
-    const songs = ui.tab === 'songs';
+    const deletable = idx.lists.filter(l => l.id !== MS.DEFAULT_LIST_ID).map(l => l.id);   // default 不能删，选择模式里它没有勾选框
     const scrollKids = [];
-    if (songs) {
-        if (!idx.tracks.length) scrollKids.push(h('div', { class: 'mu-empty', 'data-fk': 'mu-empty' }, icon('music'), h('p', null, '还没有歌。'), h('p', { class: 'dim' }, '点右上的「添加」，选本机的音频文件（可以多选）。')));
-        for (const t of idx.tracks) scrollKids.push(songRow(t, { listId: 'all' }));
-    } else {
-        scrollKids.push(h('div', { class: 'mu-row mu-list-row', role: 'button', tabindex: '0', 'data-fk': 'mu-list-all', onclick: () => { if (ui.selecting) return; ui.tab = 'songs'; render(); } },
-            h('span', { class: 'mu-row-ico' }, icon('mu-disc')),
-            h('span', { class: 'mu-row-text' }, h('span', { class: 'mu-row-title' }, '全部歌曲'), h('span', { class: 'mu-row-sub' }, `${idx.tracks.length} 首（内置，不能删）`))));
-        for (const l of idx.lists) {
-            scrollKids.push(h('div', {
-                class: `mu-row mu-list-row${ui.sel.has(l.id) ? ' selected' : ''}`, role: 'button', tabindex: '0', 'data-id': l.id, 'data-fk': 'mu-list-row',
-                onclick: () => { if (ui.selecting) toggleSel(l.id); else { ui.listId = l.id; ui.screen = 'list'; ui.back = 'library'; render(); } },
-            },
-                ui.selecting ? h('input', { type: 'checkbox', class: 'mu-check', checked: ui.sel.has(l.id), tabindex: '-1', 'aria-label': '选中' }) : h('span', { class: 'mu-row-ico' }, icon('mu-seq')),
-                h('span', { class: 'mu-row-text' }, h('span', { class: 'mu-row-title' }, l.name), h('span', { class: 'mu-row-sub' }, `${l.ids.length} 首`))));
-        }
-        if (!ui.selecting) scrollKids.push(h('div', { class: 'mu-new-list' }, btn('新建歌单', 'mu-new-list', newList, { icon: 'mu-add', text: true, disabled: !!why, title: why ?? '新建歌单' })));
+    for (const l of idx.lists) {
+        const isDef = l.id === MS.DEFAULT_LIST_ID;
+        const canPick = ui.selecting && !isDef;
+        scrollKids.push(h('div', {
+            class: `mu-row mu-list-row${ui.sel.has(l.id) ? ' selected' : ''}${ui.selecting && isDef ? ' locked' : ''}`, role: 'button', tabindex: '0', 'data-id': l.id, 'data-fk': 'mu-list-row',
+            onclick: () => { if (canPick) toggleSel(l.id); else if (!ui.selecting) { ui.listId = l.id; ui.screen = 'list'; ui.back = 'library'; render(); } },
+        },
+            canPick ? h('input', { type: 'checkbox', class: 'mu-check', checked: ui.sel.has(l.id), tabindex: '-1', 'aria-label': '选中' }) : h('span', { class: 'mu-row-ico' }, icon('mu-seq')),
+            h('span', { class: 'mu-row-text' }, h('span', { class: 'mu-row-title' }, l.name), h('span', { class: 'mu-row-sub' }, `${l.ids.length} 首${isDef ? '（内置，不能删）' : ''}`))));
     }
-    const selIds = songs ? idx.tracks.map(t => t.id) : idx.lists.map(l => l.id);
-    const head = ui.selecting ? selectHead(selIds) : h('div', { class: 'mu-head' },
-        h('div', { class: 'mu-tabs', role: 'tablist' },
-            ['songs', 'lists'].map(k => h('button', { type: 'button', class: 'mu-tab', role: 'tab', 'data-fk': `mu-tab-${k}`, 'aria-selected': ui.tab === k ? 'true' : 'false', onclick: () => { ui.tab = k; render(); } }, k === 'songs' ? '歌曲' : '歌单'))),
-        h('span', { class: 'mu-spacer' }),
-        btn('添加', 'mu-add', () => fileInput.click(), { icon: 'mu-add', text: true, disabled: !!why || adding, title: why ?? '选本机的音频文件' }),
-        btn('选择', 'mu-select', () => { ui.selecting = true; ui.sel.clear(); render(); }, { disabled: !!why || !selIds.length, title: why ?? '选择要删除的' + (songs ? '歌' : '歌单') }));
-    const bar = ui.selecting ? actionBar(
-        songs ? btn('加入歌单', 'mu-sel-addlist', addSelectedToList, { disabled: !ui.sel.size }) : null,
-        btn(songs ? '删除' : '删除歌单', 'mu-sel-delete', songs ? deleteSelectedSongs : deleteSelectedLists, { danger: true, disabled: !ui.sel.size })) : null;
-    const usage = h('div', { class: 'mu-usage dim', 'data-fk': 'mu-usage' }, `音乐占用 ${fmtBytes(MS.totalBytes())}（${idx.tracks.length} 首）`);
+    const head = ui.selecting
+        ? selectHead(deletable, btn('删除歌单', 'mu-sel-delete', deleteSelectedLists, { danger: true, disabled: !ui.sel.size }))
+        : h('div', { class: 'mu-head' },
+            btn('新建歌单', 'mu-new-list', newList, { icon: 'mu-add', text: true, disabled: !!why, title: why ?? '新建歌单' }),
+            h('span', { class: 'mu-spacer' }),
+            btn('添加', 'mu-add', () => addTarget(MS.DEFAULT_LIST_ID), { icon: 'mu-add', text: true, disabled: !!why || adding, title: why ?? '选本机的音频文件，放进 default 歌单' }),
+            btn('选择', 'mu-select', () => { ui.selecting = true; ui.sel.clear(); render(); }, { disabled: !!why || !deletable.length, title: why ?? '选择要删除的歌单' }));
+    const usage = h('div', { class: 'mu-usage dim', 'data-fk': 'mu-usage' }, `已用空间 ${fmtBytes(MS.totalBytes())}`);
     const status = h('div', { class: 'mu-status dim', 'data-fk': 'mu-status', hidden: true });
     setRoot(head, why ? h('div', { class: 'mu-note dim', 'data-fk': 'mu-blocked' }, `${why}。现在只能听已有的歌。`) : null,
-        h('div', { class: 'mu-scroll' }, usage, status, scrollKids,
-            h('p', { class: 'mu-foot dim' }, '歌词不会自动从网上找：添加歌曲时一起选同名的 .lrc 文件，或在歌曲详情里挂歌词。'),
-            h('p', { class: 'mu-foot dim', 'data-fk': 'mu-backup-note' }, '音乐暂时不在整体备份里。')),
-        bar, mini);
+        h('div', { class: 'mu-scroll' }, usage, status, scrollKids),
+        mini);
     if (statusText) setStatus(statusText);   // 添加中途曲库变化会重画页面：状态说明接着显示
     fillQuota(usage);
 }
 
-/** 浏览器的存储额度（拿得到才显示；iOS 上的数字只是参考） */
+/** 浏览器给本站的存储总额度（拿得到才显示；iOS 上的数字只是参考）：「已用空间 音乐占的 / 总额度」，拿不到就只有前一个 */
 async function fillQuota(el) {
     try {
         const e = await navigator.storage?.estimate?.();
         if (!e?.quota || !el.isConnected) return;
-        el.textContent += ` · 浏览器还能放约 ${fmtBytes(Math.max(0, e.quota - (e.usage ?? 0)))}`;
+        el.textContent = `已用空间 ${fmtBytes(MS.totalBytes())} / ${fmtBytes(e.quota)}`;
     } catch { /* 拿不到就不显示 */ }
 }
 let statusText = '';
@@ -240,6 +242,10 @@ function setStatus(text) {
     el.textContent = text ?? '';
 }
 
+/** 「添加」：记下这批歌要进哪个歌单，再打开选文件框（文件选完 addFiles 才开始，那时用户可能已经翻到别的页面） */
+let addTo = MS.DEFAULT_LIST_ID;
+function addTarget(listId) { addTo = listId; fileInput.click(); }
+
 // ── 曲库里的操作 ──
 
 async function newList() {
@@ -248,26 +254,18 @@ async function newList() {
     await errToast(async () => { await MS.createList(name); });
 }
 
-async function deleteSelectedSongs() {
-    const ids = [...ui.sel];
-    if (!ids.length) return;
-    const ok = await askConfirm({ title: `删除 ${ids.length} 首歌？`, text: '音频、封面、歌词都会从这个浏览器里删掉，也会从所有歌单里去掉，找不回来。', ok: '删除' });
-    if (!ok) return;
-    const done = await errToast(async () => { await MS.deleteTracks(ids); return true; });
-    if (done) toast(`已删除 ${ids.length} 首`, 'ok');
-    endSelect();
-}
 async function deleteSelectedLists() {
     const ids = [...ui.sel];
     if (!ids.length) return;
-    const ok = await askConfirm({ title: `删除 ${ids.length} 个歌单？`, text: '只删歌单本身，里面的歌都还在。', ok: '删除歌单' });
+    const ok = await askConfirm({ title: `删除 ${ids.length} 个歌单？`, text: '只删歌单本身，歌不会删：里面的歌如果不在别的歌单里，会挪进 default。', ok: '删除歌单' });
     if (!ok) return;
     await errToast(() => MS.deleteLists(ids));
     endSelect();
 }
+/** 选中的歌加进别的歌单（歌还留在原来的歌单里：一首歌可以同时在多个歌单里） */
 async function addSelectedToList() {
     const ids = [...ui.sel];
-    const pick = await chooseList();
+    const pick = await chooseList(ui.screen === 'list' ? ui.listId : null);
     if (!pick) return;
     await errToast(async () => {
         let id = pick;
@@ -287,25 +285,40 @@ async function addSelectedToList() {
 function renderList() {
     const l = MS.getList(ui.listId);
     const why = blockedWhy();
+    const isDef = l.id === MS.DEFAULT_LIST_ID;
     const tracks = l.ids.map(id => MS.getTrack(id)).filter(Boolean);
     const rows = tracks.map((t, i) => songRow(t, { listId: l.id, canMove: !why, index: i, count: tracks.length }));
-    const head = ui.selecting ? selectHead(tracks.map(t => t.id)) : subHead(l.name, () => { ui.screen = 'library'; ui.tab = 'lists'; render(); },
-        btn('改名', 'mu-rename', renameCurrentList, { disabled: !!why, title: why ?? '改歌单的名字' }),
-        btn('选择', 'mu-select', () => { ui.selecting = true; ui.sel.clear(); render(); }, { disabled: !!why || !tracks.length, title: why ?? '选择要移出歌单的歌' }));
+    const head = ui.selecting
+        ? selectHead(tracks.map(t => t.id),
+            btn('加入歌单', 'mu-sel-addlist', addSelectedToList, { disabled: !ui.sel.size }),
+            btn(isDef ? '删除' : '移除', 'mu-sel-remove', removeSelected, { danger: true, disabled: !ui.sel.size, title: isDef ? '从曲库里删掉这些歌' : '移出这个歌单（不在别的歌单里的歌回到 default）' }))
+        : subHead(l.name, () => { ui.screen = 'library'; render(); },
+            isDef ? null : btn('改名', 'mu-rename', renameCurrentList, { disabled: !!why, title: why ?? '改歌单的名字' }),
+            btn('选择', 'mu-select', () => { ui.selecting = true; ui.sel.clear(); render(); }, { disabled: !!why || !tracks.length, title: why ?? '选择要移除的歌' }));
     setRoot(head,
         ui.selecting ? null : h('div', { class: 'mu-list-tools' },
             btn('播放全部', 'mu-play-all', () => { if (tracks.length) { ui.back = 'list'; ui.screen = 'player'; render(); PL.playTrack(tracks[0].id, l.id); } }, { icon: 'mu-play', text: true, disabled: !tracks.length }),
-            btn('添加歌曲', 'mu-list-add', addSongsToCurrentList, { icon: 'mu-add', text: true, disabled: !!why, title: why ?? '从曲库里挑歌加进这个歌单' })),
-        h('div', { class: 'mu-scroll' },
-            tracks.length ? rows : h('div', { class: 'mu-empty', 'data-fk': 'mu-empty' }, h('p', null, '这个歌单还是空的。'), h('p', { class: 'dim' }, '点「添加歌曲」，从曲库里挑。')),
-            h('p', { class: 'mu-foot dim' }, '歌单只是一份排好的清单；移出歌单不会删歌。')),
-        ui.selecting ? actionBar(btn('移出歌单', 'mu-sel-remove', async () => {
-            const ids = [...ui.sel];
-            if (!ids.length) return;
-            await errToast(() => MS.listRemove(l.id, ids));
-            endSelect();
-        }, { danger: true, disabled: !ui.sel.size })) : null,
+            btn('添加', 'mu-list-add', () => addTarget(l.id), { icon: 'mu-add', text: true, disabled: !!why || adding, title: why ?? '选本机的音频文件，放进这个歌单' })),
+        h('div', { class: 'mu-scroll' }, h('div', { class: 'mu-status dim', 'data-fk': 'mu-status', hidden: true }),
+            tracks.length ? rows : h('div', { class: 'mu-empty', 'data-fk': 'mu-empty' }, icon('music'), h('p', null, '这个歌单还是空的。'), h('p', { class: 'dim' }, '点「添加」，选本机的音频文件（可以多选）。'))),
         mini);
+    if (statusText) setStatus(statusText);
+}
+
+/** 选中的歌从这个歌单移出；default 里的「移出」= 删除这首歌，先确认 */
+async function removeSelected() {
+    const l = MS.getList(ui.listId);
+    const ids = [...ui.sel];
+    if (!l || !ids.length) return;
+    if (l.id === MS.DEFAULT_LIST_ID) {
+        const ok = await askConfirm({ title: `删除 ${ids.length} 首歌？`, text: '这里是 default 歌单，歌没有别的去处：音频、封面、歌词都会从这个浏览器里删掉，也会从所有歌单里去掉，找不回来。', ok: '删除' });
+        if (!ok) return;
+        const done = await errToast(async () => { await MS.listRemove(l.id, ids); return true; });
+        if (done) toast(`已删除 ${ids.length} 首`, 'ok');
+    } else {
+        await errToast(() => MS.listRemove(l.id, ids));
+    }
+    endSelect();
 }
 
 async function renameCurrentList() {
@@ -315,14 +328,6 @@ async function renameCurrentList() {
     await errToast(() => MS.renameList(l.id, name));
 }
 async function moveInList(id, dir) { await errToast(() => MS.listMove(ui.listId, id, dir)); }
-
-async function addSongsToCurrentList() {
-    const l = MS.getList(ui.listId);
-    const rest = MS.getIndex().tracks.filter(t => !l.ids.includes(t.id));
-    if (!rest.length) { toast(MS.getIndex().tracks.length ? '曲库里的歌都已经在这个歌单里了' : '曲库里还没有歌，先去「歌曲」页添加', ''); return; }
-    const ids = await pickSongs(rest);
-    if (ids?.length) await errToast(() => MS.listAdd(l.id, ids));
-}
 
 // ───────────────────────────── 弹框 ─────────────────────────────
 
@@ -341,29 +346,14 @@ function askName({ title, value = '', ok = '保存', placeholder = '' }) {
     return result;
 }
 
-/** 挑一个歌单（或「新建歌单…」）。返回歌单 id / 'new' / null */
-function chooseList() {
+/** 挑一个歌单（或「新建歌单…」）；exceptId = 不列的那个（正在看的歌单）。返回歌单 id / 'new' / null */
+function chooseList(exceptId = null) {
     const { overlay, panel, close, result } = openDialog('mu-pick-list-dialog', '加入哪个歌单');
-    const lists = MS.getIndex().lists;
+    const lists = MS.getIndex().lists.filter(l => l.id !== exceptId);
     panel.append(h('div', { class: 'bk-body imp-body mu-pick' },
         lists.map(l => h('button', { type: 'button', class: 'mu-pick-row', 'data-fk': 'mu-pick-list', 'data-id': l.id, onclick: () => close(l.id) }, `${l.name}（${l.ids.length}）`)),
         h('button', { type: 'button', class: 'mu-pick-row', 'data-fk': 'mu-pick-new', onclick: () => close('new') }, '新建歌单…')),
         h('div', { class: 'bk-foot' }, h('button', { type: 'button', 'data-fk': 'mu-pick-cancel', onclick: () => close(null) }, '取消')));
-    document.body.append(overlay);
-    return result;
-}
-
-/** 从一批歌里勾几首。返回勾选的 id 数组；取消 = null */
-function pickSongs(tracks) {
-    const { overlay, panel, close, result } = openDialog('mu-pick-songs-dialog', '添加歌曲');
-    const chosen = new Set();
-    const okBtn = h('button', { type: 'button', class: 'primary', 'data-fk': 'mu-pick-ok', disabled: true, onclick: () => close([...chosen]) }, '添加');
-    const sync = () => { okBtn.disabled = !chosen.size; okBtn.textContent = chosen.size ? `添加 ${chosen.size} 首` : '添加'; };
-    panel.append(h('div', { class: 'bk-body imp-body mu-pick' }, tracks.map(t => {
-        const cb = h('input', { type: 'checkbox', 'data-id': t.id });
-        cb.addEventListener('change', () => { if (cb.checked) chosen.add(t.id); else chosen.delete(t.id); sync(); });
-        return h('label', { class: 'mu-pick-row mu-pick-song' }, cb, h('span', null, `${t.title}${t.artist ? ` — ${t.artist}` : ''}`));
-    })), h('div', { class: 'bk-foot' }, h('button', { type: 'button', 'data-fk': 'mu-pick-cancel', onclick: () => close(null) }, '取消'), okBtn));
     document.body.append(overlay);
     return result;
 }
@@ -385,6 +375,7 @@ async function addFiles(files) {
         toast(lrcs.size ? '歌词文件要和歌一起选；已经添加过的歌，到歌曲详情里挂歌词' : '没有选到文件', 'error');
         return;
     }
+    const target = MS.getList(addTo) ? addTo : MS.DEFAULT_LIST_ID;
     adding = true;
     render();   // 「添加」按钮在添加期间禁用
     let ok = 0;
@@ -392,7 +383,7 @@ async function addFiles(files) {
     try {
         for (const [i, f] of audios.entries()) {
             setStatus(`正在添加 ${i + 1} / ${audios.length}：${f.name}`);
-            try { await addOne(f, lrcs.get(baseOf(f.name).trim().toLowerCase())); ok++; } catch (e) { bad.push(`${f.name}：${e?.message ?? e}`); }
+            try { await addOne(f, lrcs.get(baseOf(f.name).trim().toLowerCase()), target); ok++; } catch (e) { bad.push(`${f.name}：${e?.message ?? e}`); }
         }
     } finally { adding = false; setStatus(''); }
     if (ok) toast(`已添加 ${ok} 首`, 'ok');
@@ -400,7 +391,7 @@ async function addFiles(files) {
     if (shown()) render();
 }
 
-async function addOne(file, lrcFile) {
+async function addOne(file, lrcFile, listId) {
     if (!looksLikeAudio(file)) throw new Error('不是音频文件');
     if (!file.size) throw new Error('文件是空的');
     if (file.size > MUSIC_MAX_BYTES) throw new Error(`超过 ${fmtBytes(MUSIC_MAX_BYTES)} 的上限`);
@@ -424,7 +415,7 @@ async function addOne(file, lrcFile) {
     await MS.addTrack({
         title: tag.title || fromName.title, artist: tag.artist || fromName.artist, album: tag.album || '',
         dur, blob, cover, lyric,
-    });
+    }, listId);
 }
 
 /** 试着载入一下：能读出元数据 = 浏览器能播；返回时长（秒，读不出来记 0）。10 秒还没动静当失败 */
@@ -474,7 +465,7 @@ function openDetail(id) {
     render();
 }
 
-const LYRIC_KIND_TEXT = ['没有歌词', '纯文本歌词（只显示，不会滚动）', '带时间戳的歌词（播放时会滚动、高亮当前这句）'];
+const LYRIC_KIND_TEXT = ['', '纯文本歌词（只显示，不会滚动）', '带时间戳的歌词（播放时会滚动、高亮当前这句）'];
 
 function renderDetail() {
     const t = MS.getTrack(ui.detailId);
@@ -499,10 +490,8 @@ function renderDetail() {
                 await MS.updateTrack(t.id, { title: title.value, artist: artist.value, album: album.value });
                 toast('已保存', 'ok');
             }), { primary: true, disabled: dis })),
-            h('div', { class: 'section-title mu-sec' }, '歌词'),
-            h('div', { class: 'mu-info', 'data-fk': 'mu-d-lyric-kind' }, LYRIC_KIND_TEXT[t.lyric]),
-            h('p', { class: 'mu-foot dim' }, '歌词不会自动从网上找。可以选本机的 .lrc 文件，或把歌词粘贴进下面的框里再点「保存歌词」。'),
-            h('div', { class: 'mu-row-btns' }, btn('选 .lrc 文件', 'mu-d-pick-lrc', () => lrcInput.click(), { disabled: dis })),
+            h('div', { class: 'mu-sec-row' }, h('div', { class: 'section-title mu-sec' }, '歌词'), btn('选 .lrc 文件', 'mu-d-pick-lrc', () => lrcInput.click(), { disabled: dis })),
+            t.lyric ? h('div', { class: 'mu-info', 'data-fk': 'mu-d-lyric-kind' }, LYRIC_KIND_TEXT[t.lyric]) : null,
             lyricBox,
             h('div', { class: 'mu-row-btns' },
                 btn('保存歌词', 'mu-d-lyric-save', () => errToast(async () => {
@@ -557,13 +546,10 @@ function renderPlayerBody() {
     pl.seek.addEventListener('change', () => { pl.dragging = false; PL.seek(Number(pl.seek.value) / 1000 * PL.duration()); });
     pl.mode = iconBtn('mu-seq', '', 'mu-mode', () => PL.cycleMode());
     pl.play = h('button', { type: 'button', class: 'mu-play', 'data-fk': 'mu-play', onclick: () => PL.toggle() });
-    const vol = h('input', { type: 'range', class: 'mu-vol', 'data-fk': 'mu-vol', min: 0, max: 100, step: 1, value: Math.round(PL.volume() * 100), 'aria-label': '音量' });
-    vol.addEventListener('input', () => PL.setVolume(Number(vol.value) / 100));
     pl.wrap.replaceChildren(
         pl.art, pl.title, pl.artist, pl.ly,
         h('div', { class: 'mu-prog' }, pl.cur, pl.seek, pl.dur),
-        h('div', { class: 'mu-ctl' }, pl.mode, iconBtn('mu-prev', '上一首', 'mu-prev', () => PL.prev()), pl.play, iconBtn('mu-next', '下一首', 'mu-next', () => PL.next()), h('span', { class: 'mu-ctl-pad' })),
-        h('div', { class: 'mu-volrow' }, icon('mu-vol'), vol));
+        h('div', { class: 'mu-ctl' }, pl.mode, iconBtn('mu-prev', '上一首', 'mu-prev', () => PL.prev()), pl.play, iconBtn('mu-next', '下一首', 'mu-next', () => PL.next()), h('span', { class: 'mu-ctl-pad' })));
     updatePlayer('track');
 }
 

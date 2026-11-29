@@ -10,6 +10,7 @@
 //   几 MB 的书切分要一点时间（同步的计算），每本之间让出一下主线程，状态行上写着「正在导入…」。
 // 只读标签页 / 停止保存 / 恢复中：导入、改名、删除按钮灰着并写明原因（能看书架、能读）。
 //
+// 「导入」「选择」那一行的最右边是「摘抄」：进摘抄页（reading-excerpts.js），所有书的划线按书分组。
 // 书架底部一行小字：书和书里的划线暂时不在整体备份里（整体备份这一版没接，见 data-inventory.js）。
 //
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，兄弟 ui 模块的函数只在函数体里调用。
@@ -75,6 +76,7 @@ function drawTools() {
             h('button', { type: 'button', class: 'rd-tbtn primary', 'data-fk': 'rd-import', disabled: !!why || importing, title: why || '选 .txt 文件放进书架（可以一次选多本）', onclick: () => el.file.click() }, '导入'),
             h('button', { type: 'button', class: 'rd-tbtn', 'data-fk': 'rd-select', disabled: !books.length, title: '勾选几本书，一次删除', onclick: () => { selecting = true; picked.clear(); draw(); } }, '选择'),
             why ? h('span', { class: 'dim rd-why', 'data-fk': 'rd-why' }, why) : null,
+            h('button', { type: 'button', class: 'rd-tbtn rd-tbtn-end', 'data-fk': 'rd-excerpts', title: '所有书里划过的线', onclick: () => ctx.openExcerpts() }, '摘抄'),
         ].filter(Boolean));
         return;
     }

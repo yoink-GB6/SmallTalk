@@ -360,16 +360,22 @@ export function stepTrack(order, curId, dir, { mode = 'seq', auto = false } = {}
 
 // ───────────────────────────── 存储里读出来的东西：容错 ─────────────────────────────
 
+/** 内置默认歌单的 id 和名字：歌曲不独立于歌单存在，每首歌至少在一个歌单里，没有别的归处的歌就在这里。不能删、不能改名 */
+export const DEFAULT_LIST_ID = 'default';
+export const DEFAULT_LIST_NAME = 'default';
+
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const num = (v, d = 0) => (Number.isFinite(v) && v >= 0 ? v : d);
 
 /**
  * 曲库索引（存储键 musicindex）读入时的整理：坏条目丢掉、字段补默认值、歌单里指向不存在的歌的 id 去掉、重复 id 去掉。永不抛错。
+ * 默认歌单（DEFAULT_LIST_ID）永远在、排第一、名字固定；凡是不在任何歌单里的歌（旧数据里「全部歌曲」才看得到的）自动归进它（幂等：整理两遍结果一样）。
+ * 内存里的结果总带着默认歌单，但存储里只有真的写过索引（加歌 / 建歌单……）才会有这条键，没用过 Music 的人仍然一个键都不多。
  * @returns {{version: 1, tracks: Array<{id: string, title: string, artist: string, album: string, dur: number, bytes: number, type: string, cover: boolean, lyric: 0|1|2, addedAt: number}>, lists: Array<{id: string, name: string, ids: string[]}>}}
  */
 export function normalizeMusicIndex(raw) {
     const out = { version: 1, tracks: [], lists: [] };
-    if (!raw || typeof raw !== 'object') return out;
+    if (!raw || typeof raw !== 'object') raw = {};
     const seen = new Set();
     for (const t of Array.isArray(raw.tracks) ? raw.tracks : []) {
         if (!t || typeof t !== 'object' || typeof t.id !== 'string' || !t.id || t.id.length > 64 || seen.has(t.id)) continue;
@@ -381,18 +387,24 @@ export function normalizeMusicIndex(raw) {
         });
     }
     const listIds = new Set();
+    let def = null;
     for (const l of Array.isArray(raw.lists) ? raw.lists : []) {
         if (!l || typeof l !== 'object' || typeof l.id !== 'string' || !l.id || listIds.has(l.id)) continue;
         listIds.add(l.id);
         const ids = [];
         for (const id of Array.isArray(l.ids) ? l.ids : []) if (typeof id === 'string' && seen.has(id) && !ids.includes(id)) ids.push(id);
-        out.lists.push({ id: l.id, name: str(l.name, 60).trim() || '未命名歌单', ids });
+        if (l.id === DEFAULT_LIST_ID) def = { id: l.id, name: DEFAULT_LIST_NAME, ids };
+        else out.lists.push({ id: l.id, name: str(l.name, 60).trim() || '未命名歌单', ids });
     }
+    def ??= { id: DEFAULT_LIST_ID, name: DEFAULT_LIST_NAME, ids: [] };
+    out.lists.unshift(def);
+    const inSome = new Set(out.lists.flatMap(l => l.ids));
+    for (const t of out.tracks) if (!inSome.has(t.id)) def.ids.push(t.id);
     return out;
 }
 
 /**
- * 上次播放的状态（存储键 musicstate）读入时的整理：{trackId, listId, pos, mode, volume}。
+ * 上次播放的状态（存储键 musicstate）读入时的整理：{trackId, listId, pos, mode}（旧版本存过的 volume 忽略，音量调节已去掉）。
  * 不存在 / 坏了 = 空对象（什么都不记得）。trackId 对不上曲库时调用方自己丢掉。
  */
 export function normalizeMusicState(raw) {
@@ -402,6 +414,5 @@ export function normalizeMusicState(raw) {
     if (typeof raw.listId === 'string' && raw.listId) out.listId = raw.listId.slice(0, 64);
     if (Number.isFinite(raw.pos) && raw.pos >= 0) out.pos = raw.pos;
     if (PLAY_MODES.includes(raw.mode)) out.mode = raw.mode;
-    if (Number.isFinite(raw.volume) && raw.volume >= 0 && raw.volume <= 1) out.volume = raw.volume;
     return out;
 }

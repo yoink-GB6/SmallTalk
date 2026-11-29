@@ -2280,7 +2280,7 @@ export {};
 // 这个应用不发任何模型请求。
 //
 // ── 存储（三种键，各自多大）──
-//   'bookindex'      BookIndex   {v:1, books: BookEntry[], font?: 0–3}            很小（每本书几十字节）。滚动读书时只重写它
+//   'bookindex'      BookIndex   {v:1, books: BookEntry[]}                          很小（每本书几十字节）。滚动读书时只重写它（旧版本存过的 font 字号档读入时忽略，下次写时去掉）
 //   'book:<id>'      BookRecord  {v:1, id, segs: string[], toc: BookTocItem[]}    正文，导入时写一次；最大 20 MB
 //   'bookmeta:<id>'  BookMeta    {v:1, id, highlights: BookHighlight[]}            这本书的划线；没有划线时没有这条键
 // 没用过 Reading 的人存储里一个键都不多。删书 = 三处一个事务删光。写入全走 state.js patchPhone（和手机共用写入链、同样的只读 / 停止保存 / 恢复中拒绝条件）。
@@ -2300,16 +2300,17 @@ export {};
 // 位置运算全是 highlight.js 的（textsDoc：楼 = 段，候选 0）。q 的两个用处：摘抄页不读正文就能显示；打开书时拿 q 和按位置切出来的文字比对（reading.js anchorOk），
 // 对不上的划线不画、但不删（它还在 bookmeta 里、摘抄页照样列）。一条划线最多 5000 字；一次「发给…」最多带 2000 字。
 //
-// ── 摘抄页（Clippings）里的书 ──
-// 一个单独的「书」分组（excerpts.js BOOKS_GROUP，假的 cardId），每本有划线的书是它下面的一个「存档」（chatId = 书 id）。
-// 单击一条 = 打开手机里的 Reading、翻到那个位置、闪一下（openBookAt）；批量删除 / 改备注走 reading-store.js editBookHighlights（一个事务）。
+// ── 摘抄页（在 Reading 里，不在 Clippings 里；2026-11-29 用户定的）──
+// Clippings 只管聊天划线。书的划线在 Reading：书架顶上「导入」「选择」那一行最右边的「摘抄」→ reading-excerpts.js，
+// 所有书的划线按书分组（书名作小标题，可折叠）；每条显示划的原文（q）、备注、「约 N%」；单击跳回书里那个位置并闪一下（openBook 带 seg / off / flash）；
+// 「备注」按钮改备注；「选择」里批量删（确认一次，reading-store.js editBookHighlights 一个事务）。没有划线 = 「还没有划线」。顶栏只有 Reading 自己那一栏（返回 + 「摘抄」）。
 //
 // ── 发给角色聊 ──
 // 选中一段 →「发给…」→ 手机 Chat 里的好友列表 → 选一个 → 跳到那个会话，把「《书名》：\n「选中的原文」\n」填进输入框（chat-room.js prefillDraft，追加到没发出去的草稿后面），
 // 光标在末尾，由用户自己补一句、自己点发送；【不替用户发送】。没有好友 = 提示先去 Chat 添加。
 //
 // ── 暂定的取舍（实现者定的，用户没看过）──
-// 字号四档（15 / 17 / 20 / 24 px）存在 bookindex 的 font 上（只读标签页里只在本次打开期间生效）；书架按「最近读过 / 导入时间」排；
+// 正文字号固定 17 px（reading.js READ_FONT_PX），没有字号调节（用户定的；浏览器缩放能调）；书架按「最近读过 / 导入时间」排；
 // 章节标题的认法偏保守（reading.js isHeadingLine）；整体备份没接。
 // ═══════════════════════════════════════════════════════════════════════════
 // 音乐（2026-11-29，手机 Music 应用）
@@ -2321,7 +2322,7 @@ export {};
 //
 // ■ 存储（IndexedDB 的键；没用过 Music 的人一个都没有；播放 / 切歌 / 改歌单只写小记录，绝不重写音频）
 //   musicindex     MusicIndex = {version: 1, tracks: MusicTrack[], lists: MusicList[]}
-//   musicstate     MusicState = {trackId?, listId?, pos?, mode?, volume?}   上次播放到哪（当前选择；只读标签页 / 写被拒时静默不写）
+//   musicstate     MusicState = {trackId?, listId?, pos?, mode?}   上次播放到哪（旧版本存过的 volume 读入时忽略；已没有音量调节）（当前选择；只读标签页 / 写被拒时静默不写）
 //   music:<id>     音频本体 Blob（≤ 40 MB；类型取文件的 MIME，没有就按扩展名猜）
 //   musicart:<id>  封面 Blob（长边 ≤ 512 的 JPEG；没有内嵌封面就没有这个键）
 //   musiclrc:<id>  歌词原文 string（≤ 20 万字；没有歌词就没有这个键）
@@ -2332,8 +2333,13 @@ export {};
 //
 // ■ 类型
 //   MusicTrack = {id, title, artist, album, dur: 秒(0=未知), bytes, type: MIME, cover: boolean, lyric: 0 无 | 1 纯文本 | 2 带时间戳, addedAt}
-//   MusicList  = {id, name, ids: 曲目 id[]（顺序就是播放顺序）}   「全部歌曲」是内置的，不存；删歌单不删歌；歌单里的 id 读入时整理，不在曲库里的丢掉
-//   MusicState.mode = 'seq'（顺序，放到最后停）| 'one'（单曲循环）| 'shuffle'（随机，一轮不重复）；volume 0–1；pos 秒
+//   MusicList  = {id, name, ids: 曲目 id[]（顺序就是播放顺序）}
+//     【歌曲不独立于歌单存在】没有「全部歌曲」。内置默认歌单：id = 'default'（music.js DEFAULT_LIST_ID）、名字固定「default」、永远在最前、不能删、不能改名。
+//     每首歌至少在一个歌单里，一首歌可以同时在多个歌单里。读入时（normalizeMusicIndex，幂等）：默认歌单补上、名字改回 default、不在任何歌单里的歌（旧数据）归进它；
+//     歌单里的 id 整理：不在曲库里的丢掉、重复的去掉。没用过 Music 的人存储里仍然一个键都没有（默认歌单只在内存里，写过索引才存下来）。
+//     规矩：新添加的歌进「当前正在看的歌单」（没有 = default）；删歌单时只在这个歌单里的歌挪进 default（不删歌）；从歌单移出一首歌，它不在任何歌单里了就挪进 default；
+//     在 default 里「移出」= 真的删除这首歌（界面先确认）。旧 musicstate.listId 是 'all' 或指向已删的歌单 = 第一个含这首歌的歌单，再不行 default。
+//   MusicState.mode = 'seq'（顺序，放到最后停）| 'one'（单曲循环）| 'shuffle'（随机，一轮不重复）；pos 秒
 //
 // ■ 歌名 / 歌手 / 专辑的来源：先读文件开头的 ID3v2 标签（TIT2 / TPE1 / TALB；v2.2 / 2.3 / 2.4；Latin-1、UTF-16、UTF-8 都认，标成 Latin-1 的 UTF-8 / GBK 会猜），
 //   读不到就用文件名（「歌手 - 歌名」拆开）；都可以在歌曲详情里手改。封面取 APIC（优先「封面」类型）、内嵌歌词取 USLT。

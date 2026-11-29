@@ -11,13 +11,13 @@
 // Media Session：系统的媒体键 / 锁屏控制 / 蓝牙耳机按键。浏览器不支持就整段跳过。
 
 import { toast } from '../../dom.js';
-import { currentLine, parseLrc, makeOrder, stepTrack, PLAY_MODES } from '../../../music.js';
+import { currentLine, parseLrc, makeOrder, stepTrack, PLAY_MODES, DEFAULT_LIST_ID } from '../../../music.js';
 import { ensureMusicLoaded, getTrack, getIndex, listTrackIds, getSavedState, getAudio, getCover, getLyric, saveState, onMusicChange } from './music-store.js';
 
 const P = {
     audio: null,
     id: null,            // 现在装着的歌（可能在放，可能暂停，可能只是刚刷新后准备好的）
-    listId: 'all',       // 从哪个歌单开始放的（'all' = 全部歌曲）：上一首 / 下一首在这个歌单里走
+    listId: DEFAULT_LIST_ID,   // 从哪个歌单开始放的：上一首 / 下一首在这个歌单里走
     mode: 'seq',
     order: [],           // 这一轮的播放顺序（id）
     url: '', coverUrl: '',
@@ -42,7 +42,6 @@ export const isPlaying = () => !!P.audio && !!P.id && !P.audio.paused && !P.audi
 export const hasStarted = () => P.started && !!P.id;
 export const coverUrl = () => P.coverUrl;
 export const lyricData = () => P.lyric;
-export const volume = () => (P.audio ? P.audio.volume : 1);
 export const position = () => (P.audio ? P.audio.currentTime : 0);
 export function duration() {
     const d = P.audio?.duration;
@@ -117,9 +116,9 @@ export async function restoreLast() {
     try { await ensureMusicLoaded(); } catch { P.restored = false; return; }
     const st = getSavedState();
     if (st.mode) { P.mode = st.mode; P.audio.loop = P.mode === 'one'; }
-    if (st.volume != null) P.audio.volume = st.volume;
     if (P.id || !st.trackId || !getTrack(st.trackId)) return;
-    P.listId = st.listId && (st.listId === 'all' || getIndex().lists.some(l => l.id === st.listId)) ? st.listId : 'all';
+    // 记着的歌单还在就用它；不在了（删了 / 旧版本存的 'all'）= 第一个含这首歌的歌单，再不行就默认歌单
+    P.listId = st.listId && getIndex().lists.some(l => l.id === st.listId) ? st.listId : (getIndex().lists.find(l => l.ids.includes(st.trackId))?.id ?? DEFAULT_LIST_ID);
     P.order = makeOrder(listTrackIds(P.listId), P.mode, st.trackId);
     await load(st.trackId, st.pos ?? 0, false);
 }
@@ -178,8 +177,8 @@ export async function play() {
 export function pause() { P.audio?.pause(); }
 export function toggle() { if (isPlaying()) pause(); else play(); }
 
-/** 从某个歌单（'all' = 全部）里开始放一首歌 */
-export async function playTrack(id, listId = 'all') {
+/** 从某个歌单里开始放一首歌 */
+export async function playTrack(id, listId = DEFAULT_LIST_ID) {
     P.listId = listId;
     P.order = makeOrder(listTrackIds(listId), P.mode, id);
     return load(id, 0, true);
@@ -234,14 +233,6 @@ export function setMode(mode) {
 }
 export function cycleMode() { setMode(PLAY_MODES[(PLAY_MODES.indexOf(P.mode) + 1) % PLAY_MODES.length]); }
 
-export function setVolume(v) {
-    if (!P.audio) return;
-    const x = Math.max(0, Math.min(1, Number(v) || 0));
-    P.audio.volume = x;
-    saveState({ volume: x });
-    emit('state');
-}
-
 /** 停掉并清空（正在放的歌被删时用） */
 function stop() {
     const a = P.audio;
@@ -262,7 +253,7 @@ function persistPos(force) {
     const now = Date.now();
     if (!force && now - P.lastSave < 5000) return;
     P.lastSave = now;
-    saveState({ trackId: P.id, listId: P.listId, pos: P.audio.currentTime, mode: P.mode, volume: P.audio.volume });
+    saveState({ trackId: P.id, listId: P.listId, pos: P.audio.currentTime, mode: P.mode });
 }
 
 // ── Media Session ──

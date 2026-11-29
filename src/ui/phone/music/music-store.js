@@ -1,8 +1,9 @@
 // Music 的数据层：曲库索引、歌单、歌词、封面、上次播放的位置；音频本体按需读。契约见 types.js 末尾「音乐」一节。
 //
 // ── 存什么、存在哪（都是 IndexedDB 里的键；没用过 Music 的人一个都没有）──
-//   musicindex      曲库索引 {version, tracks: [{id, title, artist, album, dur, bytes, type, cover, lyric, addedAt}], lists: [{id, name, ids}]}（小，几百首也就几十 KB）
-//   musicstate      上次播放到哪 {trackId, listId, pos, mode, volume}（很小；播放中每隔几秒写一次，所以单独一个键，不去重写整个索引）
+//   musicindex      曲库索引 {version, tracks: [{id, title, artist, album, dur, bytes, type, cover, lyric, addedAt}], lists: [{id, name, ids}]}（小，几百首也就几十 KB）。
+//                   歌曲不独立于歌单存在：内置默认歌单 DEFAULT_LIST_ID（名字固定、不能删、不能改名），每首歌至少在一个歌单里（music.js normalizeMusicIndex 读入时整理）
+//   musicstate      上次播放到哪 {trackId, listId, pos, mode}（很小；播放中每隔几秒写一次，所以单独一个键，不去重写整个索引）
 //   music:<id>      音频本体（Blob；一首一个键）
 //   musicart:<id>   封面（缩到 512 以内的 JPEG Blob；没有封面就没这个键）
 //   musiclrc:<id>   歌词原文（字符串；没有歌词就没这个键）
@@ -22,7 +23,9 @@ import { store } from '../../../store.js';
 import { uid } from '../../dom.js';
 import { patchPhone } from '../../state.js';
 import { phoneWriteBlocked } from '../phone-store.js';
-import { normalizeMusicIndex, normalizeMusicState, lyricKind, LYRIC_MAX_CHARS } from '../../../music.js';
+import { normalizeMusicIndex, normalizeMusicState, lyricKind, LYRIC_MAX_CHARS, DEFAULT_LIST_ID } from '../../../music.js';
+
+export { DEFAULT_LIST_ID };
 
 export const INDEX_KEY = 'musicindex';
 export const STATE_KEY = 'musicstate';
@@ -62,10 +65,9 @@ export const getIndex = () => mem.index;
 export const getTrack = id => mem.index.tracks.find(t => t.id === id) ?? null;
 export const getList = id => mem.index.lists.find(l => l.id === id) ?? null;
 export const getSavedState = () => mem.state;
-/** 一个歌单（或 'all' = 全部歌曲）里的歌 id，按顺序 */
+/** 一个歌单里的歌 id，按顺序；歌单不存在（删了 / 旧状态里的 'all'）= 默认歌单 */
 export function listTrackIds(listId) {
-    const l = listId && listId !== 'all' ? getList(listId) : null;
-    return l ? [...l.ids] : mem.index.tracks.map(t => t.id);
+    return [...(getList(listId) ?? getList(DEFAULT_LIST_ID)).ids];
 }
 /** 现在能不能改（添加 / 删除 / 改歌单 / 挂歌词）：能 = null，否则是给人看的原因 */
 export const musicWriteBlocked = () => phoneWriteBlocked();
@@ -101,11 +103,12 @@ async function mutate(mut, extraKeys = []) {
 }
 
 /**
- * 加一首歌。
+ * 加一首歌，进 listId 指的歌单（当前正在看的歌单）；没给 / 那个歌单已经不在了 = 默认歌单。
  * @param {{title: string, artist?: string, album?: string, dur: number, blob: Blob, cover?: Blob|null, lyric?: string|null}} t
+ * @param {string} [listId]
  * @returns {Promise<string>} 新歌的 id
  */
-export async function addTrack(t) {
+export async function addTrack(t, listId) {
     const id = uid();
     const lyric = t.lyric && String(t.lyric).trim() ? String(t.lyric).slice(0, LYRIC_MAX_CHARS) : null;
     const entry = {
@@ -115,6 +118,7 @@ export async function addTrack(t) {
     };
     await mutate(idx => {
         idx.tracks.push(entry);
+        (idx.lists.find(l => l.id === listId) ?? idx.lists.find(l => l.id === DEFAULT_LIST_ID)).ids.push(id);
         const ops = [{ set: audioKey(id), value: t.blob }];
         if (t.cover) ops.push({ set: artKey(id), value: t.cover });
         if (lyric) ops.push({ set: lrcKey(id), value: lyric });
@@ -179,6 +183,7 @@ export async function createList(name) {
     return id;
 }
 export async function renameList(id, name) {
+    if (id === DEFAULT_LIST_ID) throw new Error('默认歌单不能改名');
     await mutate(idx => {
         const l = idx.lists.find(x => x.id === id);
         if (!l) throw new Error('这个歌单已经不在了');
@@ -186,10 +191,22 @@ export async function renameList(id, name) {
         return [];
     });
 }
-/** 删歌单（只删歌单本身，歌都还在） */
+/**
+ * 删歌单（默认歌单不能删，传了也忽略）。歌不删：里面的歌如果不在别的歌单里，挪进默认歌单。
+ */
 export async function deleteLists(ids) {
-    const gone = new Set(ids);
-    await mutate(idx => { idx.lists = idx.lists.filter(l => !gone.has(l.id)); return []; });
+    const gone = new Set(ids.filter(id => id !== DEFAULT_LIST_ID));
+    await mutate(idx => {
+        idx.lists = idx.lists.filter(l => !gone.has(l.id));
+        rehome(idx);
+        return [];
+    });
+}
+/** 不在任何歌单里的歌挪进默认歌单（删歌单 / 移出歌单之后调用；事务里的 idx 已经整理过，默认歌单一定在） */
+function rehome(idx) {
+    const inSome = new Set(idx.lists.flatMap(l => l.ids));
+    const def = idx.lists.find(l => l.id === DEFAULT_LIST_ID);
+    for (const t of idx.tracks) if (!inSome.has(t.id)) def.ids.push(t.id);
 }
 /** 往歌单里加歌（已经在里面的跳过；不在曲库里的忽略），按给的顺序追加到末尾 */
 export async function listAdd(listId, ids) {
@@ -201,12 +218,18 @@ export async function listAdd(listId, ids) {
         return [];
     });
 }
+/**
+ * 把歌从歌单里移出来。移出后不在任何歌单里的歌挪进默认歌单（不删歌）。
+ * 在默认歌单里「移出」没有别的去处 = 真的删除这首歌（deleteTracks：音频、封面、歌词、所有歌单一起去掉）——调用方要先让用户确认。
+ */
 export async function listRemove(listId, ids) {
+    if (listId === DEFAULT_LIST_ID) { await deleteTracks(ids); return; }
     const gone = new Set(ids);
     await mutate(idx => {
         const l = idx.lists.find(x => x.id === listId);
         if (!l) throw new Error('这个歌单已经不在了');
         l.ids = l.ids.filter(i => !gone.has(i));
+        rehome(idx);
         return [];
     });
 }

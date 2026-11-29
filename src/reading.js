@@ -33,14 +33,8 @@ export const MAX_BOOKS = 2000;
 /** 至少认出几处章节标题才当作「有章节」（只有一处多半是误认） */
 export const MIN_HEADINGS = 2;
 
-/** 字号四档（px），下标就是存下来的 font 值；默认中 */
-export const FONT_LEVELS = [
-    { name: '小', px: 15 },
-    { name: '中', px: 17 },
-    { name: '大', px: 20 },
-    { name: '特大', px: 24 },
-];
-export const DEFAULT_FONT = 1;
+/** 正文字号（px）。固定一个舒服的值，不提供调节（2026-11-29 用户定的；要更大 / 更小用浏览器缩放） */
+export const READ_FONT_PX = 17;
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = Number.isInteger;
@@ -397,8 +391,8 @@ function normalizeEntry(raw) {
 }
 
 /**
- * 读入书架记录 bookindex：{v: 1, books: BookEntry[], font?: 0–3}。坏数据 = 空书架（不抛）；坏条目丢掉、id 重复的留第一个。
- * font 在默认值时不写（没改过字号的人这条记录里没有它）。
+ * 读入书架记录 bookindex：{v: 1, books: BookEntry[]}。坏数据 = 空书架（不抛）；坏条目丢掉、id 重复的留第一个。
+ * 旧版本存过的 font（字号档）读入时忽略、下次写书架时自然去掉。
  */
 export function normalizeBookIndex(raw) {
     const books = [];
@@ -412,9 +406,7 @@ export function normalizeBookIndex(raw) {
             if (books.length >= MAX_BOOKS) break;
         }
     }
-    const out = { v: 1, books };
-    if (isObj(raw) && isInt(raw.font) && raw.font >= 0 && raw.font < FONT_LEVELS.length && raw.font !== DEFAULT_FONT) out.font = raw.font;
-    return out;
+    return { v: 1, books };
 }
 
 // ═══════════════════════════ 六、显示用的小格式 ═══════════════════════════

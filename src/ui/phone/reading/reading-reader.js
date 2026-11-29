@@ -1,4 +1,4 @@
-// Reading 的阅读画面：滚动着读、目录、字号、记住读到哪、选中文字 → 划线 / 发给好友。
+// Reading 的阅读画面：滚动着读、目录、记住读到哪、选中文字 → 划线 / 发给好友。
 //
 // ─────────────────────────── 大书怎么不卡（窗口化渲染） ───────────────────────────
 // 书导入时已经切成一串「段」（reading.js；每段几千字）。页面里【只放眼前附近的几段】：
@@ -29,11 +29,10 @@
 import { h, toast, uid } from '../../dom.js';
 import { addHighlight, removeHighlight, setHighlightNote, visibleHighlights } from '../../../highlight.js';
 import {
-    FONT_LEVELS, MAX_QUOTE, bookDoc, anchorOk, highlightFromSpan, prefixLengths, progressPct, spanText, tocIndexAt,
+    READ_FONT_PX, MAX_QUOTE, bookDoc, anchorOk, highlightFromSpan, prefixLengths, progressPct, spanText, tocIndexAt,
 } from '../../../reading.js';
-import { getBook, getHighlights, updateHighlights, saveProgress, readingWriteBlocked, fontLevel, setFont } from './reading-store.js';
+import { getBook, getHighlights, updateHighlights, saveProgress, readingWriteBlocked } from './reading-store.js';
 import { sendToFriend } from './reading-send.js';
-import { menuBelow } from '../chat/chat-ui.js';
 
 const BUF_SCREENS = 1.5;      // 视口上下各留几个屏高的缓冲（缓冲里没渲染的段补上）
 const KEEP_SCREENS = 4.5;     // 离视口超过几个屏高的段摘掉
@@ -176,14 +175,13 @@ const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 // ───────────────────────────── 窗口 ─────────────────────────────
 
 function applyFontVar() {
-    const px = FONT_LEVELS[fontLevel()]?.px ?? 17;
-    el.box.style.setProperty('--rd-fs', `${px}px`);
-    return px;
+    el.box.style.setProperty('--rd-fs', `${READ_FONT_PX}px`);
+    return READ_FONT_PX;
 }
 
 /** 估算每段的原始高度：一行放几个字（中文约 1em 一个字）× 行高；换行按半行算；再加段间距 */
 function computeRaw() {
-    const px = FONT_LEVELS[fontLevel()]?.px ?? 17;
+    const px = READ_FONT_PX;
     const cs = getComputedStyle(el.box);
     const w = Math.max(60, el.box.clientWidth - parseFloat(cs.paddingLeft || 0) - parseFloat(cs.paddingRight || 0));
     const cpl = Math.max(6, Math.floor(w / px));
@@ -372,7 +370,7 @@ export function flushProgress() {
     saveProgress(cur.id, seg, off, pct).then(ok => { if (!ok && cur) cur.saved = null; });
 }
 
-// ───────────────────────────── 目录、字号 ─────────────────────────────
+// ───────────────────────────── 目录 ─────────────────────────────
 
 function buildToc() {
     if (tocBuilt === cur.id) return;
@@ -396,22 +394,6 @@ export function toggleToc() {
     for (const b of list.children) b.classList.toggle('on', Number(b.dataset.i) === at);
     const item = list.children[at];
     if (item) list.scrollTop = item.offsetTop - list.clientHeight / 2 + item.offsetHeight / 2;
-}
-
-/** 标题栏的「Aa」：四档字号的小菜单 */
-export function openFontMenu(btn) {
-    if (!cur?.segs) return;
-    const now = fontLevel();
-    menuBelow(btn, FONT_LEVELS.map((f, i) => ({
-        label: `${f.name}${i === now ? '  ✓' : ''}`, fk: `rd-font-${i}`,
-        onclick: () => {
-            const pos = cur ? currentPos() : null;
-            setFont(i);
-            if (!cur) return;
-            applyFontVar();
-            relayoutAll(pos);
-        },
-    })), '字号');
 }
 
 // ───────────────────────────── 画高亮 ─────────────────────────────
