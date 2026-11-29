@@ -28,6 +28,7 @@ import { storedHighlights, mergeHighlights, chatDoc } from './highlight.js';
 import { cardScripts } from './scripts.js';
 import { CARDVARS_PREFIX, normalizeCardVars, unionCardVars } from './cardvars.js';
 import { isPhoneBackupKey, phoneForBackup, countPhone, phoneSummaryBits, phoneAdded } from './phone-backup.js';
+import { cleanBackupImgSearch } from './phone-imgsearch.js';
 
 export const BACKUP_FORMAT = 'smalltalk-backup';
 export const BACKUP_VERSION = 1;
@@ -162,11 +163,14 @@ function withoutSensitive(rec) {
 /**
  * 一份备份里有多少东西（导出对话框的小计、恢复时的提示用）。
  * keys：其中带 API key 的接口个数（只数，不碰 key 的内容）。
+ * imgSearch / searchKeys（2026-11-29）：用户自己加的图片搜索接口有几个、其中几个带 key（types.js「图片搜索接口」；跟着接口和 key 那一套走）。
  */
 export function countBackup(b) {
     const eps = Array.isArray(b.endpoints) ? b.endpoints : [];
+    const iss = Array.isArray(b.imgSearch) ? b.imgSearch : [];
+    const withKey = e => typeof e?.apiKey === 'string' && e.apiKey !== '';
     return { cards: b.cards.length, chats: b.cards.reduce((n, c) => n + (Array.isArray(c.chats) ? c.chats.length : 0), 0), presets: (b.presets ?? []).length, global: !!b.global,
-        endpoints: eps.length, keys: eps.filter(e => typeof e?.apiKey === 'string' && e.apiKey !== '').length, phone: countPhone(b.phone) };
+        endpoints: eps.length, keys: eps.filter(withKey).length, imgSearch: iss.length, searchKeys: iss.filter(withKey).length, phone: countPhone(b.phone) };
 }
 
 /**
@@ -178,11 +182,12 @@ export function countBackup(b) {
  *     本地服务版的接口在服务端配置文件里，是这台电脑上所有浏览器共用的，不说明这个浏览器里有没有数据，不看。
  *   - 没有手机的数据（phone：phone-backup.js hasPhoneData——会话、图片，或 'phone' 记录里有聊天预设 / 表情 / 壁纸 / 个人资料；只选了模型不算）。
  *     只有手机数据的浏览器不能当成空的：空浏览器的恢复不问就用备份里的设置（含壁纸）
- * @param {{cardKeys: number, presetKeys: number, liveCard: boolean, global: any, direct: boolean, userEndpoints: number, phone?: boolean}} f
+ *   - 没有用户自己加的图片搜索接口（imgSearch，2026-11-29：两种版本都存在这个浏览器里，算「已有数据」）
+ * @param {{cardKeys: number, presetKeys: number, liveCard: boolean, global: any, direct: boolean, userEndpoints: number, phone?: boolean, imgSearch?: number}} f
  */
-export function isEmptyForRestore({ cardKeys, presetKeys, liveCard, global, direct, userEndpoints, phone = false }) {
+export function isEmptyForRestore({ cardKeys, presetKeys, liveCard, global, direct, userEndpoints, phone = false, imgSearch = 0 }) {
     // 「出厂默认」的规则只有 migrate.js isPristineGlobal 一份（接管旧版本页面遗留数据时也用它），这里不另写
-    return cardKeys === 0 && presetKeys === 0 && !liveCard && isPristineGlobal(global) && (!direct || userEndpoints === 0) && !phone;
+    return cardKeys === 0 && presetKeys === 0 && !liveCard && isPristineGlobal(global) && (!direct || userEndpoints === 0) && !phone && !(imgSearch > 0);
 }
 
 // ───────────────────────────── 下载前的自检 ─────────────────────────────
@@ -243,6 +248,7 @@ function placeLabel(path) {
     if (top === 'cards') return b === 'chats' ? '某个存档（消息或局部变量）' : (b === 'card' && c === 'card' ? '某张角色卡' : '某张角色卡的记录');
     if (top === 'presets') return '某个预设';
     if (top === 'endpoints') return '接口列表';
+    if (top === 'imgSearch') return '图片搜索接口';
     return '备份文件';
 }
 
@@ -346,6 +352,14 @@ export function parseBackup(text, { fromEncrypted = false } = {}) {
         const list = cleanBackupEndpoints(data.endpoints, { allowKeys: fromEncrypted });
         if (list.length) data.endpoints = list; else delete data.endpoints;
         if (dropped) notes.push('这个备份文件没有加密，却在接口里写着 API key（SmallTalk 自己不会导出这样的文件），为了安全没有使用这些 key');
+    }
+    // imgSearch（2026-11-29，用户自己加的图片搜索接口，types.js「图片搜索接口」）：规矩同 endpoints——形状不对不拒绝整个文件；
+    // 明文文件里的 apiKey 一律丢掉并说一句，只有从加密容器里解出来的才保留
+    if (data.imgSearch !== undefined) {
+        const dropped = !fromEncrypted && Array.isArray(data.imgSearch) && data.imgSearch.some(e => isObj(e) && 'apiKey' in e);
+        const list = cleanBackupImgSearch(data.imgSearch, { allowKeys: fromEncrypted });
+        if (list.length) data.imgSearch = list; else delete data.imgSearch;
+        if (dropped) notes.push('这个备份文件没有加密，却在图片搜索接口里写着 key（SmallTalk 自己不会导出这样的文件），为了安全没有使用这些 key');
     }
     // refEndpoints：以前的版本导出时记下「聊天 / 记忆用的模型指向哪个接口地址」，恢复到空浏览器时据此自动指回去。
     // 现在接口和模型属于「当前在用的选择」，不从备份拿（也不再自动选模型），所以旧文件里的这个字段直接丢掉

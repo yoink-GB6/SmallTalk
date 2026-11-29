@@ -1914,6 +1914,7 @@ export {};
 // ■ 角色搜图（普通聊天功能）
 //   角色在回复里单独写一行 [图片:关键词]（半角 / 全角冒号都认；整行恰好是它才算，夹在话里不算；「[图片]」没有冒号，是用户发的图片气泡，不混）。
 //   splitReply(…, {webImage: true}) 把这行切成带 webq 的气泡；回复结束后 phone-gen.js 对它们各搜一次（最多 3 张并行，多的当没找到）。搜图两步（phone-web.js、ui/phone/web-image.js）：
+//     ⓪（2026-11-29）用户自己加了、开着的图片搜索接口时先试它们（最多 2 个），见文件末尾「图片搜索接口」；没有 / 都没搜到才走下面两步。
 //     ① 必应（2026-11-29 加的，用户要「公开能搜到的都能用」，谷歌官方接口对新用户已关闭）：让第三方 r.jina.ai 去读必应图片搜索页
 //        https://r.jina.ai/https://www.bing.com/images/search?q=<关键词，encodeURIComponent>
 //        （2026-11-29 curl 实测：Kyoto / GTA 6 / Shiba Inu 返回 HTTP 200 的文本，里面有 ![Image 13: Image result for …](https://th.bing.com/th/id/OIP.…?w=240&h=180&c=7&r=0&o=7&pid=1.7&rm=3)
@@ -2030,3 +2031,64 @@ export {};
 //
 // ■ 所有可能自动发请求的路径（都在 src/ui/phone/phone-auto.js 的 runAutoCheck 里，经 phone-gen.js phoneReply 的 auto 参数发出去）：
 //   启动就绪后一次、回到可见时（≥ 10 分钟一次）。每条路径上挡着的检查见上面「什么时候检查」；测试用的手动入口 runAutoCheck({now}) 走同一条路。
+
+// ───────────────────────────── 图片搜索接口（2026-11-29；纯逻辑 src/phone-imgsearch.js，存储 src/ui/phone/imgsearch-store.js，请求 src/ui/phone/web-image.js，界面 src/ui/phone/chat/me-imgsearch.js） ─────────────────────────────
+//
+// 用户自己加的、可能带 key 的图片搜索服务，给「角色搜图」用。为什么是「自定义」：各家免费的接口都在收紧（谷歌的已关，Pexels 不发新 key），
+// 写死哪家都可能过几个月就失效，所以让用户自己填：请求地址模板、key 放哪、结果里图片地址在哪。
+//
+// ■ 搜图的顺序（web-image.js realSearch）
+//   用户加的、开着的接口按列表顺序试（一次搜图最多试 IMGSEARCH_MAX_PER_SEARCH = 2 个，不管带不带 key；每个 10 秒超时）→ 必应（经 r.jina.ai）→ 维基共享资源 → 都没有 = 「图片加载失败」。
+//   某个接口失败只影响这一次（不自动关掉它；控制台记一行「名字 + 原因」，原因是我们写的人话，不含 key）。没加过 / 都关着 = 和以前完全一样。
+//
+// ■ 一条配置（存储里的 ImgSearchProvider）
+//   {id, name, url, host, keyIn, keyPrefix?, headerName?, path, apiKey?, off?: true}
+//   url        请求地址模板：必须 https://、不带用户名密码、主机是公网的（不是本机 / 内网 / 没有点的名字）；必须有 {q}（发请求时 encodeURIComponent）；
+//              {key} 只在 keyIn = 'url' 时有、而且必须有；别的 {xxx} 当写错；占位符只能在主机名之后（不然关键词 / key 就能决定请求发到哪）。
+//   host       保存时按模板算出的主机名（小写）。读入时不信存储里的值，按 url 重算。
+//   keyIn      'none' 不用 key / 'url' 地址里的 {key} / 'header' 请求头 Authorization: <keyPrefix><key> / 'customHeader' 请求头 <headerName>: <keyPrefix><key>
+//   keyPrefix  可选前缀（如「Bearer 」「Client-ID 」），可打印 ASCII，≤ 30 字
+//   headerName 自定义请求头名：字母数字和 -；浏览器不让页面设的（Cookie、Host、Origin、Referer、Content-Length、Proxy-*、Sec-* 等）不收
+//   path       结果里图片地址的位置：点分路径。名字 = 取字段；数字 = 数组第几个；* = 数组里第一个取得到合格地址的；当前是数组、下一段却是名字 = 当成 *.名字
+//              （hits.webformatURL = hits.*.webformatURL）。最多 12 段、200 字；__proto__ / constructor / prototype 不收
+//   apiKey     可打印 ASCII、不含空格、≤ 500 字。没有 = 没填（keyIn 不是 none 时，搜图跳过它的请求：buildRequest 报「还没填 key」）
+//   off        true = 关着（搜图时不试）。默认开、不写
+//   最多 MAX_PROVIDERS（20）条。读入容错（normalizeProviders）：不是数组 / 不是 {version, list} = 没有；每条重新校验，不合格丢掉；id 缺 / 重复补；坏数据不让页面打不开。
+//
+// ■ 存在哪：IndexedDB 单独的键 'imgsearch' → {version: 1, list}（键名故意不以 phone 开头：整体备份按键名白名单读存储，不会把它原样带走）。
+//   【两种版本都存在这个浏览器里】，和本地版的模型 key（在服务端 ~/.smalltalk/config.json）不同：图片搜索的请求是页面直接发的（不经本地服务端），
+//   key 总得在页面手里；放到服务端还要加一条「替页面转发、带上 key」的路，多开一个口子不划算。所以照网页版模型 key 的做法。
+//   没加过的人：没有这个键，存储形状、备份文件、请求都和以前逐字节一样。删光了 = 删掉这个键。
+//   【当前选择 / 内容】：配置本身算内容（用户自己填的），开关 off 算当前选择（恢复时新加的一律先关着）。
+//
+// ■ 界面（Chat →「Me」→「接口」页下面的「图片搜索」一组）：列表（名字 + 主机名、开关、↑ ↓、编辑、删除（点两下确认）），空的时候一句「没加也能用：会用必应和维基共享资源」；
+//   「添加」/「编辑」是同一个表单：从模板填（Pixabay、Unsplash，只预填，旁注「没验证过，填了点测试」）、名字、地址模板、key（密码框，new-password，保存后清空；
+//   改有 key 的那条时留空 = 不改，另有「清除已保存的 key」）、key 放哪、前缀、请求头名、图片地址的位置（下面给例子）、「测试」（关键词 cat 真发一次：
+//   成功出缩略图——按聊天里的样子 crossorigin=anonymous + no-referrer 显示，显示不出来另说一句；失败说原因：HTTP 状态、跨域被拦 / 网络不通、要求跳转、超时、不是 JSON、按位置取不到）。
+//   改了地址的网站（主机名）又没填新 key → 原来的 key 清掉（同接口页的站点绑定），保存后提示一句。只读 / 停止保存 / 正在恢复时控件都灰掉。
+//   网页版里不出现任何命令行类接口的字样。
+//
+// ■ key 的规矩（照 CLAUDE.md「key 的规矩」）——key 可能出现的每个出口和挡着它的检查：
+//   - 请求：phone-imgsearch.js buildRequest 拼地址 / 请求头，拼完核对 https、无用户名密码、主机名 === 保存时的 host；fetch 用 redirect: 'manual'（不跟重定向，
+//     opaqueredirect / 3xx 当失败）、credentials: 'omit'、referrerPolicy: 'no-referrer'、cache: 'no-store'、mode: 'cors'。只由页面发，不经本地服务端；离线缓存脚本对跨源请求原样放行（没改）。
+//     发给必应 / r.jina.ai / 维基 / 模型接口的请求里没有它（那几条路根本拿不到配置）。
+//   - 界面：imgsearch-store.js 给界面的都是 publicProvider（只有 hasKey）；表单里的密码框只在输入时有值，保存后清空；已保存的 key 不回显。
+//   - 报错 / 提示条 / 控制台：原因都是 phone-imgsearch.js failText 写的人话，只带主机名，不带上游的原文、不带带 key 的完整地址；redactKey 留给以后要带上游原文时用。
+//   - 聊天记录 / 发给模型 / 「拼装」：气泡里只记关键词和图片地址（webimg），发给模型的是「[图片:关键词]」原文；取到的图片地址里要是含着 key（原样 / 编码 / JSON 转义），
+//     pickImageUrl 当没取到（不然它会进聊天记录和明文备份）。
+//   - 整体备份：备份顶层 imgSearch: [{name, url, keyIn, keyPrefix?, headerName?, path, apiKey?}]（没有 id、host、off）。只经 exportImgSearchForBackup 出去；
+//     跟着「接口和 key」那一套：apiKey 算进 secrets → hasKeys → 必须设密码、整个文件加密、文件名带警示词；不加密的文件里去掉 apiKey；exportSelfCheck 的
+//     「明文里任何一层都不许有名为 apiKey 的字段」「非密文部分搜 key」原样管到它。本地版一样（key 在浏览器里，就照网页版的规矩带上、强制加密）。
+//     恢复：parseBackup 里明文文件的 apiKey 丢掉（说一句），只有从加密容器解出来的才保留；planImgSearchImport：同样的一条（地址模板、key 放法、前缀、请求头、位置都相同）
+//     只在本机没 key 时补 key，新的加在最后、【先关着】（恢复后要用户自己去打开：一份手改的备份能加一条指向别处的接口，先关着就不会悄悄把关键词发过去），名字撞了加「（来自备份）」。
+//     「空浏览器」判定里有图片搜索接口 = 不是空的（isEmptyForRestore 的 imgSearch）。
+//   - 从别处进来的数据：酒馆 zip（importBackupObject 不处理它）、卡、预设、聊天记录的导入都碰不到这组配置——只能在表单里手动加，或从自己的整体备份恢复。
+//   - 沙箱：前端卡 / 脚本的宿主方法（frame-host.js、script-host.js）没有任何一个读手机的数据或这组配置。
+//   - 页面被注入脚本（XSS）时照样能读 IndexedDB——和网页版模型 key 同样的实话。
+//
+// ■ 返回的图片地址（webimg.src = 'custom'）
+//   只收 https、不带用户名密码、不是本机 / 内网地址、≤ 2048 字（phone-web.js isPublicHttpsUrl）、不含 key。气泡上记 webimg.src = 'custom'，
+//   读入时（cleanWebImg）只有带这个标记的才按「https 的公网地址」放宽，必应 / 维基来源的仍按各自的域名白名单。
+//   恢复备份 / 导入进来的会话里的 custom 地址【照常显示】：它只是让浏览器去加载一张图（<img crossorigin=anonymous referrerpolicy=no-referrer>，不带 cookie、不带 referrer、不带任何凭据），
+//   和用户打开一个带外链图片的网页同一个程度；挡住的是内网 / 本机（不能被拿来探内网）。代价：手改的备份能让页面去加载某个公网地址（对方会知道这个 IP 打开过）——练手项目可以接受。
+//   crossorigin=anonymous 要求图床回 access-control-allow-origin：不回的图床显示成「图片加载失败」（「测试」时就能看出来）。

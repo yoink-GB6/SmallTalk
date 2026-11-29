@@ -248,6 +248,15 @@ export const STORE_KEYS = {
         how: '不按键原样搬：经 llm.js exportEndpointsForBackup 进备份的 endpoints 字段（带 key 时整个文件强制加密）；'
             + '恢复时 planEndpointImport：没有同地址的新建，同地址的只在本机没 key 时补 key',
     },
+    imgSearch: {
+        key: 'imgsearch', what: '用户自己加的图片搜索接口和它们的 key（{version: 1, list: [{id, name, url（地址模板，{q} / {key}）, host, keyIn, keyPrefix?, headerName?, path, apiKey?, off?}]}；2026-11-29，types.js「图片搜索接口」）。'
+            + '两种版本都存在这个浏览器里（请求是页面直接发的，不经本地服务端）；没加过 = 没有这个键',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
+        how: '不按键原样搬（键名故意不以 phone 开头，不在 isBackupKey 的白名单里）：经 imgsearch-store.js exportImgSearchForBackup 进备份顶层的 imgSearch 字段，'
+            + '跟着「接口和 key」那一套：带 key 时整个文件强制加密，不加密的文件里去掉 key（字段名 apiKey，自检查得到）；明文备份里出现的 key 恢复时丢掉。'
+            + '恢复时 planImgSearchImport：同样的一条（地址模板、key 放法、请求头、位置都相同）只在本机没 key 时补 key；新的加在最后、【开关关着】（开关是当前选择，不从备份拿；id / host 本机重算）。'
+            + '只能在 Chat →「Me」→「接口」的表单里手动加，酒馆 zip、卡、预设的导入都碰不到它；沙箱里的前端卡 / 脚本读不到',
+    },
     serverConfig: {
         key: 'server:config.json', what: '本地服务版的接口列表和 API key（服务端 ~/.smalltalk/config.json，不在浏览器里）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,

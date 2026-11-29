@@ -33,6 +33,8 @@
 //   恢复：加密文件 → decryptBackup → 局部变量 plain → parseBackup(plain, {fromEncrypted: true})（只有这时才保留 apiKey）
 //         → parsed.backup.endpoints → importEndpoints 里交给 createEndpoint / updateEndpoint（接口层的正常写入路径）→ 置空。
 //   key 和备份明文从不写进 state、不进 DOM、不进 console、不进 toast / 报错文字（报错只用我们自己写的中文句子和接口层已抹 key 的文字）。
+//   图片搜索接口的 key（2026-11-29，types.js「图片搜索接口」）走同一条路：导出 phone/imgsearch-store.js exportImgSearchForBackup() → full.imgSearch（字段名也叫 apiKey，
+//   所以 secrets、hasKeys、exportSelfCheck 的「明文里不许有 apiKey 字段」都原样管得到它）；恢复 parseBackup（明文的 apiKey 丢掉）→ importImgSearchFromBackup → 置空。
 
 import { store } from '../store.js';
 import { cardKey, chatKey, indexKey, presetKey, indexEntry } from '../migrate.js';
@@ -53,6 +55,8 @@ import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planP
 import { usedImageIds } from '../phone-data.js';
 import { reloadPhoneFromStore } from './phone/phone-store.js';   // 循环依赖：只在函数体里调用
 import { isPhoneBusy } from './phone/phone-gen.js';            // 同上
+import { exportImgSearchForBackup, importImgSearchFromBackup, imgSearchCount } from './phone/imgsearch-store.js';   // 同上
+import { imgSearchSummaryText } from '../phone-imgsearch.js';
 
 let exporting = false;
 let importing = false;
@@ -209,7 +213,16 @@ export async function exportAll() {
             epError = `读不到接口列表（${e?.message ?? e}），这次备份不含接口`;
             delete full.endpoints;
         }
-        secrets = (full.endpoints ?? []).map(e => e.apiKey).filter(k => typeof k === 'string' && k);
+        // 用户自己加的图片搜索接口（2026-11-29，types.js「图片搜索接口」）：key 存在这个浏览器里（两种版本都是），跟着「接口和 key」这一套走——
+        // 带 key 就算进 secrets（hasKeys → 必须设密码、整个文件加密），不加密时把 key 去掉。读不到就不带，在对话框里说一句
+        try {
+            const iss = await exportImgSearchForBackup();
+            if (iss.length) full.imgSearch = iss;
+        } catch (e) {
+            epError = (epError ? epError + '；' : '') + '读不到图片搜索接口，这次备份不含它们';
+            delete full.imgSearch;
+        }
+        secrets = [...(full.endpoints ?? []), ...(full.imgSearch ?? [])].map(e => e.apiKey).filter(k => typeof k === 'string' && k);
         const n = countBackup(full);
         // 表情包：导出框里一个勾（默认勾着，用户定的）。取消勾选时 run 里把 phone 字段换成不带表情的那份。
         // 聊天里发的图片（2026-11-29）跟着同一个勾：count / bytes 把两样加起来，photos 单独给文案用
@@ -229,6 +242,7 @@ export async function exportAll() {
             // 没设密码 = 明文文件：只有不含 key 时才允许走到这里（对话框已经拦过，这里再拦一次）
             if (!password && hasKeys) return { error: '这个备份里有 API key，必须设密码' };
             if (!password && full.endpoints) full.endpoints = full.endpoints.map(({ apiKey: _k, ...rest }) => rest);
+            if (!password && full.imgSearch) full.imgSearch = full.imgSearch.map(({ apiKey: _k, ...rest }) => rest);
             let text = JSON.stringify(full);
             let out;
             if (password) {
@@ -266,6 +280,7 @@ export async function exportAll() {
         const phoneBit = np.sessions || np.presets || np.stickers || np.wallpapers || np.profile
             ? `、手机里的 ${np.sessions} 个会话${np.presets ? `、${np.presets} 个聊天预设` : ''}${np.stickers ? `、${np.stickers} 个表情` : ''}${np.wallpapers ? '、壁纸' : ''}${np.profile ? '、个人资料' : ''}` : '';
         const bits = [`已备份 ${n.cards} 张卡、${n.chats} 个存档、${n.presets} 个预设${n.global ? '、全局设置' : ''}${phoneBit}${n.endpoints ? `、${n.endpoints} 个接口${hasKeys ? `（${n.keys} 个带 API key）` : kind === 'server' ? '（不含 API key）' : ''}` : ''}`
+            + (n.imgSearch ? `、${n.imgSearch} 个图片搜索接口${n.searchKeys ? (result.encrypted ? `（${n.searchKeys} 个带 key）` : '') : ''}` : '')
             + (result.encrypted ? '，文件已用你的密码加密' : '，文件没有加密')];
         if (np.stickersOmitted) bits.push('没有带表情包');
         if (np.photosOmitted) bits.push('没有带聊天图片');
@@ -299,7 +314,8 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
     const p = n.phone;
     const phoneSum = p.sessions || p.presets || p.stickers || p.wallpapers || p.profile
         ? `、手机里的 ${p.sessions} 个会话${p.presets ? `、${p.presets} 个聊天预设` : ''}${p.wallpapers ? '、壁纸' : ''}${p.profile ? '、个人资料' : ''}` : '';
-    const sum = `将备份：${n.cards} 张卡、${n.chats} 个存档、${n.presets} 个预设、${n.global ? '全局设置' : '（还没有保存过全局设置）'}、${n.endpoints} 个接口${n.endpoints ? `（其中 ${n.keys} 个带 API key）` : ''}${phoneSum}`;
+    const sum = `将备份：${n.cards} 张卡、${n.chats} 个存档、${n.presets} 个预设、${n.global ? '全局设置' : '（还没有保存过全局设置）'}、${n.endpoints} 个接口${n.endpoints ? `（其中 ${n.keys} 个带 API key）` : ''}`
+        + `${n.imgSearch ? `、${n.imgSearch} 个图片搜索接口（其中 ${n.searchKeys} 个带 key）` : ''}${phoneSum}`;
     // 表情包的勾（默认勾着、可以取消；用户定的）。表情库是空的就不显示
     const mb = Math.max(0.1, Math.round(stickers.bytes / 1024 / 1024 * 10) / 10);
     const stickerBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-stickers', checked: true });
@@ -315,7 +331,7 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
     if (epError) body.push(h('p', { class: 'bkx-warn' }, epError));
     if (hasKeys) {
         body.push(h('p', { class: 'bkx-warn', 'data-fk': 'bkx-keys-warn' },
-            `这个备份里有 ${n.keys} 个接口的 API key，所以必须设密码：整个文件（卡、聊天、预设、设置、接口和 key）都会用这个密码加密。密码至少 ${MIN_PW_WITH_KEYS} 位。`));
+            `这个备份里有 ${[n.keys ? `${n.keys} 个接口的 API key` : '', n.searchKeys ? `${n.searchKeys} 个图片搜索接口的 key` : ''].filter(Boolean).join('、')}，所以必须设密码：整个文件（卡、聊天、预设、设置、接口和 key）都会用这个密码加密。密码至少 ${MIN_PW_WITH_KEYS} 位。`));
     } else if (server) {
         body.push(h('p', { class: 'bkx-note', 'data-fk': 'bkx-server-note' },
             '这个版本（本地服务版）的 API key 保存在本机程序里，不会进备份；换设备后需要到手机 Settings 的「接口」页重新填。备份里的接口只有名字、地址和模型名单。'));
@@ -367,7 +383,10 @@ async function endpointFacts() {
     const direct = await backendKind() === 'direct';
     let userEndpoints = 0;
     if (direct) userEndpoints = (await listEndpoints()).filter(e => e.type === 'openai').length;
-    return { direct, userEndpoints };
+    // 图片搜索接口（2026-11-29）：两种版本都存在这个浏览器里，有就算「已有数据」
+    let imgSearch = 0;
+    try { imgSearch = await imgSearchCount(); } catch { imgSearch = 0; }
+    return { direct, userEndpoints, imgSearch };
 }
 
 /** 这个浏览器是不是「空的」（换新设备）。只读不写 */
@@ -556,6 +575,10 @@ export async function importBackupFile(file) {
         // 聊天 / 记忆用的模型不会因此改指到新建的接口上（当前选择不从备份拿）
         const ep = backup.endpoints ? await importEndpoints(backup.endpoints) : null;
         delete backup.endpoints;   // 里面可能有 key：用完就丢
+        // 图片搜索接口（2026-11-29）：同接口，放在内容写成之后、失败只影响它这一项；新加的先关着（开关是当前选择，不从备份拿）
+        const isr = backup.imgSearch ? await importImgSearchFromBackup(backup.imgSearch) : null;
+        delete backup.imgSearch;   // 同上
+        const isText = isr ? imgSearchSummaryText(isr) : '';
         // 选择器、顶栏告警用的是接口列表的缓存（model-picker.js）：新建了接口要重读一次，不然要刷新页面才选得到它们，
         // 顶栏还会说「还没添加接口」——而恢复后聊天用的接口和模型正是要用户自己去选的
         if (ep) { try { await refreshEndpoints(); } catch (e) { console.warn('重读接口列表失败', e?.message ?? e); } }
@@ -564,7 +587,7 @@ export async function importBackupFile(file) {
             + '聊天用的接口和模型请在页面顶部选一下（外置记忆压缩用的在「记忆」页选）');
         if (plan.summary.skipped.length || plan.summary.renamed.length) console.warn('从备份恢复：', { 跳过: plan.summary.skipped, 改名: plan.summary.renamed });
         const head = fresh ? '恢复完成（这个浏览器原来是空的，已按备份恢复了全部内容）' : '从备份导入完成';
-        toast(`${head}：${summaryText(plan.summary)}${ep ? '；' + ep.text : ''}`, plan.summary.skipped.length || ep?.failed ? 'error' : 'ok');
+        toast(`${head}：${summaryText(plan.summary)}${ep ? '；' + ep.text : ''}${isText ? '；' + isText : ''}`, plan.summary.skipped.length || ep?.failed || isr?.failed ? 'error' : 'ok');
         // 原来一张卡都没有（全新的浏览器）：切到备份里原来的当前卡 / 存档，而不是停在空白页
         if (switchTo) await openChat(switchTo.cardId, switchTo.chatId);
     } catch (e) {

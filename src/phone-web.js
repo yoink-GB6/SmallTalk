@@ -44,6 +44,22 @@ export function isBingThumbUrl(u) {
 /** 气泡里的图片地址：维基的两个图片域名，或必应的缩略图域名 */
 export const isWebImageUrl = u => isWikiImageUrl(u) || isBingThumbUrl(u);
 
+/** 图片地址最长多少字（正常的图片地址几百字；再长多半是塞了别的东西） */
+export const WEB_IMAGE_URL_MAX = 2048;
+
+/**
+ * 「https 的公网地址」（2026-11-29，给用户自己加的图片搜索接口用，见 types.js「图片搜索接口」）：
+ *   https、不带用户名 / 密码、主机名不是本机 / 内网 / 没有点的名字 / IPv6 字面量（isPrivateHost）、不超过 WEB_IMAGE_URL_MAX 字。
+ * 自定义接口返回的图片可能在任何图床上，没法事先列白名单，所以只挡「明显不该让浏览器去连的地方」。
+ */
+export function isPublicHttpsUrl(u) {
+    if (!isStr(u) || u.length > WEB_IMAGE_URL_MAX || !u.startsWith('https://')) return false;
+    let p;
+    try { p = new URL(u); } catch { return false; }
+    if (p.protocol !== 'https:' || p.username || p.password || !p.hostname) return false;
+    return !isPrivateHost(p.hostname);
+}
+
 /** 整行恰好是 [图片:关键词]（半角 / 全角冒号都认）。注意「[图片]」（没有冒号）是用户发的图片气泡的原文，不匹配 */
 const WEB_IMAGE_LINE = /^\[图片[:：]\s*([^\]\n]+?)\s*\]$/;
 
@@ -127,16 +143,21 @@ export function pickWebImage(json) {
  * 气泡上 webimg 字段的读入容错（phone-data.js normalizeMessages 调它）。
  *   不是对象 / 没有关键词 → null（字段丢掉，气泡就是普通文字）；
  *   缩略图地址不合格（不是维基的图片域名，也不是必应的缩略图域名）→ 只剩 {q}（= 没找到，显示成「图片加载失败」的占位，不出坏图）；
+ *   src === 'custom'（2026-11-29：来自用户自己加的图片搜索接口）：地址只要是 https 的公网地址（isPublicHttpsUrl）就收，src 留着；
+ *     别的来源（必应 / 维基，src 不写）仍按各自的域名白名单。恢复备份 / 导入进来的会话里的 custom 地址照常显示（理由见 types.js「图片搜索接口」）。
  *   full / page 各自不合格就丢掉那一项。不认识的字段丢掉。
- * @returns {{q: string, thumb?: string, full?: string, page?: string, title?: string}|null}
+ * @returns {{q: string, thumb?: string, full?: string, page?: string, title?: string, src?: 'custom'}|null}
  */
 export function cleanWebImg(v) {
     if (!isObj(v) || !isStr(v.q)) return null;
     const q = Array.from(v.q.replace(/\s+/g, ' ').trim()).slice(0, WEB_IMAGE_KEYWORD_MAX).join('');
     if (!q) return null;
-    if (!isWebImageUrl(v.thumb)) return { q };
+    const custom = v.src === 'custom';
+    const okImg = custom ? isPublicHttpsUrl : isWebImageUrl;
+    if (!okImg(v.thumb)) return { q };
     const out = { q, thumb: v.thumb };
-    if (isWebImageUrl(v.full)) out.full = v.full;
+    if (custom) out.src = 'custom';
+    if (okImg(v.full)) out.full = v.full;
     if (isWikiPageUrl(v.page)) out.page = v.page;
     if (isStr(v.title) && v.title.trim()) out.title = v.title.trim().slice(0, 200);
     return out;
@@ -157,8 +178,8 @@ const URL_RE = /https?:\/\/[^\s<>"'`]+/gi;
 // 网址末尾粘着的标点（中英文的句号、逗号、括号、引号……）：不属于网址
 const TRAIL_RE = /[.,;:!?)\]}>，。；：！？、）】》」』”’…]+$/;
 
-/** 这个主机名没必要（也不该）发给第三方抓：本机、内网、没有点的名字（localhost、nas）、IP 的内网段 */
-function isPrivateHost(host) {
+/** 这个主机名没必要（也不该）发给第三方抓：本机、内网、没有点的名字（localhost、nas）、IP 的内网段。图片搜索接口（phone-imgsearch.js）校验返回的图片地址也用它 */
+export function isPrivateHost(host) {
     const h = host.toLowerCase().replace(/^\[|\]$/g, '');
     if (!h.includes('.') && !h.includes(':')) return true;
     if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.lan')) return true;
