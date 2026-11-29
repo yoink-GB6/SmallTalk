@@ -1038,3 +1038,161 @@ button.ph-notice:hover { background: var(--panel); }
 #phone button.ph-cal-btn:disabled { opacity: .45; cursor: not-allowed; }
 .ph-cal-edit [hidden] { display: none !important; }
 /* ═══ Calendar 段结束 ═══ */
+/* ═════════════════════════════════════════════════════════════════
+   mi vida（style.css 里同名主题的手机部分）：机身是一段片边（左右两排齿孔），图标底板是方形小包装（上下两道封边压纹），
+   壁纸浅色是灯箱 + 一条斜放的底片，深色是暗房 + 安全灯的红光；气泡：对方 = 印样上的一格（上下片边 + 齿孔），我 = 半透明片基 + 细高光；
+   时间一律是橙色数码日期（等宽、拉开字距）；锁屏的大钟也是。只改已有元素的样子，不加占位，不缩小可点区域。
+   ═════════════════════════════════════════════════════════════════ */
+:root[data-theme="mivida"] #phone {
+  --ph-bezel: var(--mv-film);
+  --ph-bezel-w: 9px;
+  --ph-outline: transparent;
+  --ph-r: 3px;
+  --ph-tile-r: 0;
+  --ph-focus: var(--accent);
+  --ph-shadow: 0 16px 44px rgb(28 26 21 / .3);
+}
+/* 机身：边框换成透明，底下铺片边色 + 左右各一排齿孔（背景从边框外沿起算） */
+:root[data-theme="mivida"] .ph-frame {
+  border-color: transparent; background-origin: border-box; background-clip: border-box;
+  background:
+    linear-gradient(var(--mv-hole) 0 5px, transparent 5px) 2.5px 8px / 5px 13px repeat-y border-box,
+    linear-gradient(var(--mv-hole) 0 5px, transparent 5px) calc(100% - 2.5px) 8px / 5px 13px repeat-y border-box,
+    var(--mv-film);
+}
+:root[data-theme="mivida"] .ph-screen { border-radius: 0; }
+:root[data-theme="mivida"] .ph-statusbar::before { display: none; }
+:root[data-theme="mivida"] .ph-statusbar { font-family: var(--mv-font-mono); font-weight: 500; letter-spacing: .06em; }
+:root[data-theme="mivida"] .ph-homebar-line { border-radius: 0; height: 3px; }
+
+/* 壁纸：灯箱（浅）/ 暗房（深）；一条斜放的底片（片边 + 齿孔 + 一格一格的画面），很淡 */
+:root[data-theme="mivida"] .ph-wall {
+  background:
+    radial-gradient(90% 60% at 50% 38%, #ffffff, transparent 70%),
+    repeating-linear-gradient(0deg, rgb(28 26 21 / .035) 0 1px, transparent 1px 48px),
+    repeating-linear-gradient(90deg, rgb(28 26 21 / .035) 0 1px, transparent 1px 48px),
+    var(--bg);
+}
+:root[data-theme="mivida"] .ph-wall::before {
+  width: 150%; height: 74px; left: -25%; bottom: 17%; aspect-ratio: auto; border: 0; border-radius: 0; transform: rotate(-8deg); opacity: .22;
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 6px, transparent 6px) 0 5px / 14px 5px repeat-x,
+    linear-gradient(90deg, var(--mv-hole) 0 6px, transparent 6px) 0 calc(100% - 5px) / 14px 5px repeat-x,
+    linear-gradient(90deg, transparent 0 4px, rgb(200 120 40 / .55) 4px calc(100% - 4px), transparent calc(100% - 4px)) 0 15px / 84px calc(100% - 30px) repeat-x,
+    #5a3a1c;
+}
+:root[data-theme="mivida"] .ph-wall::after { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="mivida"] .ph-wall {
+    background: radial-gradient(120% 55% at 50% -8%, rgb(190 40 25 / .42), transparent 64%), var(--bg);
+  }
+  :root[data-theme="mivida"] .ph-wall::before { opacity: .5; background:
+    linear-gradient(90deg, var(--mv-hole) 0 6px, transparent 6px) 0 5px / 14px 5px repeat-x,
+    linear-gradient(90deg, var(--mv-hole) 0 6px, transparent 6px) 0 calc(100% - 5px) / 14px 5px repeat-x,
+    linear-gradient(90deg, transparent 0 4px, rgb(60 18 12 / .9) 4px calc(100% - 4px), transparent calc(100% - 4px)) 0 15px / 84px calc(100% - 30px) repeat-x,
+    #000; }
+}
+
+/* 锁屏：橙色数码日期样子的大钟 */
+:root[data-theme="mivida"] .ph-lock-time { font-family: var(--mv-font-mono); font-weight: 400; letter-spacing: .02em; color: var(--mv-date); text-shadow: var(--mv-date-glow); font-size: 72px; }
+:root[data-theme="mivida"] .ph-lock-date { font-family: var(--mv-font-mono); letter-spacing: .12em; text-transform: uppercase; }
+:root[data-theme="mivida"] #phone .ph-finger { border-radius: 0; }
+:root[data-theme="mivida"] .ph-finger { border-radius: 0; }
+:root[data-theme="mivida"] .ph-finger-ring { border-radius: 0; border-color: var(--mv-fill); }
+
+/* 桌面图标：方形小包装——方角、上下两道封边压纹 */
+:root[data-theme="mivida"] .ph-tile-plate {
+  border-color: var(--control-line); color: var(--text); box-shadow: 0 2px 6px rgb(0 0 0 / .08);
+  background:
+    repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) top / 100% 5px no-repeat,
+    repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) bottom / 100% 5px no-repeat,
+    var(--panel);
+}
+:root[data-theme="mivida"] .ph-tile-name { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .08em; font-size: 12px; }
+:root[data-theme="mivida"] .ph-app-title { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .1em; font-weight: 600; }
+:root[data-theme="mivida"] .ph-app-head { border-bottom-color: var(--mv-film); }
+:root[data-theme="mivida"] .ph-menu, :root[data-theme="mivida"] .ph-me-menu { border-color: var(--control-line); }
+:root[data-theme="mivida"] .ph-tile-plate .ph-count, :root[data-theme="mivida"] .ph-chat-tab .ph-mo-count { border-radius: 0; }
+
+/* Chat：底栏、会话列表 */
+:root[data-theme="mivida"] #phone button.ph-chat-tab { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .08em; }
+:root[data-theme="mivida"] #phone button.ph-chat-tab.on { color: var(--text); box-shadow: inset 0 3px 0 var(--mv-fill) !important; }
+:root[data-theme="mivida"] .ph-chat-av { border-radius: 0; }
+:root[data-theme="mivida"] .ph-chat-count { border-radius: 0; background: var(--mv-fill); color: var(--mv-on-fill); }
+/* 时间：橙色数码日期 */
+:root[data-theme="mivida"] :is(.ph-chat-row-time, .ph-bub-meta, .ph-mo-time, .ph-cal-time, .mu-time, .rd-pct, .ph-me-fav-meta) {
+  font-family: var(--mv-font-mono); color: var(--mv-date); letter-spacing: .06em; text-shadow: var(--mv-date-glow);
+}
+:root[data-theme="mivida"] .ph-bub-meta { font-size: 10px; }
+:root[data-theme="mivida"] .ph-chat-day span, :root[data-theme="mivida"] .ph-bub-sys { border-radius: 0; font-family: var(--mv-font-mono); letter-spacing: .06em; }
+
+/* 气泡：对方 = 印样上的一格（上下 4px 片边 + 齿孔），我 = 半透明片基 + 一道细高光。内边距上下各让 3px 给片边（宽度不变） */
+:root[data-theme="mivida"] .ph-bub { border-radius: 0; }
+:root[data-theme="mivida"] .ph-bub-row.them .ph-bub:not(.ph-bub-sticker) {
+  border-color: var(--mv-film); padding-top: 9px; padding-bottom: 7px;
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px 1px / 9px 2px repeat-x,
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 1px) / 9px 2px repeat-x,
+    linear-gradient(var(--mv-film) 0 0) top / 100% 4px no-repeat,
+    linear-gradient(var(--mv-film) 0 0) bottom / 100% 4px no-repeat,
+    var(--bot-bg);
+}
+:root[data-theme="mivida"] .ph-bub-row.me .ph-bub:not(.ph-bub-sticker) {
+  border-color: var(--mv-base-line); box-shadow: inset 0 1px 0 var(--mv-sheen);
+  background:
+    linear-gradient(112deg, transparent 0 12px, var(--mv-sheen) 12px 14px, transparent 14px 19px, var(--mv-sheen) 19px 20px, transparent 20px) top left / 60px 100% no-repeat,
+    color-mix(in srgb, var(--user-bg), var(--bg) 30%);
+}
+:root[data-theme="mivida"] .ph-bub-photo, :root[data-theme="mivida"] .ph-bub-img, :root[data-theme="mivida"] .ph-bub-imgfail { border-radius: 0; }
+/* 输入区：方框；发送 = 小包装（方角、暖黄、右侧锯齿） */
+:root[data-theme="mivida"] #phone .ph-chat-input { border-radius: 0; border-color: var(--control-line); }
+:root[data-theme="mivida"] #phone .ph-chat-input:focus { border-color: var(--accent); }
+:root[data-theme="mivida"] #phone button.ph-chat-send:not(.ph-chat-stop) {
+  position: relative; border-radius: 0; background: linear-gradient(170deg, var(--mv-fill-hi) 0 18%, var(--mv-fill) 55%); color: var(--mv-on-fill); overflow: visible;
+}
+:root[data-theme="mivida"] #phone button.ph-chat-send::after {
+  content: ""; position: absolute; top: 0; bottom: 0; right: -5px; width: 5px; background: var(--mv-fill);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='6'%3E%3Cpath d='M0 0L5 3L0 6Z'/%3E%3C/svg%3E") 0 0 / 5px 6px repeat-y;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='5' height='6'%3E%3Cpath d='M0 0L5 3L0 6Z'/%3E%3C/svg%3E") 0 0 / 5px 6px repeat-y;
+}
+:root[data-theme="mivida"] #phone button.ph-chat-stop { border-radius: 0; }
+:root[data-theme="mivida"] #phone button.ph-chat-stop::after { content: none; }
+:root[data-theme="mivida"] #phone button.ph-chat-icobtn { border-radius: 0; }
+:root[data-theme="mivida"] .ph-chat-menu, :root[data-theme="mivida"] button.ph-notice { border-color: var(--mv-film); border-radius: 0; }
+
+/* Moments / Calendar */
+:root[data-theme="mivida"] .ph-mo-name { color: var(--text); font-family: var(--mv-font-head); font-stretch: condensed; letter-spacing: .04em; }
+:root[data-theme="mivida"] :is(.ph-mo-img, .ph-mo-webimg, .ph-mo-reacts, .ph-mo-compose-img img) { border-radius: 0; }
+:root[data-theme="mivida"] .ph-mo-img { outline: 3px solid var(--mv-film); outline-offset: -3px; }
+:root[data-theme="mivida"] #phone button.ph-mo-dots, :root[data-theme="mivida"] #phone button.ph-mo-compose-add, :root[data-theme="mivida"] #phone button.ph-mo-more { border-radius: 0; }
+:root[data-theme="mivida"] .ph-cal-day { font-family: var(--mv-font-mono); letter-spacing: .08em; text-transform: uppercase; }
+:root[data-theme="mivida"] .ph-cal-day.due { color: var(--mv-date); }
+:root[data-theme="mivida"] :is(.ph-cal-tag, #phone .ph-cal-input, #phone button.ph-cal-btn, .ph-cal-block) { border-radius: 0; }
+:root[data-theme="mivida"] #phone button.ph-cal-btn.primary, :root[data-theme="mivida"] #phone button.ph-mo-publish:not(:disabled) { background: var(--mv-fill); border-color: var(--mv-fill); color: var(--mv-on-fill); }
+
+/* Me */
+:root[data-theme="mivida"] #phone .ph-me button.ph-me-avatar { border-radius: 0; border-color: var(--mv-film); }
+:root[data-theme="mivida"] .ph-me-name { font-family: var(--mv-font-head); font-stretch: condensed; letter-spacing: .06em; }
+:root[data-theme="mivida"] #phone .ph-me button.ph-me-btn.primary, :root[data-theme="mivida"] #phone .ph-me button.ph-me-seg[aria-pressed="true"] { background: var(--mv-fill); border-color: var(--mv-fill); color: var(--mv-on-fill); }
+:root[data-theme="mivida"] .ph-me-bub.me { background: var(--mv-fill); color: var(--mv-on-fill); }
+:root[data-theme="mivida"] :is(.ph-me-fav-item, .ph-me-stk, .ph-me-stk-img, .ph-me-bgprev, .ph-me-bub, .ph-me-imgs-form, .ph-me-fav-photo) { border-radius: 0; }
+
+/* Reading / Music */
+:root[data-theme="mivida"] :is(#phone button.rd-tbtn, .rd-book, .rd-cover, .rd-selbar, #phone button.rd-selbtn, .rd-pop, .rdx-item, .rd-pct, #phone button.rd-rename) { border-radius: 0; }
+:root[data-theme="mivida"] #phone button.rd-tbtn.primary, :root[data-theme="mivida"] #phone button.rd-popbtn.primary { background: var(--mv-fill); border-color: var(--mv-fill); color: var(--mv-on-fill); }
+:root[data-theme="mivida"] .rd-cover { background: var(--mv-fill); color: var(--mv-on-fill); border-color: var(--mv-film); font-family: var(--mv-font-head); }
+:root[data-theme="mivida"] .rd-bar, :root[data-theme="mivida"] .rd-bar-fill { border-radius: 0; }
+:root[data-theme="mivida"] .rd-bar-fill { background: var(--mv-date); }
+:root[data-theme="mivida"] :is(#phone button.mu-btn, .mu-tabs, .mu-art, .mu-bar, .mu-pick-row) { border-radius: 0; }
+:root[data-theme="mivida"] #phone button.mu-btn.primary { background: var(--mv-fill); border-color: var(--mv-fill); color: var(--mv-on-fill); }
+:root[data-theme="mivida"] #phone button.mu-play { border-radius: 0; background: linear-gradient(170deg, var(--mv-fill-hi) 0 18%, var(--mv-fill) 55%); color: var(--mv-on-fill); }
+:root[data-theme="mivida"] .mu-art { border: 0; outline: 6px solid var(--mv-film); outline-offset: -6px;
+  background: linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px 1px / 10px 4px repeat-x, linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 1px) / 10px 4px repeat-x, var(--panel-2); }
+:root[data-theme="mivida"] #phone button.mu-ly-line.cur { color: var(--text); }
+:root[data-theme="mivida"] .mu-p-title { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .08em; }
+:root[data-theme="mivida"] .mu-seek { accent-color: var(--mv-date); }
+:root[data-theme="mivida"] .mu-bar-disc { color: var(--mv-date); }
+@media (prefers-color-scheme: dark) {
+  /* 深色的 --bad 是浅红：未读数、停止按钮上用深色字（白字不够对比度） */
+  :root[data-theme="mivida"] :is(.ph-tile-plate .ph-count, .ph-chat-tab .ph-mo-count, #phone button.ph-chat-stop) { color: #160c0a; }
+}

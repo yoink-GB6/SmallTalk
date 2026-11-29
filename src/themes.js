@@ -34,6 +34,8 @@ export const THEMES = [
         { src: 'themes/princesse/cocktail-1.png', fit: 'corner' },   // 马天尼杯 + 冲剂袋：贴左下角
         { src: 'themes/princesse/cocktail-2.png', fit: 'width' },    // 带纵深的一整幅场景（酒单卡片、桌面、两只杯子）：宽度铺满、贴底
     ] } },
+    // 胶卷 / 印样：浅色是看片台（乳白底 + 胶卷盒的暖黄），深色是暗房（近黑底 + 安全灯的暗红）。全是 CSS，没有素材文件。设想见 docs/theme-film-plan.md
+    { id: 'mivida', name: 'mi vida' },
 ];
 
 export const DEFAULT_THEME = 'default';
