@@ -69,6 +69,14 @@ const regens = new Map();
 const el = {};
 
 export const roomSessionId = () => sid;
+/**
+ * 把一段话追加到某个会话【没发出去的草稿】后面（Reading 的「发给…」用：随后由调用方 openChatSession 打开这个会话，openRoom 会把草稿放进输入框）。
+ * 只改内存里的草稿，不发送、不碰别的：发送必须是用户自己点的（发送会花额度）。草稿不空时先换一行再接。
+ */
+export function prefillDraft(id, text) {
+    const cur = drafts.get(id) ?? '';
+    drafts.set(id, cur ? cur.replace(/\n+$/, '') + '\n' + text : text);
+}
 /** 开着的聊天画面重画一次（主动消息的调度 phone-auto.js 在自动请求开始 / 结束时调：发送键要跟着「手机正在回复」灰掉 / 恢复）。没开着会话 = 什么都不做 */
 export function roomRefresh() { if (sid) render(); }
 const isNarrow = () => matchMedia(NARROW).matches;

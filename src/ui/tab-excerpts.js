@@ -20,6 +20,10 @@
 //   - 别的存档的读取结果按「条数 | 更新时间 | 楼数」缓存（切页签回来时重新读，见 force）。改备注不改条数也不改更新时间，所以
 //     本页每次改完（editHighlightsAcross 返回）都把被改的那几个存档的缓存删掉再重读，不然改过的备注显示不出来。
 //
+// 书的划线（手机 Reading 应用，2026-11-29）：在这一页里是单独一个「书」分组（形状上就是一张假的「角色卡」BOOKS_GROUP，每本有划线的书是它下面的一个「存档」），
+//   数据由 phone/reading/reading-store.js 提供（只读书架目录里 hl > 0 的书的划线小记录，不读几 MB 的书正文；划线上记着原文 q，所以不用正文就能显示）。
+//   单击一条 = 打开手机里的 Reading、翻到那本书的那个位置、闪一下；双击改备注；批量删除和聊天的划线用同一个「批量」；
+//   删除 / 改备注走 reading-store.js editBookHighlights（一个事务）。和聊天的划线混着删时，聊天那部分先做、书的后做（见 applyEdits）。
 // 刷新时机：renderInspector 在这页开着时调 renderExcerptsTab（切页签进来 force=true）；当前存档的划线有增删改时 highlight-ui.js
 // 的 repaintHighlights 发现列表换了，调 highlightsListChanged()。正在就地改备注时不重画（不然输入框会被换掉），改完再画。
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，不调用兄弟 ui 模块的函数。
@@ -33,7 +37,9 @@ import { flashHighlight, repaintHighlights, scrollToHighlight } from './highligh
 import { restoreActive } from './backup.js';                              // 同上
 import { closePhone, isClippingsShown } from './phone/phone.js';   // 这一页现在是手机里的 Clippings 应用
 import { chatDoc, isShown, sliceHighlight, storedHighlights, comparePoint } from '../highlight.js';
-import { excerptName, filterGroups, itemKey, chatKeys, groupKeys, allKeys, pickState, setPicked, picksToEdits } from '../excerpts.js';
+import { openBookAt } from './phone/reading/reading-app.js';   // 循环依赖：只在函数体里调用
+import { listBookHighlightGroups, editBookHighlights, readingWriteBlocked } from './phone/reading/reading-store.js';
+import { BOOKS_GROUP, excerptName, filterGroups, itemKey, chatKeys, groupKeys, allKeys, pickState, setPicked, picksToEdits } from '../excerpts.js';
 
 const TITLE_TEXT_MAX = 3000;   // 悬停提示里全文最多多少字（整楼划线可能很长）
 const CLICK_DELAY = 250;       // 单击的跳转推迟多久（这期间来第二下 = 双击改备注）
@@ -94,6 +100,16 @@ async function gather(force) {
         }
         if (out.length) groups.push({ cardId: c.id, cardName: isCur ? (state.card?.name ?? c.name) : c.name, current: isCur, chats: out });
     }
+    // 书的划线：一个「书」分组放在最后，每本有划线的书一行「存档」。读不出来不挡聊天的划线
+    try {
+        const bookChats = (await listBookHighlightGroups()).map(({ book, items }) => ({
+            chatId: book.id, name: book.title, current: false,
+            // text 用划线上记着的原文 q（不读书的正文）；where：这条大约在全书的百分之几（段号 / 总段数）
+            items: items.map(hl => ({ h: hl, text: typeof hl.q === 'string' ? hl.q : null, shown: true,
+                where: `约 ${Math.min(99, Math.floor(hl.from.floor / Math.max(1, book.segs) * 100))}%` })).sort(byPosition),
+        }));
+        if (bookChats.length) groups.push({ cardId: BOOKS_GROUP, cardName: '书', current: false, isBooks: true, chats: bookChats });
+    } catch (e) { console.warn('书的划线读不出来，摘抄页先不列', e?.message ?? e); }
     return groups;
 }
 
@@ -105,6 +121,10 @@ async function gather(force) {
  * 划线现在画不出来（别的候选上、被显示正则吃掉）：滚到那一楼的顶部，提示照旧。
  */
 async function jump(cardId, chatId, hl) {
+    if (cardId === BOOKS_GROUP) {   // 书里的划线：手机留着，直接翻到那本书的那个位置（chatId = 书 id）
+        await openBookAt(chatId, { seg: hl.from.floor, off: hl.from.offset, flash: hl.id });
+        return;
+    }
     const same = cardId === persist.cardId && chatId === persist.chatId;
     if (!same && !await openChat(cardId, chatId)) return;   // 被拒（只读、生成中……）openChat 里已经弹过原因
     closePhone();   // 手机盖着聊天区（窄屏铺满全屏，宽屏浮在聊天区上）：先收起，再滚动、闪
@@ -125,11 +145,33 @@ async function jump(cardId, chatId, hl) {
     flashHighlight(cur.id);
 }
 
+/**
+ * 聊天的划线交给 archive.js editHighlightsAcross、书的划线交给 reading-store.js editBookHighlights（各自一个事务）。
+ * 混着删时先做聊天的（它的拒绝条件多、更容易失败），再做书的；书的失败时聊天的已经删了（提示里说清），返回 null。
+ * @returns {Promise<{removed: number, noted: number, gone: number}|null>}
+ */
+async function editAcross(edits) {
+    const bookEdits = edits.filter(e => e.cardId === BOOKS_GROUP);
+    const chatEdits = edits.filter(e => e.cardId !== BOOKS_GROUP);
+    if (!bookEdits.length) return editHighlightsAcross(chatEdits);
+    const why = readingWriteBlocked();
+    if (why) { toast(why, 'error'); return null; }
+    let r = { removed: 0, noted: 0, gone: 0 };
+    if (chatEdits.length) { r = await editHighlightsAcross(chatEdits); if (!r) return null; }
+    try {
+        const b = await editBookHighlights(bookEdits);
+        return { removed: r.removed + b.removed, noted: r.noted + b.noted, gone: r.gone + b.gone };
+    } catch (e) {
+        toast(`书里的划线没改成：${e?.message ?? e}${chatEdits.length ? '（聊天里的那部分已经改好了）' : ''}`, 'error');
+        return null;
+    }
+}
+
 /** 改一批：交给 archive.js editHighlightsAcross；之后被改的存档的缓存作废（改备注不改条数和更新时间，见文件头）、聊天里的高亮重画、本页重读 */
 async function applyEdits(edits) {
     view.busy = true;
     let r = null;
-    try { r = await editHighlightsAcross(edits); } finally { view.busy = false; }
+    try { r = await editAcross(edits); } finally { view.busy = false; }
     for (const e of edits) cache.delete(`${e.cardId}/${e.chatId}`);
     if (r && edits.some(e => e.cardId === persist.cardId && e.chatId === persist.chatId)) repaintHighlights();
     await renderExcerptsTab(false);
@@ -142,9 +184,10 @@ async function batchDelete() {
     const { edits, count, chats } = picksToEdits(groupsNow, view.picked);
     if (!count) return;
     // 生成中：只涉及别的存档的照删；里面有当前存档的整批拒绝（archive.js highlightEditBlocked）
-    const why = highlightEditBlocked(edits);
+    const chatEdits = edits.filter(e => e.cardId !== BOOKS_GROUP);
+    const why = (chatEdits.length ? highlightEditBlocked(chatEdits) : null) ?? (chatEdits.length < edits.length ? readingWriteBlocked() : null);
     if (why) return void toast(why, 'error');
-    if (!confirm(`删除选中的 ${count} 条划线（涉及 ${chats} 个存档）？删掉就找不回来了。`)) return;
+    if (!confirm(`删除选中的 ${count} 条划线（涉及 ${chats} 个存档${chatEdits.length < edits.length ? '（含书）' : ''}）？删掉就找不回来了。`)) return;
     const r = await applyEdits(edits);
     if (r) {
         view.batch = false; view.picked.clear();
@@ -155,7 +198,7 @@ async function batchDelete() {
 
 /** 双击：把这一行的名字换成输入框改备注 */
 function startEdit(row, g, c, it) {
-    const why = highlightEditBlocked([{ cardId: g.cardId, chatId: c.chatId }]);
+    const why = g.cardId === BOOKS_GROUP ? readingWriteBlocked() : highlightEditBlocked([{ cardId: g.cardId, chatId: c.chatId }]);
     if (why) return void toast(why, 'error');
     const name = row.querySelector('.exc-name');
     if (!name || view.editing) return;
@@ -238,7 +281,7 @@ function rowOf(g, c, it) {
         'data-fk': 'exc-item', 'data-id': hl.id, 'data-key': key, title },
         view.batch ? checkbox(picked ? 'all' : 'none', 'exc-pick', '选中这条划线', e => { if (e.target.checked) view.picked.add(key); else view.picked.delete(key); draw(); }) : null,
         h('span', { class: 'exc-name', 'data-fk': 'exc-name' }, excerptName(hl, it.text)),
-        h('span', { class: 'dim exc-floor' }, hl.from.floor === hl.to.floor ? `#${hl.from.floor}` : `#${hl.from.floor}–${hl.to.floor}`));
+        h('span', { class: 'dim exc-floor' }, it.where ?? (hl.from.floor === hl.to.floor ? `#${hl.from.floor}` : `#${hl.from.floor}–${hl.to.floor}`)));
     // 行尾的「删除」按钮 2026-11-29 去掉了（用户定的）：删划线走「批量 → 勾 → 删除」（全成或全不成），或在聊天里点已划的文字
     row.addEventListener('click', e => onRowClick(e, row, g, c, it));
     return row;

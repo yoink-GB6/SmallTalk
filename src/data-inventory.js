@@ -344,6 +344,26 @@ export const STORE_KEYS = {
         kind: 'pointer', backup: 'no', restore: 'none', fresh: 'remap', export: null,
         how: '能从会话记录重建（对不上时 phone-store.js 读全部会话重建）；和会话写在同一个事务里；恢复时按「本机的会话 + 新会话」整份重算',
     },
+    // ── 读书（2026-11-29 手机 Reading 应用；契约 types.js「读书」，纯逻辑 src/reading.js，读写 src/ui/phone/reading/reading-store.js）──
+    // 三种键都【暂时不进整体备份（待接入）】：这一版里主目录有别的改动正在动备份代码，所以先不接，避免冲突；Reading 书架底部有一行小字如实说明。
+    // 接入时要定的事：书的并集判重（比如按「书名 + 字数 + 正文哈希」）、bookmeta 里的划线跟着书走、备份体积（书正文最大 20 MB）、isBackupKey 白名单加 book* 前缀。
+    bookindex: {
+        key: 'bookindex', what: '读书的书架 {v:1, books: [{id, title, chars, segs, added, readAt, pct, hl, pos?}], font?}：每本书一条小记录（读到哪 pos、百分比、上次读的时间、划线条数 hl），以及字号档 font（默认不写）',
+        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '暂不进备份（待接入，见上）；恢复备份时不碰。滚动读书时只重写这一条（所以不放正文、不放划线）。没用过 Reading 的人没有这条键；删光最后一本书、字号又是默认时连它一起删。'
+            + '读入容错 reading.js normalizeBookIndex：坏数据 = 空书架，坏条目丢掉，id 重复留第一个。「清空所有数据」整库清空，自然包括它。不发给模型；前端卡和脚本读不到',
+    },
+    book: {
+        key: 'book:<bookId>', what: '一本书的正文 {v:1, id, segs: string[], toc: [{t, s}]}（segs = 导入时切好的段，每段几千字；toc = 目录）',
+        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '暂不进备份（待接入，见上）。导入时写一次，之后只读不写（可能几 MB，最大 20 MB）；删书时和 bookmeta 同一个事务删。读入容错 normalizeBookRecord：坏了 = 这本书读不出来（界面提示，不影响别的书）。不发给模型',
+    },
+    bookmeta: {
+        key: 'bookmeta:<bookId>', what: '一本书的划线 {v:1, id, highlights: Highlight[]}（形状同聊天划线，多一个 q = 划的那段原文；位置 = 段号 + 段内第几个字）',
+        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '暂不进备份（待接入，见上）。没有划线时没有这条键。摘抄页（Clippings）只读书架里 hl > 0 的书的这一条，用 q 显示原文，不读书的正文；删 / 改备注一个事务改完所有涉及的书。'
+            + '读入用 highlight.js normalizeHighlights 清洗（楼 = 段，候选永远是 0）；q 和按位置从书里切出来的文字对不上的划线不画、但不删。不发给模型',
+    },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',
         kind: 'legacy', backup: 'no', restore: 'none', fresh: 'none', export: null,
