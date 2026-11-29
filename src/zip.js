@@ -13,6 +13,7 @@
 //   6. 所有"格式不对 / 被篡改 / 不支持"的情况都抛 ZipError（中文消息，不同原因不同文字），不崩、不挂死。
 //
 // 写（buildZip）：已知每个条目的完整内容，所以不用数据描述符，本地头里直接写真实大小和 CRC。
+// 大文件（2026-11-30，整体备份带音乐）：条目可以是 Blob（stored，CRC 分块算，内容不读进内存）；读的一边 entryBlob 直接切片、分块校验 CRC。
 //
 // 没实现的：ZIP64（遇到就明确报错）、加密条目、多卷、除"存储 / deflate"以外的压缩方法。
 
@@ -41,8 +42,13 @@ const ZIP64_MSG = '这个压缩包太大或文件太多（需要 ZIP64 格式）
 // 以后可以合并成一个导出。标准多项式 0xEDB88320。
 
 let CRC_TABLE = null;
-/** @param {Uint8Array} bytes  @returns {number} 无符号 32 位 CRC */
-export function crc32(bytes) {
+/**
+ * @param {Uint8Array} bytes
+ * @param {number} [prev]  前面那几段的 CRC（可以接着算：crc32(b, crc32(a)) === crc32(a 和 b 连起来)）。不给 = 从头算
+ * @returns {number} 无符号 32 位 CRC
+ * 为什么要能「接着算」（2026-11-30，整体备份带音乐）：几百 MB 的音频不能一次读进内存，要一块一块读、一块一块累加（见 crc32Blob）。
+ */
+export function crc32(bytes, prev = 0) {
     if (!CRC_TABLE) {
         CRC_TABLE = new Uint32Array(256);
         for (let n = 0; n < 256; n++) {
@@ -51,9 +57,26 @@ export function crc32(bytes) {
             CRC_TABLE[n] = c >>> 0;
         }
     }
-    let crc = 0xFFFFFFFF;
+    let crc = (prev ^ 0xFFFFFFFF) >>> 0;
     for (let i = 0; i < bytes.length; i++) crc = CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
     return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+/** 分块读的块大小：4 MB。一次只有这么多字节在内存里 */
+export const CRC_CHUNK = 4 * 1024 * 1024;
+
+/**
+ * 一个 Blob 的 CRC32：按 CRC_CHUNK 一块一块读（blob.slice().arrayBuffer()），不把整个文件读进内存。
+ * @param {Blob} blob
+ * @param {{onChunk?: (doneBytes: number) => void}} [o]  每读完一块回调一次（进度用）
+ */
+export async function crc32Blob(blob, { onChunk } = {}) {
+    let crc = 0;
+    for (let at = 0; at < blob.size; at += CRC_CHUNK) {
+        crc = crc32(new Uint8Array(await blob.slice(at, Math.min(blob.size, at + CRC_CHUNK)).arrayBuffer()), crc);
+        onChunk?.(Math.min(blob.size, at + CRC_CHUNK));
+    }
+    return crc;
 }
 
 // ───────────────────────────── 名字 ─────────────────────────────
@@ -280,6 +303,35 @@ export async function readEntry(zip, entry, { maxSize = 256 * 1024 * 1024 } = {}
     return out;
 }
 
+/**
+ * 「存储」方式（不压缩）的条目：不读进内存，直接返回 zip 文件里那一段的 Blob 切片（blob.slice，几百 MB 的音频也只是个引用）。
+ * 整体备份带音乐时用（2026-11-30）：音频原样存成 stored，恢复时把这个切片直接存进 IndexedDB。
+ * 校验（verify，默认开）：按块读一遍算 CRC32，和中央目录里的对得上才返回——坏了 / 被改过的文件不会被当成好的存进去。
+ * 不是存储方式、加密、长度对不上、超过 maxSize、数据越界 → ZipError（和 readEntry 同样的 code）。
+ * @param {{blob: Blob, entries: ZipEntry[]}} zip
+ * @param {ZipEntry} entry
+ * @param {{maxSize?: number, verify?: boolean, type?: string}} [opts]  type：返回的 Blob 的 MIME
+ * @returns {Promise<Blob>}
+ */
+export async function entryBlob(zip, entry, { maxSize = 256 * 1024 * 1024, verify = true, type = '' } = {}) {
+    if (entry.isDirectory) throw new ZipError(`「${entry.name}」是文件夹`, 'bad-input');
+    if (entry.encrypted) throw new ZipError(`「${entry.name}」是加密的，暂不支持`, 'encrypted');
+    if (entry.method !== 0) throw new ZipError(`「${entry.name}」不是「存储」方式（${entry.method}），这里只接受不压缩的条目`, 'bad-method');
+    if (entry.compressedSize !== entry.size) throw new ZipError(`「${entry.name}」的长度对不上（存储方式下压缩前后应相同）`, 'size-mismatch');
+    if (entry.size > maxSize) throw new ZipError(`「${entry.name}」有 ${entry.size} 字节，超过了上限 ${maxSize}`, 'too-big');
+    const blob = zip.blob;
+    const lh = await readRange(blob, entry.localOffset, entry.localOffset + 30);
+    if (lh.length < 30) throw new ZipError(`「${entry.name}」的文件头不完整，文件可能被截断`, 'bad-local');
+    const lv = new DataView(lh.buffer, lh.byteOffset, 30);
+    if (lv.getUint32(0, true) !== SIG_LOCAL) throw new ZipError(`「${entry.name}」的文件头签名不对，文件可能已损坏`, 'bad-local');
+    const dataStart = entry.localOffset + 30 + lv.getUint16(26, true) + lv.getUint16(28, true);
+    const dataEnd = dataStart + entry.size;
+    if (dataEnd > blob.size) throw new ZipError(`「${entry.name}」的数据超出了文件范围，文件可能被截断`, 'entry-out-of-range');
+    const out = blob.slice(dataStart, dataEnd, type);
+    if (verify && await crc32Blob(out) !== entry.crc) throw new ZipError(`「${entry.name}」的校验和不对（CRC32），数据已损坏`, 'crc-mismatch');
+    return out;
+}
+
 /** deflate-raw 解压，边解边数，超过 limit 立即取消 */
 async function inflateLimited(packedBlob, limit, name) {
     const stream = packedBlob.stream().pipeThrough(new DecompressionStream('deflate-raw'));
@@ -335,10 +387,16 @@ function toDos(mtime) {
  * - 文件名一律 UTF-8 并置 bit 11；
  * - 条目名以 `/` 结尾表示目录（data 应为空）；
  * - 总大小 / 条目数需要 ZIP64 时抛错。
- * @param {{name: string, data?: Uint8Array, mtime?: number|Date}[]} entries
+ * 「按段组装」（2026-11-30，整体备份带音乐）：条目可以给 blob（Blob）代替 data——它一律用「存储」方式（不压缩、原样放进去），
+ *   CRC 按块读着算（crc32Blob），内容本身不读进内存：最后的 zip 是 new Blob([头, 那个 Blob, 头, …])，浏览器只记引用。
+ *   所以几百 MB 的音乐打包时，内存里只有每个文件的头、中央目录和当前在算 CRC 的那 4 MB。
+ *   给 store: true 的 data 条目也跳过 deflate（已经压缩过的东西再压一遍白费时间）。
+ * 不给 blob / store 的老用法（酒馆互通的导出）和以前逐字节相同。
+ * @param {{name: string, data?: Uint8Array, blob?: Blob, store?: boolean, mtime?: number|Date}[]} entries
+ * @param {{onEntry?: (i: number, name: string) => void}} [opts]  每开始处理一个条目回调一次（进度用）
  * @returns {Promise<Blob>}
  */
-export async function buildZip(entries) {
+export async function buildZip(entries, { onEntry } = {}) {
     if (entries.length >= 0xFFFF) throw new ZipError(ZIP64_MSG, 'zip64');
     const enc = new TextEncoder();
     const parts = [];
@@ -346,7 +404,8 @@ export async function buildZip(entries) {
     const seen = new Set();
     let offset = 0;
 
-    for (const e of entries) {
+    for (const [i, e] of entries.entries()) {
+        onEntry?.(i, e.name);
         const name = String(e.name ?? '').replace(/\\/g, '/');
         if (safeEntryPath(name) === null) throw new ZipError(`条目名不安全或为空：${JSON.stringify(e.name)}`, 'bad-name');
         if (seen.has(name)) throw new ZipError(`条目名重复：${name}`, 'dup-name');
@@ -354,16 +413,20 @@ export async function buildZip(entries) {
         const nameBytes = enc.encode(name);
         if (nameBytes.length > 0xFFFF) throw new ZipError(`条目名太长：${name.slice(0, 40)}…`, 'bad-name');
         const isDir = name.endsWith('/');
-        const data = isDir ? new Uint8Array(0) : (e.data ?? new Uint8Array(0));
+        const isBlob = !isDir && typeof Blob !== 'undefined' && e.blob instanceof Blob;
+        const data = isDir || isBlob ? new Uint8Array(0) : (e.data ?? new Uint8Array(0));
         if (!(data instanceof Uint8Array)) throw new ZipError(`条目「${name}」的内容必须是 Uint8Array`, 'bad-input');
-        if (data.length >= 0xFFFFFFFF) throw new ZipError(ZIP64_MSG, 'zip64');
+        const rawSize = isBlob ? e.blob.size : data.length;
+        if (rawSize >= 0xFFFFFFFF) throw new ZipError(ZIP64_MSG, 'zip64');
 
-        let method = 0, body = data;
-        if (data.length > 0) {
+        // body：要放进 zip 的那一段（Uint8Array 或 Blob）；bodyLen 它的长度
+        let method = 0, body = isBlob ? e.blob : data;
+        if (!isBlob && !e.store && data.length > 0) {
             const packed = await deflateRaw(data);
             if (packed.length < data.length) { method = 8; body = packed; }
         }
-        const crc = crc32(data);
+        const bodyLen = isBlob ? e.blob.size : body.length;
+        const crc = isBlob ? await crc32Blob(e.blob) : crc32(data);
         const { date, time } = toDos(e.mtime);
         const version = method === 8 ? 20 : 10;
 
@@ -376,8 +439,8 @@ export async function buildZip(entries) {
         lv.setUint16(10, time, true);
         lv.setUint16(12, date, true);
         lv.setUint32(14, crc, true);
-        lv.setUint32(18, body.length, true);
-        lv.setUint32(22, data.length, true);
+        lv.setUint32(18, bodyLen, true);
+        lv.setUint32(22, rawSize, true);
         lv.setUint16(26, nameBytes.length, true);
         lv.setUint16(28, 0, true);
         lh.set(nameBytes, 30);
@@ -392,8 +455,8 @@ export async function buildZip(entries) {
         cv.setUint16(12, time, true);
         cv.setUint16(14, date, true);
         cv.setUint32(16, crc, true);
-        cv.setUint32(20, body.length, true);
-        cv.setUint32(24, data.length, true);
+        cv.setUint32(20, bodyLen, true);
+        cv.setUint32(24, rawSize, true);
         cv.setUint16(28, nameBytes.length, true);
         cv.setUint32(38, isDir ? 0x10 : 0, true); // 外部属性：FAT 的目录位
         cv.setUint32(42, offset, true);
@@ -401,7 +464,7 @@ export async function buildZip(entries) {
 
         parts.push(lh, body);
         central.push(ch);
-        offset += lh.length + body.length;
+        offset += lh.length + bodyLen;
         if (offset >= 0xFFFFFFFF) throw new ZipError(ZIP64_MSG, 'zip64');
     }
 
