@@ -105,7 +105,9 @@ export async function phonePromptFor(session, { auto = null } = {}) {
         seed: `phone:${session.id}`, now: auto?.now instanceof Date ? auto.now : new Date(),
     };
     // 约定：开着时拼固定的规则（位置固定，见 phone-prompt.js），末尾一定带时间（角色要靠它算日期）。关着时这两样都没有，请求和以前逐字节一致
-    const appoint = appointOn(phoneMem.record, session);
+    // 自动请求（主动消息判断、约定到点）里【不拼约定规则、回复里的约定标记也不存】（2026-11-29 复核：约定触发的那次若还能写新约定，模型每次都给自己续一条，
+    // 约定触发的请求又不计每日次数——每次检查都会花钱）。自动请求里都不产生新约定
+    const appoint = !auto && appointOn(phoneMem.record, session);
     if (appoint) { args.appointRule = APPOINT_RULE; args.forceTime = true; }
     if (auto?.note) args.autoNote = auto.note;
     // 头像：角色聊天头像的描述（有才带）；平时的请求拼换头像的规则（自动请求不拼）；用户刚换了头像、这个好友还没被告知过 → 末尾带一句（只这一次）

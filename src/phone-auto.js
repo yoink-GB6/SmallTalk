@@ -47,6 +47,10 @@ export const APPOINT_MAX_TRIES = 2;
 export const APPOINT_PER_CHECK = 3;
 /** 事由最长几个字 */
 export const APPOINT_WHAT_MAX = 60;
+/** 约定时间至少要在多久以后（2026-11-29 复核后加的）：「一分钟后」这种不收——不然模型能每次检查都给自己续一条马上到点的约定 */
+export const APPOINT_MIN_LEAD_MS = 10 * MINUTE;
+/** 约定触发的请求每天最多几次（按本地日期，和每日主动消息的次数分开计；2026-11-29 复核后加的硬上限）。到上限后当天到点的约定留着不动，第二天再说 */
+export const APPOINT_DAILY_MAX = 6;
 /** 约定时间最远到多久以后（再远的多半是模型算错了年份，当认不出） */
 export const APPOINT_MAX_AHEAD_MS = 366 * 24 * HOUR;
 
@@ -104,13 +108,15 @@ export function localDay(now) {
     return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
 }
 
-/** PhoneRecord.autoUsage 的规范化：{day, used, who?}；形状不对 = null（= 今天还没问过） */
+/** PhoneRecord.autoUsage 的规范化：{day, used, who?, appts?}；形状不对 = null（= 今天还没问过）。appts = 今天约定触发了几次请求（2026-11-29） */
 export function normalizeAutoUsage(v) {
     if (!isObj(v) || !/^\d{4}-\d{2}-\d{2}$/.test(v.day ?? '')) return null;
     const used = typeof v.used === 'number' && Number.isFinite(v.used) && v.used > 0 ? Math.floor(v.used) : 0;
     const who = Array.isArray(v.who) ? [...new Set(v.who.filter(isNonEmptyStr))].slice(-USAGE_WHO_MAX) : [];
     const out = { day: v.day, used };
     if (who.length) out.who = who;
+    const appts = typeof v.appts === 'number' && Number.isFinite(v.appts) && v.appts > 0 ? Math.floor(v.appts) : 0;
+    if (appts) out.appts = appts;
     return out;
 }
 
@@ -118,7 +124,7 @@ export function normalizeAutoUsage(v) {
 export function usageToday(usage, now) {
     const day = localDay(now);
     const u = normalizeAutoUsage(usage);
-    return u && u.day === day ? { day, used: u.used, who: u.who ?? [] } : { day, used: 0, who: [] };
+    return u && u.day === day ? { day, used: u.used, who: u.who ?? [], appts: u.appts ?? 0 } : { day, used: 0, who: [], appts: 0 };
 }
 
 /** 今天还能问几次（总开关关着 = 0） */
@@ -134,7 +140,16 @@ export function remainingToday(record, now) {
 export function bumpUsage(usage, sessionId, now) {
     const u = usageToday(usage, now);
     const who = [...u.who.filter(x => x !== sessionId), sessionId].slice(-USAGE_WHO_MAX);
-    return { day: u.day, used: u.used + 1, who };
+    return { day: u.day, used: u.used + 1, who, ...(u.appts ? { appts: u.appts } : {}) };
+}
+
+/** 今天约定触发的请求还能发几次（APPOINT_DAILY_MAX 减去今天已经发的） */
+export const apptRemainingToday = (record, now) => Math.max(0, APPOINT_DAILY_MAX - usageToday(record?.autoUsage, now).appts);
+
+/** 要为一条到点的约定发请求之前：今天的约定计数 +1（调度在发请求【之前】写下去；翻日时整个换成新的一天）。不动主动消息的次数 */
+export function bumpApptUsage(usage, now) {
+    const u = usageToday(usage, now);
+    return { day: u.day, used: u.used, ...(u.who.length ? { who: u.who } : {}), appts: u.appts + 1 };
 }
 
 // ═══════════════════════════ 资格 ═══════════════════════════
@@ -245,7 +260,7 @@ const APPOINT_BODY = /^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*�
 
 /**
  * 认一条约定：冒号后面的原文 → {at, what}；认不出 → null（整条丢掉，同样不显示）。
- * 认不出的情况：日期 / 时间不对（2 月 30 日、25:00）、事由是空的、时间不在「现在之后、一年之内」。
+ * 认不出的情况：日期 / 时间不对（2 月 30 日、25:00）、事由是空的、时间不在「现在 + 10 分钟之后、一年之内」（APPOINT_MIN_LEAD_MS）。
  * 事由：压成一行、去掉开头的分隔符、最长 APPOINT_WHAT_MAX 字。
  * @param {string} body
  * @param {Date} now
@@ -259,7 +274,7 @@ export function parseAppointment(body, now) {
     // 2 月 30 日这种：Date 会自己进位到 3 月 2 日，对不上就是不存在的日子
     if (at.getFullYear() !== y || at.getMonth() !== mo - 1 || at.getDate() !== d) return null;
     const t = at.getTime(), n = now.getTime();
-    if (!(t > n) || t - n > APPOINT_MAX_AHEAD_MS) return null;
+    if (!(t > n + APPOINT_MIN_LEAD_MS) || t - n > APPOINT_MAX_AHEAD_MS) return null;   // 至少 10 分钟以后（APPOINT_MIN_LEAD_MS）、一年以内
     const what = Array.from(m[6].replace(/\s+/g, ' ').replace(/^[\s,，、:：;；\-—~～]+/, '').trim()).slice(0, APPOINT_WHAT_MAX).join('').trim();
     if (!what) return null;
     return { at: t, what };

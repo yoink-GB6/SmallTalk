@@ -97,7 +97,7 @@ export function buildRoom(c) {
     // 看大图的查看层：盖在聊天画面上（在手机壳里面），点一下或 Esc 关
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';   // 搜来的图是网上的地址：同样不带来源页、不带 cookie（本机的 data URL 不受影响）
-    el.viewImg.crossOrigin = 'anonymous';
+    el.viewImg.crossOrigin = 'anonymous';   // 用户自己加的图片搜索接口的图不加（openViewer 的 cors 参数，2026-11-29）
     el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'chat-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true, onclick: closeViewer,
         onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg);
     el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose, el.viewer);
@@ -241,11 +241,15 @@ function webImageContent(m) {
     if (!wi.thumb) return { node: miss(), sticker: false, photo: true };
     const img = h('img', { class: 'ph-bub-photo ph-bub-webphoto', alt: wi.title || wi.q, draggable: false, 'data-fk': 'bub-webimg' });
     img.referrerPolicy = 'no-referrer';   // 不把我们的网址告诉图片服务器
-    img.crossOrigin = 'anonymous';        // 跨域图片默认会带上那个站自己的 cookie；anonymous = 不带（Wikimedia 的图片服务器回 access-control-allow-origin: *，所以能正常显示）
+    // 必应 / 维基的图：crossorigin=anonymous（它们回 access-control-allow-origin: *，所以能正常显示）。
+    // 用户自己加的图片搜索接口（webimg.src === 'custom'，2026-11-29 复核后改的）：【不加】——很多图床不回跨域头，加了就永远是「图片加载失败」；
+    //   不加时照样不带 referrer（上面那行），<img> 只是显示，页面读不到它的像素
+    const cors = wi.src !== 'custom';
+    if (cors) img.crossOrigin = 'anonymous';
     img.loading = 'lazy';
     img.addEventListener('error', () => img.replaceWith(miss()), { once: true });
     img.src = wi.thumb;
-    img.addEventListener('click', e => { e.stopPropagation(); if (img.src) openViewer(img.src); });
+    img.addEventListener('click', e => { e.stopPropagation(); if (img.src) openViewer(img.src, { cors }); });
     return { node: img, sticker: false, photo: true };
 }
 
@@ -565,7 +569,8 @@ function paintAttach() {
     // 以前缩略图后面还有一句「N / 9 张，点发送和文字一起发」：2026-11-29 用户定的去掉，只留缩略图和 ×
 }
 
-function openViewer(src) {
+function openViewer(src, { cors = true } = {}) {
+    if (cors) el.viewImg.crossOrigin = 'anonymous'; else el.viewImg.removeAttribute('crossorigin');
     el.viewImg.src = src;
     el.viewer.hidden = false;
     el.viewer.focus({ preventScroll: true });

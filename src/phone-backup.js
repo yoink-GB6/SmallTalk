@@ -457,6 +457,11 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
             readAt: lastAt,   // 恢复进来的都算已读
         };
         if (s.presetId) { const p = presetMap.get(s.presetId); if (p && p !== DEFAULT_PRESET_ID) rec.presetId = p; else delete rec.presetId; }
+        // 约定（2026-11-29 复核后加的）：恢复那一刻已经到点 / 过期的（at <= now）并入时丢掉——不让别人给的一份备份一恢复就触发请求
+        if (rec.appointments) {
+            const keep = rec.appointments.filter(a => a.at > nowMs);
+            if (keep.length) rec.appointments = keep; else delete rec.appointments;
+        }
         // 角色的聊天头像（2026-11-29）：另给一个新图片 id；备份里没带这张图（没勾图片 / 图丢了）→ 去掉聊天头像（回到角色卡的头像）
         if (s.chatAvatar) {
             const img = photoData.get(s.chatAvatar.img);

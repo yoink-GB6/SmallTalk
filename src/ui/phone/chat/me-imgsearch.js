@@ -118,14 +118,16 @@ export function makeImgSearchSection() {
             testing = null;
             testBtn.disabled = false;
             if (!r.ok) return say(`失败：${r.reason}`, true);
-            // 缩略图照聊天里的样子显示（不带 referrer、crossorigin=anonymous）：这里显示不出来，聊天里也显示不出来
+            // 缩略图照聊天里的样子显示（不带 referrer；2026-11-29 起自定义接口的图【不加】crossorigin：很多图床不回跨域头，加了就永远显示不出来）。
+            // 判定：图真的加载出来才算成功；加载失败 = 失败（聊天里也会是「图片加载失败」）
             const img = h('img', { class: 'ph-me-imgs-thumb', alt: '测试搜到的图', 'data-fk': 'me-imgs-thumb' });
             img.referrerPolicy = 'no-referrer';
-            img.crossOrigin = 'anonymous';
-            img.addEventListener('error', () => say('取到了图片地址，但图片显示不出来（这个图床可能不允许网页跨域显示，聊天里也会是「图片加载失败」）', true), { once: true });
+            const label = h('span', null, '取到了图片地址，正在加载…');
+            img.addEventListener('load', () => { if (label.isConnected) label.textContent = '成功：搜到了这张'; }, { once: true });
+            img.addEventListener('error', () => { if (label.isConnected) say('失败：取到了图片地址，但图片加载不出来（地址失效，或这个网站不让别的网页显示它的图），聊天里也会是「图片加载失败」', true); }, { once: true });
             img.src = r.thumb;
             result.className = 'ph-me-imgs-result ok';
-            result.replaceChildren(h('span', null, '成功：搜到了这张'), img);
+            result.replaceChildren(label, img);
         });
 
         const close = () => { testing?.abort(); testing = null; formOpen = false; formBox.replaceChildren(); addBtn.hidden = false; paintList(); };

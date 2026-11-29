@@ -306,7 +306,7 @@ export const STORE_KEYS = {
         how: '这台设备的状态：导出时去掉（phone-backup.js profileForBackup），恢复个人资料时随整份资料换掉（= 没有：不提醒、也不会补问）；只在有头像时认，清除头像一起没了。不发给模型（avatarAt 只决定要不要带那句提醒）',
     },
     phoneAutoUsage: {
-        key: 'phone', what: 'PhoneRecord.autoUsage：今天已经做了几次主动消息判断、问过谁 {day: 本地日期, used, who?: 会话 id[]}（2026-11-29）',
+        key: 'phone', what: 'PhoneRecord.autoUsage：今天已经做了几次主动消息判断、问过谁、约定触发了几次请求 {day: 本地日期, used, who?: 会话 id[], appts?: 次数（每天最多 6 次，2026-11-29 复核后加的）}（2026-11-29）',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '当前状态，不是内容也不是设置：不进备份、恢复时不动、空浏览器 = 今天还没问过。只在真要发一次主动消息判断【之前】写（先落盘再花钱）；翻日后第一次要发时整个换成新的一天。'
             + '没用过 = 不写。上一次检查的时间只在内存里，不落盘',

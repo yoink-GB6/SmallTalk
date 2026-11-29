@@ -36,7 +36,7 @@ import {
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
-import { autoBaseAt, addAppointments, withAppointments, removeAppointment, normalizeAutoSettings, bumpUsage, startAppointmentTry, failAppointment } from '../../phone-auto.js';
+import { autoBaseAt, addAppointments, withAppointments, removeAppointment, normalizeAutoSettings, bumpUsage, bumpApptUsage, startAppointmentTry, failAppointment } from '../../phone-auto.js';
 import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage, MAX_PHOTOS_PER_SEND } from '../../phone-photo.js';
 import { cleanAvatarDesc } from '../../phone-avatar.js';
 import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
@@ -611,6 +611,15 @@ export function setAutoSettings(patch) {
  */
 export async function bumpAutoUsage(sessionId, now) {
     await updateRecord(r => ({ record: { ...r, autoUsage: bumpUsage(r.autoUsage, sessionId, now) } }));
+    return true;
+}
+
+/**
+ * 要为一条到点的约定发请求之前：今天的约定计数 +1（phone-auto.js bumpApptUsage，2026-11-29 复核后加的每日硬上限），【写成功才返回】（写失败 = 抛错 = 不发）。
+ * 和每日主动消息的次数分开计；当前状态，不进备份。
+ */
+export async function bumpApptCount(now) {
+    await updateRecord(r => ({ record: { ...r, autoUsage: bumpApptUsage(r.autoUsage, now) } }));
     return true;
 }
 

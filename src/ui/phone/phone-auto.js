@@ -14,7 +14,7 @@
 
 import { state, ui } from '../state.js';
 import { endpointById, endpointsLoading, endpointsUnavailable, refProblem, onEndpointsChange } from '../model-picker.js';
-import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, phoneWriteBlocked, startAppointment, finishAppointment, bumpAutoUsage } from './phone-store.js';
+import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, phoneWriteBlocked, startAppointment, finishAppointment, bumpAutoUsage, bumpApptCount } from './phone-store.js';
 import { phoneReply, isPhoneBusy } from './phone-gen.js';
 import { isShowingSession } from './chat/chat-app.js';
 import { roomRefresh } from './chat/chat-room.js';
@@ -22,7 +22,7 @@ import { showPhoneNotice } from './chat/chat-notify.js';
 import { cardInfo, themAvatarUrl } from './chat/chat-ui.js';
 import { phoneModelRef, previewOf } from '../../phone-data.js';
 import {
-    autoSettings, remainingToday, proactiveCandidates, dueAppointments, simulatedAt, lastActivityAt, proactiveNote, appointNote, appointAttemptOk, AUTO_RECHECK_MS,
+    autoSettings, remainingToday, apptRemainingToday, proactiveCandidates, dueAppointments, simulatedAt, lastActivityAt, proactiveNote, appointNote, appointAttemptOk, AUTO_RECHECK_MS,
 } from '../../phone-auto.js';
 
 /** 「现在几点」和随机数从这里拿（测试换掉它们就能造时间，不用真等） */
@@ -114,6 +114,9 @@ async function doCheck({ now, rand, reason }) {
             if ((why = gate())) return stop(why);
             if (isShowingSession(sessionId)) continue;
             const t = clock();
+            // 约定触发的请求每天的硬上限（APPOINT_DAILY_MAX，2026-11-29 复核后加的）：到了 = 今天到点的约定都留着不动（不加 tries、不算失败），第二天再说
+            if (apptRemainingToday(phoneMem.record, t) <= 0) { out.apptCapped = true; break; }
+            try { await bumpApptCount(t); } catch (e) { return stop(`约定的每日次数没写成：${e?.message ?? e}`); }   // 先落盘再花钱
             let tries = 0;
             try { tries = await startAppointment(sessionId, appt.id); } catch (e) { return stop(`约定的尝试次数没写成：${e?.message ?? e}`); }
             if (!tries) continue;   // 已经不在了（别处清空了）/ 已经试满了：不发
