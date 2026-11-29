@@ -186,6 +186,12 @@ export function buildPhonePrompt(args) {
     for (const x of Array.isArray(args.extras) ? args.extras : []) if (x && x.text) tailLines.push(`${x.label}：${x.text}`);
     // 「对方刚换了头像」（args.avatarNote，只带一次，phone-gen.js 判断要不要带）：放在末尾，前缀不动
     if (typeof args.avatarNote === 'string' && args.avatarNote) tailLines.push(args.avatarNote);
+    // 「对方正在听歌」（args.nowPlaying，phone-gen.js 只在用户亲手触发的请求里传、且播放器正在播才有）：放在末尾，前缀不动；没传 = 请求和以前逐字节一致
+    const np = args.nowPlaying;
+    if (np && typeof np.title === 'string' && np.title) {
+        const song = `《${np.title}》` + (np.artist ? ` - ${np.artist}` : '');
+        tailLines.push(`（对方正在听歌：${song}` + (np.lyric ? `，现在唱到：「${np.lyric}」` : '') + '。）');
+    }
     // 主动消息 / 约定到点的那次请求的说明（args.autoNote，phone-auto.js proactiveNote / appointNote）：放在整个提示的最末尾，前面的前缀一个字都不动
     if (typeof args.autoNote === 'string' && args.autoNote) tailLines.push(args.autoNote);
     const tail = tailLines.length ? { role: 'system', content: tailLines.join('\n') } : null;

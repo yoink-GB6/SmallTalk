@@ -2342,6 +2342,8 @@ export {};
 //   带时间戳的会滚动并高亮当前这句，点某一句跳到那里；纯文本只显示。
 //
 // ■ 给角色知道在听什么的接口（这次只留接口，不接进任何提示 / 请求）
+//   【接进手机聊天】phone-gen.js phonePromptFor 在非自动请求里取 nowPlaying() 放进 PhonePromptArgs.nowPlaying；phone-prompt.js 在最后那条 system 末尾加
+//   「（对方正在听歌：《歌名》 - 歌手，现在唱到：「歌词」。）」（没歌手 / 没歌词就省略那一段；没在播放 = 不加，请求逐字节不变）。自动请求（主动消息、约定、朋友圈、头像描述）不带。
 //   player.js 导出 nowPlaying() → null | {title: string, artist: string, lyric?: string, playing: true}
 //   只在正在播放（没暂停、没放完）时返回；lyric 是此刻这一句（只有带时间戳的歌词、已经唱到某句、那句不是空的才有）；artist 没有时是空字符串。纯读取，同步。
 //

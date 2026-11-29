@@ -119,6 +119,11 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     const events = await momentEventsFor(cardId, persona.name);
     if (events.length) args.momentEvents = events;
     if (!auto) args.avatarRule = avatarRule(args.webImage);
+    // 用户正在听什么（Music 的 nowPlaying()）：只给用户亲手触发的请求（平时发送 / 重新生成 / 「拼装」），自动请求不带。动态 import 放在函数体里
+    // （UI 模块顶层不能调兄弟模块；音乐模块本身没有加载副作用）；取不到就当没在听
+    if (!auto) {
+        try { const np = (await import('./music/player.js')).nowPlaying(); if (np) args.nowPlaying = np; } catch { /* 当没在听 */ }
+    }
     const profile = phoneMem.record?.profile ?? null;
     const avatarNoteAt = avatarNoteDue(profile, session);
     if (avatarNoteAt) args.avatarNote = avatarChangedNote(profile.avatarDesc);
