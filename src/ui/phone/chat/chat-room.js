@@ -30,7 +30,7 @@ import {
 } from '../phone-store.js';
 import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen } from '../phone-gen.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX } from '../../../phone-data.js';
-import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl } from './chat-ui.js';
+import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
 import { showPhoneNotice } from './chat-notify.js';
 import { openAssembly } from './chat-assembly.js';
 import { fileToPhoneImage } from '../pick-image.js';
@@ -43,6 +43,7 @@ const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
 let ctx = null;
 let sid = null;              // 现在打开的会话 id（没开 = null）
 let card = null;             // 对方的卡 {name, avatar}；卡删了 = null
+let themAv = '';             // 对方在手机里显示的头像（data URL；有聊天头像用它，没有用卡的头像，2026-11-29 types.js「头像」）。每次 render 重算
 let locked = null;           // 只能看的原因（卡被删了）；能聊 = null
 let stickerOpen = false;
 let drawing = 0;
@@ -287,7 +288,7 @@ function bubbleRow(m, i, s, mine, pos) {
         'aria-label': `${me ? '我' : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
     }, node, meta);
     onLongPress(bub, at => bubbleMenu(m.id, at));
-    const av = !pos.first ? avatarGap() : me ? mine() : avatarEl(locked ? '' : card?.avatar ?? '', nameNow(s));
+    const av = !pos.first ? avatarGap() : me ? mine() : avatarEl(locked ? '' : themAv, nameNow(s));
     return h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
 }
 
@@ -301,8 +302,10 @@ async function render({ bottom } = {}) {
     const id = sid;
     const s = await getSession(id);
     const myAv = await myAvatarUrl();
+    const tav = await themAvatarUrl(s?.chatAvatar?.img, card?.avatar ?? '');
     if (n !== drawing || sid !== id) return;
     if (!s) return;
+    themAv = tav;
     const stick = bottom ?? nearBottom();
     const now = new Date();
     const nodes = [];
@@ -339,7 +342,7 @@ function paintLive() {
     const stick = nearBottom();
     const msgs = (sessionNow()?.messages ?? []).filter(m => !live.replaces.includes(m.id));
     const prevThem = msgs.length > 0 && speaker(msgs[msgs.length - 1]) === 'them';   // 接在对方上一组后面：不再带头像
-    const av = k => (k === 0 && !prevThem ? avatarEl(card?.avatar ?? '', nameNow(sessionNow())) : avatarGap());
+    const av = k => (k === 0 && !prevThem ? avatarEl(locked ? '' : themAv, nameNow(sessionNow())) : avatarGap());
     const cls = k => `ph-bub-row them live${k === 0 && !prevThem ? ' grp-first' : ' cont'}`;
     // [图片:关键词] 的行（带 webq）生成中不画：搜图期间只有「正在输入」的三个点，等图或失败占位出来（2026-11-29 用户定的：不显示「正在找图」）
     const shown = live.bubbles.filter(b => !b.webq);
@@ -514,7 +517,7 @@ async function notifyReply(id, added) {
     if (!s) return;
     const first = s.messages[s.messages.length - added];
     const c = cardInfoCached().get(s.cards[0]);
-    showPhoneNotice({ sessionId: id, title: s.title || c?.name || '新消息', text: previewOf(first) || '发来一条消息', avatar: c?.avatar ?? '' });
+    showPhoneNotice({ sessionId: id, title: s.title || c?.name || '新消息', text: previewOf(first) || '发来一条消息', avatar: await themAvatarUrl(s.chatAvatar?.img, c?.avatar ?? '') });
 }
 
 // ───────────────────────────── 图片：选图、暂放、查看 ─────────────────────────────

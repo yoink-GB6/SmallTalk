@@ -26,10 +26,14 @@ export const photoPart = imageId => ({ content: PHOTO_TOKEN, image: imageId });
 /** 是不是图片气泡 */
 export const isPhotoMessage = m => isNonEmptyStr(m?.image);
 
-/** 一个会话里图片气泡引用的图片 id */
+/**
+ * 一个会话引用的图片 id：图片气泡的图 + 角色的聊天头像（PhoneSession.chatAvatar.img，2026-11-29，types.js「头像」）。
+ * 「谁引用谁删」靠它：换聊天头像 / 换回原来的 / 删好友时，旧头像图在同一个事务里删掉（头像是另存的一份，不和气泡共用 id，所以删气泡不会动头像，反过来也一样）。
+ */
 export function photoIdsOf(session) {
     const out = new Set();
     for (const m of Array.isArray(session?.messages) ? session.messages : []) if (isPhotoMessage(m)) out.add(m.image);
+    if (isNonEmptyStr(session?.chatAvatar?.img)) out.add(session.chatAvatar.img);
     return out;
 }
 

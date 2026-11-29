@@ -38,6 +38,7 @@ import {
 import { userParts } from '../../phone-reply.js';
 import { autoBaseAt, addAppointments, withAppointments, removeAppointment, normalizeAutoSettings, bumpUsage, startAppointmentTry, failAppointment } from '../../phone-auto.js';
 import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage, MAX_PHOTOS_PER_SEND } from '../../phone-photo.js';
+import { cleanAvatarDesc } from '../../phone-avatar.js';
 import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
 
 /** 内存里的手机数据。别的模块只读它；改一律走下面的函数 */
@@ -382,10 +383,15 @@ export async function sendUserSticker(id, stickerId) {
  *   at：这批气泡想要的时间（模拟的 / 约定时间；不给 = 现在）。在事务里按【现读的】会话再夹一次（phone-auto.js autoBaseAt：不早于最后一条、不早于已读位置），顺序不会乱；
  *   auto：气泡标上 auto: true（数「连着主动发了几批没回」用）；
  *   appointments：这次回复里认出来的约定（phone-auto.js parseAppointment 的结果），和气泡在同一次写里存进会话（最多 3 条）。parts 为空时同样不存。
+ * 头像（2026-11-29，types.js「头像」）：
+ *   avatar：角色在这次回复里换了聊天头像——{img: PhoneImage（新 id，另存的一份）, desc?} = 换上；{clear: true} = 换回角色卡的头像。
+ *     和气泡在同一次写里；旧头像图（不再被这个会话引用）由 updateSession 在同一个事务里删掉。parts 为空时同样不换。
+ *   avatarSeen：这次请求带了「对方刚换了头像」的提醒（值 = 那次换头像的时间）：记到会话上，下一次就不再带。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, appointments = [], doneAppt = null } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, appointments = [], doneAppt = null, avatar = null, avatarSeen = 0 } = {}) {
     if (!parts.length) return getSession(id);
     const now = new Date();
+    const newImages = avatar?.img ? [avatar.img] : [];
     return updateSession(id, s => {
         const base = at == null ? now.getTime() : autoBaseAt(at, s);
         const msgs = makeBubbles('assistant', parts, { newId: uid, now: base, gen, auto });
@@ -393,8 +399,20 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         // 约定触发的这次写下了气泡 = 成功：约定和气泡在同一次写里删掉（写完气泡、还没删约定时崩溃，下次就会重复发）
         if (doneAppt) n = removeAppointment(n, doneAppt);
         if (appointments.length) n = withAppointments(n, addAppointments(n.appointments, appointments, { now: now.getTime(), newId: uid }));
+        n = withChatAvatar(n, avatar);
+        if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
         return markAsRead ? markRead(n) : n;
-    });
+    }, { newImages });
+}
+
+/** 会话换上 / 去掉聊天头像（avatar 见 appendReply）；不用变 = 原对象 */
+function withChatAvatar(s, avatar) {
+    if (avatar?.img) {
+        const desc = cleanAvatarDesc(avatar.desc);
+        return { ...s, chatAvatar: { img: avatar.img.id, ...(desc ? { desc } : {}) } };
+    }
+    if (avatar?.clear && s.chatAvatar) { const { chatAvatar: _a, ...rest } = s; return rest; }
+    return s;
 }
 
 /**
@@ -721,7 +739,9 @@ export async function setPhoneAvatar({ dataUrl, w, h }) {
     if (!img) throw new Error('只能用 PNG、JPEG、WebP、GIF 图片');
     return updateRecord(r => {
         const old = normalizeProfile(r.profile)?.avatar;
-        const next = { ...r, profile: { ...(r.profile ?? {}), avatar: id } };
+        // 头像（2026-11-29，types.js「头像」）：旧头像的描述、「问过模型了」的记号作废；记下换头像的时间（每个好友的下一次请求据此带一句提醒）
+        const { avatarDesc: _d, avatarAsked: _q, ...base } = r.profile ?? {};
+        const next = { ...r, profile: { ...base, avatar: id, avatarAt: Date.now() } };
         const ops = [{ set: imageKey(id), value: img }];
         if (old && !usedImageIds(next).has(old)) ops.push({ del: imageKey(old) });
         return { record: next, ops };
@@ -737,6 +757,33 @@ export function clearPhoneAvatar() {
         const res = withProfile(r, rest);
         if (!res) return null;
         return { ...res, ops: usedImageIds(res.record).has(old) ? [] : [{ del: imageKey(old) }] };
+    });
+}
+
+/**
+ * 「看头像写描述」那次请求之前（phone-gen.js describeMyAvatar）：在个人资料上记下「这张头像已经问过了」（avatarAsked = 图片 id），【写成功才发】。
+ * 头像已经换了 / 这张已经问过 → 不写，返回 false（调用方就不发）。一次换头像最多问一次，刷新 / 崩溃也不会再问。
+ */
+export async function markAvatarAsked(avatarId) {
+    let ok = false;
+    await updateRecord(r => {
+        ok = false;
+        const p = normalizeProfile(r.profile);
+        if (!p?.avatar || p.avatar !== avatarId || p.avatarAsked === avatarId) return null;
+        ok = true;
+        return { record: { ...r, profile: { ...r.profile, avatarAsked: avatarId } } };
+    });
+    return ok;
+}
+
+/** 存头像的描述（只在个人资料现在还是这张头像时存；换掉了就丢掉这次的结果）。界面上哪都不显示 */
+export function setAvatarDesc(avatarId, desc) {
+    const d = cleanAvatarDesc(desc);
+    if (!d) return Promise.resolve(null);
+    return updateRecord(r => {
+        const p = normalizeProfile(r.profile);
+        if (!p?.avatar || p.avatar !== avatarId || p.avatarDesc === d) return null;
+        return { record: { ...r, profile: { ...r.profile, avatarDesc: d } } };
     });
 }
 

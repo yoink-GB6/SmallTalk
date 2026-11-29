@@ -14,7 +14,7 @@ import { icon } from '../icons.js';
 import { openMeetup } from '../phone.js';
 import { listSessions, cardsWithSession, addFriend, phoneWriteBlocked, onPhoneChange } from '../phone-store.js';
 import { INTRO_MAX } from '../../../phone-data.js';
-import { avatarEl, cardInfo, cardInfoCached, listTime, openDialog } from './chat-ui.js';
+import { avatarEl, cardInfo, cardInfoCached, listTime, openDialog, themAvatarUrl } from './chat-ui.js';
 import { plusMenu } from './chat-app.js';
 import { openRoom, startReply } from './chat-room.js';
 
@@ -39,6 +39,8 @@ export async function renderChatList() {
     // 卡名缓存还没有的卡（刚导入的）：重读一次
     let cards = cardInfoCached();
     if (sessions.some(s => s.cards?.[0] && !cards.has(s.cards[0]) && !s.locked)) cards = await cardInfo({ fresh: true }).catch(() => cards);
+    // 角色的聊天头像（2026-11-29，目录条目的 avatar）：有就用它，没有用卡的头像
+    const avs = await Promise.all(sessions.map(s => (s.locked ? '' : themAvatarUrl(s.avatar, cards.get(s.cards?.[0])?.avatar ?? ''))));
     if (n !== drawing) return;
     if (!sessions.length) {
         listBox.replaceChildren(h('div', { class: 'ph-empty ph-chat-empty', 'data-fk': 'chat-empty' }, icon('chat'),
@@ -47,8 +49,7 @@ export async function renderChatList() {
         return;
     }
     const now = new Date();
-    listBox.replaceChildren(...sessions.map(s => {
-        const card = cards.get(s.cards?.[0]);
+    listBox.replaceChildren(...sessions.map((s, k) => {
         const name = nameOf(s, cards);
         const unread = Number(s.unread) || 0;
         return h('button', {
@@ -56,7 +57,7 @@ export async function renderChatList() {
             'aria-label': `${name}${unread ? `，${unread} 条未读` : ''}${s.locked ? '（角色卡已删除，只能看）' : ''}`,
             onclick: () => openRoom(s.id).catch(e => toast(e?.message ?? String(e), 'error')),
         },
-            avatarEl(s.locked ? '' : card?.avatar ?? '', name),
+            avatarEl(avs[k], name),
             h('span', { class: 'ph-chat-row-main' },
                 h('span', { class: 'ph-chat-row-top' },
                     h('b', { class: 'ph-chat-row-name' }, name),

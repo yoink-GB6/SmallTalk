@@ -13,6 +13,7 @@
 import { findSticker, stickerToken, splitInput } from './phone-data.js';
 import { parseWebImageLine, webImageToken } from './phone-web.js';
 import { stripAppointTokens } from './phone-auto.js';
+import { stripAvatarTokens, isAvatarTokenPrefix } from './phone-avatar.js';
 
 /** 一行里的表情标记：[表情:名字] 或 [表情：名字]（全角冒号）。名字里不能有 ] 和换行 */
 export const STICKER_TOKEN = /\[表情[:：]\s*([^\]\n]*?)\s*\]/g;
@@ -126,8 +127,10 @@ export function userParts(text, stickers, opts) {
  *   content 是规范的「[图片:关键词]」；真的去搜、把结果写成 webimg 是 phone-gen.js 的事（这里是纯函数，不碰网络）。关着时这种行和普通文字一样。
  * 约定（2026-11-29，types.js「主动消息、约定」）：每一行里的 [约定:…] 标记【不管开关】一律去掉（写到一半没有右括号的也算），永远不显示成气泡；
  *   去掉的原文放进 appointments（只收已经写完的行里的；冒号后面那段原文，认不认得出、存不存由 phone-gen.js 决定）。去掉后这行空了就整行不要。
+ * 换头像（2026-11-29，types.js「头像」）：[换头像:…] / [搜图换头像:…] / [换回头像] 同样【不管开关】一律去掉、永远不显示（写到一半的也算），
+ *   已经写完的行里的放进 avatar（{kind, arg}[]，执不执行、执行哪一个由 phone-gen.js 决定）。
  * @param {{maxBubbles?: number, stickers?: {id: string, name: string}[], charName?: string, partial?: boolean, webImage?: boolean}} [opts]
- * @returns {{bubbles: {content: string, sticker?: string, webq?: string}[], pending: string, appointments: string[]}}
+ * @returns {{bubbles: {content: string, sticker?: string, webq?: string}[], pending: string, appointments: string[], avatar: {kind: string, arg: string}[]}}
  */
 export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '', partial = false, webImage = false } = {}) {
     const body = stripWrappers(text);
@@ -135,11 +138,13 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     // 流式中：最后一段还没遇到换行 = 没写完，单独放进 pending（它可能是半个表情标记，先不切）
     let pendingRaw = '';
     if (partial) pendingRaw = lines.pop() ?? '';
-    const bubbles = [], appointments = [];
+    const bubbles = [], appointments = [], avatar = [];
     for (const raw0 of lines) {
         const st = stripAppointTokens(raw0);
         appointments.push(...st.tokens);
-        const raw = st.line;
+        const av = stripAvatarTokens(st.line);
+        avatar.push(...av.tokens);
+        const raw = av.line;
         const line = cleanLine(raw, charName);
         if (!line || isTagLine(line)) continue;
         const q = webImage ? parseWebImageLine(line) : null;
@@ -153,9 +158,10 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         bubbles.push({ content: extra.map(b => b.content).join('\n') });   // 并起来的那个不再是表情气泡
     }
     // 没写完的那行：已经是一个完整标签、或像是标签写到一半（<di、</div）→ 先不画「正在输入」，等这行写完再判断
-    let pending = partial ? cleanLine(stripAppointTokens(pendingRaw).line, charName) : '';
+    let pending = partial ? cleanLine(stripAvatarTokens(stripAppointTokens(pendingRaw).line).line, charName) : '';
     if (pending && (isTagLine(pending) || /^<\/?[A-Za-z][^<>]*$/.test(pending))) pending = '';
     // 写到一半的「[约」「[约定」（冒号还没来）：也先不当「正在输入」的内容（它多半是约定标记，界面上只画三个点，这里只是不把半截字交出去）
     if (/^[[［【]\s*约?定?$/.test(pending)) pending = '';
-    return { bubbles, pending, appointments };
+    if (isAvatarTokenPrefix(pending)) pending = '';   // 「[换」「[搜图换头」：换头像标记写到一半，同样不交出去
+    return { bubbles, pending, appointments, avatar };
 }

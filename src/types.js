@@ -1474,6 +1474,7 @@ export {};
  * @property {string} [signature]  个性签名：去首尾空白、压成一行、最长 100 字；空 = 不写
  * @property {string} [avatar]     头像：'phoneimg:<id>' 的 id。上传规则同表情（phone-data.js imagePlan kind 'avatar'）：静态图长边超过 512 缩到 512 存 PNG，
  *                                 动图原样、最多 1 MB；换头像 = 新图写进去、指过去、旧图（没有别处在用的话）删掉，一个事务（phone-store.js setPhoneAvatar / clearPhoneAvatar）
+ * @property {string} [avatarDesc]  头像的描述 / [avatarAt] 换头像的时间 / [avatarAsked] 问过模型的那张头像 id（2026-11-29，见文件末尾「头像」；只在有 avatar 时认）
  * 规范化（phone-data.js normalizeProfile）：不是对象 = 没有；每个字段各自按上面的规则，不对就丢；三样都没有 = null（不写 profile）。不认识的字段原样保留。
  * 发给模型：name（没有就是「对方」）和 signature，见 PhonePromptArgs.persona。头像永远不发。
  */
@@ -1593,6 +1594,8 @@ export {};
  * @property {PhoneMessage[]} messages   旧 → 新（按 at 递增；at 相同按数组顺序）
  * @property {Highlight[]} [favorites]   收藏（见下面「收藏」）。一条都没有时不写
  * @property {true} [pinned]         置顶（会话列表排在最前）。只在置顶时写
+ * @property {{img: string, desc?: string}} [chatAvatar]   角色在手机 Chat 里的聊天头像（2026-11-29，见文件末尾「头像」）
+ * @property {number} [avatarSeen]  「对方刚换了头像」已经告知到哪一次（= PhoneProfile.avatarAt；见「头像」C）
  * 「只能看」（引用的卡被删了，用户定的）：不落盘，每次按「现在存储里有哪些卡」现算（phone-data.js sessionCardsMissing、phone-store.js sessionLocked）。
  *   卡从备份里回来了（同一个 id），会话自己就又能聊了。
  *
@@ -2092,3 +2095,45 @@ export {};
 //   恢复备份 / 导入进来的会话里的 custom 地址【照常显示】：它只是让浏览器去加载一张图（<img crossorigin=anonymous referrerpolicy=no-referrer>，不带 cookie、不带 referrer、不带任何凭据），
 //   和用户打开一个带外链图片的网页同一个程度；挡住的是内网 / 本机（不能被拿来探内网）。代价：手改的备份能让页面去加载某个公网地址（对方会知道这个 IP 打开过）——练手项目可以接受。
 //   crossorigin=anonymous 要求图床回 access-control-allow-origin：不回的图床显示成「图片加载失败」（「测试」时就能看出来）。
+
+// ───────────────────────────── 头像（2026-11-29；纯逻辑 src/phone-avatar.js，请求 / 执行 src/ui/phone/phone-gen.js，图 src/ui/phone/avatar-image.js，显示 chat-ui.js themAvatarUrl） ─────────────────────────────
+//
+// ■ A. 头像的描述（界面上不出现任何文字，每轮当人设带着）
+//   用户在 Me 页换了自己的头像（setPhoneAvatar 成功）→ me.js 调 phone-gen.js describeMyAvatar(新头像 id)：让手机用的模型看这张图、写一句简短的中文描述（phone-avatar.js avatarDescMessages / descFromReply），
+//   存到 PhoneProfile.avatarDesc。界面任何地方都不显示；失败 / 不能看图 / 没配模型 = 没有描述，不重试、不提示。清除头像 = 描述一起没了。
+//   花钱的规矩：一次换头像最多一次请求——发之前先把 PhoneProfile.avatarAsked = 头像 id 写进存储（phone-store.js markAvatarAsked，写成功才发；已经是这个 id = 不发）；
+//   只有换头像那一下会调到它（启动 / 刷新不补问），所以刷新 / 崩溃不重发。手机或 RP 正在生成：每秒看一次、最多等 2 分钟（AVATAR_DESC_WAIT_MS），等不到放弃这一次。
+//   不发：只读 / 停止保存 / 正在恢复、模型没配好（同 phone-auto.js 的判断）、phone-photo.js canSeeImages 为假（命令行类接口）、图读不出来。走 llm.js generate（同一个手机模型），usageLog: false。
+//   发给角色的提示：「关于我」那段（phone-data.js phonePersona，个性签名之后）加一行「头像：<描述>」（有才加）；
+//   「关于角色」那段：会话有聊天头像且有描述时，卡的 {{description}} 后面接一行「你现在的聊天头像：<描述>」（phone-prompt.js withCharAvatar）。位置固定，头像不变时前缀不变。
+//   用卡的原头像、没有描述时不自动花请求去生成描述（角色那段就不带这一行）。
+//
+// ■ B. 角色在 Chat 里的聊天头像（没有按钮，只能聊出来）
+//   PhoneSession.chatAvatar {img: 'phoneimg:<id>' 的 id, desc?: 描述（≤ 60 字，一行）}：覆盖角色卡的头像，只影响手机 Chat（会话列表、聊天画面、顶部通知；目录条目里另记 avatar = img），
+//   不动角色卡、RP 不变。图是【另存的一份】（新 id，过 imagePlan 'avatar' 缩到头像尺寸）：不和任何图片气泡共用 id——删了那个气泡头像还在，换掉头像气泡的图也不受影响。
+//   「谁引用谁删」：phone-photo.js photoIdsOf 把 chatAvatar.img 也算进这个会话引用的图，换头像 / 换回 / 删好友时旧图在同一个事务里删掉。清空聊天记录不动头像。
+//   标记行（角色在回复里单独写一行；和约定标记一样：永远不显示成气泡、写到一半也不显示、格式不对整行丢掉；半角全角括号冒号、【】都认；一次回复只认第一个格式对的）：
+//     [换头像:描述]       用这个会话里用户最近发的一张图片气泡的图（从末尾往前最近 30 个气泡内；找不到就什么都不做）。描述由角色顺手写，可以空：[换头像]
+//     [搜图换头像:关键词]  走角色搜图那条路（自定义接口 → 必应 → 维基）搜一张，下载下来存（credentials omit、no-referrer、cors、15 秒、≤ 8 MB）；搜不到 / 下载不了就什么都不做。描述 = 关键词。
+//                         「让对方可以发网上的图片」（ChatPreset.webImage）关着时无效。用户自己加的接口给的图床多半不回跨域头，下载不了 = 什么都不做
+//     [换回头像]          删掉聊天头像，回到角色卡的头像（本来就没有 = 什么都不做）
+//   执行时机：平时的请求（不是 auto）、回复里写下了至少一个气泡时，和气泡【同一次写】（appendReply 的 avatar）。回复只有标记没有字 = 当空回复，什么都不做。
+//   规则文字（phone-avatar.js avatarRule，平时的请求在系统提示里约定规则之后拼；固定的字，只随 webImage 开关有两种）：
+//     「你可以换自己在聊天软件里的头像，但只有对方明确提出让你换头像、或者你们商量好了要换时才用，每次回复最多一个，单独占一行：用对方刚发给你的那张图片当头像，写 [换头像:一句对这张图的简短描述]；
+//       自己去网上找一张，写 [搜图换头像:关键词]（关键词规则和发网上的图片一样）；换回原来的头像，写 [换回头像]。这一行对方看不到，页面会替你换好。」（webImage 关着时没有搜图那一句）
+//   主动消息 / 约定触发的自动请求：【不拼这条规则、也不执行这类标记】（标记照样去掉不显示）。
+//
+// ■ C. 换头像的提醒（只进请求，界面上没有）
+//   setPhoneAvatar 记 PhoneProfile.avatarAt = 换头像的时间。每个会话的下一次请求（平时的和自动的都算）在最后那条 system 里（时间那句之后、自动请求的说明之前）带一句
+//   「（对方刚换了头像：<描述>。）」（还没有描述就只说换了头像；phone-avatar.js avatarChangedNote），条件 avatarNoteDue：现在有头像、会话的 avatarSeen 比 avatarAt 早、会话建于这次换头像之前。
+//   这次回复写下了气泡 → 同一次写里记 PhoneSession.avatarSeen = avatarAt，之后就不再带（请求失败 / 空回复 = 下一次再带）。角色自己换的头像不用提醒它。清除头像不提醒。
+//
+// ■ 数据（默认值都不写；没用过的人存储形状不变；读入容错见各函数）
+//   PhoneProfile.avatarDesc   头像的描述（【设置】，跟着个人资料进备份：phone.profile.avatarDesc，头像的图丢了就不带；判重 / profileChanged 不看它）。只在有 avatar 时认
+//   PhoneProfile.avatarAt     换头像的时间（毫秒）    【当前状态】：不进备份（profileForBackup 去掉）；恢复时随个人资料整份换掉（= 没有，不提醒）
+//   PhoneProfile.avatarAsked  这张头像已经问过模型了（= 头像 id）  【当前状态】：同上
+//   PhoneSession.chatAvatar   见 B（【内容】，跟着会话进备份；图进 phone.photos（和聊天图片同一个勾），恢复时换新 id，备份里没带图 = 去掉聊天头像；
+//                             判重签名不看它，已经存在的会话恢复时不动它的头像）
+//   PhoneSession.avatarSeen   见 C（跟着会话走，判重签名不看）
+//   PhoneIndexEntry.avatar    = chatAvatar.img（能重建）
+// ■ 本任务新增的自动请求只有 describeMyAvatar 一条（换头像那一下、最多一次）；B 的搜图 / 下载只在角色写了标记的那次平时请求的回复之后发生，不是模型请求。

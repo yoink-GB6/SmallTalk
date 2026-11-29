@@ -14,6 +14,7 @@ import { makeUniqueNamer } from './migrate.js';
 import { isSensitivePresetField } from './preset-sanitize.js';
 import { cleanWebImg } from './phone-web.js';
 import { normalizeAutoSettings, normalizeAutoUsage, normalizeAppointments } from './phone-auto.js';
+import { cleanAvatarDesc, normalizeChatAvatar, normalizeAvatarSeen, userAvatarLine } from './phone-avatar.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -481,7 +482,7 @@ export function normalizeWallpaper(w) {
 
 export const PROFILE_NAME_MAX = 40;
 export const PROFILE_SIGNATURE_MAX = 100;
-const PROFILE_KNOWN = new Set(['name', 'signature', 'avatar']);
+const PROFILE_KNOWN = new Set(['name', 'signature', 'avatar', 'avatarDesc', 'avatarAt', 'avatarAsked']);
 
 /** 一行的短文字：压成一行、去首尾空白、最长 max 字（按码点，emoji 不切开）；空 = undefined（不写这个键） */
 function oneLine(v, max) {
@@ -504,7 +505,14 @@ export function normalizeProfile(p) {
     if (name) out.name = name;
     const sig = cleanSignature(p.signature);
     if (sig) out.signature = sig;
-    if (isNonEmptyStr(p.avatar)) out.avatar = p.avatar;
+    if (isNonEmptyStr(p.avatar)) {
+        out.avatar = p.avatar;
+        // 头像的附带字段（2026-11-29，types.js「头像」）：只在有头像时才认，没有头像就一起丢掉
+        const desc = cleanAvatarDesc(p.avatarDesc);
+        if (desc) out.avatarDesc = desc;
+        if (typeof p.avatarAt === 'number' && Number.isFinite(p.avatarAt) && p.avatarAt > 0) out.avatarAt = p.avatarAt;
+        if (isNonEmptyStr(p.avatarAsked)) out.avatarAsked = p.avatarAsked;
+    }
     if (!Object.keys(out).length) return null;
     return keepUnknown(out, p, PROFILE_KNOWN);
 }
@@ -532,7 +540,10 @@ export function usedImageIds(rec) {
  */
 export function orphanImageIds(rec, imageIds, sessions = []) {
     const used = usedImageIds(rec);
-    for (const s of Array.isArray(sessions) ? sessions : []) for (const m of Array.isArray(s?.messages) ? s.messages : []) if (isNonEmptyStr(m?.image)) used.add(m.image);
+    for (const s of Array.isArray(sessions) ? sessions : []) {
+        for (const m of Array.isArray(s?.messages) ? s.messages : []) if (isNonEmptyStr(m?.image)) used.add(m.image);
+        if (isNonEmptyStr(s?.chatAvatar?.img)) used.add(s.chatAvatar.img);   // 角色的聊天头像（2026-11-29）
+    }
     return [...imageIds].filter(id => !used.has(id));
 }
 
@@ -593,7 +604,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /** 好友验证消息最长几个字（按码点） */
@@ -636,6 +647,11 @@ export function normalizeSession(s) {
     if (s.autoMsg === false) out.autoMsg = false;
     const appts = normalizeAppointments(s.appointments);
     if (appts.length) out.appointments = appts;
+    // 头像（2026-11-29，types.js「头像」）：角色在 Chat 里的聊天头像 {img, desc?}、「对方换头像」已经告知到哪一次；坏了 = 没有
+    const av = normalizeChatAvatar(s.chatAvatar);
+    if (av) out.chatAvatar = av;
+    const seen = normalizeAvatarSeen(s.avatarSeen);
+    if (seen) out.avatarSeen = seen;
     return keepUnknown(out, s, SESSION_KNOWN);
 }
 
@@ -701,6 +717,8 @@ export function phonePersona(profile, intro) {
     const parts = [];
     if (p?.name) parts.push(`网名：${p.name}`);
     if (p?.signature) parts.push(`个性签名：${p.signature}`);
+    // 头像的描述（2026-11-29，types.js「头像」）：换头像时自动让模型看过一眼写下的；有才加。位置固定，头像不变时这段前缀不变
+    if (p?.avatar && p.avatarDesc) parts.push(userAvatarLine(p.avatarDesc));
     const i = cleanIntro(intro);
     if (i) parts.push(i);
     return { name: p?.name || PHONE_USER_FALLBACK, description: parts.join('\n') };
@@ -744,6 +762,8 @@ export function sessionIndexEntry(s) {
     if (s.pinned === true) e.pinned = true;
     // 用的是哪个聊天预设（不是默认时才写）：删预设时数「有几个会话在用它」不用把会话整条读出来
     if (s.presetId) e.presetId = s.presetId;
+    // 角色的聊天头像（2026-11-29）：会话列表只读目录，所以图片 id 也记在这里
+    if (s.chatAvatar?.img) e.avatar = s.chatAvatar.img;
     return e;
 }
 

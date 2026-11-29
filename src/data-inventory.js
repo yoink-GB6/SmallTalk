@@ -285,7 +285,9 @@ export const STORE_KEYS = {
         how: '备份里是顶层 phone.profile，头像的图内联成 avatar: {dataUrl, w?, h?}（图丢了就不带头像）。空浏览器：直接用备份的。'
             + '已有数据：备份里有、且和本机的不同（名字、签名、头像的图有一样不同；phone-backup.js profileChanged）才算一样可以应用的设置，并进「是否应用备份中的……」那句问话（问话里叫「手机个人资料」），'
             + '答「是」整份换成备份的，换下来的旧头像图在同一个事务里删掉；和壁纸跟着同一个回答。不在 global 里，所以不在 backup.js SETTING_KEYS 里。'
-            + '会发给模型：网名（{{user}}，没有就是固定的「对方」，不读 RP 的人设）和个性签名（phone-data.js phonePersona）；头像不发。前端卡和脚本读不到',
+            + '会发给模型：网名（{{user}}，没有就是固定的「对方」，不读 RP 的人设）和个性签名（phone-data.js phonePersona）；头像的图不发。前端卡和脚本读不到。'
+            + '头像的描述 avatarDesc（2026-11-29，types.js「头像」：换头像时自动让手机用的模型看一眼写的一句话，界面上哪都不显示）跟着个人资料走：进备份（phone.profile.avatarDesc，头像的图丢了就不带），'
+            + '判重 / profileChanged 不看它；每次请求作为「关于我」里的一行「头像：…」发给模型',
     },
     phoneSelection: {
         key: 'phone', what: 'PhoneRecord 里的【当前选择】：modelRef（手机聊天用的「接口 + 模型」，没有 = 跟 RP 的 chatModel）、lastPresetId（上次新建会话时选的聊天预设）',
@@ -297,6 +299,11 @@ export const STORE_KEYS = {
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '是行为开关（CLAUDE.md：当前选择包括行为开关）：存本机，导出时不带（phoneForBackup 只挑预设 / 表情 / 壁纸 / 资料 / 会话），恢复时本机的不动（planPhoneImport 以本机记录为底子）；'
             + '空浏览器 = 默认（开、每天 2 次）。总开关关着 = 主动消息和约定都不触发、平时的请求里不拼约定规则。规则见 types.js「主动消息、约定」',
+    },
+    phoneAvatarState: {
+        key: 'phone', what: 'PhoneRecord.profile 上头像的两个状态字段（2026-11-29，types.js「头像」）：avatarAt（换头像的时间，每个好友的下一次请求据此带一句「对方刚换了头像」）、avatarAsked（这张头像已经问过模型写描述了 = 头像 id，先落盘再花钱）',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '这台设备的状态：导出时去掉（phone-backup.js profileForBackup），恢复个人资料时随整份资料换掉（= 没有：不提醒、也不会补问）；只在有头像时认，清除头像一起没了。不发给模型（avatarAt 只决定要不要带那句提醒）',
     },
     phoneAutoUsage: {
         key: 'phone', what: 'PhoneRecord.autoUsage：今天已经做了几次主动消息判断、问过谁 {day: 本地日期, used, who?: 会话 id[]}（2026-11-29）',
@@ -319,13 +326,16 @@ export const STORE_KEYS = {
             + '角色搜图的气泡（2026-11-29，assistant 消息上的 webimg = {q, thumb?, full?, page?, title?}：关键词和维基共享资源的地址，不是本机存储的图；content 是「[图片:关键词]」）：跟着会话进备份，判重签名不看它；'
             + '读入时地址必须是 upload / thumb.wikimedia.org、必应缩略图域名（th.bing.com / *.mm.bing.net）开头的，文件页必须是 commons.wikimedia.org 开头的，否则丢掉（缩略图丢了 = 显示成「图片加载失败」的占位）；历史里发给模型的就是 content 那一行原文。'
             + '主动消息（2026-11-29）：autoMsg、appointments、消息上的 auto 都跟着会话进备份，判重签名不看它们（恢复时已有会话的约定不动，新会话带着自己的约定进来）；'
-            + '约定界面上哪都不显示，只在到点那次请求的末尾说明里发给模型（事由和时间）；清空聊天记录 / 删除好友时跟着没。规则见 types.js「主动消息、约定」',
+            + '约定界面上哪都不显示，只在到点那次请求的末尾说明里发给模型（事由和时间）；清空聊天记录 / 删除好友时跟着没。规则见 types.js「主动消息、约定」。'
+            + '头像（2026-11-29，types.js「头像」）：chatAvatar {img, desc?}（角色经回复里的标记换的聊天头像，图另存一份在 phoneimg:，只影响手机 Chat 的显示；desc 作为「关于角色」里的一行发给模型）、'
+            + 'avatarSeen（「对方刚换了头像」已经告知到哪一次）：都跟着会话进备份，判重签名不看；头像的图进 phone.photos（同一个勾），恢复时换新 id、备份里没带图就去掉聊天头像；已经存在的会话恢复时不动它的头像。'
+            + '换头像 / 换回 / 删好友时旧头像图同一个事务删掉（phone-photo.js photoIdsOf 把它算作这个会话引用的图）',
     },
     phoneimg: {
         key: 'phoneimg:<imageId>', what: '手机里的一张图（PhoneImage：data URL + 宽高）：一个表情、一张壁纸、个人头像，或聊天里用户发的一张图片（2026-11-29）。静态图超尺寸会缩（表情和头像 512、壁纸 2048、聊天图片 1536），动图（GIF、动态 WebP）原样',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: '表情的图跟着表情包文件导出 / 导入',
         how: '不按键原样搬：表情的图内联进备份 phone.stickers[].dataUrl（导出框里「带上表情包和聊天图片」取消勾选时不带，标 stickersOmitted），壁纸的图内联进 phone.wallpaper，头像的图内联进 phone.profile.avatar，'
-            + '聊天图片进 phone.photos[{id, dataUrl}]（同一个勾，取消时标 photosOmitted）。'
+            + '聊天图片、角色的聊天头像（2026-11-29）进 phone.photos[{id, dataUrl}]（同一个勾，取消时标 photosOmitted）。'
             + '恢复时新图换新 id（所以 fresh = remap；聊天图片不按内容判重，每个气泡各一张）。没被目录 / 壁纸 / 头像 / 图片气泡指着的孤儿图不导出、也不自动删（phone-data.js orphanImageIds 的说明）。'
             + '聊天图片删气泡 / 清空 / 删好友时同一个事务删掉。表情、壁纸、头像的图不发给模型；聊天图片见 phonechat 那一行',
     },

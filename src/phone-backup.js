@@ -101,7 +101,8 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
         else out.stickersOmitted = true;
     }
     // 聊天图片：按会话、按气泡的顺序，同一个 id 只带一次
-    const photoIds = [...new Set(sessions.flatMap(s => s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image)))].filter(id => images.has(id));
+    // 角色的聊天头像（2026-11-29，types.js「头像」）也跟着这一组走（同一个勾）：id 和 sessions 里的 chatAvatar.img 对得上
+    const photoIds = [...new Set(sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : [])]))].filter(id => images.has(id));
     if (photoIds.length) {
         if (stickers) out.photos = photoIds.map(id => ({ id, ...inlineImage(images.get(id)) }));
         else out.photosOmitted = true;
@@ -114,9 +115,10 @@ const inlineImage = img => ({ dataUrl: img.dataUrl, ...(img.w ? { w: img.w } : {
 function profileForBackup(profile, images) {
     const p = normalizeProfile(profile);
     if (!p) return null;
-    const { avatar, ...rest } = structuredClone(p);
+    // avatarAt / avatarAsked（换头像的时间、问过模型的记号，2026-11-29）是这台设备的状态，不带；头像的描述 avatarDesc 跟着头像的图走（图丢了就不带）
+    const { avatar, avatarAt: _t, avatarAsked: _q, avatarDesc, ...rest } = structuredClone(p);
     const img = avatar && images.get(avatar);
-    const out = { ...rest, ...(img ? { avatar: inlineImage(img) } : {}) };
+    const out = { ...rest, ...(img ? { avatar: inlineImage(img), ...(avatarDesc ? { avatarDesc } : {}) } : {}) };
     return Object.keys(out).length ? out : null;
 }
 
@@ -213,10 +215,12 @@ const backupImage = v => (isObj(v) ? normalizeImage({ ...v, id: 'x' }) : null);
 function backupProfile(v) {
     if (!isObj(v)) return null;
     const avatar = backupImage(v.avatar);
-    const { avatar: _a, ...rest } = v;
-    const p = normalizeProfile(rest);
+    const { avatar: _a, avatarAt: _t, avatarAsked: _q, ...rest } = v;
+    // 头像的描述只在有头像时才认（normalizeProfile 的规则）：先拿占位 id 规范化，再把占位去掉（真的 id 由 planPhoneImport 给）
+    const p = normalizeProfile(avatar ? { ...rest, avatar: 'x' } : rest);
+    if (p) delete p.avatar;
     if (!p && !avatar) return null;
-    return { profile: p ?? {}, avatar };
+    return { profile: p && Object.keys(p).length ? p : {}, avatar };
 }
 
 /** 资料里能比较的部分：名字、签名、头像的图（不比图片 id——两边的 id 不会一样） */
@@ -453,6 +457,11 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
             readAt: lastAt,   // 恢复进来的都算已读
         };
         if (s.presetId) { const p = presetMap.get(s.presetId); if (p && p !== DEFAULT_PRESET_ID) rec.presetId = p; else delete rec.presetId; }
+        // 角色的聊天头像（2026-11-29）：另给一个新图片 id；备份里没带这张图（没勾图片 / 图丢了）→ 去掉聊天头像（回到角色卡的头像）
+        if (s.chatAvatar) {
+            const img = photoData.get(s.chatAvatar.img);
+            if (img) { const nid = newImageId(); out.images.push({ ...img, id: nid }); rec.chatAvatar = { ...s.chatAvatar, img: nid }; } else delete rec.chatAvatar;
+        }
         out.sessions.push(rec);
         bySig.set(sig, { session: rec, isNew: true });
         summary.sessionsAdded++;

@@ -10,6 +10,8 @@
 //   [历史]    最近 history 个气泡；相邻同角色的合成一条、用换行连起来；@深度的世界书条目插在相应位置
 //   [system]  「现在是……」+ extras + 自动请求的说明（timeHint 关掉、约定功能没开、没有 extras 也不是自动请求时没有这一条）
 //   约定功能开着时（2026-11-29）第一条 system 里还多一段固定的约定规则（args.appointRule），见 types.js「主动消息、约定」
+//   头像（2026-11-29，types.js「头像」）：平时的请求在约定规则之后再拼换头像的规则（args.avatarRule）；角色聊天头像的描述（args.charAvatarDesc）接在 {{description}} 后面；
+//   「对方刚换了头像」（args.avatarNote）放进最后那条 system（时间那句之后、自动请求的说明之前）。
 // 会变的东西（新气泡、时间）都在后面，前面的部分每次一样——接口的前缀缓存才命中得上。
 
 import { substitute } from './macros.js';
@@ -20,6 +22,7 @@ import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS,
 import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
 import { WEB_IMAGE_RULE, pagesBlock } from './phone-web.js';
 import { phoneTimeText } from './phone-auto.js';
+import { charAvatarLine, cleanAvatarDesc } from './phone-avatar.js';
 
 const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -35,6 +38,13 @@ export const squeezeBlankLines = s => String(s ?? '').replace(/\n[ \t]*(\n[ \t]*
  */
 export function stickerListText(stickers, withDesc) {
     return stickers.map(s => (withDesc && s.desc ? `${s.name}（${s.desc}）` : s.name)).join('、');
+}
+
+/** 卡的 description 后面接一行「你现在的聊天头像：…」（有描述才接；卡的 description 空着就只有这一行） */
+export function withCharAvatar(description, desc) {
+    const d = cleanAvatarDesc(desc);
+    if (!d) return description;
+    return description ? `${description}\n${charAvatarLine(d)}` : charAvatarLine(d);
 }
 
 /**
@@ -111,7 +121,7 @@ export function buildPhonePrompt(args) {
     const variables = { local: {}, global: structuredClone(args.globalVariables ?? {}) };
     const ctx = {
         user: userName, char: charName,
-        description: card.description ?? '', personality: card.personality ?? '', scenario: card.scenario ?? '', persona: persona.description ?? '',
+        description: withCharAvatar(card.description ?? '', args.charAvatarDesc), personality: card.personality ?? '', scenario: card.scenario ?? '', persona: persona.description ?? '',
         chat: hist.map(({ role, name, content }) => ({ role, name, content })),
         variables, outlets: {}, now, seed: args.seed ?? '',
     };
@@ -147,6 +157,8 @@ export function buildPhonePrompt(args) {
     if (args.webImage) parts.push(WEB_IMAGE_RULE);
     // 约定的规则（args.appointRule，2026-11-29：总开关和这个好友的开关都开着时 phone-gen.js 才传 phone-auto.js APPOINT_RULE）：同样是固定的字、固定的位置
     if (typeof args.appointRule === 'string' && args.appointRule) parts.push(args.appointRule);
+    // 换头像的规则（args.avatarRule，phone-avatar.js avatarRule；平时的请求才有，自动请求不传）：同样是固定的字、固定的位置
+    if (typeof args.avatarRule === 'string' && args.avatarRule) parts.push(args.avatarRule);
     if (preset.stickers && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
         parts.push(squeezeBlankLines(sub(preset.stickerHint.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));
@@ -158,6 +170,8 @@ export function buildPhonePrompt(args) {
     // forceTime（2026-11-29）：约定功能开着时角色要靠这一句算「明天」是几号，预设关了 timeHint 也照样带
     if (preset.timeHint || args.forceTime) tailLines.push(`现在是 ${phoneTimeText(now)}。`);
     for (const x of Array.isArray(args.extras) ? args.extras : []) if (x && x.text) tailLines.push(`${x.label}：${x.text}`);
+    // 「对方刚换了头像」（args.avatarNote，只带一次，phone-gen.js 判断要不要带）：放在末尾，前缀不动
+    if (typeof args.avatarNote === 'string' && args.avatarNote) tailLines.push(args.avatarNote);
     // 主动消息 / 约定到点的那次请求的说明（args.autoNote，phone-auto.js proactiveNote / appointNote）：放在整个提示的最末尾，前面的前缀一个字都不动
     if (typeof args.autoNote === 'string' && args.autoNote) tailLines.push(args.autoNote);
     const tail = tailLines.length ? { role: 'system', content: tailLines.join('\n') } : null;

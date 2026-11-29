@@ -20,6 +20,7 @@ import { h } from '../../dom.js';
 import { onEndpointsChange } from '../../model-picker.js';
 import { ensurePhoneLoaded, onPhoneChange, phoneProfile, setPhoneProfile, setPhoneAvatar, clearPhoneAvatar, avatarImage, phoneWriteBlocked } from '../phone-store.js';
 import { fileToPhoneImage } from '../pick-image.js';
+import { describeMyAvatar } from '../phone-gen.js';
 import { icon } from '../icons.js';
 import { PROFILE_NAME_MAX, PROFILE_SIGNATURE_MAX } from '../../../phone-data.js';
 import { menuBelow } from './chat-ui.js';
@@ -156,7 +157,10 @@ function drawHome() {
         if (!file) return;
         await attempt(async () => {
             const img = await fileToPhoneImage(file, 'avatar');
-            await setPhoneAvatar({ dataUrl: img.dataUrl, w: img.w, h: img.h });
+            const rec = await setPhoneAvatar({ dataUrl: img.dataUrl, w: img.w, h: img.h });
+            // 换成了：让手机用的模型看一眼写一句描述（之后每次当人设带着；界面上哪都不显示、失败不提示。规矩见 phone-gen.js describeMyAvatar）
+            const id = rec?.profile?.avatar;
+            if (id) describeMyAvatar(id);
         });
     });
     if (hasAvatar) {

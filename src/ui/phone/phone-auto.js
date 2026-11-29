@@ -19,7 +19,7 @@ import { phoneReply, isPhoneBusy } from './phone-gen.js';
 import { isShowingSession } from './chat/chat-app.js';
 import { roomRefresh } from './chat/chat-room.js';
 import { showPhoneNotice } from './chat/chat-notify.js';
-import { cardInfo } from './chat/chat-ui.js';
+import { cardInfo, themAvatarUrl } from './chat/chat-ui.js';
 import { phoneModelRef, previewOf } from '../../phone-data.js';
 import {
     autoSettings, remainingToday, proactiveCandidates, dueAppointments, simulatedAt, lastActivityAt, proactiveNote, appointNote, appointAttemptOk, AUTO_RECHECK_MS,
@@ -66,7 +66,7 @@ async function notify(id, added) {
     if (!s) return;
     const first = s.messages[s.messages.length - added];
     const c = (await cardInfo().catch(() => new Map())).get(s.cards[0]);
-    showPhoneNotice({ sessionId: id, title: s.title || c?.name || '新消息', text: previewOf(first) || '发来一条消息', avatar: c?.avatar ?? '' });
+    showPhoneNotice({ sessionId: id, title: s.title || c?.name || '新消息', text: previewOf(first) || '发来一条消息', avatar: await themAvatarUrl(s.chatAvatar?.img, c?.avatar ?? '') });
 }
 
 /** 发一次自动请求（phoneReply 的 auto），结果只记日志；不抛错 */

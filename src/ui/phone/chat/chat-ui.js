@@ -11,7 +11,7 @@ import { h } from '../../dom.js';
 import { state, persist } from '../../state.js';
 import { listCards } from '../../archive.js';   // 循环依赖：只在函数体里调用
 import { icon } from '../icons.js';
-import { avatarImage, phoneMem } from '../phone-store.js';
+import { avatarImage, phoneMem, getImage } from '../phone-store.js';
 
 // ───────────────────────────── 时间 ─────────────────────────────
 
@@ -90,6 +90,19 @@ export function myAvatarUrl() {
         myAvatar = avatarImage().then(img => img?.dataUrl ?? '', () => '');
     }
     return myAvatar;
+}
+
+/**
+ * 对方在手机 Chat 里显示的头像（2026-11-29，types.js「头像」）：这个好友有聊天头像（PhoneSession.chatAvatar.img / 目录条目的 avatar）→ 那张图；
+ * 没有、或图读不出来 → 角色卡的头像（cardAvatar，'' = 画名字的第一个字）。会话列表、聊天画面、顶部通知都用它；不动角色卡，RP 不变。
+ * @param {string|undefined} imgId
+ * @param {string} cardAvatar
+ * @returns {Promise<string>} data URL 或 ''
+ */
+export async function themAvatarUrl(imgId, cardAvatar = '') {
+    if (!imgId) return cardAvatar || '';
+    const img = await getImage(imgId).catch(() => null);
+    return img?.dataUrl || cardAvatar || '';
 }
 
 // ───────────────────────────── 弹框 ─────────────────────────────

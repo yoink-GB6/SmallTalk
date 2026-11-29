@@ -23,6 +23,12 @@
 //     只剩它 = 不写任何东西；写回的气泡带 auto: true、时间用 auto.at（事务里再夹一次，见 phone-store.js appendReply）。
 //   - 约定：总开关和这个好友的开关都开着时（phone-auto.js appointOn），平时的请求也在系统提示里拼固定的约定规则、末尾一定带「现在是……」；
 //     回复里的 [约定:…] 行 splitReply 不管开关一律去掉不显示，开着时认得出的和气泡在同一次写里存进会话（偷偷存，界面哪都不显示）。
+// 头像（2026-11-29，types.js「头像」）：
+//   - 平时的请求拼换头像的规则（avatarRule）；回复里的换头像标记 splitReply 一律去掉不显示，平时的请求里第一个认得出的由这里执行（resolveAvatar），
+//     结果和气泡在同一次写里换上（appendReply 的 avatar）。自动请求（主动消息 / 约定）不拼规则、不执行标记。
+//   - 角色聊天头像的描述进「关于角色」那段；用户头像的描述进「关于我」那段（phone-data.js phonePersona）；
+//     用户换了头像后，每个好友的下一次请求末尾带一句提醒（avatarNoteDue），写回时记 avatarSeen，只带这一次。
+//   - describeMyAvatar：用户换头像那一刻的「看头像写描述」请求——本模块里除 phoneReply 以外唯一发请求的地方，规矩见那个函数。
 
 import { store } from '../../store.js';
 import { cardKey } from '../../migrate.js';
@@ -36,9 +42,12 @@ import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImage
 import { extractUrls, freshUserTexts, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
 import { appointOn, APPOINT_RULE, parseAppointment, isSkipBubble } from '../../phone-auto.js';
 import { searchWebImage } from './web-image.js';
+import { avatarRule, avatarNoteDue, avatarChangedNote, pickAvatarAction, recentUserPhoto, avatarDescMessages, AVATAR_DESC_PARAMS, descFromReply } from '../../phone-avatar.js';
+import { dataUrlToAvatarImage, webHitToAvatarImage } from './avatar-image.js';
+import { endpointById, endpointsLoading, endpointsUnavailable, refProblem } from '../model-picker.js';
 import { fetchWebPages } from './web-page.js';
-import { state, persist } from '../state.js';
-import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked } from './phone-store.js';
+import { state, persist, ui } from '../state.js';
+import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc } from './phone-store.js';
 
 /**
  * splitReply 切出来的 [图片:关键词] 气泡（带 webq）：搜图，写成 webimg（{q, thumb, full?, page?, title?}；没搜到 / 出错 / 被停止 / 超出一次回复的上限 = 只有 {q}），并去掉 webq。
@@ -99,6 +108,12 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     const appoint = appointOn(phoneMem.record, session);
     if (appoint) { args.appointRule = APPOINT_RULE; args.forceTime = true; }
     if (auto?.note) args.autoNote = auto.note;
+    // 头像：角色聊天头像的描述（有才带）；平时的请求拼换头像的规则（自动请求不拼）；用户刚换了头像、这个好友还没被告知过 → 末尾带一句（只这一次）
+    if (session.chatAvatar?.desc) args.charAvatarDesc = session.chatAvatar.desc;
+    if (!auto) args.avatarRule = avatarRule(args.webImage);
+    const profile = phoneMem.record?.profile ?? null;
+    const avatarNoteAt = avatarNoteDue(profile, session);
+    if (avatarNoteAt) args.avatarNote = avatarChangedNote(profile.avatarDesc);
     const modelRef = phoneModelRef(phoneMem.record, state.chatModel);
     // 自动请求不带图（图只在用户发它的那一次请求里给模型看；自动请求不是那一次）
     const fresh = auto ? new Set() : freshPhotoIds(session.messages);
@@ -110,7 +125,31 @@ export async function phonePromptFor(session, { auto = null } = {}) {
             if (images.size) args.images = images;
         }
     }
-    return { args, modelRef, notes, photos: fresh.size, urls, appoint };
+    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt };
+}
+
+/**
+ * 回复里的换头像标记 → 要写的 avatar（appendReply 的参数）；做不成 = null（什么都不做、不提示）。
+ *   photo：这个会话里用户最近发的一张图（最近 30 个气泡内）另存一份；找不到 / 图不在 / 处理不了 = null。
+ *   search：「让对方可以发网上的图片」开着才认（pickAvatarAction 已经挡了）；走角色搜图那条路搜一张、下载下来另存一份；搜不到 / 下载不了 = null。描述用关键词。
+ *   reset：会话现在有聊天头像才有事做。
+ */
+async function resolveAvatar(action, session, signal) {
+    if (!action) return null;
+    if (action.kind === 'reset') return session?.chatAvatar ? { clear: true } : null;
+    if (action.kind === 'photo') {
+        const id = recentUserPhoto(session?.messages);
+        const src = id ? await getImage(id).catch(() => null) : null;
+        const img = src ? await dataUrlToAvatarImage(src.dataUrl) : null;
+        return img ? { img, ...(action.desc ? { desc: action.desc } : {}) } : null;
+    }
+    if (action.kind === 'search') {
+        const hit = await searchWebImage(action.q, { signal });
+        if (signal?.aborted) return null;
+        const img = hit ? await webHitToAvatarImage(hit, { signal }) : null;
+        return img ? { img, desc: action.q } : null;
+    }
+    return null;
 }
 
 /**
@@ -181,6 +220,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const appointNow = ctx.args.now;
         const appointments = ctx.appoint ? split.appointments.map(b => parseAppointment(b, appointNow)).filter(Boolean) : [];
         await resolveWebImages(bubbles, phoneGen.abort.signal);   // [图片:关键词] 的行：搜图，把结果记进气泡（没有这种行 = 什么都不做）
+        // 换头像的标记：只在平时的请求里、而且这次真的要写下气泡时才执行（一次回复只认第一个）
+        const avatar = !auto && bubbles.length ? await resolveAvatar(pickAvatarAction(split.avatar, { webImage: ctx.args.webImage }), session, phoneGen.abort.signal) : null;
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
         if (!bubbles.length && skipLines && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         if (!bubbles.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
@@ -188,7 +229,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
         const replaced = replaceIds.filter(id => still.has(id)).length;
-        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && !auto, replaceIds, appointments,
+        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && !auto, replaceIds, appointments, avatar, avatarSeen: ctx.avatarNoteAt,
             ...(auto ? { auto: true, at: auto.at, ...(auto.apptId ? { doneAppt: auto.apptId } : {}) } : {}) });
         return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {
@@ -198,4 +239,60 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         phoneGen.sessionId = null;
         phoneGen.abort = null;
     }
+}
+
+// ───────────────────────────── 「看头像写描述」（2026-11-29，types.js「头像」A） ─────────────────────────────
+
+/** 手机用的模型能不能用：能 = null（同 phone-auto.js 的判断） */
+function modelProblem(ref) {
+    if (endpointsLoading()) return '接口列表还在读';
+    if (endpointsUnavailable()) return '接口列表读不出来';
+    if (!ref || !endpointById(ref.endpoint)) return '手机用的模型没配好';
+    return refProblem(ref);
+}
+
+/** 正在进行的那一次（测试等它做完）；没有 = null */
+export let avatarDescWork = null;
+/** 手机 / RP 正在生成时最多等多久（之后放弃这一次，不再问） */
+export const AVATAR_DESC_WAIT_MS = 120000;
+
+/**
+ * 用户换了自己的头像之后（me.js 换头像成功时调，不 await）：让手机用的模型看一眼这张头像、写一句简短的中文描述，存到个人资料上（界面任何地方都不显示）。
+ * 花钱的规矩：
+ *   - 一次换头像最多一次请求：发之前先把「这张头像问过了」写进个人资料（phone-store.js markAvatarAsked，写成功才发）；已经问过 / 头像又换了 = 不发。
+ *     只有换头像那一下会调到这里，启动 / 刷新时不会补问，所以刷新、崩溃都不会重发；
+ *   - 手机或 RP 正在生成：每秒看一次，等它们结束（最多 AVATAR_DESC_WAIT_MS），等不到就放弃这一次（不再问，没有描述）；
+ *   - 不发：只读 / 停止保存 / 正在恢复、手机用的模型没配好、这个接口不能看图（phone-photo.js canSeeImages）、图读不出来；
+ *   - 失败（报错、回答是空的）：没有描述，不重试、不提示（控制台记一行，不带图片数据）。
+ *   - 和平时一样走 llm.js generate（同一个手机模型、同一套 key 规矩），usageLog: false。
+ * @param {string} avatarId   刚换上的头像的图片 id
+ * @returns {Promise<'done'|'skipped'|'failed'>}
+ */
+export function describeMyAvatar(avatarId) {
+    const p = runDescribe(avatarId).catch(e => { console.warn('[头像] 描述没写成（不重试）', scrubImageData(e?.message ?? String(e))); return 'failed'; });
+    avatarDescWork = p;
+    p.finally(() => { if (avatarDescWork === p) avatarDescWork = null; });
+    return p;
+}
+
+async function runDescribe(avatarId) {
+    await ensurePhoneLoaded();
+    for (let t = 0; (phoneGen.busy || ui.busy) && t < AVATAR_DESC_WAIT_MS; t += 1000) await new Promise(r => setTimeout(r, 1000));
+    if (phoneGen.busy || ui.busy) return 'skipped';
+    if (phoneWriteBlocked()) return 'skipped';
+    const prof = phoneMem.record?.profile;
+    if (!avatarId || prof?.avatar !== avatarId || prof.avatarAsked === avatarId) return 'skipped';
+    const ref = phoneModelRef(phoneMem.record, state.chatModel);
+    if (modelProblem(ref) || !canSeeImages(ref.endpoint)) return 'skipped';
+    const img = await getImage(avatarId).catch(() => null);
+    if (!img) return 'skipped';
+    if (!await markAvatarAsked(avatarId)) return 'skipped';   // 先落盘再花钱；写不成（被拒）会抛错 = 不发
+    const text = await generate(avatarDescMessages(img.dataUrl), {
+        endpoint: ref.endpoint, model: ref.model || undefined, params: { ...AVATAR_DESC_PARAMS },
+        promptCache: state.promptCache !== false, usageLog: false,
+    });
+    const desc = descFromReply(text);
+    if (!desc) return 'failed';
+    await setAvatarDesc(avatarId, desc);
+    return 'done';
 }
