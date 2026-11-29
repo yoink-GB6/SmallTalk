@@ -592,10 +592,11 @@ button.ph-notice:hover { background: var(--panel); }
 .ph-me-sig { flex: 0 1 auto; min-width: 0; color: var(--text); overflow-wrap: anywhere; cursor: text; }
 .ph-me-sig.empty { color: var(--dim); }
 .ph-me-edit { flex: 1; min-width: 0; box-sizing: border-box; }
-/* 菜单后面「每次带上最近的气泡数」一行 */
-.ph-me-hist { margin-top: 14px; }
-.ph-me-histline { display: flex; align-items: center; gap: 8px; }
+/* 「每次带上最近的气泡数」的数字框（2026-11-29 从 Me 首页挪进「聊天预设」页，用的是那页的 .ph-me-field.inline） */
 .ph-me-histnum { width: 84px; }
+/* 「聊天设置」页的两个小标题（聊天背景 / 自动消息）和「自动消息」那一组：和上面的背景隔开一点 */
+.ph-me-sechead { margin: 4px 0 8px; font-size: inherit; }
+.ph-me-autobox { margin-top: 20px; padding-top: 12px; border-top: var(--border-width) solid var(--line); }
 .ph-me-input { box-sizing: border-box; max-width: 100%; }
 
 /* 首页菜单：样子同 Settings 的 .ph-menu / .ph-menu-row（类名故意不同：phone.js 会遍历 .ph-menu-row 找红点，见 me.js） */

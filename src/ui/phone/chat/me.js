@@ -1,4 +1,4 @@
-// Chat 应用底部第三栏「Me」（个人设置）：头像、网名、签名，下面一行一项进五个下一页：收藏、聊天背景、表情包库、聊天预设、接口（手机用的模型）。
+// Chat 应用底部第三栏「Me」（个人设置）：头像、网名、签名，下面一行一项进五个下一页：收藏、聊天设置（聊天背景 + 自动消息）、表情包库、聊天预设、接口（手机用的模型）。
 //
 // 【和外壳的接缝（2026-11-29 定的签名）】
 //   Chat 应用的外壳（chat-app.js）负责底部三栏和标题栏；这一页只管自己那块内容和自己的下一页。
@@ -10,17 +10,18 @@
 //
 // 【网名】用户定的：这是「网名 / 昵称」，不是真名（真名写在各会话的好友验证消息里）。没填时显示淡色的占位字 nickname（不再借用 RP 人设的名字）。
 //   只有双击能改（触屏上连点两下，onDoubleTap 自己判断间隔）；没有铅笔按钮，也没做长按（和系统的选字手势冲突）。
-//   版面：第一行头像，第二行名字 + 签名，没有外框；下面是菜单，菜单后面一行「每次带上最近的气泡数」（默认聊天预设的 history）。
+//   版面：第一行头像，第二行名字 + 签名，没有外框；下面是菜单。
+//   （「每次带上最近的气泡数」2026-11-29 挪进了「聊天预设」页，用户定的；「聊天背景」这一行改名「聊天设置」，里面多了「自动消息」一组。）
 //
 // 所有写操作先问 phoneWriteBlocked（只读标签页 / 停止保存后 / 正在恢复备份）：不能写时控件灰掉并写明原因（applyBlocked）；
 // store 函数抛的 Error 一律 toast 它的 message。
 
 import { h } from '../../dom.js';
 import { onEndpointsChange } from '../../model-picker.js';
-import { phoneMem, ensurePhoneLoaded, onPhoneChange, phoneProfile, setPhoneProfile, setPhoneAvatar, clearPhoneAvatar, avatarImage, phoneWriteBlocked, saveChatPreset } from '../phone-store.js';
+import { ensurePhoneLoaded, onPhoneChange, phoneProfile, setPhoneProfile, setPhoneAvatar, clearPhoneAvatar, avatarImage, phoneWriteBlocked } from '../phone-store.js';
 import { fileToPhoneImage } from '../pick-image.js';
 import { icon } from '../icons.js';
-import { PROFILE_NAME_MAX, PROFILE_SIGNATURE_MAX, DEFAULT_PRESET_ID, PRESET_NUMBERS, resolvePreset } from '../../../phone-data.js';
+import { PROFILE_NAME_MAX, PROFILE_SIGNATURE_MAX } from '../../../phone-data.js';
 import { menuBelow } from './chat-ui.js';
 import { applyBlocked, attempt, blockNote, meIcon, sayError } from './me-common.js';
 import { makeFavorites } from './me-favorites.js';
@@ -32,7 +33,7 @@ import { makeModel } from './me-model.js';
 /** 下一页清单：id → 标题栏文字、首页菜单里的字、造页面的函数（第一次进才造） */
 const SUBS = {
     favorites: { title: '收藏', label: '收藏', make: nav => makeFavorites(nav) },
-    background: { title: '聊天背景', label: '设置聊天背景', make: () => makeBackground() },
+    background: { title: '聊天设置', label: '聊天设置', make: () => makeBackground() },
     stickers: { title: '表情包库', label: '表情包库', make: () => makeStickers() },
     preset: { title: '聊天预设', label: '聊天预设', make: () => makePreset() },
     model: { title: '接口', label: '接口', make: () => makeModel() },
@@ -177,30 +178,8 @@ function drawHome() {
         Object.entries(SUBS).map(([id, def]) => h('button', { class: 'ph-me-row', type: 'button', 'data-sub': id, onclick: () => showSub(id) },
             h('span', { class: 'ph-me-rowname' }, def.label), icon('chevron'))));
 
-    homeBody.replaceChildren(card, menu, historyRow());
+    homeBody.replaceChildren(card, menu);
     applyBlocked(root);
-}
-
-/**
- * 「每次带上最近的气泡数」：读写默认聊天预设的 history（和「聊天预设」页原来那个输入框是同一个值，那边已去掉，免得两处改同一个）。
- * 范围和夹取交给数据层的规范化（saveChatPreset）：存完下面会按存下来的值重画。
- * 输入期间 editing 记着 'history'，别处的数据变化不重画首页（会把正在敲的框弄没）。
- */
-function historyRow() {
-    const r = PRESET_NUMBERS.history;
-    const input = h('input', { type: 'number', class: 'ph-me-input ph-me-histnum', min: r.min, max: r.max, step: 1, 'data-w': '', 'data-fk': 'me-history',
-        value: String(resolvePreset(phoneMem.record, DEFAULT_PRESET_ID).preset.history), 'aria-label': '每次带上最近的气泡数' });
-    input.addEventListener('focus', () => { editing = 'history'; });
-    input.addEventListener('change', () => {
-        const v = input.value.trim();
-        if (v === '' || !Number.isFinite(Number(v))) return;   // 清空 = 不改，blur 后重画会填回原值
-        attempt(() => saveChatPreset({ id: DEFAULT_PRESET_ID, history: Number(v) }));
-    });
-    input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
-    input.addEventListener('blur', () => { if (editing === 'history') { editing = null; if (current === null) paintHome(); } });
-    return h('div', { class: 'ph-me-hist' },
-        h('label', { class: 'ph-me-histline' }, h('span', { class: 'ph-me-rowname' }, '每次带上最近的气泡数：'), input),
-        h('p', { class: 'ph-me-hint' }, '发给对方的最近聊天条数，越多越费额度；不会删除聊天记录。'));
 }
 
 /**

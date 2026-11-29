@@ -1,9 +1,12 @@
-// 「Me」→「设置聊天背景」：预览一小块聊天画面、选图片、恢复默认。
+// 「Me」→「聊天设置」（2026-11-29 以前叫「设置聊天背景」）：上面是聊天背景（预览一小块聊天画面、选图片、恢复默认），
+// 下面是「自动消息」一组（主动消息的总开关、每天问几次；规则见 types.js「主动消息、约定」）。
+// 自动消息的两样存在 PhoneRecord.auto（当前选择：存本机、不进备份），读写走 phone-store.js setAutoSettings。
 // 聊天背景是所有好友共用的一张图（存成 'chat' 位置的壁纸）。预览直接用 #phone 上的 CSS 变量 --ph-wall-chat（wallpaper.js 维护，
 // 换图 / 恢复默认 / 恢复备份后它自己会更新），所以这里不用自己读图；没设这个变量时 var(…, none) 退成纯色底，也就是「跟随主题」的样子。
 
 import { h, toast } from '../../dom.js';
-import { phoneMem, setWallpaper, clearWallpaper } from '../phone-store.js';
+import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings } from '../phone-store.js';
+import { autoSettings, AUTO_DAILY_MIN, AUTO_DAILY_MAX } from '../../../phone-auto.js';
 import { fileToPhoneImage } from '../pick-image.js';
 import { applyBlocked, attempt, blockNote } from './me-common.js';
 
@@ -17,9 +20,37 @@ export function makeBackground() {
     const preview = h('div', { class: 'ph-me-bgprev', 'data-fk': 'me-bg-preview', 'aria-label': '聊天背景预览', role: 'img' },
         h('div', { class: 'ph-me-bub them' }, '在吗？'),
         h('div', { class: 'ph-me-bub me' }, '在呢'));
-    const el = h('div', { class: 'ph-me-sub', 'data-sub': 'background' }, note, preview, status,
+    // ── 自动消息 ──
+    const autoOn = h('input', { type: 'checkbox', 'aria-label': '让好友主动给我发消息', 'data-w': '', 'data-fk': 'me-auto-on' });
+    const daily = h('input', { type: 'number', class: 'ph-me-input', min: AUTO_DAILY_MIN, max: AUTO_DAILY_MAX, step: 1, 'aria-label': '每天最多问几次', 'data-w': '', 'data-fk': 'me-auto-daily' });
+    autoOn.addEventListener('change', async () => { await attempt(() => setAutoSettings({ on: autoOn.checked })); syncAuto(true); });
+    daily.addEventListener('change', async () => {
+        const v = daily.value.trim();
+        if (v === '' || !Number.isFinite(Number(v))) return syncAuto(true);   // 清空 = 不改，退回原值
+        await attempt(() => setAutoSettings({ daily: Number(v) }));
+        syncAuto(true);   // 超范围的被数据层夹回来了：显示存下来的值
+    });
+    daily.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); daily.blur(); } });
+    const autoBox = h('section', { class: 'ph-me-autobox', 'data-fk': 'me-auto' },
+        h('h3', { class: 'ph-me-label ph-me-sechead' }, '自动消息'),
+        h('label', { class: 'ph-me-field check' }, autoOn, h('span', { class: 'ph-me-label' }, '让好友主动给我发消息'),
+            h('span', { class: 'ph-me-hint' }, '开着时，每次打开这个页面（或从别处切回来）会看看有没有好友该主动找你了：轮到的角色会被问一次要不要给你发消息，'
+                + '问一次就是一次请求（花一次额度），它也可能决定不发。页面没打开时什么都不会发生。关掉后一个都不问。每个好友还可以在聊天右上角的菜单里单独关。')),
+        h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每天最多问几次'), daily,
+            h('span', { class: 'ph-me-hint' }, `每天最多问几个好友要不要主动找你（同一个好友一天最多被问一次；和你聊过之后至少隔几个小时才会被问）。0 = 不问。（${AUTO_DAILY_MIN}–${AUTO_DAILY_MAX}）`)));
+
+    const el = h('div', { class: 'ph-me-sub', 'data-sub': 'background' }, note,
+        h('h3', { class: 'ph-me-label ph-me-sechead' }, '聊天背景'), preview, status,
         h('div', { class: 'ph-me-btnrow' }, pickBtn, resetBtn, input),
-        h('p', { class: 'ph-me-dim' }, '不设的话，聊天背景跟随当前的主题。这张图所有好友的聊天画面共用。'));
+        h('p', { class: 'ph-me-dim' }, '不设的话，聊天背景跟随当前的主题。这张图所有好友的聊天画面共用。'),
+        autoBox);
+
+    /** 自动消息的两个控件填回存下来的值。force：即使有焦点也改（刚存完、被夹回范围时） */
+    function syncAuto(force = false) {
+        const a = autoSettings(phoneMem.record);
+        autoOn.checked = a.on;
+        if (force || document.activeElement !== daily) daily.value = String(a.daily);
+    }
 
     input.addEventListener('change', async () => {
         const file = input.files?.[0];
@@ -42,6 +73,7 @@ export function makeBackground() {
 
     const hasWall = () => !!phoneMem.record?.wallpaper?.chat;
     function sync() {
+        syncAuto();
         status.textContent = hasWall() ? '现在用的是你选的图片。' : '现在跟随主题（没有设置图片）。';
         applyBlocked(el);
         if (!hasWall()) resetBtn.disabled = true;   // 没有可恢复的：灰掉（写在 applyBlocked 之后，不被它覆盖）
