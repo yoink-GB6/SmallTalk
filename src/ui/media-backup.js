@@ -42,6 +42,8 @@ import { renderShelf } from './phone/reading/reading-shelf.js';
 
 const enc = new TextEncoder();
 const isQuota = e => e?.name === 'QuotaExceededError' || /quota/i.test(String(e?.message ?? ''));
+/** 连着几首歌 / 几本书写入失败就停（认不出名字的配额错误兜底，2026-11-30） */
+export const WRITE_FAIL_STOP = 3;
 
 // ───────────────────────────── 导出 ─────────────────────────────
 
@@ -237,7 +239,10 @@ async function importMusic(zip, byPath, out, onProgress) {
     s.failed.push(...man.skipped);
 
     // 1. 每首歌的便宜检查：文件在不在、大小、文件头、指纹（只读开头结尾各 1 MB）
-    const ok = [];   // {t, blob（还没校验 CRC 的切片）, type, fp}
+    // 2026-11-30（复核查出的）：这里【不保留】音频的 Blob，只留指纹、大小和条目位置。stored 的条目切片不占内存无所谓，
+    // 但被压缩过的（用户解压后用系统工具重新压缩）要整首解压进内存才能看文件头 / 算指纹——以前这些解压出来的数据一直留在数组里，
+    // 几十首就能撑爆内存。现在解压出来、算完就丢；真正写入那一首时（第 4 步）再解压一次，写完即放：内存里一次最多一首
+    const ok = [];   // {t, size, entry, type, fp}
     for (const [i, t] of man.tracks.entries()) {
         onProgress?.(`正在检查音乐：${i + 1} / ${man.tracks.length}`);
         const e = byPath.get(t.file);
@@ -245,17 +250,18 @@ async function importMusic(zip, byPath, out, onProgress) {
         if (e.size === 0) { s.failed.push(`「${t.title}」：音频文件是空的`); continue; }
         if (e.size > MUSIC_MAX_BYTES) { s.failed.push(`「${t.title}」：音频超过 ${Math.round(MUSIC_MAX_BYTES / 1024 / 1024)} MB`); continue; }
         try {
-            const blob = await asBlob(zip, e, { maxSize: MUSIC_MAX_BYTES, verify: false });
+            let blob = await asBlob(zip, e, { maxSize: MUSIC_MAX_BYTES, verify: false });
             const sniff = sniffAudio(new Uint8Array(await blob.slice(0, 16).arrayBuffer()));
             if (!sniff) { s.failed.push(`「${t.title}」：不像音频文件`); continue; }
-            const type = t.type || sniff;
-            ok.push({ t, blob: blob.type === type ? blob : blob.slice(0, blob.size, type), entry: e, type, fp: await audioFingerprint(blob) });
+            const item = { t, size: blob.size, entry: e, type: t.type || sniff, fp: await audioFingerprint(blob) };
+            blob = null;   // 不留着（见上）
+            ok.push(item);
         } catch (err) { s.failed.push(`「${t.title}」：${err instanceof ZipError ? err.message : (err?.message ?? err)}`); }
     }
 
     // 2. 和本机比指纹：只给字节数和某首备份里的歌一样的本机歌算指纹（每首只读开头结尾 2 MB）
     const local = normalizeMusicIndex(await store.get(MUSIC_INDEX));
-    const sizes = new Set(ok.map(x => x.blob.size));
+    const sizes = new Set(ok.map(x => x.size));
     const localFp = new Map();
     for (const t of local.tracks) {
         if (!sizes.has(t.bytes)) continue;
@@ -282,6 +288,7 @@ async function importMusic(zip, byPath, out, onProgress) {
 
     // 4. 新歌：一首一个事务
     const fresh = plan.tracks.filter(t => !t.dup);
+    let streak = 0;   // 连着几首写入失败
     for (const [i, p] of fresh.entries()) {
         const x = byN.get(p.n), t = x.t;
         onProgress?.(`正在并入音乐：第 ${i + 1} / ${fresh.length} 首`);
@@ -317,10 +324,31 @@ async function importMusic(zip, byPath, out, onProgress) {
                 return ops;
             });
             s.added++;
+            streak = 0;
         } catch (e) {
             if (isQuota(e)) { out.stopped = `存储空间满了，停在第 ${i + 1} 首：前面的 ${s.added} 首已经并入，后面的${fresh.length - i} 首和书没有并入。可以删掉一些东西再恢复一次（已经进来的会自动跳过）`; break; }
             s.failed.push(`「${t.title}」：${e instanceof ZipError ? e.message : (e?.message ?? e)}`);
+            // 连着 WRITE_FAIL_STOP 首写入失败（不管错误名：有的浏览器配额满了报 UnknownError 之类，isQuota 认不出）→ 当成空间可能满了，停下（zip 本身坏了的 ZipError 不算写入失败）
+            if (!(e instanceof ZipError) && ++streak >= WRITE_FAIL_STOP) {
+                out.stopped = `连着 ${WRITE_FAIL_STOP} 首歌没能写进去，存储空间可能满了，先停下：前面的 ${s.added} 首已经并入，后面的 ${fresh.length - i - 1} 首和书没有并入。可以删掉一些东西再恢复一次（已经进来的会自动跳过）`;
+                break;
+            }
         }
+    }
+    // 5. 这次新建、备份里本来有歌、最后却一首都没进来的歌单删掉（默认歌单除外）：不留因失败而空着的歌单，摘要里的「新建 N 个歌单」相应减掉（2026-11-30 复核查出的）。
+    //    备份里本来就是空的歌单（用户建了还没放歌）照样建出来、不删
+    const created = new Set(plan.lists.filter(l => l.create && l.id !== DEFAULT_LIST_ID && l.seq?.length).map(l => l.id));
+    if (created.size && s.listsAdded) {
+        try {
+            let removed = 0;
+            await patchPhone([MUSIC_INDEX], ([rawIdx]) => {
+                const idx = normalizeMusicIndex(rawIdx);
+                const keep = idx.lists.filter(l => !(created.has(l.id) && !l.ids.length));
+                removed = idx.lists.length - keep.length;
+                return removed ? [{ set: MUSIC_INDEX, value: { ...idx, lists: keep } }] : [];
+            });
+            s.listsAdded = Math.max(0, s.listsAdded - removed);
+        } catch (e) { console.warn('空歌单没删成', e?.message ?? e); }
     }
     return s;
 }
@@ -346,6 +374,7 @@ async function importBooks(zip, byPath, out, onProgress) {
         return localFp.get(e.id);
     };
 
+    let streak = 0;   // 连着几本写入失败（只数写入那一步；文件坏了 / 形状不对的不算）
     for (const [i, item] of man.books.entries()) {
         onProgress?.(`正在并入书：第 ${i + 1} / ${man.books.length} 本`);
         const e = byPath.get(item.file);
@@ -396,9 +425,14 @@ async function importBooks(zip, byPath, out, onProgress) {
             });
             s.added++;
             fpToId.set(fp, id);
+            streak = 0;
         } catch (err) {
             if (isQuota(err)) { out.stopped = `存储空间满了，停在第 ${i + 1} 本书：前面的已经并入，后面的没有并入。可以删掉一些东西再恢复一次（已经进来的会自动跳过）`; break; }
             s.failed.push(`《${book.title}》：${err?.message ?? err}`);
+            if (++streak >= WRITE_FAIL_STOP) {   // 同音乐：认不出名字的配额错误兜底
+                out.stopped = `连着 ${WRITE_FAIL_STOP} 本书没能写进去，存储空间可能满了，先停下：停在第 ${i + 1} 本，后面的没有并入。可以删掉一些东西再恢复一次（已经进来的会自动跳过）`;
+                break;
+            }
         }
     }
     return s;

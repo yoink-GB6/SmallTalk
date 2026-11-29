@@ -7,14 +7,15 @@
 // 怎么发：和平时的手机聊天【同一条路】——phone-gen.js phonePromptFor（同一个手机模型、同一套 key 规矩、同样不带图不抓网页的「自动请求」拼法）+ buildPhonePrompt
 //   + llm.js generate（usageLog: false），说明放在最末尾（args.autoNote），前面的前缀和这个角色平时的请求一样（提示缓存）。忙碌标记也是同一个 phoneGen.busy：
 //   朋友圈的请求进行时手机聊天发不出去（「手机里正在回复」），反过来也一样，同一时间整个手机只有一个请求。
-// 回复：只认动作标记（phone-moments.js parseMomentsReply），其余文字全部丢掉；不产生约定、不换头像（自动请求不拼那两条规则，回复也不看那两种标记）。
+// 回复：只认动作标记（phone-moments.js parseMomentsReply），其余文字全部丢掉；不产生约定、不换头像（2026-11-30 起那两条规则照拼——为了前缀和平时一致、命中提示缓存——
+//   但回复里的那两种标记一律不看）。总超时见 phone-gen.js AUTO_TIMEOUT_MS。
 //   新帖可以带一行 [配图:关键词]：走角色搜图那条路搜一张（web-image.js searchWebImage），只记关键词和地址（现搜不存）。
 //
 // UI 模块之间有故意保留的循环依赖：这个文件顶层只放声明，从兄弟 ui 模块导入的函数只在函数体里调用。
 
 import { generate } from '../../llm.js';
 import { state, ui } from '../state.js';
-import { phoneGen, phonePromptFor, phoneModelProblem } from './phone-gen.js';
+import { phoneGen, phonePromptFor, phoneModelProblem, armAutoTimeout, AUTO_TIMEOUT_ERROR } from './phone-gen.js';
 import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, phoneWriteBlocked } from './phone-store.js';
 import { momMem, ensureMomentsLoaded, takePending, clearPending, applyActions, cardNames, authorsOf, releaseHoldIfDone } from './moments-store.js';
 import { searchWebImage } from './web-image.js';
@@ -66,6 +67,8 @@ export async function momentsRequest(job, { clock, rand }) {
     phoneGen.sessionId = null;
     phoneGen.abort = new AbortController();
     inFlight = true;
+    // 朋友圈的请求全是自动的（phoneGen.sessionId 是 null、聊天画面上没有停止键）：总超时，到点 abort、当失败（2026-11-30，phone-gen.js AUTO_TIMEOUT_MS）
+    const timer = armAutoTimeout(phoneGen.abort);
     try {
         const why = await sessionLocked(sessionId);
         if (why) return { ...out, error: why };
@@ -88,7 +91,7 @@ export async function momentsRequest(job, { clock, rand }) {
                 params: ctx.args.preset.params, promptCache: state.promptCache !== false, usageLog: false,
             });
         } catch (e) {
-            return { ...out, error: e?.name === 'AbortError' ? '停止了' : scrubImageData(e?.message ?? String(e)) };
+            return { ...out, error: timer.timedOut() ? AUTO_TIMEOUT_ERROR : e?.name === 'AbortError' ? '停止了' : scrubImageData(e?.message ?? String(e)) };
         }
         const parsed = parseMomentsReply(text, { refs: view.refs, kind: job.kind, ...(ctx.args.webSources ? { sources: ctx.args.webSources } : {}) });
         if (!parsed.actions.length) return { ...out, ok: true, skipped: true, added: { posts: 0, comments: 0, likes: 0 } };
@@ -104,8 +107,9 @@ export async function momentsRequest(job, { clock, rand }) {
         const added = await applyActions(job.cardId, parsed.actions, { kind: job.kind, now: clock(), rand });
         return { ...out, ok: true, added };
     } catch (e) {
-        return { ...out, error: scrubImageData(e?.message ?? String(e)) };
+        return { ...out, error: timer.timedOut() ? AUTO_TIMEOUT_ERROR : scrubImageData(e?.message ?? String(e)) };
     } finally {
+        timer.disarm();
         phoneGen.busy = false;
         phoneGen.sessionId = null;
         phoneGen.abort = null;

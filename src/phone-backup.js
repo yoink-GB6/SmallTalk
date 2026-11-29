@@ -24,7 +24,8 @@ import {
 import { mergeHighlights } from './highlight.js';
 import { MOMENTS_KEY, normalizeMoments, momentsForBackup, momentsImageIds, planMomentsImport, momentsSummaryBits } from './phone-moments.js';
 import { makeUniqueNamer } from './migrate.js';
-import { CAL_KEY, normalizeCalendar, calendarForBackup, planCalendarImport, migrateAppointments, legacyToEvents } from './phone-calendar.js';
+import { momentsSettings, normalizeAutoSettings, MOMENTS_KEEP_MAX } from './phone-auto.js';
+import { CAL_KEY, normalizeCalendar, calendarForBackup, planCalendarImport, migrateAppointments, legacyToEvents, MAX_EVENTS } from './phone-calendar.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyStr = v => typeof v === 'string' && v !== '';
@@ -494,11 +495,25 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
     // 轮次、待发清单、已读位置不从备份拿（恢复不会触发任何请求）。进来的东西都算已读 ──
     const mp = planMomentsImport(backupPhone.moments, local?.moments ?? null, { mapCard, newId, newImageId, photoData });
     if (mp.rec) { out.moments = mp.rec; out.images.push(...mp.images); }
-    if (mp.summary.postsAdded || mp.summary.postsDup || mp.summary.commentsAdded || mp.summary.likesAdded) summary.moments = mp.summary;
+    // 保留条数（2026-11-30，复核查出的）：恢复后帖子总数超过当前的「保留条数」（auto.keep，默认 200）时，下一次任何朋友圈写入都会按它裁掉最旧的——
+    // 可能是本机原有的。所以在同一次恢复里把保留条数调高到刚好容得下（不超过上限 MOMENTS_KEEP_MAX），摘要里说一句。
+    // auto.keep 是「当前选择」类的设置、平时恢复不动它；这里是恢复唯一会改它的地方（只调高、不调低），原因同上（types.js「朋友圈」、data-inventory.js 'phone'）
+    if (mp.rec) {
+        const total = mp.rec.posts?.length ?? 0;
+        const keep = momentsSettings(record).keep;
+        if (total > keep) {
+            const raised = Math.min(total, MOMENTS_KEEP_MAX);
+            const auto = normalizeAutoSettings({ ...(record.auto ?? {}), keep: raised });
+            if (auto) record.auto = auto; else delete record.auto;
+            out.record = record;
+            mp.summary.keepRaised = raised;
+        }
+    }
+    if (mp.summary.postsAdded || mp.summary.postsDup || mp.summary.commentsAdded || mp.summary.likesAdded || mp.summary.postsOver || mp.summary.keepRaised) summary.moments = mp.summary;
     // ── 日历（2026-11-30，types.js「Calendar」）：事项取并集（给谁（换算后）+ 时间 + 事由 + 重复规则判重），进来的 since = 恢复那一刻（不触发任何请求）──
     const cp = planCalendarImport(backupPhone.calendar, local?.calendar ?? null, { mapCard, newId, now: nowMs, extra: legacyEvents });
     if (cp.rec) out.calendar = cp.rec;
-    summary.calendarAdded = cp.added; summary.calendarDup = cp.dup;
+    summary.calendarAdded = cp.added; summary.calendarDup = cp.dup; summary.calendarOver = cp.over ?? 0;
     if (out.sessions.length || out.favMerges.length) {
         const merged = localSessions.map(s => favChanged.get(s.id) ?? s);
         out.index = buildPhoneIndex([...merged, ...out.sessions]);
@@ -524,6 +539,7 @@ export function phoneSummaryBits(s) {
         : `${s.photosMissing} 张聊天图片备份里没有，会显示「图片不在这台设备上」`);
     bits.push(...momentsSummaryBits(s.moments));
     if (s.calendarAdded) bits.push(`新增 ${s.calendarAdded} 个日历事项`);
+    if (s.calendarOver) bits.push(`日历最多存 ${MAX_EVENTS} 个事项，备份里有 ${s.calendarOver} 个（先丢已经过去的）没有带进来`);
     // 换了壁纸 / 个人资料不在这里说：它们是设置，summaryText 的「已应用备份里的……」那一句里已经有「手机壁纸」「手机个人资料」
     // （settingsApplied 的 'phoneWallpaper' / 'phoneProfile'）
     return bits;

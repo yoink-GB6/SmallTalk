@@ -215,10 +215,37 @@ export function buildBook(text) {
     return { segs, toc, chars };
 }
 
-/** 读入一本书的正文记录（book:<id>）：形状不对返回 null；toc 里坏的项丢掉、越界的丢掉 */
+/**
+ * 正文记录的形状上限（2026-11-30 复核查出的：手改的 zip / 坏数据能塞进一本把阅读页卡死的书——几百万个空段、一段几 MB、上百万条目录）。
+ * 正常导入的书远到不了：一段约 SEG_TARGET 字（最长 SEG_MAX + 800 左右），20 MB 的书也就一万段上下；buildBook 不产生空段，目录不比段多。
+ */
+export const MAX_BOOK_SEGS = 200000;
+export const MAX_BOOK_TOC = 50000;
+export const MAX_SEG_CHARS = 50000;
+/** 空段比非空段多出这么多就算坏数据 */
+export const MAX_EXTRA_EMPTY_SEGS = 1000;
+
+/** 正文记录超出上面的上限：返回原因（给人看）；没问题 = null。形状不对（不是字符串数组）不归这里管 */
+export function bookRecordProblem(raw) {
+    const segs = raw?.segs;
+    if (!Array.isArray(segs)) return null;
+    if (segs.length > MAX_BOOK_SEGS) return `段数太多（${segs.length} 段，最多 ${MAX_BOOK_SEGS}）`;
+    if (Array.isArray(raw.toc) && raw.toc.length > MAX_BOOK_TOC) return `目录太长（${raw.toc.length} 条，最多 ${MAX_BOOK_TOC}）`;
+    let empty = 0;
+    for (const s of segs) {
+        if (typeof s !== 'string') continue;
+        if (s.length > MAX_SEG_CHARS) return `有一段太长（超过 ${MAX_SEG_CHARS} 字）`;
+        if (!s) empty++;
+    }
+    if (empty > segs.length - empty + MAX_EXTRA_EMPTY_SEGS) return `空段太多（${empty} 个）`;
+    return null;
+}
+
+/** 读入一本书的正文记录（book:<id>）：形状不对 / 超出上限（bookRecordProblem）返回 null；toc 里坏的项丢掉、越界的丢掉 */
 export function normalizeBookRecord(raw) {
     if (!isObj(raw) || !Array.isArray(raw.segs) || !raw.segs.length) return null;
     if (!raw.segs.every(s => typeof s === 'string')) return null;
+    if (bookRecordProblem(raw)) return null;   // 坏数据不能卡死阅读页：当读不出来
     const segs = raw.segs;
     const toc = (Array.isArray(raw.toc) ? raw.toc : [])
         .filter(e => isObj(e) && typeof e.t === 'string' && isInt(e.s) && e.s >= 0 && e.s < segs.length)

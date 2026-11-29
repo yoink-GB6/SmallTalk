@@ -31,7 +31,7 @@ import { phoneModelRef, previewOf } from '../../phone-data.js';
 import {
     autoSettings, remainingToday, proactiveCandidates, simulatedAt, lastActivityAt, proactiveNote, AUTO_RECHECK_MS,
 } from '../../phone-auto.js';
-import { dueSessions, dueFor, handledAt, dueBubbleAt, calendarDueNote, CAL_PER_CHECK } from '../../phone-calendar.js';
+import { dueSessions, dueFor, handledAt, dueBubbleAt, calendarDueNote, CAL_PER_CHECK, calendarHeld } from '../../phone-calendar.js';
 
 /** 「现在几点」和随机数从这里拿（测试换掉它们就能造时间，不用真等） */
 export const autoClock = { now: () => new Date(), rand: () => Math.random() };
@@ -176,7 +176,7 @@ async function proactivePart({ out, clock, random, load, skip, cardIds }) {
             // 前面的请求花了点时间：按现读的会话再算一次（期间用户可能发了消息 = 已经越过了）
             const t = clock();
             const s = await getSession(d.sessionId).catch(() => null);
-            const items = s && s.autoMsg !== false ? dueFor(events(), d.cardId, handledAt(s), t.getTime()) : [];
+            const items = s && s.autoMsg !== false && !calendarHeld(s) ? dueFor(events(), d.cardId, handledAt(s), t.getTime()) : [];   // 连着 2 批没回：不发、不推进（calendarHeld）
             if (!items.length) continue;
             let okWrite = false;
             try { okWrite = await setHandledUntil(d.sessionId, t.getTime()); } catch (e) { return `「已处理到」没写成：${e?.message ?? e}`; }   // 先落盘再花钱

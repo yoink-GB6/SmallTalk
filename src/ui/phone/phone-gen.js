@@ -25,8 +25,9 @@
 //     末尾一定带「现在是……」；回复里的 [约定:…] 行 splitReply 不管开关一律去掉不显示，开着时认得出的和气泡在同一个事务里存进日历（appendReply 的 calendarMarks）。
 //     平时的请求（不管开关）末尾带这个好友的日程（calendarPromptNote：接下来的事、已经到点还没提过的事）；一个事项都没有 = 不带，请求逐字节不变。
 // 头像（2026-11-29，types.js「头像」）：
-//   - 平时的请求拼换头像的规则（avatarRule）；回复里的换头像标记 splitReply 一律去掉不显示，平时的请求里第一个认得出的由这里执行（resolveAvatar），
-//     结果和气泡在同一次写里换上（appendReply 的 avatar）。自动请求（主动消息 / 约定）不拼规则、不执行标记。
+//   - 请求里拼换头像的规则（avatarRule；2026-11-30 起自动请求也拼，好让前缀和平时一致、命中提示缓存）；回复里单独占一行的换头像标记 splitReply 一律去掉不显示，
+//     平时的请求里第一个认得出的由这里执行（resolveAvatar），结果和气泡在同一次写里换上（appendReply 的 avatar）。自动请求（主动消息 / 日历 / 朋友圈）【不执行】标记。
+//   - 自动请求有总超时（AUTO_TIMEOUT_MS，2026-11-30），到点 abort、当失败；用户亲手发的没有。
 //   - 角色聊天头像的描述进「关于角色」那段；用户头像的描述进「关于我」那段（phone-data.js phonePersona）；
 //     用户换了头像后，每个好友的下一次请求末尾带一句提醒（avatarNoteDue），写回时记 avatarSeen，只带这一次。
 //   - describeMyAvatar：用户换头像那一刻的「看头像写描述」请求——本模块里除 phoneReply 以外唯一发请求的地方，规矩见那个函数。
@@ -38,16 +39,16 @@ import { cardKey } from '../../migrate.js';
 import { generate } from '../../llm.js';
 import { effectiveWiSettings } from '../../worldinfo.js';
 import { entriesForCard } from '../../books.js';
-import { buildPhonePrompt } from '../../phone-prompt.js';
+import { buildPhonePrompt, fixedRules } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, freshUserTexts, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
 import { appointOn, isSkipBubble } from '../../phone-auto.js';
-import { CALENDAR_RULE, parseCalendarMark, calendarPromptNote } from '../../phone-calendar.js';
+import { parseCalendarMark, calendarPromptNote } from '../../phone-calendar.js';
 import { calMem, ensureCalendarLoaded } from './calendar-store.js';   // 循环依赖：只在函数体里调用
 import { searchWebImage, webSourcesNow } from './web-image.js';
-import { avatarRule, avatarNoteDue, avatarChangedNote, pickAvatarAction, recentUserPhoto, avatarDescMessages, AVATAR_DESC_PARAMS, descFromReply } from '../../phone-avatar.js';
+import { avatarNoteDue, avatarChangedNote, pickAvatarAction, recentUserPhoto, avatarDescMessages, AVATAR_DESC_PARAMS, descFromReply } from '../../phone-avatar.js';
 import { dataUrlToAvatarImage, webHitToAvatarImage } from './avatar-image.js';
 import { endpointById, endpointsLoading, endpointsUnavailable, refProblem } from '../model-picker.js';
 import { fetchWebPages } from './web-page.js';
@@ -80,12 +81,32 @@ export const isPhoneBusy = () => phoneGen.busy;
 export function stopPhoneReply() { phoneGen.abort?.abort(); }
 
 /**
+ * 自动请求（主动消息、日历到点、朋友圈三种）的总超时（2026-11-30 复核查出的）：流在中途卡住时，整个手机一直「正在给别的好友回复」、没有停止键，
+ * 只能刷新；自动检查的 running 也一直不清。到点就 abort，当失败处理（不重试；各自「先落盘再花钱」的规则不变，所以不会因此再发一次）。
+ * 用户亲手发的请求不加这个（它们有停止键）。autoLimits.timeoutMs 是给测试改短用的。
+ */
+export const AUTO_TIMEOUT_MS = 3 * 60 * 1000;
+export const autoLimits = { timeoutMs: AUTO_TIMEOUT_MS };
+export const AUTO_TIMEOUT_ERROR = '自动请求超过 3 分钟没完成，停了（不重试）';
+
+/**
+ * 给一个自动请求的 AbortController 挂上总超时。返回 {disarm, timedOut()}：请求结束（finally）一定要 disarm。
+ * @param {AbortController} ctl
+ */
+export function armAutoTimeout(ctl) {
+    let fired = false;
+    const t = setTimeout(() => { fired = true; try { ctl.abort(); } catch { /* 已经结束 */ } }, autoLimits.timeoutMs);
+    return { disarm: () => clearTimeout(t), timedOut: () => fired };
+}
+
+/**
  * 一个会话这次生成要用的全部东西（BuildPhonePrompt 的参数）+ 用哪个模型。也给以后「看看发了什么」的调试界面用。
  * 卡：是当前 RP 卡就用内存里的（可能有还没保存的改动），否则读存储。世界书：和 RP 通的，按这张卡现在生效的现算（books.js entriesForCard）。
  * 图片（2026-11-29）：通道能看图（canSeeImages）时，把还没被回过的图片气泡（freshPhotoIds）的图读出来放进 args.images（读不到的不放，那个气泡就只是「[图片]」）；
  *   不能看图时不读，notes 里加 NO_VISION_NOTE。photos = 这次本来该带几张（不管能不能看）。
  * 自动请求（auto，2026-11-29）：不认网址、不读图（发网址 / 发图片只认用户刚发的一批）；args.autoNote = auto.note；args.now = auto.now（测试注入的时钟）。
- * 约定功能对这个会话开着（appointOn）：args.appointRule = CALENDAR_RULE、args.forceTime = true；appoint = true。
+ * 约定功能对这个会话开着（appointOn）：args.appointRule = CALENDAR_RULE（自动请求也拼，2026-11-30）；平时的请求另有 args.forceTime = true、appoint = true（自动请求 appoint = false：标记不存）。
+ * 换头像规则 args.avatarRule：平时、自动都拼（phone-prompt.js fixedRules）。
  * 日历（2026-11-30）：平时的请求 args.calendarNote = 这个好友的日程（有才放）；自动请求不放（因事项触发的那次自己的说明在 auto.note 里）。
  * @param {Object} session
  * @param {{auto?: {note: string, now?: Date}}} [o]
@@ -115,11 +136,14 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     };
     // 搜图的来源（2026-11-30）：规则里列出这一次能用的来源（必应、维基 + 用户加的、开着的接口的名字和「擅长什么」），切气泡时按同一份认 [图片@来源:…]
     if (args.webImage) args.webSources = await webSourcesNow();
-    // 约定：开着时拼固定的规则（位置固定，见 phone-prompt.js），末尾一定带时间（角色要靠它算日期）。关着时这两样都没有，请求和以前逐字节一致
-    // 自动请求（主动消息判断、约定到点）里【不拼约定规则、回复里的约定标记也不存】（2026-11-29 复核：约定触发的那次若还能写新约定，模型每次都给自己续一条，
-    // 约定触发的请求又不计每日次数——每次检查都会花钱）。自动请求里都不产生新约定
-    const appoint = !auto && appointOn(phoneMem.record, session);
-    if (appoint) { args.appointRule = CALENDAR_RULE; args.forceTime = true; }
+    // 约定（日历）：开着时拼固定的规则（位置固定，见 phone-prompt.js），平时的请求末尾一定带时间（角色要靠它算日期）。关着时都没有，请求和以前逐字节一致
+    // 2026-11-30（复核查出的花钱问题）：规则【自动请求也照拼】（phone-prompt.js fixedRules），让第一条 system 和这个会话平时的请求逐字节一致、命中提示缓存。
+    // 但自动请求（主动消息判断、日历到点、朋友圈）里【回复里的约定标记一律不存】（appoint = false；2026-11-29 复核：约定触发的那次若还能写新约定，
+    // 模型每次都给自己续一条，约定触发的请求又不计每日次数——每次检查都会花钱）。自动请求里都不产生新约定
+    const ruleOn = appointOn(phoneMem.record, session);
+    const appoint = !auto && ruleOn;
+    Object.assign(args, fixedRules({ appoint: ruleOn, webImage: args.webImage }));   // appointRule（开着才有）+ avatarRule
+    if (appoint) args.forceTime = true;   // 只动最后那条 system；自动请求的说明里自己带时间
     if (!auto) {
         try { await ensureCalendarLoaded(); } catch { /* 日历读不出来：当没有日程 */ }
         const note = calendarPromptNote(calMem.record?.events ?? [], session, args.now);
@@ -131,7 +155,6 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     // 朋友圈动态：它看得见的帖子 / 评论 / 点赞，每件事一行，并进历史（看不见的一条都不带）
     const events = await momentEventsFor(cardId, persona.name);
     if (events.length) args.momentEvents = events;
-    if (!auto) args.avatarRule = avatarRule(args.webImage);
     // 用户正在听什么（Music 的 nowPlaying()）：只给用户亲手触发的请求（平时发送 / 重新生成 / 「拼装」），自动请求不带。动态 import 放在函数体里
     // （UI 模块顶层不能调兄弟模块；音乐模块本身没有加载副作用）；取不到就当没在听
     if (!auto) {
@@ -199,6 +222,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
     phoneGen.busy = true;
     phoneGen.sessionId = sessionId;
     phoneGen.abort = new AbortController();
+    // 自动请求：总超时（见 AUTO_TIMEOUT_MS）。超时 = abort，下面按「出错」处理（error 换成 AUTO_TIMEOUT_ERROR）；finally 里 disarm、清忙碌标记
+    const timer = auto ? armAutoTimeout(phoneGen.abort) : null;
     let text = '', notes = [], stickers = [], maxBubbles = 5, charName = '';
     try {
         const why = await sessionLocked(sessionId);
@@ -232,14 +257,17 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
             });
         } catch (e) {
             aborted = e?.name === 'AbortError';
+            // 自动请求到了总超时：不算「用户停的」，算失败（收到的部分照「流到一半出错」的规矩留下）
+            if (timer?.timedOut()) { aborted = false; error = AUTO_TIMEOUT_ERROR; }
             // 报错里可能回显了请求内容（有的上游会）：base64 一律换掉；这次带了图就补一句「可能不能看图」
-            if (!aborted) error = scrubImageData(e?.message ?? String(e));
+            else if (!aborted) error = scrubImageData(e?.message ?? String(e));
             if (error && prompt.photos) error = photoErrorHint(error);
         }
         // 结束（或停止 / 出错）：收到多少存多少。最后一行也算写完了（不带 partial）
         const split = splitReply(text, opts);
-        // 自动请求：模型回的 [不发] 行去掉（只剩它 = 不想发，下面按「什么都不写」走，但不算出错）
-        const skipLines = auto ? split.bubbles.filter(isSkipBubble).length : 0;
+        // 模型回的 [不发] 行（含全角括号）去掉：自动请求里只剩它 = 不想发，下面按「什么都不写」走，但不算出错；
+        // 平时的请求里（2026-11-30）也去掉——以前会显示成一个写着「[不发]」的气泡；去掉后一个都不剩 = 按「回复是空的」处理
+        const skipLines = split.bubbles.filter(isSkipBubble).length;
         const bubbles = skipLines ? split.bubbles.filter(b => !isSkipBubble(b)) : split.bubbles;
         // 日历的标记：功能开着才认、才存（关着时 / 自动请求里 splitReply 已经把标记行去掉了，这里直接丢）。认不出的整条丢掉
         const calendarMarks = ctx.appoint ? split.appointments.map(b => parseCalendarMark(b, ctx.args.now)).filter(Boolean) : [];
@@ -247,7 +275,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         // 换头像的标记：只在平时的请求里、而且这次真的要写下气泡时才执行（一次回复只认第一个）
         const avatar = !auto && bubbles.length ? await resolveAvatar(pickAvatarAction(split.avatar, { webImage: ctx.args.webImage, ...(ctx.args.webSources ? { sources: ctx.args.webSources } : {}) }), session, phoneGen.abort.signal) : null;
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
-        if (!bubbles.length && skipLines && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
+        if (!bubbles.length && skipLines && auto && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         if (!bubbles.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
         // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）
         const before = await getSession(sessionId);
@@ -257,8 +285,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
             ...(auto ? { auto: true, at: auto.at } : {}) });
         return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {
-        return { ok: false, added: 0, replaced: 0, error: scrubImageData(e?.message ?? String(e)), notes };
+        return { ok: false, added: 0, replaced: 0, error: timer?.timedOut() ? AUTO_TIMEOUT_ERROR : scrubImageData(e?.message ?? String(e)), notes };
     } finally {
+        timer?.disarm();
         phoneGen.busy = false;
         phoneGen.sessionId = null;
         phoneGen.abort = null;

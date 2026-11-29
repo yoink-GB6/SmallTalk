@@ -22,7 +22,7 @@
 //                              原样存段，往返一个字都不会变。
 
 import { DEFAULT_LIST_ID, MUSIC_MAX_BYTES, LYRIC_MAX_CHARS } from './music.js';
-import { normalizeBookRecord, normalizeBookHighlights, MAX_BOOK_BYTES, cleanTitle } from './reading.js';
+import { normalizeBookRecord, bookRecordProblem, normalizeBookHighlights, MAX_BOOK_BYTES, cleanTitle } from './reading.js';
 import { crc32 } from './zip.js';
 
 export const MEDIA_FORMAT = 'smalltalk-media-backup';
@@ -256,6 +256,9 @@ export function cleanBooksManifest(raw) {
  */
 export function cleanBookFile(raw) {
     if (!isObj(raw)) return { error: '不是一个对象' };
+    // 段数 / 目录条数 / 单段长度 / 空段数的上限（reading.js bookRecordProblem，2026-11-30）：超了这本跳过、原因进报告
+    const problem = bookRecordProblem(raw);
+    if (problem) return { error: problem };
     const rec = normalizeBookRecord(raw);
     if (!rec) return { error: '正文的形状不对' };
     let chars = 0;

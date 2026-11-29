@@ -299,7 +299,9 @@ export const STORE_KEYS = {
             + '朋友圈的两样 moments?: 每天几轮「刷朋友圈」0–10（默认 2）、react?: false（用户发帖 / 评论后不让好友回应；默认开）、keep?: 朋友圈最多保留几条帖子 20–2000（默认 200；改小后下次写朋友圈时才裁），和主动消息的总开关互不相干',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '是行为开关（CLAUDE.md：当前选择包括行为开关）：存本机，导出时不带（phoneForBackup 只挑预设 / 表情 / 壁纸 / 资料 / 会话），恢复时本机的不动（planPhoneImport 以本机记录为底子）；'
-            + '空浏览器 = 默认（开、每天 2 次）。总开关关着 = 主动消息和约定都不触发、平时的请求里不拼约定规则。规则见 types.js「主动消息、约定」',
+            + '空浏览器 = 默认（开、每天 2 次）。总开关关着 = 主动消息和约定都不触发、平时的请求里不拼约定规则。规则见 types.js「主动消息、约定」。'
+            + '唯一的例外（2026-11-30）：恢复后朋友圈帖子总数超过 keep 时，恢复在同一次写里把 keep 调高到刚好容得下（≤ 2000，只调高；phone-backup.js planPhoneImport，摘要里说一句）——'
+            + '不调高的话下一次任何朋友圈写入就按 keep 裁掉最旧的帖子，可能是本机原有的（违反「内容取并集、本机的不删」）',
     },
     phoneAvatarState: {
         key: 'phone', what: 'PhoneRecord.profile 上头像的两个状态字段（2026-11-29，types.js「头像」）：avatarAt（换头像的时间，每个好友的下一次请求据此带一句「对方刚换了头像」）、avatarAsked（这张头像已经问过模型写描述了 = 头像 id，先落盘再花钱）',

@@ -10,7 +10,8 @@
 //   [历史]    最近 history 个气泡；相邻同角色的合成一条、用换行连起来；@深度的世界书条目插在相应位置
 //   [system]  「现在是……」+ extras + 自动请求的说明（timeHint 关掉、约定功能没开、没有 extras 也不是自动请求时没有这一条）
 //   约定功能开着时（2026-11-29）第一条 system 里还多一段固定的约定规则（args.appointRule），见 types.js「主动消息、约定」
-//   头像（2026-11-29，types.js「头像」）：平时的请求在约定规则之后再拼换头像的规则（args.avatarRule）；角色聊天头像的描述（args.charAvatarDesc）接在 {{description}} 后面；
+//   2026-11-30：日历规则和换头像规则平时的请求、自动请求都拼（fixedRules），同一个会话的第一条 system 和历史逐字节一致，只有最后那条 system 不同（提示缓存）。
+//   头像（2026-11-29，types.js「头像」）：在约定规则之后再拼换头像的规则（args.avatarRule）；角色聊天头像的描述（args.charAvatarDesc）接在 {{description}} 后面；
 //   「对方刚换了头像」（args.avatarNote）放进最后那条 system（时间那句之后、自动请求的说明之前）。
 //   日历（2026-11-30）：这个好友的日程（args.calendarNote）也放在最后那条 system 里，紧跟着时间那句。
 // 会变的东西（新气泡、时间）都在后面，前面的部分每次一样——接口的前缀缓存才命中得上。
@@ -26,10 +27,27 @@ import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS,
 import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
 import { webImageRule, pagesBlock } from './phone-web.js';
 import { phoneTimeText } from './phone-auto.js';
-import { charAvatarLine, cleanAvatarDesc } from './phone-avatar.js';
+import { charAvatarLine, cleanAvatarDesc, avatarRule } from './phone-avatar.js';
 import { mergeTimeline } from './phone-moments.js';
+import { CALENDAR_RULE } from './phone-calendar.js';
 
 const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
+
+/**
+ * 第一条 system 里那两段固定规则（日历规则 appointRule、换头像规则 avatarRule）：【平时的请求和自动请求（主动消息、日历到点、朋友圈三种）一律照拼】。
+ * 2026-11-30 复核查出的：以前只有平时的请求拼，自动请求的第一条 system 和平时不同，前缀永远命不中提示缓存（经 OpenRouter 调 anthropic/ 模型还按 2 倍写入价付）。
+ * 规则拼进去不等于执行：自动请求的回复里的日历标记、换头像标记照旧一律丢掉（phone-gen.js 只在平时的请求里存 / 执行；朋友圈只认动作标记）。
+ * @param {{appoint: boolean, webImage: boolean}} o   appoint：这个会话的日历功能开着（phone-auto.js appointOn）；webImage：「让对方可以发网上的图片」开着
+ * @returns {{appointRule?: string, avatarRule: string}}
+ */
+export function fixedRules({ appoint, webImage }) {
+    return { ...(appoint ? { appointRule: CALENDAR_RULE } : {}), avatarRule: avatarRule(!!webImage) };
+}
+
+/** 「对方正在听歌」进请求时的长度上限（按码点）：歌名、歌手各 80，当前那句歌词 100（歌词文件是用户导入的，一行可能很长） */
+export const NOW_PLAYING_TITLE_MAX = 80;
+export const NOW_PLAYING_LYRIC_MAX = 100;
+const clip = (s, n) => Array.from(String(s ?? '')).slice(0, n).join('');
 
 /** 「2026年11月28日 星期六 21:03」：写法搬到了 phone-auto.js（主动消息 / 约定的说明也用它），这里照旧导出，别处的 import 不用改 */
 export { phoneTimeText };
@@ -173,7 +191,7 @@ export function buildPhonePrompt(args) {
     if (args.webImage) parts.push(webImageRule(args.webSources));
     // 约定的规则（args.appointRule，2026-11-29：总开关和这个好友的开关都开着时 phone-gen.js 才传 phone-auto.js APPOINT_RULE）：同样是固定的字、固定的位置
     if (typeof args.appointRule === 'string' && args.appointRule) parts.push(args.appointRule);
-    // 换头像的规则（args.avatarRule，phone-avatar.js avatarRule；平时的请求才有，自动请求不传）：同样是固定的字、固定的位置
+    // 换头像的规则（args.avatarRule，phone-avatar.js avatarRule；2026-11-30 起平时的请求和自动请求都传，见 fixedRules）：同样是固定的字、固定的位置
     if (typeof args.avatarRule === 'string' && args.avatarRule) parts.push(args.avatarRule);
     if (preset.stickers && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
@@ -195,8 +213,11 @@ export function buildPhonePrompt(args) {
     // 「对方正在听歌」（args.nowPlaying，phone-gen.js 只在用户亲手触发的请求里传、且播放器正在播才有）：放在末尾，前缀不动；没传 = 请求和以前逐字节一致
     const np = args.nowPlaying;
     if (np && typeof np.title === 'string' && np.title) {
-        const song = `《${np.title}》` + (np.artist ? ` - ${np.artist}` : '');
-        tailLines.push(`（对方正在听歌：${song}` + (np.lyric ? `，现在唱到：「${np.lyric}」` : '') + '。）');
+        // 歌名 / 歌手 / 歌词各截一下（NOW_PLAYING_*_MAX）：都是用户导入的文件里来的，可能很长
+        const artist = typeof np.artist === 'string' ? clip(np.artist, NOW_PLAYING_TITLE_MAX) : '';
+        const lyric = typeof np.lyric === 'string' ? clip(np.lyric, NOW_PLAYING_LYRIC_MAX) : '';
+        const song = `《${clip(np.title, NOW_PLAYING_TITLE_MAX)}》` + (artist ? ` - ${artist}` : '');
+        tailLines.push(`（对方正在听歌：${song}` + (lyric ? `，现在唱到：「${lyric}」` : '') + '。）');
     }
     // 主动消息 / 约定到点的那次请求的说明（args.autoNote，phone-auto.js proactiveNote / appointNote）：放在整个提示的最末尾，前面的前缀一个字都不动
     if (typeof args.autoNote === 'string' && args.autoNote) tailLines.push(args.autoNote);

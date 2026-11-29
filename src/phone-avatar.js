@@ -25,6 +25,44 @@ export const AVATAR_PHOTO_LOOKBACK = 30;
 /** 搜图换头像时，下载一张图最多等多久、最大多少字节（超过的当下载不了；之后还要过 imagePlan 'avatar' 缩成头像尺寸） */
 export const AVATAR_FETCH_TIMEOUT_MS = 15000;
 export const AVATAR_FETCH_MAX_BYTES = 8 * 1024 * 1024;
+/** 搜图换头像下载下来的图，宽或高超过这个就放弃（解码前从文件头读尺寸；防一张几 MB 的图解码成几亿像素把页面拖死，2026-11-30） */
+export const AVATAR_FETCH_MAX_PX = 8000;
+
+/**
+ * 从图片文件头读宽高（不解码）：PNG（IHDR）、GIF（逻辑屏幕）、WebP（VP8 / VP8L / VP8X）、JPEG（第一个 SOF 段）。读不出 = null。
+ * @param {Uint8Array} b   文件开头的若干字节（JPEG 的 SOF 可能排在很大的 EXIF 后面，调用方给得越多越好）
+ * @returns {{w: number, h: number}|null}
+ */
+export function imageDimsFromHeader(b) {
+    if (!(b instanceof Uint8Array) || b.length < 10) return null;
+    const u16be = i => (b[i] << 8) | b[i + 1], u16le = i => b[i] | (b[i + 1] << 8);
+    const u32be = i => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
+    const asc = (i, n) => String.fromCharCode(...b.subarray(i, i + n));
+    if (b.length >= 24 && b[0] === 0x89 && asc(1, 3) === 'PNG' && asc(12, 4) === 'IHDR') return { w: u32be(16), h: u32be(20) };
+    if (asc(0, 4) === 'GIF8') return { w: u16le(6), h: u16le(8) };
+    if (b.length >= 30 && asc(0, 4) === 'RIFF' && asc(8, 4) === 'WEBP') {
+        const k = asc(12, 4);
+        if (k === 'VP8 ' && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) return { w: u16le(26) & 0x3fff, h: u16le(28) & 0x3fff };
+        if (k === 'VP8L' && b[20] === 0x2f) { const v = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24); return { w: (v & 0x3fff) + 1, h: ((v >>> 14) & 0x3fff) + 1 }; }
+        if (k === 'VP8X') return { w: 1 + (b[24] | (b[25] << 8) | (b[26] << 16)), h: 1 + (b[27] | (b[28] << 8) | (b[29] << 16)) };
+        return null;
+    }
+    if (b[0] === 0xff && b[1] === 0xd8) {
+        let i = 2;
+        while (i + 9 < b.length) {
+            if (b[i] !== 0xff) return null;
+            const mk = b[i + 1];
+            if (mk === 0xff) { i++; continue; }   // 填充字节
+            if (mk === 0xd8 || (mk >= 0xd0 && mk <= 0xd7) || mk === 0x01) { i += 2; continue; }   // 没有长度的标记
+            // SOF0–SOF15（去掉 DHT C4、JPG C8、DAC CC）
+            if (mk >= 0xc0 && mk <= 0xcf && mk !== 0xc4 && mk !== 0xc8 && mk !== 0xcc) return { w: u16be(i + 7), h: u16be(i + 5) };
+            if (mk === 0xda || mk === 0xd9) return null;   // 到了扫描数据还没见到 SOF
+            i += 2 + u16be(i + 2);
+        }
+        return null;
+    }
+    return null;
+}
 
 /** 一句描述的规范化：压成一行、去首尾空白和包着的引号、最长 AVATAR_DESC_MAX 字；空 = undefined（不写） */
 export function cleanAvatarDesc(v) {
@@ -57,24 +95,25 @@ export const normalizeAvatarSeen = v => (typeof v === 'number' && Number.isFinit
 // 半角 / 全角方括号、【】都认；冒号半角全角都认；没有右括号（写到一半 / 写坏了）从开头到行尾都算。
 // 换回头像 / 搜图换头像 / 换头像 三个词互不为前缀（「换回头像」第二个字就不同），按这个顺序试
 // 2026-11-30：搜图换头像可以指定来源 [搜图换头像@必应:关键词]（同角色搜图）：词后面可以跟一段 @来源（第 2 组），冒号后面是第 3 组
-const AVATAR_TOKEN = /[[［【]\s*(换回头像|搜图换头像|换头像)\s*(?:[@＠]([^:：\]］】\n]*))?\s*(?:[:：]([^\]］】\n]*))?(?:[\]］】]|$)/g;
+// 2026-11-30（复核查出的）：标记必须【单独占一行】——去首尾空白后整行就是一个标记才算（同约定 / 朋友圈标记）；
+// 以前嵌在句子里也会被执行（「我才不会[换回头像]呢」也换了）。句子里夹着的现在当普通文字原样显示
+const AVATAR_LINE = /^[[［【]\s*(换回头像|搜图换头像|换头像)\s*(?:[@＠]([^:：\]］】\n]*))?\s*(?:[:：]([^\]］】\n]*))?(?:[\]］】]|$)$/;
 const KIND = { 换头像: 'photo', 搜图换头像: 'search', 换回头像: 'reset' };
 
 /**
- * 从一行里去掉所有换头像标记（不管能不能执行：标记永远不显示）。
+ * 一行如果整行（去首尾空白后）就是一个换头像标记：去掉它（不管能不能执行：标记永远不显示），返回空行 + 这个标记；否则原样返回、tokens 为空。
+ * 名字沿用 strip 是因为调用方（phone-reply.js splitReply）还是「先剥标记、剩下的当气泡」的写法：剥掉后整行空了 = 不成气泡。
  * @param {string} line
  * @returns {{line: string, tokens: {kind: 'photo'|'search'|'reset', arg: string, via?: string}[]}}   via：@ 后面那段来源名的原文（没写 = 没有这个字段）
  */
 export function stripAvatarTokens(line) {
-    const tokens = [];
     const src = String(line ?? '');
-    const rest = src.replace(AVATAR_TOKEN, (_m, word, via, arg) => {
-        const tk = { kind: KIND[word], arg: String(arg ?? '').trim() };
-        if (via !== undefined) tk.via = String(via).trim();
-        tokens.push(tk);
-        return '';
-    });
-    return { line: tokens.length ? rest.trim() : src, tokens };
+    const m = AVATAR_LINE.exec(src.trim());
+    if (!m) return { line: src, tokens: [] };
+    const [, word, via, arg] = m;
+    const tk = { kind: KIND[word], arg: String(arg ?? '').trim() };
+    if (via !== undefined) tk.via = String(via).trim();
+    return { line: '', tokens: [tk] };
 }
 
 /** 流式中没写完的那一行是不是一个换头像标记的开头（「[换」「[搜图换头」……）：是就先不当「正在输入」的内容交出去 */

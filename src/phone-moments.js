@@ -783,7 +783,8 @@ const commentSig = (c, mapBy = x => x) => canon([mapBy(c.by), c.text, c.at]);
  *   新的：换新 id；作者 / 可见范围里的卡 id 用 mapCard 换算（映射不到的原样留着）；评论换新 id（回复关系跟着换）；
  *     图：每张各给一个新图片 id（备份里有这张图 → 写进去；没有 → 指向不存在的 id，显示「图片不在这台设备上」）。
  *   readAt：有新东西进来时设成「本机的 readAt 和所有进来的东西的时间里最大的」——恢复进来的都算已读，不冒一堆红点。
- *   不检查 MAX_POSTS（并集不能顺手删本机的东西）；下一次写朋友圈时才按上限裁。
+ *   不检查 MAX_POSTS / 保留条数（并集不能顺手删本机的东西）；恢复后的总数超过保留条数时，调用方（phone-backup.js planPhoneImport）在同一次恢复里把保留条数调高。
+ *   硬上限 HARD_MAX_POSTS（2026-11-30）：放不下时丢的是备份里带进来的、最旧的那些（本机的一条不丢），summary.postsOver 记丢了几条。
  *   轮次、待发清单都不从备份拿，所以恢复【不会触发任何请求】。
  * @param {any} theirs   备份里的 phone.moments（{posts}）
  * @param {Object|null} local   本机的 'phonemoments'（规范化过）
@@ -791,18 +792,27 @@ const commentSig = (c, mapBy = x => x) => canon([mapBy(c.by), c.text, c.at]);
  * @returns {{rec: Object|null, images: Object[], summary: {postsAdded: number, postsDup: number, commentsAdded: number, likesAdded: number, photosAdded: number, photosMissing: number}}}
  */
 export function planMomentsImport(theirs, local, { mapCard = x => x, newId, newImageId, photoData = new Map() }) {
-    const summary = { postsAdded: 0, postsDup: 0, commentsAdded: 0, likesAdded: 0, photosAdded: 0, photosMissing: 0 };
+    const summary = { postsAdded: 0, postsDup: 0, postsOver: 0, commentsAdded: 0, likesAdded: 0, photosAdded: 0, photosMissing: 0 };
     const out = { rec: null, images: [], summary };
     const incoming = normalizePosts(theirs?.posts);
     if (!incoming.length) return out;
     const mapBy = by => (by === 'me' ? 'me' : mapCard(by));
     const posts = (local?.posts ?? []).map(p => p);
     const bySig = new Map(posts.map((p, i) => [postSig(p), i]));
+    // 2026-11-30（复核查出的）：并集超过硬上限 HARD_MAX_POSTS 时，normalizePosts 会只留最新的那些——本机的旧帖会被挤掉。
+    // 所以先数一遍「真正新的」帖子（本机没有、备份里也是第一次出现），放不下的从【备份里带进来的、最旧的】开始丢（本机的一条都不丢），
+    // 丢掉的帖子连同它的评论、点赞、图都不进来（图不写进存储，不留孤儿图）；摘要里说「有 N 条更早的朋友圈没有带进来」（postsOver）
+    const newSigs = [];
+    { const seen = new Set(bySig.keys()); for (const p of incoming) { const s = postSig(p, mapBy); if (!seen.has(s)) { seen.add(s); newSigs.push(s); } } }   // incoming 已按时间从旧到新
+    const room = Math.max(0, HARD_MAX_POSTS - posts.length);
+    const overSigs = new Set(newSigs.slice(0, Math.max(0, newSigs.length - room)));
+    summary.postsOver = overSigs.size;
     const taken = new Set(posts.map(p => p.id));
     const fresh = () => { let id = newId(); while (taken.has(id)) id = newId(); taken.add(id); return id; };
     let changed = false, newest = 0;
     for (const p of incoming) {
         const sig = postSig(p, mapBy);
+        if (overSigs.has(sig)) continue;   // 放不下的（连同备份里和它重复的那几条）
         const hit = bySig.get(sig);
         if (hit !== undefined) {
             summary.postsDup++;
@@ -865,5 +875,7 @@ export function momentsSummaryBits(s) {
     if (s.postsDup && !s.postsAdded) bits.push(`${s.postsDup} 条朋友圈这里已经有了，跳过`);
     if (s.photosAdded) bits.push(`带进来 ${s.photosAdded} 张朋友圈图片`);
     if (s.photosMissing) bits.push(`${s.photosMissing} 张朋友圈图片备份里没有，会显示「图片不在这台设备上」`);
+    if (s.postsOver) bits.push(`朋友圈最多存 ${HARD_MAX_POSTS} 条，有 ${s.postsOver} 条更早的朋友圈没有带进来`);
+    if (s.keepRaised) bits.push(`朋友圈保留条数已调到 ${s.keepRaised}，免得刚恢复的被清掉`);
     return bits;
 }

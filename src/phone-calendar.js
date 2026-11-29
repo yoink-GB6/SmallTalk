@@ -12,7 +12,7 @@
 // 要「现在几点」的函数都从参数拿（now），测试可以随便造时间。重复事项按本地时间展开（每天 8 点就是本地的 8 点；夏令时的那一小时不特别处理）。
 // 只 import phone-auto.js（它不 import 任何东西）：phone-data.js 要 import 这里（会话的规范化），反过来会成环。
 
-import { phoneTimeText, lastActivityAt, autoSettings, friendAutoOn, SKIP_TOKEN } from './phone-auto.js';
+import { phoneTimeText, lastActivityAt, autoSettings, friendAutoOn, SKIP_TOKEN, unansweredAutoBatches, AUTO_MAX_UNANSWERED } from './phone-auto.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -239,10 +239,16 @@ export function dueFor(events, cardId, floor, now) {
 /** 单聊、而且卡还在 */
 const liveSingle = (s, cardIds) => Array.isArray(s?.cards) && s.cards.length === 1 && isNonEmptyStr(s.cards[0]) && cardIds.has(s.cards[0]);
 
+/** 这个好友连着 AUTO_MAX_UNANSWERED 批自动消息没回：日历到点也先不发（见 dueSessions） */
+export const calendarHeld = s => unansweredAutoBatches(s?.messages) >= AUTO_MAX_UNANSWERED;
+
 /**
  * 这次检查要因事项发请求的好友（每个好友最多一个，契约「Calendar」的触发规则）：
  *   总开关开着、这个好友的主动消息开关开着、单聊且卡还在、不在 skip 里（正显示在屏幕上的）；
  *   同一张卡有好几个会话（恢复备份带来的）时只算第一个；到点集合不空。
+ *   连着没回（2026-11-30 用户定的）：这个好友最近连续 AUTO_MAX_UNANSWERED（2）批自动发来的消息用户都没回（主动消息和日历到点触发的合在一起数，
+ *   phone-auto.js unansweredAutoBatches；回 [不发] 的那次不产生气泡、不算一批）→ 不选它：不发请求、也【不推进】「已处理到」。
+ *   用户在这个会话里回了消息之后，最后一条消息的时间越过那些到点的事，它们按原规则算已结束（不补发）。
  * 按最近一次到点的时间先后，最多 max 个（CAL_PER_CHECK）。
  * @param {Object[]} events
  * @param {Object[]} sessions
@@ -258,7 +264,7 @@ export function dueSessions(events, sessions, { now, record, cardIds, skip = new
         const cardId = s.cards[0];
         if (seen.has(cardId)) continue;
         seen.add(cardId);
-        if (!friendAutoOn(s) || skip.has(s.id)) continue;
+        if (!friendAutoOn(s) || skip.has(s.id) || calendarHeld(s)) continue;
         const items = dueFor(events, cardId, handledAt(s), t);
         if (items.length) out.push({ sessionId: s.id, cardId, items, latest: items[items.length - 1].last });
     }
@@ -611,28 +617,41 @@ export function calendarForBackup(rec) {
 /**
  * 恢复：备份里的事项（+ 旧备份会话上的约定转出来的）并进本机。并集：判重 = 给谁（换算后）+ 时间 + 事由 + 重复规则；本机的一条不删不改。
  * 进来的 since = 恢复那一刻（【恢复进来的数据不触发任何请求】：它们早于这一刻的各次都算已结束）。给谁里的卡 id 用 mapCard 换算（映射不到的原样留着）。
- * 不按 MAX_EVENTS 裁（下一次写日历时才裁）。
+ * 上限（2026-11-30，复核查出的）：以前不裁，并完超过 MAX_EVENTS 时下一次写日历按 capEvents 裁——恢复进来的 since 都是「现在」，
+ *   裁「最早存下的」那一步丢的正好是本机原有的。现在恢复时就把总数控制在 MAX_EVENTS 以内，而且【只丢备份里带进来的】：
+ *   先丢已经结束的（不重复、时间已过，最早的先丢），还放不下再丢剩下的（时间最早的先丢）；本机的一条不丢。over = 丢了几条。
+ *   本机原有的就已经 ≥ MAX_EVENTS：备份里的一条都不进来。
  * @param {any} backupCal   备份里的 phone.calendar
  * @param {Object|null} local   本机的 'phonecal'（规范化过）
  * @param {{mapCard: (id: string) => string, newId: () => string, now: number, extra?: Object[]}} deps   extra：旧会话上的约定转出来的事项（已经换算过卡 id）
- * @returns {{rec: Object|null, added: number, dup: number}}  rec = 要写的新记录（null = 不用写）
+ * @returns {{rec: Object|null, added: number, dup: number, over: number}}  rec = 要写的新记录（null = 不用写）
  */
 export function planCalendarImport(backupCal, local, { mapCard = x => x, newId, now, extra = [] }) {
     const events = [...(local?.events ?? [])];
     const sigs = new Set(events.map(eventSig));
-    let added = 0, dup = 0;
+    let dup = 0;
     const raw = isObj(backupCal) && Array.isArray(backupCal.events) ? backupCal.events : [];
     const incoming = [
         ...raw.map(x => (isObj(x) ? { ...x, id: 'tmp', who: x.who === 'all' ? 'all' : Array.isArray(x.who) ? x.who.map(id => (isNonEmptyStr(id) ? mapCard(id) : id)) : null } : null)),
         ...extra,
     ];
+    const fresh = [];
     for (const x of incoming.slice(0, READ_MAX_EVENTS)) {
         const ev = normalizeEvent(x);
         if (!ev) continue;
         if (sigs.has(eventSig(ev))) { dup++; continue; }
         sigs.add(eventSig(ev));
-        events.push({ ...ev, id: newId(), since: now });
-        added++;
+        fresh.push(ev);
     }
-    return { rec: added ? withEvents(events) : null, added, dup };
+    // 放得下几条：只丢进来的（见上）
+    const room = Math.max(0, MAX_EVENTS - events.length);
+    let keep = fresh;
+    if (fresh.length > room) {
+        const order = fresh.map((e, i) => ({ e, i, ended: !e.rep && e.at <= now }))
+            .sort((a, b) => (a.ended === b.ended ? a.e.at - b.e.at || a.i - b.i : a.ended ? -1 : 1));   // 已结束的在前，各自按时间从早到晚
+        const drop = new Set(order.slice(0, fresh.length - room).map(x => x.i));
+        keep = fresh.filter((_, i) => !drop.has(i));
+    }
+    for (const ev of keep) events.push({ ...ev, id: newId(), since: now });
+    return { rec: keep.length ? withEvents(events) : null, added: keep.length, dup, over: fresh.length - keep.length };
 }
