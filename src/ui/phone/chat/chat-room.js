@@ -35,7 +35,7 @@ import { showPhoneNotice } from './chat-notify.js';
 import { openAssembly } from './chat-assembly.js';
 import { fileToPhoneImage } from '../pick-image.js';
 import { MAX_PHOTOS_PER_SEND } from '../../../phone-photo.js';
-import { webImageMissText, WEB_IMAGE_SOURCE_NOTE } from '../../../phone-web.js';
+import { webImageMissText } from '../../../phone-web.js';
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
@@ -95,10 +95,8 @@ export function buildRoom(c) {
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';   // 搜来的图是网上的地址：同样不带来源页、不带 cookie（本机的 data URL 不受影响）
     el.viewImg.crossOrigin = 'anonymous';
-    // 来源行：只有角色搜来的图（维基共享资源）才有，署名要求；链接点了不关查看层
-    el.viewSrc = h('div', { class: 'ph-photo-src', 'data-fk': 'chat-photo-source', hidden: true });
     el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'chat-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true, onclick: closeViewer,
-        onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg, el.viewSrc);
+        onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg);
     el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose, el.viewer);
 
     el.ta.addEventListener('input', () => { fitInput(); if (sid) drafts.set(sid, el.ta.value); });
@@ -230,7 +228,7 @@ function photoContent(m) {
 }
 
 /**
- * 角色搜图的气泡（PhoneMessage.webimg，types.js「角色搜图」）：有缩略图地址 → 直接用这个地址显示（现搜不存，没有本机的图）；点开看大图（带来源行）；
+ * 角色搜图的气泡（PhoneMessage.webimg，types.js「角色搜图」）：有缩略图地址 → 直接用这个地址显示（现搜不存，没有本机的图）；点开看大图（用户定的：不显示来源行、不放文件页链接，要聊天的代入感）；
  * 没有地址（没搜到）、或地址加载失败（失效 / 断网）→ 换成一句灰色的文字，不出坏图。
  */
 function webImageContent(m) {
@@ -243,7 +241,7 @@ function webImageContent(m) {
     img.loading = 'lazy';
     img.addEventListener('error', () => img.replaceWith(miss()), { once: true });
     img.src = wi.thumb;
-    img.addEventListener('click', e => { e.stopPropagation(); if (img.src) openViewer(img.src, wi); });
+    img.addEventListener('click', e => { e.stopPropagation(); if (img.src) openViewer(img.src); });
     return { node: img, sticker: false, photo: true };
 }
 
@@ -560,15 +558,8 @@ function paintAttach() {
         h('span', { class: 'dim' }, `${list.length} / ${MAX_PHOTOS_PER_SEND} 张，点发送和文字一起发`));
 }
 
-function openViewer(src, webimg) {
+function openViewer(src) {
     el.viewImg.src = src;
-    // 搜来的图：下面一行小字「来源：维基共享资源」，有文件页地址就能点过去（署名要求）；本机的图没有这一行
-    if (webimg) {
-        el.viewSrc.replaceChildren(webimg.page
-            ? h('a', { href: webimg.page, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer', 'data-fk': 'chat-photo-source-link', onclick: e => e.stopPropagation() }, WEB_IMAGE_SOURCE_NOTE)
-            : WEB_IMAGE_SOURCE_NOTE);
-        el.viewSrc.hidden = false;
-    } else { el.viewSrc.replaceChildren(); el.viewSrc.hidden = true; }
     el.viewer.hidden = false;
     el.viewer.focus({ preventScroll: true });
 }

@@ -1921,7 +1921,7 @@ export {};
 //   一句灰字「（想给你看一张“关键词”的图，没找到）」。图片地址加载失败（失效 / 断网）时同样换成这句话，不出坏图。
 //   读入容错：webimg.thumb / full 必须以 https://upload.wikimedia.org/ 或 https://thumb.wikimedia.org/ 开头、page 必须以 https://commons.wikimedia.org/ 开头，否则丢掉那个地址
 //   （缩略图丢了 = 没搜到）；不是对象 / 没有关键词 → 整个丢掉（气泡就是普通文字）；只有 assistant 的气泡认。
-//   显示：缩略图气泡（和用户发的图片气泡同样大小）；点开用同一个看大图层，下面多一行小字「来源：维基共享资源」，有文件页地址时能点过去（新标签页、rel=noopener noreferrer）。
+//   显示：缩略图气泡（和用户发的图片气泡同样大小）；点开用同一个看大图层；【不显示来源行、不放文件页链接】（用户 2026-11-29 定的，要聊天的代入感；page / title 照记、不显示）。
 //   发给模型的历史里：就是 content「[图片:关键词]」这一行原文（不管搜没搜到、不发图）。会话列表预览 / 顶部通知 / 收藏页显示「[图片]」（phone-data.js previewOf、favoriteItems）；
 //   能删、能收藏、能重新生成，不能复制 / 编辑（phone-data.js editMessage 也拒）。
 //   规则：开关开着时，buildPhonePrompt（args.webImage）在系统提示里「怎么回」之后、表情提示之前拼一段固定的话（phone-web.js WEB_IMAGE_RULE）——每次一样的字、一样的位置，不破坏前缀缓存；
