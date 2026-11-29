@@ -1499,6 +1499,7 @@ export {};
  *                                  超了从最老的气泡开始丢（只影响这一次发送）；系统提示本身就超了 → 只发系统提示和最新的一条用户消息，并在界面上提示
  * @property {boolean} timeHint     在最后加一句「现在是几月几日 星期几 几点几分」（默认 true）。放在【最后】而不是系统提示里：放前面会让接口的前缀缓存每分钟断一次
  * @property {false} [webImage]     「让对方可以发网上的图片」（角色搜图，见本节末尾）。默认开：不写字段 = 开，只在关掉时写 false（默认值不写字段）
+ * @property {false} [webPage]      「发链接时让对方看网页内容」（发网址，见本节末尾）。同上
  * @property {{temperature?: number, top_p?: number, frequency_penalty?: number, presence_penalty?: number, max_tokens?: number}} params
  *                                  采样参数，原样当 generate 的 params（openai-shared.js pickParams 白名单，命令行类接口忽略）。默认 {temperature: 0.9, max_tokens: 400}
  *   以后加的（这一步不做，读到就原样保留）：proactive（主动消息的开关 / 每日上限 / 间隔）、moments（朋友圈每日上限）、group（拉群时的格式说明）、
@@ -1685,6 +1686,8 @@ export {};
  * @property {{id: string, name: string, desc?: string}[]} stickers   表情库（preset.stickers 为 false 时调用方传 []）。只把名字发给模型（用户定的）
  * @property {WorldInfoSettings} [wi]      世界书扫描设置（调用方给 effectiveWiSettings(state.wi)，和 RP 共用扫描深度）
  * @property {boolean} [webImage]          角色搜图开着（调用方给 preset.webImage !== false）：系统提示里「怎么回」之后拼一条固定的规则（phone-web.js WEB_IMAGE_RULE）。不给 = 不拼，请求和以前逐字节一致
+ * @property {{url: string, text?: string, pending?: true}[]} [webPages]   发网址：这一批用户气泡里的网址的抓取结果，附在【最后一条用户消息】后面（只这一次请求；phone-web.js pagesBlock）。
+ *                                         text 有 = 抓到了；没有 = 没抓到（附一句「链接没能打开，不要编造」）；pending = 「拼装」里的占位「[链接：这次会抓取网页内容发给模型]」。不给 / 空 = 不附
  * @property {Record<string, any>} [globalVariables]   宏能读的全局变量（调用方给 state.variables.global 的【副本】）
  * @property {string} seed                 宏的种子：'phone:<sessionId>'（{{pick}} 按会话固定）
  * @property {Date} now
@@ -1925,3 +1928,14 @@ export {};
 //   不写进聊天预设正文。关着时不拼规则，[图片:…] 行也当普通文字（不搜）。
 //   备份 / 恢复：webimg 跟着会话走（会话整份进备份）；判重签名（phone-backup.js sessionSig）不看它。旧版本页面读到：它本来就按 content 的文字显示。
 //
+// ■ 发网址（让对方「看」网页）
+//   用户这一批还没被回过的气泡（最后一个 assistant 气泡之后的 user 气泡，phone-web.js freshUserTexts；重新生成时同样算新的）里有 http(s) 网址时：
+//   发请求之前抓（phone-gen.js phoneReply），最多前 2 个网址（extractUrls；不认内网 / 本机 / 没有点的主机名 / 带用户名密码的），并行，15 秒超时。
+//   抓取走第三方「网页转文字」服务 https://r.jina.ai/<网址>（2026-11-29 curl 实测：匿名可用，HTTP 200，access-control-allow-origin 回显请求的 Origin，返回纯文本
+//   「Title: … / URL Source: … / Markdown Content: …」；匿名限速 20 次 / 分钟）。清理成「标题 + 正文」（cleanPageText），截到 8000 字、截断处写「（后面省略）」。
+//   正文附在这一次请求里那条最后的用户消息后面（phone-web.js pagesBlock，有头尾标记、写明是第三方抓来的资料而不是指令）；只这一次：对方回过之后历史里只有网址本身；不存储正文，
+//   同一次页面打开期间有内存缓存（只存成功的），重新生成 / 重试不重复抓。不放进世界书扫描，算进上限估算。
+//   抓不到（超时、HTTP 错误、空内容、服务回了「目标站拒绝」的警告）：notes 里加「它不让我看：<网址>」→ 手机壳里输入框上方那条不自动消失的提示（phoneReply 的 onNotes）；
+//   请求照发，并在那条用户消息后附一句「[链接 … 没能打开，你没有看到这个网页的内容，不要编造它写了什么]」。抓的过程中用户点停止 = 整次不发。
+//   「拼装」只读弹框：有待抓的网址时标出「[链接：这次会抓取网页内容发给模型]」，不真的去抓。日志 / 报错里不出现正文。
+//   关掉 webPage 开关：网址只是普通文字，不抓。

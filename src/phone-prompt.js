@@ -17,8 +17,9 @@ import { messageTokens } from './assemble.js';
 import { estimateTokens as defaultEstimate } from './tokens.js';
 import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES } from './phone-data.js';
 import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
-import { WEB_IMAGE_RULE } from './phone-web.js';
+import { WEB_IMAGE_RULE, pagesBlock } from './phone-web.js';
 
+const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
 const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 const pad2 = n => String(n).padStart(2, '0');
 
@@ -124,6 +125,17 @@ export function buildPhonePrompt(args) {
         chat: ctx.chat, settings: args.wi ?? effectiveWiSettings({}), substitute: sub,
     });
     ctx.outlets = worldInfo.outlets ?? {};   // {{outlet::名字}} 在后面的文字里才取得到
+    // 发网址（args.webPages）：抓到的网页正文附在【最后一条历史消息】（= 这一批还没被回过的用户气泡合成的那条）后面，只这一次请求有。
+    // 放在世界书扫描【之后】：网页正文是别人写的东西，不该去触发世界书条目；放在上限估算之前：它要算进 token
+    if (Array.isArray(args.webPages) && args.webPages.length && hist.length && hist[hist.length - 1].role === 'user') {
+        const block = pagesBlock(args.webPages);
+        if (block) {
+            const last = hist.length - 1;
+            hist[last].content += NL2 + block;
+            const pc = photoOf[last];
+            if (pc) pc.content.push({ type: 'text', text: NL2 + block });   // 带图的那条是内容块数组：多加一个文字块
+        }
+    }
     const wiText = [worldInfo.before, worldInfo.after, ...(worldInfo.anTop ?? []), ...(worldInfo.anBottom ?? [])]
         .map(s => String(s ?? '').trim()).filter(Boolean).join('\n');
     if (worldInfo.activated?.length) info(`世界书：激活 ${worldInfo.activated.length} 条`);

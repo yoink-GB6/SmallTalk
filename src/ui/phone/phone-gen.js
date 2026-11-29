@@ -12,7 +12,9 @@
 // 用户量：generate 带 usageLog: false，手机的请求不顶掉「拼装」页「上次请求」那一行（那是 RP 的）。
 // 发图片（2026-11-29，types.js「发图片」）：phonePromptFor 按「通道能不能看图」（phone-photo.js canSeeImages）把还没被回过的图（freshPhotoIds）读出来放进 args.images；
 //   不能看图 → 不读、不发，notes 里一句提示；带了图却失败 → 错误后面补一句「这个模型可能不能看图」，不自动重发不带图的。报错文字里的 base64 一律换掉（scrubImageData）。
-// 角色搜图（2026-11-29，types.js「角色搜图」；开关是聊天预设的 webImage，默认开）：
+// 角色搜图 / 发网址（2026-11-29，types.js「角色搜图」「发网址」；开关是聊天预设的 webImage / webPage，默认开）：
+//   发网址：phonePromptFor 认出这一批还没被回过的用户气泡里的网址（args.webPages 先是占位）；phoneReply 在发请求【之前】抓（fetchWebPages，带缓存），
+//     抓到的正文只附在这一次请求的最后一条用户消息后面；抓不到的给 notes 一句「它不让我看」（手机壳里输入框上方那条提示），请求照发。
 //   角色搜图：splitReply 认出 [图片:关键词] 行（带 webq），回复结束后【搜一次】（searchWebImage，最多几张见 WEB_IMAGE_MAX_PER_REPLY），
 //     结果写进气泡的 webimg（只有关键词和地址，不下载、不存图）；搜不到的 webimg 只有关键词。
 
@@ -25,10 +27,17 @@ import { buildPhonePrompt } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
-import { WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
+import { extractUrls, freshUserTexts, WEB_PAGE_FAIL_NOTE, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
 import { searchWebImage } from './web-image.js';
+import { fetchWebPages } from './web-page.js';
 import { state, persist } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked } from './phone-store.js';
+
+/** 网址缩成给人看的短形式（提示里用）：去掉协议，最长 60 字 */
+function shortUrl(url) {
+    const s = String(url).replace(/^https?:\/\//i, '');
+    return s.length > 60 ? s.slice(0, 59) + '…' : s;
+}
 
 /**
  * splitReply 切出来的 [图片:关键词] 气泡（带 webq）：搜图，写成 webimg（{q, thumb, full?, page?, title?}；没搜到 / 出错 / 被停止 / 超出一次回复的上限 = 只有 {q}），并去掉 webq。
@@ -57,7 +66,7 @@ export function stopPhoneReply() { phoneGen.abort?.abort(); }
  * 卡：是当前 RP 卡就用内存里的（可能有还没保存的改动），否则读存储。世界书：和 RP 通的，按这张卡现在生效的现算（books.js entriesForCard）。
  * 图片（2026-11-29）：通道能看图（canSeeImages）时，把还没被回过的图片气泡（freshPhotoIds）的图读出来放进 args.images（读不到的不放，那个气泡就只是「[图片]」）；
  *   不能看图时不读，notes 里加 NO_VISION_NOTE。photos = 这次本来该带几张（不管能不能看）。
- * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[], photos: number}>}
+ * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[], photos: number, urls: string[]}>}
  *          notes：给人看的提醒（原来选的聊天预设已删除，改用了默认；这个接口不能看图）
  */
 export async function phonePromptFor(session) {
@@ -71,8 +80,10 @@ export async function phonePromptFor(session) {
     const persona = phonePersona(phoneMem.record?.profile, session.intro);
     const pr = resolvePreset(phoneMem.record, session.presetId);
     if (pr.missing) notes.push('原来选的聊天预设已删除，这次用的是默认聊天预设');
+    // 发网址：开关开着才认。网址先当占位放进 args.webPages（「拼装」直接用，显示成「这次会抓取」）；真的抓在 phoneReply 里，抓完把它换成结果
+    const urls = pr.preset.webPage === false ? [] : extractUrls(freshUserTexts(session.messages));
     const args = {
-        webImage: pr.preset.webImage !== false,
+        webImage: pr.preset.webImage !== false, webPages: urls.map(url => ({ url, pending: true })),
         preset: pr.preset, cards: [card], persona, messages: session.messages,
         worldEntries: entriesForCard(card, cardId, state.books),
         stickers: pr.preset.stickers ? (phoneMem.record?.stickers ?? []) : [],
@@ -89,7 +100,7 @@ export async function phonePromptFor(session) {
             if (images.size) args.images = images;
         }
     }
-    return { args, modelRef, notes, photos: fresh.size };
+    return { args, modelRef, notes, photos: fresh.size, urls };
 }
 
 /**
@@ -122,6 +133,17 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const ctx = await phonePromptFor(withoutMessageIds(session, replaceIds));
         notes = ctx.notes;
         if (notes.length) { try { onNotes?.(notes); } catch (e) { console.error(e); } }
+        // 发网址：发请求之前先抓（最多 15 秒；用户点停止就整次不发）。抓不到的在 notes 里加一句，请求照发（提示里会告诉模型链接没打开）
+        if (ctx.urls.length) {
+            const pages = await fetchWebPages(ctx.urls, { signal: phoneGen.abort.signal });
+            if (phoneGen.abort.signal.aborted) return { ok: false, added: 0, replaced: 0, aborted: true, notes };
+            ctx.args.webPages = pages;
+            const failed = pages.filter(p => !p.text);
+            if (failed.length) {
+                notes = [...notes, ...failed.map(p => `${WEB_PAGE_FAIL_NOTE}：${shortUrl(p.url)}`)];
+                try { onNotes?.(notes); } catch (e) { console.error(e); }
+            }
+        }
         stickers = ctx.args.stickers; maxBubbles = ctx.args.preset.maxBubbles; charName = ctx.args.cards[0].name ?? '';
         const prompt = buildPhonePrompt(ctx.args);
         const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage };

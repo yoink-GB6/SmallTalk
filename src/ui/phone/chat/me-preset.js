@@ -68,7 +68,7 @@ export function makePreset() {
         return h('label', { class: 'ph-me-field check' }, cb, h('span', { class: 'ph-me-label' }, label), h('span', { class: 'ph-me-hint' }, hint));
     }
 
-    // ── 默认开的开关（2026-11-29：角色搜图）：没写这个字段 = 开；关掉才写 false（数据层 normalizeChatPreset），所以这里按「不是 false」读 ──
+    // ── 默认开的开关（2026-11-29：角色搜图、发链接看网页）：没写这个字段 = 开；关掉才写 false（数据层 normalizeChatPreset），所以这里按「不是 false」读 ──
     function onByDefault(key, label, hint) {
         const cb = h('input', { type: 'checkbox', 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
         cb.addEventListener('change', () => save({ [key]: cb.checked }, [key]));
@@ -109,6 +109,7 @@ export function makePreset() {
             intField('contextTokens', '上下文上限', '这次请求的估算 token 上限，超了从最老的消息开始丢')),
         boolField('timeHint', '带上现在的时间', '在最后加一句现在是几月几日几点（放在最后，不会让接口的缓存失效）。'),
         onByDefault('webImage', '让对方可以发网上的图片', '开着时，对方想分享图片会单独写一行 [图片:关键词]，你的浏览器会拿关键词向维基共享资源（commons.wikimedia.org）请求一张图来显示（不会存到本机）。这条规则每次发送时自动加进提示，不在上面的文字里。关掉就不加规则，也不会去搜。'),
+        onByDefault('webPage', '发链接时让对方看网页内容', '开着时，你发的网址（一次最多前 2 个）会发给第三方的网页转文字服务（r.jina.ai，它会知道这个网址），抓到的正文只在这一次请求里给对方看。关掉后网址只是普通文字。'),
         h('div', { class: 'ph-me-group' }, PARAMS_MAIN.map(paramField)),
         h('details', { class: 'ph-me-more' }, h('summary', null, '更多'), h('div', { class: 'ph-me-group' }, PARAMS_MORE.map(paramField))),
         h('div', { class: 'ph-me-btnrow' }, resetBtn));

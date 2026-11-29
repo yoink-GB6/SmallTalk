@@ -98,8 +98,8 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
 // 以后加的字段（现在不做，读到就原样保留——keepUnknown）：
 //   memory：手机聊天的外置记忆（用户的想法：复用 RP 那套，改成「每 10 轮对话压一段」，大概 {enabled, every: 10}）；
 //   proactive / moments / group：主动消息、朋友圈、拉群
-// webImage（2026-11-29，types.js「角色搜图」）：两个开关，默认开；只在关掉时才写 false（默认值不写字段，没动过它们的人存储形状不变）
-const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'format', 'maxBubbles', 'stickers', 'stickerHint', 'history', 'contextTokens', 'timeHint', 'params', 'webImage']);
+// webImage / webPage（2026-11-29，types.js「角色搜图」「发网址」）：两个开关，默认开；只在关掉时才写 false（默认值不写字段，没动过它们的人存储形状不变）
+const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'format', 'maxBubbles', 'stickers', 'stickerHint', 'history', 'contextTokens', 'timeHint', 'params', 'webImage', 'webPage']);
 
 /** 数字字段：不是有限数 = 默认值；有小数的取整；超范围夹回来 */
 function clampInt(v, { min, max, def }) {
@@ -133,6 +133,7 @@ export function normalizeChatPreset(p) {
         params: isObj(p.params) ? pickParams(p.params) : { ...d.params },
     };
     if (p.webImage === false) out.webImage = false;
+    if (p.webPage === false) out.webPage = false;
     // 不认识的字段原样保留，但酒馆的连接信息（反代地址 / 密码、凭据类字段名，清单见 preset-sanitize.js）一律不留：
     // 手改的 / 别人给的备份里带着它们，存下来再随导出带走就泄露了（和 RP 预设同一条规矩，复用同一份清单）
     const kept = keepUnknown({}, p, PRESET_KNOWN);
