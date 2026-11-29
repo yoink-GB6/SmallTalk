@@ -37,15 +37,17 @@ export const THEMES = [
         { src: 'themes/princesse/cocktail-2.png', fit: 'width' },    // 带纵深的一整幅场景（酒单卡片、桌面、两只杯子）：宽度铺满、贴底
     ] } },
     // 胶卷 / 印样：浅色是看片台（乳白底 + 胶卷盒的暖黄），深色是暗房（近黑底 + 安全灯的暗红）。设想见 docs/theme-film-plan.md
-    // decoPick：手机锁屏 / 桌面那条印样片条里的动植物"印样"（每次打开随机一张）。2026-11-30 第三轮放进了五张：
-    //   用户给的照片 / 画里挑出主体、重新画成的简笔线描（不是照片的描摹，原图不进仓库）。
-    // 加图：把文件放进 themes/mivida/（黑色线条 / 色块 + 透明底的 SVG，当 mask 用、颜色跟主题走；几 KB 到二三十 KB），再在下面 images 里加一项：
+    // decoPick：手机锁屏 / 桌面那条印样片条里的动植物"印样"（每次打开随机一张）。现在五张：
+    //   仙人掌、拉弓的鸟是重新画的简笔线描（SVG）；狐狸、海獭、沙漠猫是用户自己抠好的铅笔素描（2026-11-30 第四轮），
+    //   处理成"只有 alpha 有信息"的 PNG：亮的地方透明、越暗越不透明（直接换算 + 拉一点色阶），所以浅色的毛、底色都透掉，
+    //   只剩笔触和暗部，像压印；颜色由主题给（浅色片边墨色、深色安全灯红）。原图和处理脚本不进仓库。
+    // 加图：把文件放进 themes/mivida/（黑色线条 / 色块 + 透明底的 SVG，或只有 alpha 的 PNG，当 mask 用、颜色跟主题走；几 KB 到四十 KB），再在下面 images 里加一项：
     //   { src: 'themes/mivida/xxx.svg', fit: 'corner' }   corner = 只放片条正中那一格（适合单只动物 / 一枝植物）；width = 一张横幅横跨整条片条（适合宽的全景图）。样子在 phone.css 的 mi vida 段「壁纸」。
     { id: 'mivida', name: 'mi vida', decoPick: { cssVar: '--mv-print-pick', fitAttr: 'data-mv-print-fit', images: [
         { src: 'themes/mivida/cactus.svg', fit: 'width' },       // 沙漠：大小几株仙人掌 + 远山的天际线 + 一点像光的云
-        { src: 'themes/mivida/fox-bird.svg', fit: 'corner' },    // 雪洞里探头的狐狸，头顶站着一只小圆鸟
-        { src: 'themes/mivida/otter-cone.svg', fit: 'corner' },  // 举着双手的海獭，头上扣着交通锥
-        { src: 'themes/mivida/sandcat.svg', fit: 'corner' },     // 趴在沙地上的沙漠猫 + 身下的影子和几道沙纹
+        { src: 'themes/mivida/fox-bird.png', fit: 'corner' },    // 洞口探头的白狐狸，头顶站着一只小圆鸟（素描）
+        { src: 'themes/mivida/otter-cone.png', fit: 'corner' },  // 水里举着双手的海獭，头上扣着交通锥（素描）
+        { src: 'themes/mivida/sandcat.png', fit: 'corner' },     // 趴着的沙漠猫 + 身下一点影子和几道沙纹（素描）
         { src: 'themes/mivida/birds.svg', fit: 'corner' },       // 两只鸟拉弓（一只拉弦，一只长脖子弯成弓、叼着第三只当箭）
     ] } },
     // 雪山 / 夜空 / 一点墨西哥的热色：深色是夜空蓝黑 + 雪白的字，浅色是白里带蓝的雪原，玫红为主、万寿菊橙为辅。设想见 docs/theme-altitude-plan.md
