@@ -74,15 +74,16 @@ export async function phonePromptFor(session) {
 /**
  * 给一个会话生成一批回复。
  * @param {string} sessionId
- * @param {{regenerate?: boolean, markAsRead?: boolean, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string, replaces: string[]}) => void}} [opts]
+ * @param {{regenerate?: boolean, markAsRead?: boolean, onNotes?: (notes: string[]) => void, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string, replaces: string[]}) => void}} [opts]
  *   regenerate：替换最后一批（PHONE_CHOICES.regenerate）——请求成功拿到非空回复时才在写回的同一次里删旧的，失败 / 空回复时旧的原样留着；
  *   markAsRead：会话正开着时传 true（新气泡不算未读）；
+ *   onNotes：提示（notes）一算出来、请求发出去【之前】就调一次（2026-11-29：以前要等整次回复结束才看得到，用户以为没提示）；返回值里的 notes 照旧也给；
  *   onProgress：流式中每来一段调一次（splitReply partial 的结果），界面据此画「已经写完的气泡 + 正在输入」。
  *     replaces = 这次要替换掉的旧气泡 id（不是重新生成 = []）：流式期间它们【还在会话里】，界面想在流式时把它们藏起来 / 画淡可以按这个认
  * @returns {Promise<{ok: boolean, added: number, replaced: number, aborted?: boolean, error?: string, notes: string[]}>}
  *   ok = false 且 added = 0：什么都没写（被拒 / 出错 / 回复是空的），error 是给人看的原因；replaced：这次替换掉了几个旧气泡（没写 = 0）
  */
-export async function phoneReply(sessionId, { regenerate = false, markAsRead = false, onProgress } = {}) {
+export async function phoneReply(sessionId, { regenerate = false, markAsRead = false, onProgress, onNotes } = {}) {
     const blocked = phoneWriteBlocked();
     if (blocked) return { ok: false, added: 0, replaced: 0, error: blocked, notes: [] };
     if (phoneGen.busy) return { ok: false, added: 0, replaced: 0, error: '手机里正在回复，等这次结束再发', notes: [] };
@@ -99,6 +100,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const replaceIds = regenerate ? regenerateIds(session) : [];
         const ctx = await phonePromptFor(withoutMessageIds(session, replaceIds));
         notes = ctx.notes;
+        if (notes.length) { try { onNotes?.(notes); } catch (e) { console.error(e); } }
         stickers = ctx.args.stickers; maxBubbles = ctx.args.preset.maxBubbles; charName = ctx.args.cards[0].name ?? '';
         const prompt = buildPhonePrompt(ctx.args);
         const opts = { stickers, maxBubbles, charName };

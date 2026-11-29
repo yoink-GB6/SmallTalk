@@ -17,8 +17,8 @@
 //
 // 气泡里的文字一律 textContent，不渲染 markdown、不跑正则、不跑前端卡（手机是短消息，美化正则是照 RP 的输出写的）。
 //
-// 发图片（2026-11-29，types.js「发图片」）：表情按钮旁边的「图片」按钮选一张图 → 先处理好（pick-image.js，kind 'photo'）暂放在输入框上面（按会话分开，只在内存里），
-//   点发送时和文字一起发：图片气泡在前、文字在后。图片气泡点一下 = 手机壳里的查看层看大图；长按菜单里没有「复制」「编辑」。
+// 发图片（2026-11-29，types.js「发图片」）：表情按钮旁边的「图片」按钮选图 → 先处理好（pick-image.js，kind 'photo'）暂放在输入框上面（按会话分开，只在内存里），
+//   点发送时和文字一起发：图片气泡在前、文字在后。可以多选，一次最多 9 张（每张一个气泡，按选择顺序）。图片气泡点一下 = 手机壳里的查看层看大图；长按菜单里没有「复制」「编辑」。
 //
 // UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
@@ -34,6 +34,7 @@ import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askCon
 import { showPhoneNotice } from './chat-notify.js';
 import { openAssembly } from './chat-assembly.js';
 import { fileToPhoneImage } from '../pick-image.js';
+import { MAX_PHOTOS_PER_SEND } from '../../../phone-photo.js';
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
@@ -52,8 +53,10 @@ let live = null;
 const notices = new Map();
 /** 没发出去的草稿（只在内存里，按会话分开；刷新就没了） */
 const drafts = new Map();
-/** 选好了、还没发出去的图片（按会话分开，只在内存里）：{dataUrl, w, h}。一次一张，再选一张 = 换掉 */
+/** 选好了、还没发出去的图片（按会话分开，只在内存里）：{dataUrl, w, h}[]，按选择顺序，最多 MAX_PHOTOS_PER_SEND 张 */
 const pendingPhotos = new Map();
+/** 每个会话最近一次发送时的提示（比如「这个接口不能看图」）：画在输入框上面、手机壳里，点 × 关；下一次发送 / 重试时换掉。和失败提示（notices）分开：这不是错误 */
+const hints = new Map();
 /** 点了发送、到 startReply 把请求发出去之前的这一小段（要等用户消息落盘）：再点一次 / 再按 Enter 都不处理。
  *  为什么：doSend 先清空输入框再 await 写入，这时发送键还没变「停止」，第二下点击读到空文本、会跳过写入直接请求回复，请求抢在用户消息落盘前发出，模型回的就是没看到这句话的旧内容 */
 let sending = false;
@@ -77,15 +80,16 @@ export function buildRoom(c) {
     el.notice = h('div', { class: 'ph-chat-notice', 'data-fk': 'chat-notice', hidden: true });
     el.ta = h('textarea', { class: 'ph-chat-input', 'data-fk': 'chat-input', rows: 1, placeholder: '发消息', 'aria-label': '输入消息（一行一个气泡）' });
     el.smile = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-smile', 'aria-label': '表情', title: '表情', 'aria-expanded': 'false', onclick: toggleStickers }, icon('chat-smile'));
-    el.photoInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, 'data-fk': 'chat-photo-file', onchange: pickPhoto });
-    el.photo = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-photo', 'aria-label': '发图片', title: '发图片（一次一张，和这次的文字一起发）', onclick: () => el.photoInput.click() }, icon('chat-image'));
+    el.photoInput = h('input', { type: 'file', multiple: true, accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, 'data-fk': 'chat-photo-file', onchange: pickPhoto });
+    el.photo = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-photo', 'aria-label': '发图片', title: `发图片（一次最多 ${MAX_PHOTOS_PER_SEND} 张，和这次的文字一起发）`, onclick: () => el.photoInput.click() }, icon('chat-image'));
     el.attach = h('div', { class: 'ph-chat-attach', 'data-fk': 'chat-photo-preview', hidden: true });
     el.send = h('button', { type: 'button', class: 'ph-chat-send', 'data-fk': 'chat-send', 'aria-label': '发送', title: '发送（空着点 = 让 TA 接着说）', onclick: doSend }, icon('chat-send'));
     el.stop = h('button', { type: 'button', class: 'ph-chat-send ph-chat-stop', 'data-fk': 'chat-stop', 'aria-label': '停止', title: '停止（已经收到的会留下）', hidden: true, onclick: () => stopPhoneReply() }, icon('chat-stop'));
     el.row = h('div', { class: 'ph-chat-inputrow' }, el.smile, el.photo, el.photoInput, el.ta, el.send, el.stop);
     el.stickers = h('div', { class: 'ph-chat-stickers', 'data-fk': 'chat-stickers', hidden: true });
+    el.hint = h('div', { class: 'ph-chat-notice ph-chat-hintbar', 'data-fk': 'chat-hint', role: 'status', hidden: true });
     el.why = h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-blocked', hidden: true });
-    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.why, el.attach, el.row, el.stickers);
+    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.attach, el.row, el.stickers);
     // 看大图的查看层：盖在聊天画面上（在手机壳里面），点一下或 Esc 关
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'chat-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true, onclick: closeViewer,
@@ -343,6 +347,13 @@ function paintCompose() {
     el.send.hidden = mineBusy;
     el.stop.hidden = !mineBusy;
     el.send.disabled = !!blocked || otherBusy;
+    // 发送时的提示（不是错误：比如「这个接口不能看图」）
+    const hint = sid ? hints.get(sid) : null;
+    el.hint.hidden = !hint;
+    if (hint) {
+        el.hint.replaceChildren(h('span', { 'data-fk': 'chat-hint-text' }, hint),
+            h('button', { type: 'button', class: 'ph-chat-notice-x', 'data-fk': 'chat-hint-close', 'aria-label': '关掉这条提示', onclick: () => { hints.delete(sid); paintCompose(); } }, '×'));
+    }
     // 生成失败的提示（带「重试」）
     const nt = sid ? notices.get(sid) : null;
     el.notice.hidden = !nt;
@@ -381,7 +392,7 @@ async function doSend() {
 
 async function sendAndReply() {
     const id = sid, text = el.ta.value;
-    const photo = pendingPhotos.get(id) ?? null;
+    const photos = pendingPhotos.get(id) ?? [];
     el.ta.value = '';
     drafts.delete(id);
     pendingPhotos.delete(id);
@@ -389,11 +400,11 @@ async function sendAndReply() {
     fitInput();
     if (stickerOpen) { stickerOpen = false; el.stickers.hidden = true; el.smile.setAttribute('aria-expanded', 'false'); }
     try {
-        // 一行一个气泡；整行的「[表情:名字]」发成表情气泡；选了图片就在文字前面加一个图片气泡（数据层，图和气泡一个事务）
-        if (text.trim() || photo) await sendUserText(id, text, photo ? { photo } : {});
+        // 一行一个气泡；整行的「[表情:名字]」发成表情气泡；选了图片就在文字前面按顺序各加一个图片气泡（数据层，图和气泡一个事务）
+        if (text.trim() || photos.length) await sendUserText(id, text, photos.length ? { photos } : {});
     } catch (e) {
         if (sid === id && !el.ta.value) { el.ta.value = text; drafts.set(id, text); fitInput(); }   // 没写成：字和图都还给输入框
-        if (photo && !pendingPhotos.has(id)) { pendingPhotos.set(id, photo); if (sid === id) paintAttach(); }
+        if (photos.length && !pendingPhotos.has(id)) { pendingPhotos.set(id, photos); if (sid === id) paintAttach(); }
         toast(e?.message ?? String(e), 'error');
         return;
     }
@@ -410,14 +421,17 @@ export async function startReply(id, { regenerate = false, auto = false } = {}) 
     if (isPhoneBusy()) { toast('手机里正在回复，等这次结束再发'); return; }
     if (!auto) cancelWaitOnline();             // 用户自己点了重试 / 发了新消息：不再等断网恢复
     notices.delete(id);
+    hints.delete(id);
     regens.set(id, regenerate);                // 重试 / 断网后的自动重发沿用同一个选项（重新生成失败了，重试仍是替换，不是再接一批）
     // 重新生成：先按「最后一批」把要被替换的旧气泡藏起来（和数据层认的是同一批）；流式开始后以 onProgress 给的 replaces 为准
     const sess = sessionNow();
-    live = { sessionId: id, bubbles: [], pending: '', replaces: regenerate && sess?.id === id ? lastBatch(sess.messages).map(m => m.id) : [] };
+    live = { sessionId: id, bubbles: [], pending: '', replaces: regenerate && sess?.id === id ? lastBatch(sess.messages).map(i => sess.messages[i].id) : [] };   // lastBatch 给的是下标，不是消息
     let r;
     // phoneReply 一开始（第一个 await 之前）就同步地立起忙碌标记，所以下面马上重画输入区时，发送键已经能换成「停止」
     const p = phoneReply(id, {
         regenerate,
+        // 提示（这个接口不能看图之类）请求发出去之前就给：手机壳里输入框上面留一条（点 × 才关）+ toast 一下
+        onNotes: ns => { hints.set(id, ns.join('；')); if (sid === id) paintCompose(); },
         onProgress: pr => {
             if (live?.sessionId !== id) return;
             live.bubbles = pr.bubbles;
@@ -429,7 +443,7 @@ export async function startReply(id, { regenerate = false, auto = false } = {}) 
     if (sid === id) render({ bottom: true });
     try { r = await p; } catch (e) { r = { ok: false, added: 0, error: e?.message ?? String(e), notes: [] }; }
     live = null;
-    for (const note of r.notes ?? []) toast(note);
+    if (r.notes?.length && !hints.has(id)) hints.set(id, r.notes.join('；'));   // 兜底：onNotes 没来得及调到
     if (r.error) {
         // 浏览器认为断网：提示改成「连上后自动重发」，并等一次 online。只有断网才自动重试——接口报错、key 不对这类在线时的失败自动重试只会白花额度，照旧留手动的「重试」
         const offline = !auto && navigator.onLine === false;
@@ -478,29 +492,47 @@ async function notifyReply(id, added) {
 
 // ───────────────────────────── 图片：选图、暂放、查看 ─────────────────────────────
 
-/** 文件框选好了一张图：按 imagePlan 的 'photo' 规则处理（缩放 / 原样 / 拒收），暂放在输入框上面，等点发送 */
+/**
+ * 文件框选好了几张图（可以多选）：一张一张按 imagePlan 的 'photo' 规则处理（缩放 / 原样 / 拒收），暂放在输入框上面，等点发送。
+ * 一次最多 MAX_PHOTOS_PER_SEND 张（连同已经放着的一起算）：多出来的只取前面的并提示；某张被拒（类型不对 / 太大 / 读不出来）= 提示是哪张、为什么，其余照常放进去。
+ */
 async function pickPhoto() {
-    const file = el.photoInput.files?.[0];
+    const files = [...(el.photoInput.files ?? [])];
     el.photoInput.value = '';                  // 同一张图再选一次也要触发 change
-    if (!file || !sid) return;
+    if (!files.length || !sid) return;
     const id = sid;
-    try {
-        const img = await fileToPhoneImage(file, 'photo');
-        pendingPhotos.set(id, { dataUrl: img.dataUrl, w: img.w, h: img.h });
-        if (sid === id) { paintAttach(); if (!isNarrow()) el.ta.focus({ preventScroll: true }); }
-    } catch (e) { toast(e?.message ?? String(e), 'error'); }
+    const have = pendingPhotos.get(id)?.length ?? 0;
+    const take = files.slice(0, Math.max(0, MAX_PHOTOS_PER_SEND - have));
+    const problems = [];
+    if (files.length > take.length) problems.push(`一次最多发 ${MAX_PHOTOS_PER_SEND} 张图片，多出来的 ${files.length - take.length} 张没有加`);
+    const got = [];
+    for (const file of take) {
+        try {
+            const img = await fileToPhoneImage(file, 'photo');
+            got.push({ dataUrl: img.dataUrl, w: img.w, h: img.h });
+        } catch (e) { problems.push(`「${file.name || '图片'}」：${e?.message ?? String(e)}`); }
+    }
+    // 处理的时候用户可能已经发送了 / 又选了一批：按现在放着的重新算上限，不超 9 张
+    const now = pendingPhotos.get(id) ?? [];
+    const add = got.slice(0, Math.max(0, MAX_PHOTOS_PER_SEND - now.length));
+    if (add.length < got.length) problems.push(`一次最多发 ${MAX_PHOTOS_PER_SEND} 张图片，有 ${got.length - add.length} 张没有加`);
+    if (add.length) pendingPhotos.set(id, [...now, ...add]);
+    if (problems.length) toast(problems.join('\n'), 'error');
+    if (sid === id) { paintAttach(); if (add.length && !isNarrow()) el.ta.focus({ preventScroll: true }); }
 }
 
-/** 输入框上面那张「待发送」的图（缩略图 + ×）；没有就藏起来 */
+/** 输入框上面那几张「待发送」的图（每张缩略图带 ×）；没有就藏起来 */
 function paintAttach() {
-    const p = sid ? pendingPhotos.get(sid) : null;
-    el.attach.hidden = !p;
-    if (!p) { el.attach.replaceChildren(); return; }
+    const list = sid ? pendingPhotos.get(sid) : null;
+    el.attach.hidden = !list?.length;
+    if (!list?.length) { el.attach.replaceChildren(); return; }
+    const id = sid;
     el.attach.replaceChildren(
-        h('img', { src: p.dataUrl, alt: '待发送的图片', draggable: false }),
-        h('span', { class: 'dim' }, '点发送和文字一起发'),
-        h('button', { type: 'button', class: 'ph-chat-attach-x', 'data-fk': 'chat-photo-remove', 'aria-label': '不发这张图片', title: '不发这张图片',
-            onclick: () => { if (sid) pendingPhotos.delete(sid); paintAttach(); } }, '×'));
+        ...list.map((p, i) => h('span', { class: 'ph-chat-attach-item', 'data-fk': 'chat-photo-item' },
+            h('img', { src: p.dataUrl, alt: `待发送的图片 ${i + 1}`, draggable: false }),
+            h('button', { type: 'button', class: 'ph-chat-attach-x', 'data-fk': 'chat-photo-remove', 'aria-label': `不发第 ${i + 1} 张图片`, title: '不发这张图片',
+                onclick: () => { const cur = pendingPhotos.get(id) ?? []; cur.splice(i, 1); if (cur.length) pendingPhotos.set(id, cur); else pendingPhotos.delete(id); paintAttach(); } }, '×'))),
+        h('span', { class: 'dim' }, `${list.length} / ${MAX_PHOTOS_PER_SEND} 张，点发送和文字一起发`));
 }
 
 function openViewer(src) {
@@ -612,7 +644,7 @@ function bubbleMenu(mid, at) {
     ].filter(Boolean), '消息菜单');
 }
 
-/** 标题栏「⋯」：我的介绍、清空聊天记录、删除好友 */
+/** 标题栏「⋯」：我的介绍、拼装、清空聊天记录、删除好友（两个删除类的挨着放最后） */
 function roomMenu(btn) {
     const s = sessionNow();
     if (!s) return;
@@ -630,14 +662,14 @@ function roomMenu(btn) {
                 if (text == null) return;
                 run(() => setSessionOptions(id, { intro: text }), '已保存');
             } },
+        { label: '拼装', fk: 'room-assembly', disabled: !!locked, why: locked ? '角色卡已删除，没法拼装' : '',
+            onclick: () => openAssembly(s) },
         { label: '清空聊天记录', fk: 'room-clear', danger: true, disabled: !!why, why,
             onclick: async () => {
                 if (!await askConfirm({ title: '清空和 TA 的聊天记录？', text: '所有消息和收藏都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
                 cancelWaitOnline();
                 run(() => clearSessionMessages(id));
             } },
-        { label: '拼装', fk: 'room-assembly', disabled: !!locked, why: locked ? '角色卡已删除，没法拼装' : '',
-            onclick: () => openAssembly(s) },
         { label: '删除好友', fk: 'room-delete', danger: true, disabled: !!why, why,
             onclick: async () => {
                 if (!await askConfirm({ title: `删除好友「${nameNow(s)}」？`, text: '聊天记录和收藏都会删掉（角色卡本身不动，之后还能再加回来）。', ok: '删除' })) return;

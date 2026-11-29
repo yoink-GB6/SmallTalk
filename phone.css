@@ -484,10 +484,12 @@
 .ph-chat-send .ph-ico svg, .ph-chat-icobtn .ph-ico svg { width: 20px; height: 20px; }
 #phone .ph-chat-compose :disabled { opacity: .45; cursor: not-allowed; }
 /* 选好了、还没发的图片：输入框上面一小条（缩略图 + 说明 + ×） */
-.ph-chat-attach { display: flex; align-items: center; gap: 8px; margin: 0 2px 6px; font-size: 12px; }
-.ph-chat-attach img { width: 44px; height: 44px; object-fit: cover; border-radius: var(--radius-control); border: var(--border-width) solid var(--line); }
-.ph-chat-attach > span { flex: 1; min-width: 0; }
-#phone button.ph-chat-attach-x { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; font-size: 16px; color: var(--dim); }
+.ph-chat-attach { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 2px 6px; font-size: 12px; }
+.ph-chat-attach-item { position: relative; flex: none; }
+.ph-chat-attach img { display: block; width: 44px; height: 44px; object-fit: cover; border-radius: var(--radius-control); border: var(--border-width) solid var(--line); }
+.ph-chat-attach > span { flex: 1; min-width: 8em; }
+/* 每张缩略图右上角一个小 ×：命中区 22px，压在图的角上 */
+#phone button.ph-chat-attach-x { position: absolute; top: -7px; right: -7px; width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border-radius: 50%; font-size: 15px; line-height: 1; color: var(--text); background: var(--panel); border: var(--border-width) solid var(--line); }
 .ph-chat-blocked { margin: 0 2px 6px; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
 .ph-chat-notice {
   display: flex; align-items: center; gap: 6px; margin: 0 0 6px; padding: 6px 8px; font-size: 12px; overflow-wrap: anywhere;
@@ -574,20 +576,20 @@ button.ph-notice:hover { background: var(--panel); }
 .ph-me-empty { margin: 36px 8px; text-align: center; color: var(--dim); }
 
 /* 首页：头像 + 网名 + 签名 */
-/* 头像、名字、签名不要框：第一行头像，第二行名字 + 空一点位置 + 签名（同一行） */
-.ph-me-card { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
+/* 头像、名字、签名不要框：第一行头像（水平居中），紧跟着第二行：名字 + 空一点位置 + 签名（同一行，也居中；头像和这一行只隔 8px） */
+.ph-me-card { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 16px; }
 .ph-me-avatarcol { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: none; }
 #phone .ph-me button.ph-me-avatar { position: relative; width: 72px; height: 72px; border-radius: 50%; overflow: hidden; background: color-mix(in srgb, var(--accent) 12%, var(--panel)); color: var(--dim); border: var(--border-width) solid var(--line); display: grid; place-items: center; }
 .ph-me-avatar-img { display: grid; place-items: center; width: 100%; height: 100%; }
 .ph-me-avatar-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .ph-me-avatar-img .ph-ico svg { width: 38px; height: 38px; }
 .ph-me-avatar-cam { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 0; text-align: center; font-size: 11px; color: #fff; background: rgb(0 0 0 / .45); }
-.ph-me-who { width: 100%; min-width: 0; display: flex; flex-direction: row; align-items: baseline; gap: 18px; }
+.ph-me-who { width: 100%; min-width: 0; display: flex; flex-direction: row; align-items: baseline; justify-content: center; gap: 18px; }
 .ph-me-who > * { touch-action: manipulation; user-select: none; -webkit-user-select: none; }   /* manipulation：连点两下不当缩放；不可选字：双击不会选中一个词 */
 .ph-me-who > .ph-me-edit { user-select: text; -webkit-user-select: text; }
 .ph-me-name { flex: none; max-width: 45%; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; cursor: text; }
 .ph-me-name.empty { color: var(--dim); font-weight: 400; }
-.ph-me-sig { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; cursor: text; }
+.ph-me-sig { flex: 0 1 auto; min-width: 0; color: var(--text); overflow-wrap: anywhere; cursor: text; }
 .ph-me-sig.empty { color: var(--dim); }
 .ph-me-edit { flex: 1; min-width: 0; box-sizing: border-box; }
 /* 菜单后面「每次带上最近的气泡数」一行 */
@@ -628,6 +630,8 @@ button.ph-notice:hover { background: var(--panel); }
 #phone .ph-me button.ph-me-fav-main { display: block; width: 100%; text-align: left; color: var(--ph-ink); }
 .ph-me-fav-text { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .ph-me-fav-sticker { width: 40px; height: 40px; object-fit: contain; flex: none; }
+.ph-me-fav-photo { width: 72px; height: 72px; object-fit: cover; flex: none; border-radius: var(--radius-control); border: var(--border-width) solid var(--line); }
+.ph-chat-hintbar { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
 .ph-me-fav-meta { margin-top: 2px; font-size: var(--font-size-sm); color: var(--dim); }
 .ph-me-fav-note { margin-top: 4px; font-size: var(--font-size-sm); color: var(--accent); overflow-wrap: anywhere; }
 .ph-me-fav-ops { display: flex; gap: 8px; margin-top: 6px; justify-content: flex-end; }

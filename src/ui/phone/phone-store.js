@@ -36,7 +36,7 @@ import {
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
-import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage } from '../../phone-photo.js';
+import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage, MAX_PHOTOS_PER_SEND } from '../../phone-photo.js';
 import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
 
 /** 内存里的手机数据。别的模块只读它；改一律走下面的函数 */
@@ -330,26 +330,26 @@ export function setSessionOptions(id, patch) {
 /**
  * 用户发消息：输入框的文字按「一行一个气泡」（PHONE_CHOICES.sendMode）加进去。空输入不加（界面接着调 phone-gen.js phoneReply = 「让 TA 接着说」）。
  * 整行恰好是「[表情:名字]」且库里有这个名字的那一行发成表情气泡（phone-reply.js userParts，2026-11-29）；库里没有的照普通文字。
- * photo（2026-11-29，types.js「发图片」）：一张已经按 imagePlan({kind: 'photo'}) 处理好的图 {dataUrl, w?, h?}（pick-image.js fileToPhoneImage 的结果）。
- *   给了就在文字气泡【前面】加一个图片气泡；图和气泡在同一个事务里写（图换新 id，气泡里只存 id）。只有图没有字也行。
+ * photos（2026-11-29，types.js「发图片」）：已经按 imagePlan({kind: 'photo'}) 处理好的图 {dataUrl, w?, h?}[]（pick-image.js fileToPhoneImage 的结果），一次最多 MAX_PHOTOS_PER_SEND 张。
+ *   每张一个图片气泡，按数组顺序排在文字气泡【前面】；所有图和所有气泡在同一个事务里写（图换新 id，气泡里只存 id）。只有图没有字也行。
+ *   任何一张不合格（不是 PNG / JPEG / WebP / GIF）、或超过上限 = 整次不写。photo（单张）是旧写法，等于 photos: [photo]。
  * @param {string} id
  * @param {string} text
- * @param {{photo?: {dataUrl: string, w?: number, h?: number}}} [o]
+ * @param {{photos?: {dataUrl: string, w?: number, h?: number}[], photo?: {dataUrl: string, w?: number, h?: number}}} [o]
  * @returns {Promise<Object>} 写完的会话
  */
-export async function sendUserText(id, text, { photo } = {}) {
+export async function sendUserText(id, text, { photos, photo } = {}) {
     await requireUnlocked(id);
     const parts = userParts(text, phoneMem.record?.stickers ?? []);
-    let img = null;
-    if (photo) {
-        img = normalizeImage({ id: uid(), dataUrl: photo.dataUrl, w: photo.w, h: photo.h });
-        if (!img) throw new Error('只能发 PNG、JPEG、WebP、GIF 图片');
-        parts.unshift(photoPart(img.id));
-    }
+    const list = Array.isArray(photos) ? photos : photo ? [photo] : [];
+    if (list.length > MAX_PHOTOS_PER_SEND) throw new Error(`一次最多发 ${MAX_PHOTOS_PER_SEND} 张图片`);
+    const imgs = list.map(x => normalizeImage({ id: uid(), dataUrl: x?.dataUrl, w: x?.w, h: x?.h }));
+    if (imgs.some(x => !x)) throw new Error('只能发 PNG、JPEG、WebP、GIF 图片');
+    parts.unshift(...imgs.map(x => photoPart(x.id)));
     if (!parts.length) return getSession(id);
     const now = new Date();
     const msgs = makeBubbles('user', parts, { newId: uid, now: now.getTime() });
-    return updateSession(id, s => markRead(appendMessages(s, msgs, { now, newId: uid })), { newImages: img ? [img] : [] });
+    return updateSession(id, s => markRead(appendMessages(s, msgs, { now, newId: uid })), { newImages: imgs });
 }
 
 /** 一个会话里图片气泡的图（PhoneImage）；不在这台设备上（备份时没带、被删了）= null */
@@ -421,7 +421,7 @@ export const markSessionRead = id => updateSession(id, s => markRead(s));
  * 只读目录里 fav > 0 的会话，再把它们整条读出来（同 'index:<cardId>' 的 hl）。会话按最后一条的时间新的在前（同会话列表）；每个会话里按气泡先后。
  * 只读标签页也能看。
  * @returns {Promise<{sessionId: string, cardId: string, cards: string[], title?: string,
- *   items: {id: string, index: number, text: string, sticker?: string, role: string, at: number, favAt: number, note?: string}[]}[]>}
+ *   items: {id: string, index: number, text: string, sticker?: string, image?: string, role: string, at: number, favAt: number, note?: string}[]}[]>}
  *   items[].id = 收藏 id（删 / 改备注时交给 editPhoneFavorites）；index = 气泡下标；at = 气泡的时间；favAt = 收藏的时间
  */
 export async function listFavorites() {

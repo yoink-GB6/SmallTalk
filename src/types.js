@@ -1851,10 +1851,10 @@ export {};
 //   朋友圈配图：复用「发图片」的存储（'phoneimg:<id>' + imagePlan kind 'photo' + 「谁引用谁删」），帖子里存图片 id。
 
 /**
- * 发图片（2026-11-29；纯逻辑 src/phone-photo.js，存储 phone-store.js sendUserText 的 photo 参数，生成 phone-gen.js，界面 chat-room.js）。
+ * 发图片（2026-11-29；纯逻辑 src/phone-photo.js，存储 phone-store.js sendUserText 的 photos 参数，生成 phone-gen.js，界面 chat-room.js）。
  *
- * 气泡：用户在聊天画面输入区点「图片」按钮选一张图（一次一张）→ 图先处理好（pick-image.js fileToPhoneImage(file, 'photo')）、暂放在输入框上面（只在内存里，刷新就没了），
- *   点发送时【和同一次输入的文字一起发】：图片气泡在【前】、文字气泡在后（像发一张图再配一句话）；只有图、没有字也能发。之后照常请求一次回复。
+ * 气泡：用户在聊天画面输入区点「图片」按钮选图（可以一次多选，最多 9 张，MAX_PHOTOS_PER_SEND）→ 每张图先处理好（pick-image.js fileToPhoneImage(file, 'photo')）、暂放在输入框上面（只在内存里，刷新就没了），
+ *   点发送时【和同一次输入的文字一起发】：每张图一个图片气泡，按选择顺序排在【前】、文字气泡在后（像发几张图再配一句话）；只有图、没有字也能发。之后照常请求一次回复。
  *   图片气泡 = PhoneMessage {role: 'user', content: '[图片]', image: <图片 id>}。content 固定是 PHOTO_TOKEN「[图片]」：
  *   旧版本页面、预览、收藏、判重签名、拼装的文字版、不能看图的模型看到的都是这四个字；图的字节只在 'phoneimg:<id>'，气泡里不存 data URL。
  *   只有用户发图片（模型回复里不会产生 image）。
@@ -1862,7 +1862,7 @@ export {};
  * 图片的处理（phone-data.js imagePlan kind 'photo'）：静态图长边超过 1536 的等比缩到 1536 存 JPEG（质量 0.85）；不超过 1536 但大于 1.5 MB 的同尺寸重新存成 JPEG；
  *   其余原样（PNG 的透明留着）。动图（GIF、动态 WebP）原样存、最多 3 MB（缩了就不动了；多数模型只看第一帧）。别的类型拒收。
  *
- * 存储：图和气泡在【同一个事务】里写（sendUserText 的 photo）。「谁引用谁删」：phone-store.js updateSession 每次改会话时比较改之前 / 之后这个会话引用的图片 id
+ * 存储：图和气泡在【同一个事务】里写（sendUserText 的 photos: 同一批的几张图和它们的气泡一个事务；同一批的几张都算「还没被回过」，一起发给模型一次）。「谁引用谁删」：phone-store.js updateSession 每次改会话时比较改之前 / 之后这个会话引用的图片 id
  *   （phone-photo.js droppedPhotoIds），不再被引用的在同一个事务里删掉——删气泡、从这条往后全删、清空聊天记录都自动带上；删除好友（deleteSession）同样删掉这个会话的全部图片。
  *   不留孤儿的前提：一张图只被一个气泡引用（发送时新 id；恢复备份时每个引用各给一个新 id，见下）。被表情 / 壁纸 / 头像指着的 id 永远不删（usedImageIds 兜底，正常不会撞）。
  *   图片气泡不能编辑（编辑入口去掉；数据层 editBubble 遇到图片气泡抛错）；能收藏（收藏页里显示「[图片]」）；能删。

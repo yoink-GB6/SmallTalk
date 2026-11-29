@@ -825,7 +825,7 @@ export function clearMessages(session, { now }) {
 /**
  * 一个会话里的收藏，摊成「收藏」页的一行一行（2026-11-29：手机的收藏不进 Clippings，在 Chat 应用的个人设置 →「收藏」里看）。
  * 只认整条收藏；按气泡的先后排。text = 那个气泡现在的原文（收藏只记位置，编辑后跟着变）。
- * @returns {{id: string, index: number, text: string, sticker?: string, role: string, at: number, favAt: number, note?: string}[]}
+ * @returns {{id: string, index: number, text: string, sticker?: string, image?: string, role: string, at: number, favAt: number, note?: string}[]}
  *   index：气泡下标；at：气泡的时间；favAt：收藏的时间
  */
 export function favoriteItems(session) {
@@ -836,6 +836,7 @@ export function favoriteItems(session) {
             const m = msgs[h.from.floor];
             const it = { id: h.id, index: h.from.floor, text: m.content, role: m.role, at: m.at, favAt: h.at ?? 0 };
             if (m.sticker) it.sticker = m.sticker;
+            if (m.image) it.image = m.image;   // 图片气泡（收藏页画缩略图用）
             if (h.note) it.note = h.note;
             return it;
         })

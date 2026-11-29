@@ -50,6 +50,14 @@ export function makeFavorites(nav) {
             const img = h('img', { class: 'ph-me-fav-sticker', alt: '' });
             getImage(it.sticker).then(p => { if (p) { img.src = p.dataUrl; text.prepend(img); } }).catch(() => {});
         }
+        if (it.image) {
+            // 图片气泡：原文是「[图片]」，换成缩略图；图不在这台设备上 = 和聊天里一样的灰字占位
+            const MISSING = '图片不在这台设备上';
+            const img = h('img', { class: 'ph-me-fav-photo', alt: '图片', draggable: false, 'data-fk': 'me-fav-photo' });
+            const miss = () => text.replaceChildren(h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-photo-missing' }, MISSING));
+            text.replaceChildren(img);
+            getImage(it.image).then(p => { if (p) img.src = p.dataUrl; else miss(); }, miss);
+        }
         const meta = h('div', { class: 'ph-me-fav-meta' }, `${it.role === 'user' ? '我' : friend} · ${fmtTime(it.at)}`);
         const noteLine = it.note ? h('div', { class: 'ph-me-fav-note', 'data-fk': 'me-fav-note' }, `备注：${it.note}`) : null;
         const row = h('div', { class: 'ph-me-fav-item', 'data-id': it.id, 'data-index': String(it.index) });

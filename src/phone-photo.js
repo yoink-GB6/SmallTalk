@@ -17,6 +17,9 @@ export { PHOTO_TOKEN };
 /** 每张要发的图在上限估算里算多少 token（看图的计价各家不一样，1536 长边的图大多在 1000～1600 之间；只是估算，宁可少带一点历史） */
 export const PHOTO_TOKENS = 1000;
 
+/** 聊天输入区一次最多能带几张图（用户 2026-11-29 定的 9） */
+export const MAX_PHOTOS_PER_SEND = 9;
+
 /** 图片气泡的内容（交给 phone-data.js makeBubbles）：原文固定「[图片]」，图片 id 放 image */
 export const photoPart = imageId => ({ content: PHOTO_TOKEN, image: imageId });
 
