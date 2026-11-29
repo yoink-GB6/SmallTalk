@@ -9,6 +9,8 @@
 //   2. 问接口层要接口列表：exportEndpointsForBackup()（llm.js，key 离开接口层的唯一通道），以及两个模型引用指向的接口地址
 //   3. 弹导出对话框：小计、密码（含 key 时必填且至少 8 位）、各种提醒。确认后在对话框里显示「正在加密…」
 //   4. 含 key 或设了密码 → 整个备份 JSON 用密码加密（encryptBackup）→ 下载；否则下载明文 JSON
+//   5. （2026-11-30）有音乐 / 书、导出框里勾着「带上音乐」「带上书」：第 4 步的结果不直接下载，而是原样放进一个 zip，
+//      音乐和书放在旁边的文件夹里（不加密），下载 .zip（ui/media-backup.js buildMediaZip；不加密的部分里再搜一遍 key）。都没勾 = 和以前一模一样
 //
 // ── 恢复（importBackupFile）── 任何一步取消都是什么都不写；所有弹框都在拿锁、暂停保存之前问完
 //   1. 读文件、校验整体形状（parseBackup）。加密的：弹密码框（可重试），解密后再 parseBackup 一次
@@ -24,6 +26,8 @@
 //   7. 内存跟上：预设列表、当前卡的目录、（写了 global 时）重读全局层；恢复保存，补一次保存，刷新界面
 //   8. 接口：逐个新建 / 补 key（失败只影响接口这一项）。聊天 / 记忆用的模型【不】自动指到新建的接口上（当前选择不从备份拿）
 //   9. 原来一张卡都没有：切到备份里原来的当前卡 / 存档
+//   zip（带音乐 / 书，按文件头认）：第 1 步之前先从 zip 里读出那份普通备份（ui/media-backup.js openMediaZip；酒馆的 zip 认出来就说该去哪导入），
+//   之后 1–8 照旧；普通那份成功之后，再在遮罩下一首一首 / 一本一本并入音乐和书（importMedia），结果并进同一条提示
 //
 // ── API key 的路径（这一节是本文件最要紧的约束）──
 //   导出：exportEndpointsForBackup() 的返回值 → endpointsForExport() 清洗 → 只放进局部变量 full.endpoints（和 secrets，用来最后自检）
@@ -59,6 +63,9 @@ import { reloadPhoneFromStore } from './phone/phone-store.js';   // 循环依赖
 import { isPhoneBusy } from './phone/phone-gen.js';            // 同上
 import { exportImgSearchForBackup, importImgSearchFromBackup, imgSearchCount } from './phone/imgsearch-store.js';   // 同上
 import { imgSearchSummaryText } from '../phone-imgsearch.js';
+// 带音乐 / 书时的 zip 形态（2026-11-30，types.js「整体备份的 zip 形态」）：打包、打开、并入都在 ui/media-backup.js，纯逻辑在 src/media-backup.js
+import { mediaInfo, buildMediaZip, fileIsZip, openMediaZip, importMedia } from './media-backup.js';   // 循环依赖：只在函数体里调用
+import { hasMediaData, zipNameFor, mediaSummaryText } from '../media-backup.js';
 
 let exporting = false;
 let importing = false;
@@ -149,8 +156,10 @@ function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, bu
             // 让「正在加密…」先画出来再开始算（PBKDF2 在手机上要一两秒）
             await new Promise(r => setTimeout(r, 30));
             let r;
-            try { r = await run(); } catch (e) { r = { error: e instanceof BackupCryptoError ? e.message : `出错了：${e?.message ?? e}` }; }
+            // run 可以改「正在…」那一行的字（带音乐打 zip 时报进度）
+            try { r = await run({ setBusyText: t => { busyEl.textContent = t; } }); } catch (e) { r = { error: e instanceof BackupCryptoError ? e.message : `出错了：${e?.message ?? e}` }; }
             if (closed) return;
+            busyEl.textContent = busyText;
             setBusy(false);
             if (r && r.error) { showErr(r.error); return; }
             close(r ? r.value : true);
@@ -231,12 +240,15 @@ export async function exportAll() {
         const stickerInfo = { count: n.phone.stickers + n.phone.photos, stickers: n.phone.stickers, photos: n.phone.photos, bytes: stickersBytes(full.phone) + photosBytes(full.phone) };
         const hasKeys = secrets.length > 0;
         const canEncrypt = cryptoAvailable();
+        // 音乐和书（2026-11-30）：导出框里各一个勾（默认勾着、可以取消；没有就不显示）。勾了任何一个 = 导出的是 zip（ui/media-backup.js）
+        const media = await mediaInfo();
         if (hasKeys && !canEncrypt) {
             toast('这个浏览器现在不能加密（需要用 https:// 或 localhost / 127.0.0.1 打开页面）。备份里有 API key，不加密不能导出，所以没有导出。', 'error');
             return 'failed';
         }
 
-        const result = await askExport({ n, hasKeys, server: kind === 'server', epError, canEncrypt, readOnly: persist.readOnly, stickers: stickerInfo, run: async (password, { withStickers = true } = {}) => {
+        const result = await askExport({ n, hasKeys, server: kind === 'server', epError, canEncrypt, readOnly: persist.readOnly, stickers: stickerInfo, media,
+            run: async (password, { withStickers = true, withMusic = false, withBooks = false, setBusyText } = {}) => {
             if (!withStickers && stickerInfo.count) {
                 const phone = phoneForBackup(entries, { stickers: false });
                 if (phone) full.phone = phone; else delete full.phone;
@@ -273,7 +285,22 @@ export async function exportAll() {
                 }
                 return { error: '为了安全没有下载：检查发现要下载的内容里可能带有未加密的 key。这是程序的问题，请反馈' };
             }
-            download(backupFileName(now, { hasKeys, encrypted: !!password }), out);
+            const innerName = backupFileName(now, { hasKeys, encrypted: !!password });
+            // 带音乐 / 书：zip（里面那份普通备份就是上面自检过的 out，一字不改）；都没勾 = 和以前一模一样的单个文件
+            if ((withMusic && media.tracks) || (withBooks && media.books)) {
+                let z;
+                try {
+                    z = await buildMediaZip({ innerName, innerText: out, withMusic: withMusic && media.tracks > 0, withBooks: withBooks && media.books > 0, secrets, now, onProgress: setBusyText });
+                } catch (e) {
+                    if (e?.code === 'key-in-media') return { error: e.message };
+                    if (e?.code === 'zip64') return { error: '音乐和书加起来太大了（超过 4 GB），这个版本打不了这么大的 zip。可以取消勾选「带上音乐」，音乐另外自己留好原文件' };
+                    throw e;
+                }
+                out = null;
+                download(zipNameFor(innerName), z.blob);
+                return { value: { encrypted: !!password, zip: true, tracks: z.tracks, books: z.books, missing: z.missing } };
+            }
+            download(innerName, out);
             return { value: { encrypted: !!password } };
         } });
         if (!result) return 'cancelled';   // 取消：什么都不下载（对话框里导出出错时用户只能改了再试或取消，所以出错没下载也落到这里）
@@ -284,6 +311,12 @@ export async function exportAll() {
         const bits = [`已备份 ${n.cards} 张卡、${n.chats} 个存档、${n.presets} 个预设${n.global ? '、全局设置' : ''}${phoneBit}${n.endpoints ? `、${n.endpoints} 个接口${hasKeys ? `（${n.keys} 个带 API key）` : kind === 'server' ? '（不含 API key）' : ''}` : ''}`
             + (n.imgSearch ? `、${n.imgSearch} 个图片搜索接口${n.searchKeys ? (result.encrypted ? `（${n.searchKeys} 个带 key）` : '') : ''}` : '')
             + (result.encrypted ? '，文件已用你的密码加密' : '，文件没有加密')];
+        if (result.zip) {
+            bits.push(`下载的是一个 .zip：${[result.tracks ? `${result.tracks} 首歌` : '', result.books ? `${result.books} 本书` : ''].filter(Boolean).join('、') || '音乐和书'}放在里面，不加密`
+                + (result.missing ? `（有 ${result.missing} 首歌 / 本书读不出来，没有带）` : ''));
+        } else if (media.tracks || media.books) {
+            bits.push('没有带音乐和书');
+        }
         if (np.stickersOmitted) bits.push('没有带表情包');
         if (np.photosOmitted) bits.push('没有带聊天图片');
         if (built.legacyKeys.length) bits.push('旧版本的备份数据没有包含在内');
@@ -308,7 +341,7 @@ export async function exportAll() {
  *          stickers: {count: number, stickers?: number, photos?: number, bytes: number},   count = 表情 + 聊天图片（2026-11-29，同一个勾）
  *          run: (password: string, opts: {withStickers: boolean}) => Promise<{error?: string, value?: any}>}} o
  */
-function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers, run }) {
+function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers, media = { tracks: 0, trackBytes: 0, books: 0, bookBytes: 0 }, run }) {
     const { inputs: [pw1, pw2], toggle } = passwordInputs([
         { fk: 'bkx-pw1', label: '密码', autocomplete: 'new-password' },
         { fk: 'bkx-pw2', label: '再输一遍密码', autocomplete: 'new-password' },
@@ -322,11 +355,25 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
     const mb = Math.max(0.1, Math.round(stickers.bytes / 1024 / 1024 * 10) / 10);
     const stickerBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-stickers', checked: true });
     stickerBox.checked = true;
+    // 音乐和书的两个勾（2026-11-30，默认勾着、可以取消；没有就不显示）。勾了任何一个，导出的就是 zip，下面那句说明跟着显示
+    const toMb = b => Math.max(0.1, Math.round(b / 1024 / 1024 * 10) / 10);
+    const musicBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-music', checked: true });
+    const booksBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-books', checked: true });
+    musicBox.checked = true; booksBox.checked = true;
+    const zipNote = h('p', { class: 'dim imp-note', 'data-fk': 'bkx-zip-note' },
+        '带上音乐或书时，下载的是一个 .zip：里面是一份和平常一样的备份文件（设了密码照旧加密），音乐和书放在旁边的文件夹里，不加密（音频原样放，任何拿到 zip 的人都能听、能看）。');
+    const syncZipNote = () => { zipNote.hidden = !((media.tracks && musicBox.checked) || (media.books && booksBox.checked)); };
+    musicBox.addEventListener('change', syncZipNote);
+    booksBox.addEventListener('change', syncZipNote);
+    syncZipNote();
     const body = [
         h('p', { class: 'imp-sum', 'data-fk': 'bkx-sum' }, sum),
         stickers.count ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-stickers-row' }, stickerBox, h('span', null, !stickers.photos
             ? `带上表情包（${stickers.count} 个，约 ${mb} MB）`
             : `带上表情包和聊天图片（${stickers.stickers ? `${stickers.stickers} 个表情、` : ''}${stickers.photos} 张图片，约 ${mb} MB）`)) : null,
+        media.tracks ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-music-row' }, musicBox, h('span', null, `带上音乐（${media.tracks} 首，约 ${toMb(media.trackBytes)} MB）`)) : null,
+        media.books ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-books-row' }, booksBox, h('span', null, `带上书（${media.books} 本，约 ${toMb(media.bookBytes)} MB）`)) : null,
+        media.tracks || media.books ? zipNote : null,
         h('p', { class: 'dim imp-note' }, '用来换设备（电脑 ↔ 手机、换浏览器、从本地版搬到网页版）。文件只保存在你自己的设备上，SmallTalk 不会上传到任何地方。'),
     ];
     if (readOnly) body.push(h('p', { class: 'dim imp-note' }, '这个标签页是只读的：备份的是存储里已经保存的内容。'));
@@ -353,7 +400,7 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
     }
     return workDialog({
         label: '备份全部数据', fk: 'bkx-export-dialog', body, okText: '备份并下载', okFk: 'bkx-confirm', cancelFk: 'bkx-cancel',
-        busyText: '正在加密…（手机上可能要一两秒）',
+        busyText: media.tracks || media.books ? '正在加密、打包…（音乐多时要一会儿）' : '正在加密…（手机上可能要一两秒）',
         focusEl: canEncrypt ? pw1 : null,
         validate: () => {
             if (!canEncrypt) return null;
@@ -363,7 +410,8 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
             if (hasKeys && pwLen(a) < MIN_PW_WITH_KEYS) return `密码太短：含 API key 的备份，密码至少 ${MIN_PW_WITH_KEYS} 位`;
             return null;
         },
-        run: () => run(canEncrypt ? pw1.value : '', { withStickers: !stickers.count || stickerBox.checked }),
+        run: ({ setBusyText } = {}) => run(canEncrypt ? pw1.value : '', { withStickers: !stickers.count || stickerBox.checked,
+            withMusic: !!media.tracks && musicBox.checked, withBooks: !!media.books && booksBox.checked, setBusyText }),
     });
 }
 
@@ -397,7 +445,7 @@ async function isFreshBrowser() {
     return isEmptyForRestore({
         cardKeys: keys.filter(k => k.startsWith('card:')).length, presetKeys: keys.filter(k => k.startsWith('preset:')).length,
         liveCard: !!persist.cardId, global: await store.get('global'), ...await endpointFacts(),
-        phone: hasPhoneData(keys, await store.get(PHONE_KEY)),
+        phone: hasPhoneData(keys, await store.get(PHONE_KEY)), media: hasMediaData(keys),
     });
 }
 
@@ -470,8 +518,9 @@ export const restoreActive = () => overlays > 0 || importing || persist.paused;
 /** 盖上遮罩，返回撤掉它的函数（可以重复调用） */
 function showRestoreOverlay(text) {
     overlays++;
+    const line = h('p', { class: 'bkx-busy', 'aria-live': 'polite', 'data-fk': 'restore-overlay-text' }, text);
     const panel = h('div', { class: 'bk-panel imp-panel', role: 'alertdialog', 'aria-modal': 'true', 'aria-busy': 'true', 'aria-label': text, tabindex: '-1' },
-        h('div', { class: 'bk-body imp-body' }, h('p', { class: 'bkx-busy', 'aria-live': 'polite' }, text)));
+        h('div', { class: 'bk-body imp-body' }, line));
     const overlay = h('div', { class: 'bk-overlay imp-overlay restore-overlay', 'data-fk': 'restore-overlay' }, panel);
     // 已经是 inert 的元素（比如别的弹框正开着时它们设的）不动，撤掉时也不动它们
     const made = [...document.body.children].filter(el => !el.inert);
@@ -481,7 +530,7 @@ function showRestoreOverlay(text) {
     document.body.append(overlay);
     panel.focus();
     let done = false;
-    return () => {
+    const hide = () => {
         if (done) return;
         done = true;
         overlays--;
@@ -489,12 +538,14 @@ function showRestoreOverlay(text) {
         overlay.remove();
         for (const el of made) el.inert = false;
     };
+    hide.setText = t => { line.textContent = t; };   // 进度（「正在并入音乐：第 i / N 首」）
+    return hide;
 }
 
-/** 在遮罩下面跑 fn；不管成功、失败还是抛错，遮罩都会被撤掉 */
+/** 在遮罩下面跑 fn（fn 收到一个改遮罩上文字的函数，报进度用）；不管成功、失败还是抛错，遮罩都会被撤掉 */
 export async function withRestoreOverlay(text, fn) {
     const hide = showRestoreOverlay(text);
-    try { return await fn(); } finally { hide(); }
+    try { return await fn(hide.setText); } finally { hide(); }
 }
 
 /**
@@ -530,9 +581,20 @@ export async function importBackupFile(file) {
     importing = true;
     // parsed.backup 里可能有从加密容器解出来的 key：只活在这个函数里
     let parsed = null;
+    // 带音乐 / 书的 zip（2026-11-30）：按文件头认（不看扩展名）。里面那份普通备份照下面的老路走（问密码、问设置、一个事务写入），
+    // 它成功之后再把音乐和书一首一首 / 一本一本并进来（顺序的理由见 ui/media-backup.js 文件头）
+    let media = null;
     try {
         let text;
-        try { text = await file.text(); } catch (e) { return void toast(`读不了「${file.name}」：${e?.message ?? e}`, 'error'); }
+        if (await fileIsZip(file)) {
+            const z = await openMediaZip(file);
+            if (!z.ok) return void toast(`没有恢复「${file.name}」：${z.error}。什么都没有写入。`, 'error');
+            media = z;
+            text = z.innerText;
+            z.innerText = null;
+        } else {
+            try { text = await file.text(); } catch (e) { return void toast(`读不了「${file.name}」：${e?.message ?? e}`, 'error'); }
+        }
         parsed = parseBackup(text);
         text = null;
         if (parsed.encrypted) {
@@ -571,7 +633,10 @@ export async function importBackupFile(file) {
             await runArchiveOp(async () => { result = await doImport(backup, { applySettings, fresh }); });
         });
         invalidateArchiveTab();
-        if (!result) return;
+        if (!result) {
+            if (media) toast('zip 里的音乐和书也没有并入（里面那份普通备份没有恢复成功）', 'error');
+            return;
+        }
         const { plan, switchTo } = result;
         // 接口：和卡 / 存档的写入互不相干，放在它们成功之后；失败只影响接口这一项。
         // 聊天 / 记忆用的模型不会因此改指到新建的接口上（当前选择不从备份拿）
@@ -588,8 +653,20 @@ export async function importBackupFile(file) {
         if (fresh) plan.summary.notes.push('当前用的预设、人设、接口和模型没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；'
             + '聊天用的接口和模型请在页面顶部选一下（外置记忆压缩用的在「记忆」页选）');
         if (plan.summary.skipped.length || plan.summary.renamed.length) console.warn('从备份恢复：', { 跳过: plan.summary.skipped, 改名: plan.summary.renamed });
+        // 音乐和书：普通那份成功之后才并（一首 / 一本一个事务；失败只记原因、接着下一个；存储满了停下）。同样盖着遮罩、保存照常（它们不经过 state）
+        let mediaText = '', mediaBad = false;
+        if (media) {
+            let mr = null;
+            await withRestoreOverlay('正在并入音乐和书…（请稍等，期间页面不能操作）', async setText => {
+                mr = await importMedia(media.zip, media.marker, { onProgress: setText });
+            });
+            mediaText = mediaSummaryText(mr);
+            mediaBad = !!(mr.stopped || mr.music?.failed.length || mr.books?.failed.length);
+            if (mediaBad) console.warn('从备份并入音乐和书：', { 音乐: mr.music, 书: mr.books, 停下: mr.stopped });
+        }
         const head = fresh ? '恢复完成（这个浏览器原来是空的，已按备份恢复了全部内容）' : '从备份导入完成';
-        toast(`${head}：${summaryText(plan.summary)}${ep ? '；' + ep.text : ''}${isText ? '；' + isText : ''}`, plan.summary.skipped.length || ep?.failed || isr?.failed ? 'error' : 'ok');
+        toast(`${head}：${summaryText(plan.summary)}${ep ? '；' + ep.text : ''}${isText ? '；' + isText : ''}${mediaText ? '；' + mediaText : ''}`,
+            plan.summary.skipped.length || ep?.failed || isr?.failed || mediaBad ? 'error' : 'ok');
         // 原来一张卡都没有（全新的浏览器）：切到备份里原来的当前卡 / 存档，而不是停在空白页
         if (switchTo) await openChat(switchTo.cardId, switchTo.chatId);
     } catch (e) {
@@ -597,6 +674,7 @@ export async function importBackupFile(file) {
         toast(`从备份恢复失败：${e?.message ?? e}`, 'error');
     } finally {
         parsed = null;
+        media = null;
         importing = false;
         reconcileScripts();   // 恢复期间脚本是停着的（doImport 开头 stopScripts）：现在按当前卡重新跑
     }
@@ -701,7 +779,7 @@ async function doImport(backup, { applySettings, fresh }) {
         // 弹框之前判定是空浏览器（所以没问就要替换全局设置）：拿到锁之后再核对一次，免得这中间有了数据被悄悄覆盖。
         // 输入和第一次判定一样（含网页版里的接口：这期间在别处加了接口，也算有了数据）
         if (fresh && !isEmptyForRestore({ cardKeys: keys.filter(k => k.startsWith('card:')).length, presetKeys: keys.filter(k => k.startsWith('preset:')).length,
-            liveCard: !!persist.cardId, global: storedGlobal ?? undefined, ...await endpointFacts(), phone: hasPhoneData(keys, snapshot[PHONE_KEY]) })) {
+            liveCard: !!persist.cardId, global: storedGlobal ?? undefined, ...await endpointFacts(), phone: hasPhoneData(keys, snapshot[PHONE_KEY]), media: hasMediaData(keys) })) {
             throw new Error('就在刚才，这个浏览器里有了新的数据。为了不覆盖它，没有恢复，请重新选择备份文件');
         }
         const plan = planBackupImport(backup, existing, { newId: uid, now: new Date(), fresh, applySettings });
@@ -904,7 +982,8 @@ let picker = null;
 /** 备份文件的选择框（第一次用到时才建；放在手机 Settings 的整体备份一节里，测试脚本用 #backup-file-input 找它） */
 function backupPicker() {
     if (!picker) {
-        picker = h('input', { type: 'file', id: 'backup-file-input', accept: '.json,application/json', hidden: true });
+        // .zip：带音乐 / 书的备份（2026-11-30）。是哪一种按文件头认（importBackupFile），这里的 accept 只是选文件框的筛选
+        picker = h('input', { type: 'file', id: 'backup-file-input', accept: '.json,application/json,.zip,application/zip,application/x-zip-compressed', hidden: true });
         picker.addEventListener('change', () => {
             const file = picker.files[0];
             picker.value = '';
@@ -923,9 +1002,10 @@ export function backupSection() {
         h('div', { class: 'dim bkx-desc' },
             // 说明只留一句「包含什么」（2026-11-23 用户定）；恢复的规矩在恢复时的确认框和结果里说，README 有全文
             h('div', null, '打包内容包含：角色卡和存档、预设、人设、额外世界书、全局正则、便签、全局变量、接口列表（网页版连 API key 一起，须设密码加密），'
-                + '以及外置记忆设置、上下文上限、世界书扫描深度。不含当前选用的预设、人设和模型。')),
+                + '以及外置记忆设置、上下文上限、世界书扫描深度。不含当前选用的预设、人设和模型。'
+                + '带上音乐或书时导出的是一个 .zip（音乐和书在里面不加密），否则是一个 .json 文件。')),
         h('div', { class: 'row' },
-            h('button', { 'data-fk': 'backup-export', title: '把全部数据备份成一个 .json 文件' + (ro ? '。这个标签页是只读的：备份的是存储里已经保存的内容' : ''),
+            h('button', { 'data-fk': 'backup-export', title: '把全部数据备份成一个 .json 文件（带上音乐或书时是 .zip）' + (ro ? '。这个标签页是只读的：备份的是存储里已经保存的内容' : ''),
                 onclick: () => exportAll() }, '备份全部数据'),
             h('button', { 'data-fk': 'backup-import', disabled: ro, title: ro ? roTip : '从「备份全部数据」得到的文件恢复（加密的会先问密码）',
                 onclick: () => backupPicker().click() }, '从备份恢复'),

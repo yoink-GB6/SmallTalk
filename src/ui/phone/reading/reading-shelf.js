@@ -11,7 +11,7 @@
 // 只读标签页 / 停止保存 / 恢复中：导入、改名、删除按钮灰着并写明原因（能看书架、能读）。
 //
 // 「导入」「选择」那一行的最右边是「摘抄」：进摘抄页（reading-excerpts.js），所有书的划线按书分组。
-// 书架底部一行小字：书和书里的划线暂时不在整体备份里（整体备份这一版没接，见 data-inventory.js）。
+// 书和划线、读到哪都在整体备份里（2026-11-30：带书时备份是 zip，见 ui/media-backup.js），书架底部原来那行「暂时不在整体备份里」删掉了。
 //
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，兄弟 ui 模块的函数只在函数体里调用。
 
@@ -42,7 +42,6 @@ export function buildShelf(c) {
     el.list = h('div', { class: 'rd-list', 'data-fk': 'rd-list' });
     el.pane = h('div', { class: 'rd-shelf', 'data-fk': 'rd-shelf' },
         el.tools, el.status, el.list,
-        h('p', { class: 'dim rd-foot', 'data-fk': 'rd-foot' }, '书和书里的划线暂时不在整体备份里。'),
         el.file);
     return el.pane;
 }

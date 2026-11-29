@@ -1093,6 +1093,53 @@ export {};
  *          global：要写的新 global（null = 不用写）；summary 里每类内容各有 xxxAdded / xxxDup 两个数（见 backup.js planBackupImport）
  */
 
+// ───────────────────────────── 整体备份的 zip 形态：带音乐和书（2026-11-30；纯逻辑 src/media-backup.js，读写 src/ui/media-backup.js，流程 src/ui/backup.js） ─────────────────────────────
+//
+// 备份文件从此有两种样子：
+//   · 没有音乐也没有书，或导出框里「带上音乐（N 首，约 X MB）」「带上书（N 本，约 X MB）」都没勾：上面那个 BackupFile / EncryptedBackupFile 单文件，逐字节和以前一样。
+//   · 勾了任何一个（两个勾默认都勾着、可以取消；没有音乐 / 书时不显示对应那项）：一个 .zip，文件名 = 单文件的名字把 .json 换成 .zip（含 key 时的警示词照留）。
+// zip 里（路径都是固定写法；恢复时清单里写别的路径一律不认，见 media-backup.js PATH_RULES）：
+//   smalltalk-media.json       MediaMarker {format: 'smalltalk-media-backup', version: 1, exportedAt, backup: 普通备份的文件名, music: boolean, books: boolean}
+//                              恢复入口靠它认出「这是我们的 zip」；酒馆的整体备份 zip 没有它（反过来，酒馆互通的导入看到它会说「请用从备份恢复」）
+//   <普通备份的文件名>.json    和单文件形态【逐字节相同】的那一份（含 key 就是加密容器；所有卡、聊天、设置、接口和 key 都只在这里面）
+//   music/music.json           MusicManifest（见下）
+//   music/NNNN.<ext>           音频原样，stored（不压缩）、不加密。NNNN = 4 位以上序号；ext 按 MIME 定（mp3 / m4a / ogg / flac / wav / weba / aac / opus，不认识的 bin），不用歌名
+//   music/art/NNNN.jpg|png…    封面（有才有）
+//   music/lrc/NNNN.lrc         歌词原文 UTF-8（有才有）
+//   books/books.json           {v: 1, books: [{n, file: 'books/NNNN.json'}]}
+//   books/NNNN.json            BookFile {v: 1, title, segs, toc, added, readAt, pct, pos?, highlights?}：存切好的段（不是原文），往返坐标不会错位
+// 对话框里写明：带了这两样时导出的是 zip，音乐和书在里面不加密。
+//
+// @typedef {{n: number, file: string, title: string, artist: string, album: string, dur: number, type: string, addedAt: number, cover?: string, lyric?: string}} MusicManifestTrack
+// @typedef {{name: string, default?: true, tracks: number[]}} MusicManifestList      默认歌单 default: true（名字照写 'default'）；tracks 是上面的 n，顺序就是歌单顺序
+// @typedef {{v: 1, tracks: MusicManifestTrack[], lists: MusicManifestList[]}} MusicManifest
+//   musicstate（当前听哪首）是当前选择，不进 zip。
+//
+// 写 zip 的内存（zip.js buildZip 的 blob 条目）：音频是 IndexedDB 给的 Blob 句柄，直接当一段放进 new Blob([...])，CRC32 每 4 MB 读一块累加；
+//   内存里只有各文件的头、中央目录、清单、书的 JSON 和当前那 4 MB。读 zip 同理：openZip 只读末尾的目录，音频用 blob.slice() 切出来直接存进 IndexedDB。
+//   不支持 ZIP64：整个 zip 超过 4 GB 时导出失败并提示取消勾选音乐。
+// key：不加密的部分（清单、歌词、书）里再搜一遍 key（≥ 8 个字符的原样和 JSON 转义形式），搜到就不下载；zip 里除那份普通备份之外的东西恢复时只会写成
+//   音乐 / 书的那几种键（新 id），不会带进 key、接口配置、设置。
+//
+// 恢复（入口按文件头认：PK\3\4 = zip，否则按 JSON；不看扩展名）：
+//   1. openMediaZip：认标记文件 → 读出那份普通备份 → 照单文件的流程走（问密码、问「是否应用设置」、一个事务写入、读回校验、撤销）。任何一步取消 / 失败 = 音乐和书也不并。
+//      为什么先普通那份：所有要问用户的都在它那里，「取消 = 什么都不写」才成立；要是先并音乐，在密码框点取消时歌已经进来了。
+//   2. 它成功之后，在「正在并入音乐和书…」的遮罩下（显示第 i / N 首）：
+//      音乐：清单清洗 → 每首先做便宜检查（文件在不在、≤ 40 MB、文件头像音频、指纹）→ 计划（planMusicMerge）→ 一个事务建歌单、把「本机已有的那首」并进备份里的歌单 →
+//            每首新歌：读一遍校验 CRC、读封面 / 歌词 → 一首一个事务（索引条目 + 音频 + 封面 + 歌词 + 歌单关系）。
+//      书：每本读 JSON、清洗（cleanBookFile）→ 同一本：一个事务并划线、补进度；新的：一个事务写正文 + 划线 + 书架条目。
+//      一首 / 一本坏了（路径不对、不是音频、CRC 不对、JSON 坏了、书架满了）只跳过它并记原因；存储空间满了就停下，说清已经进来多少、后面的没进来。
+//      中途关页面：已经提交的每一首 / 每一本都是完整的，正在写的那个整个作废。再恢复一遍能补齐（已经进来的按指纹跳过）。
+//   3. 结果并进同一条提示：「音乐：并入 N 首、跳过 M 首重复的、新建 K 个歌单、失败 J 首（原因）；书：……」。
+// 判重 / 并集（内容类：本机已有的不删不改）：
+//   歌 = 「字节数 + 开头 1 MB 和结尾 1 MB 的 SHA-256」（不到 2 MB 的是整个文件；crypto.subtle 不能分块累加，几百 MB 不能全读进来，所以折中；
+//        非安全上下文没有 subtle 时退回 CRC32）。重复的不再存，但它在备份里所在的歌单关系并进来。
+//   歌单 = 按名字（去首尾空白）合并：同名的取歌的并集，本机原有的歌和顺序在前，备份里新增的按备份顺序接在后面（insertInOrder，不管一首首并进来的先后）；
+//        备份的默认歌单并进本机的默认歌单；本机没有同名的就新建（排在已有歌单后面）。默认歌单的规矩（id 'default'、名字固定、永远在最前、每首歌至少在一个歌单里）不变。
+//   书 = 书名 + 段的 SHA-256（切法也算：切法不同坐标就不同）。重复的不再存；划线取并集（highlight.js mergeHighlights：位置相同 = 同一条，本机那条不动，只给没备注的补上备注）；
+//        读到哪：本机读过就保留本机的，本机没读过才用备份里的。
+// 空浏览器判定（backup.js isEmptyForRestore 的 media）：有 music:* 或 book:* 的键就不是空浏览器（只有歌 / 书也是用户的内容）。
+//
 // ───────────────────────────── 和酒馆整体互通（手机 Settings；src/tavern-convert.js、src/ui/tavern-ui.js） ─────────────────────────────
 //
 // 导入酒馆的整体备份 zip（酒馆「备份」打出的整个用户目录）：
@@ -2349,7 +2396,7 @@ export {};
 //   momentsSettingsNow() / setMomentsSettings({daily, react}) / pendingReactionCount() / stopReactions()。
 //   测试 / 调试：moments-gen.js momentsIdle()、lastMomentsResults()；自动轮次的时钟同主动消息（phone-auto.js runAutoCheck({now, rand})），用户触发的回应用 autoClock。
 // ═══════════════════════════ 读书（手机 Reading 应用，2026-11-29） ═══════════════════════════
-// 用户定的范围：导入 txt、滚动着读、记住读到哪、划线、选一段丢给角色聊。epub 不做。整体备份这一版没接（见 data-inventory.js）。
+// 用户定的范围：导入 txt、滚动着读、记住读到哪、划线、选一段丢给角色聊。epub 不做。整体备份：2026-11-30 起带书时备份是 zip（见「整体备份的 zip 形态」）。
 // 纯逻辑 src/reading.js；读写 src/ui/phone/reading/reading-store.js；界面 reading-app.js（外壳）/ reading-shelf.js（书架）/ reading-reader.js（阅读）/ reading-send.js（发给好友）。
 // 这个应用不发任何模型请求。
 //
@@ -2385,7 +2432,7 @@ export {};
 //
 // ── 暂定的取舍（实现者定的，用户没看过）──
 // 正文字号固定 17 px（reading.js READ_FONT_PX），没有字号调节（用户定的；浏览器缩放能调）；书架按「最近读过 / 导入时间」排；
-// 章节标题的认法偏保守（reading.js isHeadingLine）；整体备份没接。
+// 章节标题的认法偏保守（reading.js isHeadingLine）。
 // ═══════════════════════════════════════════════════════════════════════════
 // 音乐（2026-11-29，手机 Music 应用）
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2402,7 +2449,7 @@ export {};
 //   musiclrc:<id>  歌词原文 string（≤ 20 万字；没有歌词就没有这个键）
 //   一首歌的「索引条目 + 音频 + 封面 + 歌词」在同一个事务里写（ui/state.js patchPhone → store.transact）：配额满时整个作废，不留半截数据；
 //   删歌时索引、所有歌单、三种本体、正好记着的 musicstate.trackId 同一个事务里一起去掉。
-//   整体备份这一版【没接】（data-inventory.js 登记为「暂不进备份（待接入）」；ui/backup.js 的 isBackupKey 是白名单，music* 不在里面）。
+//   整体备份（2026-11-30）：带音乐时备份是 zip，音频原样放在 music/ 里（见「整体备份的 zip 形态」）；ui/backup.js 的 isBackupKey（JSON 那一份的白名单）里仍然没有 music*。
 //   「清空所有数据」删库里的全部键，音乐也在其中。
 //
 // ■ 类型

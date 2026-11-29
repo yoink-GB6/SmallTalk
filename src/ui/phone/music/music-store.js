@@ -16,7 +16,9 @@
 //   读到的索引是事务里读出来的最新值（不是内存里那份），所以两个标签页各写各的也不会互相覆盖对方的曲目。
 // 内存缓存只在写成功之后才换成新值（写失败时页面和存储一致）。
 //
-// 整体备份这次没接（见 data-inventory.js）；「清空所有数据」是删库里的全部键，音乐也在其中。
+// 整体备份（2026-11-30）：带音乐时备份是 zip，音频原样放在 music/ 文件夹里（ui/media-backup.js、src/media-backup.js）；
+// 恢复时一首一个事务并进来（不经过这里的 mutate，但同样走 patchPhone、同样「索引 + 音频 + 封面 + 歌词」一个事务），之后调 reloadMusicFromStore。
+// 「清空所有数据」是删库里的全部键，音乐也在其中。
 // UI 模块之间有故意保留的循环依赖：顶层只放声明，不调用兄弟模块的函数。
 
 import { store } from '../../../store.js';
@@ -58,6 +60,16 @@ export function ensureMusicLoaded() {
         })().catch(e => { loading = null; throw e; });
     }
     return loading;
+}
+
+/**
+ * 存储里的曲库被别处改了（恢复整体备份并进了歌，ui/media-backup.js）：重读索引、通知界面。
+ * 只读不写；还没读过（没打开过 Music）就什么都不做——第一次打开时自然读到新的。上次播放的状态不动（恢复不碰 musicstate）
+ */
+export async function reloadMusicFromStore() {
+    if (!mem.loaded) return;
+    mem.index = normalizeMusicIndex(await store.get(INDEX_KEY));
+    emit('index');
 }
 
 export const musicLoaded = () => mem.loaded;

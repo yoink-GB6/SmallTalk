@@ -380,53 +380,61 @@ export const STORE_KEYS = {
         how: '当前状态：不进备份（phoneForBackup 去掉）；恢复时已有会话的不动，新建的会话 = 恢复那一刻；没写过 = 不写（「已处理到」照样按最后一条消息 / 建会话的时间算）',
     },
     // ── 读书（2026-11-29 手机 Reading 应用；契约 types.js「读书」，纯逻辑 src/reading.js，读写 src/ui/phone/reading/reading-store.js）──
-    // 三种键都【暂时不进整体备份（待接入）】：这一版里主目录有别的改动正在动备份代码，所以先不接，避免冲突；Reading 书架底部有一行小字如实说明。
-    // 接入时要定的事：书的并集判重（比如按「书名 + 字数 + 正文哈希」）、bookmeta 里的划线跟着书走、备份体积（书正文最大 20 MB）、isBackupKey 白名单加 book* 前缀。
+    // ── 音乐（2026-11-29，手机 Music 应用；契约 types.js「音乐」）──
+    // 2026-11-30 起这两样都【进整体备份，但不在那份 JSON 里】：导出框里各一个勾（默认勾着），勾了备份就是 zip（types.js「整体备份的 zip 形态」）——
+    // 那份 JSON（照旧加密）原样放在 zip 里，音乐和书放在旁边的 music/、books/ 文件夹里，不加密。ui/backup.js 的 isBackupKey（JSON 那一份的白名单）里仍然没有这些键，
+    // 它们由 ui/media-backup.js 单独读、单独并入（一首 / 一本一个事务，在普通那份恢复成功之后）。
+    // 恢复都是并集（内容类）：本机已有的不删不改；判重和合并规则写在 src/media-backup.js（音乐：字节数 + 开头结尾各 1 MB 的 SHA-256；书：书名 + 段的 SHA-256）。
+    // fresh = 'remap'：恢复进来的都换新 id。空浏览器判定：有 music:* 或 book:* 的键就不算空（backup.js isEmptyForRestore 的 media）。
     bookindex: {
         key: 'bookindex', what: '读书的书架 {v:1, books: [{id, title, chars, segs, added, readAt, pct, hl, pos?}]}：每本书一条小记录（读到哪 pos、百分比、上次读的时间、划线条数 hl）；旧版本的字号档 font 读入时忽略',
-        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
-        how: '暂不进备份（待接入，见上）；恢复备份时不碰。滚动读书时只重写这一条（所以不放正文、不放划线）。没用过 Reading 的人没有这条键；删光最后一本书、字号又是默认时连它一起删。'
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '进整体备份的 zip 形态（books/books.json 清单 + 每本书一个 books/NNNN.json，条目上的书名、加入时间、读到哪跟着书走）。恢复：书名 + 正文指纹一样 = 同一本，不再加一本；'
+            + '读到哪：本机这本读过（有 pos）就保留本机的，本机没读过才用备份里的。新书换新 id 加在书架最后（最多 2000 本，满了这一本失败）。'
+            + '滚动读书时只重写这一条（所以不放正文、不放划线）。没用过 Reading 的人没有这条键；删光最后一本书时连它一起删。'
             + '读入容错 reading.js normalizeBookIndex：坏数据 = 空书架，坏条目丢掉，id 重复留第一个。「清空所有数据」整库清空，自然包括它。不发给模型；前端卡和脚本读不到',
     },
     book: {
         key: 'book:<bookId>', what: '一本书的正文 {v:1, id, segs: string[], toc: [{t, s}]}（segs = 导入时切好的段，每段几千字；toc = 目录）',
-        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
-        how: '暂不进备份（待接入，见上）。导入时写一次，之后只读不写（可能几 MB，最大 20 MB）；删书时和 bookmeta 同一个事务删。读入容错 normalizeBookRecord：坏了 = 这本书读不出来（界面提示，不影响别的书）。不发给模型',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '进整体备份的 zip 形态：原样存切好的段和目录（不存原文再重新切——划线和进度的坐标是「第几段 + 段内第几个字」，原样存段往返不会错位）。'
+            + '恢复时过 normalizeBookRecord，坏了 / 超过 20 MB 的这一本跳过并说原因。导入时写一次，之后只读不写（最大 20 MB）；删书时和 bookmeta 同一个事务删。不发给模型',
     },
     bookmeta: {
         key: 'bookmeta:<bookId>', what: '一本书的划线 {v:1, id, highlights: Highlight[]}（形状同聊天划线，多一个 q = 划的那段原文；位置 = 段号 + 段内第几个字）',
-        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
-        how: '暂不进备份（待接入，见上）。没有划线时没有这条键。摘抄页（Clippings）只读书架里 hl > 0 的书的这一条，用 q 显示原文，不读书的正文；删 / 改备注一个事务改完所有涉及的书。'
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '跟着书进整体备份的 zip（books/NNNN.json 的 highlights）。恢复：同一本书的划线取并集（highlight.js mergeHighlights：位置相同 = 同一条，本机那条不动，只给没备注的补上备注）。'
+            + '没有划线时没有这条键。Reading 的摘抄页只读书架里 hl > 0 的书的这一条，用 q 显示原文，不读书的正文；删 / 改备注一个事务改完所有涉及的书。'
             + '读入用 highlight.js normalizeHighlights 清洗（楼 = 段，候选永远是 0）；q 和按位置从书里切出来的文字对不上的划线不画、但不删。不发给模型',
     },
-    // ── 音乐（2026-11-29，手机 Music 应用；契约 types.js「音乐」）──
-    // 这五行都是「内容」，但【这一版整体备份还没接】（之后专门的任务会把音乐做成 zip 备份）：backup = 'no'、restore = 'none'。
-    // 所以现在换设备 / 清站点数据，歌就没了；曲库页底部写着「音乐暂时不在整体备份里」。「清空所有数据」删库里全部键，音乐也在里面。
-    // isBackupKey（ui/backup.js）是白名单（global / card: / chat: / preset: / cardvars: / 手机的键），music* 一个都不在里面，备份不会误带、也不会被恢复碰到。
     music: {
         key: 'music:<trackId>', what: '一首歌的音频本体（Blob；单曲 ≤ 40 MB；mp3 / m4a / aac / ogg / opus / wav / flac，以浏览器 <audio> 能播为准）',
-        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
-        how: '暂不进整体备份（待接入）。和索引条目、封面、歌词在【同一个事务】里写，配额满时整个作废，不会留下「索引里有、音频没写进去」的半截数据；删歌时同一个事务里一起删。不发给模型、前端卡和脚本读不到',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '进整体备份的 zip 形态：music/NNNN.<扩展名>，原样、不加密、不压缩（stored），文件名只是序号（歌名在清单里）。'
+            + '恢复：字节数 + 开头结尾各 1 MB 的 SHA-256 一样 = 同一首，不再存一份（备份里它所在的歌单关系照样并进来）；文件头不像音频、超过 40 MB、CRC 对不上的这一首跳过并说原因。'
+            + '和索引条目、封面、歌词在【同一个事务】里写（自己添加和恢复并入都是），配额满时整个作废，不会留下半截数据；删歌时同一个事务里一起删。不发给模型、前端卡和脚本读不到',
     },
     musicindex: {
         key: 'musicindex', what: '曲库索引 {version, tracks: [{id, title, artist, album, dur, bytes, type, cover, lyric(0 无 / 1 纯文本 / 2 带时间戳), addedAt}], lists: [{id, name, ids}]}（小，只写它不重写音频）',
-        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
-        how: '暂不进整体备份（待接入）。读入时整理（music.js normalizeMusicIndex：坏条目丢掉、歌单里指向不存在的歌的 id 去掉、重复 id 去掉），坏了也不会让页面打不开。没用过 Music 的人没有这个键',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '进整体备份的 zip 形态：music/music.json 清单（每首的歌名、歌手、专辑、时长、类型、加入时间、文件路径；歌单按名字 + 序号列表，默认歌单标 default: true）。'
+            + '恢复：歌单按名字合并（同名的取歌的并集，本机原有的歌和顺序在前，备份里新增的按备份里的顺序接在后面）；备份的默认歌单并进本机的默认歌单；本机没有同名的就新建。'
+            + '读入时整理（music.js normalizeMusicIndex：坏条目丢掉、歌单里指向不存在的歌的 id 去掉、重复 id 去掉），坏了也不会让页面打不开。没用过 Music 的人没有这个键',
     },
     musicstate: {
         key: 'musicstate', what: '上次播放到哪：{trackId, listId, pos, mode}（旧版本的 volume 读入时忽略）（播放中每 5 秒、暂停时、页面隐藏时写一次，只读标签页静默不写）',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
-        how: '是「当前选择」（当前听哪首、播放模式、音量）：永远不进备份，恢复时不动，空浏览器 = 什么都不记得。只有真的播放过才会有这个键',
+        how: '是「当前选择」（当前听哪首、播放模式）：永远不进备份（zip 里也没有），恢复时不动，空浏览器 = 什么都不记得。只有真的播放过才会有这个键',
     },
     musicart: {
         key: 'musicart:<trackId>', what: '一首歌的封面（缩到长边 ≤ 512 的 JPEG Blob；歌里没有内嵌封面就没有这个键）',
-        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
-        how: '暂不进整体备份（待接入）；跟着歌走（同一个事务写入 / 删除）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '跟着歌进整体备份的 zip（music/art/NNNN.jpg）；恢复时文件头不像图片的丢掉（歌照样进来，只是没封面）。跟着歌走（同一个事务写入 / 删除）',
     },
     musiclrc: {
         key: 'musiclrc:<trackId>', what: '一首歌的歌词原文（字符串，≤ 20 万字；.lrc 或纯文本；没有歌词就没有这个键）。来源只有用户自己选的 .lrc 文件、粘贴的文本和音频标签里的内嵌歌词，不会从网上找',
-        kind: 'content', backup: 'no', restore: 'none', fresh: 'none', export: null,
-        how: '暂不进整体备份（待接入）；跟着歌走。播放时才解析（music.js parseLrc）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '跟着歌进整体备份的 zip（music/lrc/NNNN.lrc，UTF-8，不加密）；跟着歌走。播放时才解析（music.js parseLrc）',
     },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',

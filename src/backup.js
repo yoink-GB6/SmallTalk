@@ -183,11 +183,13 @@ export function countBackup(b) {
  *   - 没有手机的数据（phone：phone-backup.js hasPhoneData——会话、图片，或 'phone' 记录里有聊天预设 / 表情 / 壁纸 / 个人资料；只选了模型不算）。
  *     只有手机数据的浏览器不能当成空的：空浏览器的恢复不问就用备份里的设置（含壁纸）
  *   - 没有用户自己加的图片搜索接口（imgSearch，2026-11-29：两种版本都存在这个浏览器里，算「已有数据」）
- * @param {{cardKeys: number, presetKeys: number, liveCard: boolean, global: any, direct: boolean, userEndpoints: number, phone?: boolean, imgSearch?: number}} f
+ *   - 没有导入过的歌和书（media，2026-11-30：media-backup.js hasMediaData——有 music:* 或 book:* 的键。只有歌 / 书的浏览器也不是空的：
+ *     它们是用户自己的内容，空浏览器的恢复不问就用备份里的设置，不能拿它去覆盖一个「只是还没聊过天」的浏览器）
+ * @param {{cardKeys: number, presetKeys: number, liveCard: boolean, global: any, direct: boolean, userEndpoints: number, phone?: boolean, imgSearch?: number, media?: boolean}} f
  */
-export function isEmptyForRestore({ cardKeys, presetKeys, liveCard, global, direct, userEndpoints, phone = false, imgSearch = 0 }) {
+export function isEmptyForRestore({ cardKeys, presetKeys, liveCard, global, direct, userEndpoints, phone = false, imgSearch = 0, media = false }) {
     // 「出厂默认」的规则只有 migrate.js isPristineGlobal 一份（接管旧版本页面遗留数据时也用它），这里不另写
-    return cardKeys === 0 && presetKeys === 0 && !liveCard && isPristineGlobal(global) && (!direct || userEndpoints === 0) && !phone && !(imgSearch > 0);
+    return cardKeys === 0 && presetKeys === 0 && !liveCard && isPristineGlobal(global) && (!direct || userEndpoints === 0) && !phone && !(imgSearch > 0) && !media;
 }
 
 // ───────────────────────────── 下载前的自检 ─────────────────────────────

@@ -51,10 +51,12 @@ export function debounce(fn, ms) {
     return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
+/** 下载一个文件。text 可以是字符串（当 JSON 下载，老用法），也可以直接是 Blob（整体备份的 zip，2026-11-30：几百 MB 的 zip 不转成字符串，原样交给浏览器） */
 export function download(filename, text) {
-    const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/json' })), download: filename });
+    const blob = text instanceof Blob ? text : new Blob([text], { type: 'application/json' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: filename });
     a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    setTimeout(() => URL.revokeObjectURL(a.href), text instanceof Blob ? 60000 : 1000);   // 大文件给浏览器多留点时间开始读
 }
 
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));

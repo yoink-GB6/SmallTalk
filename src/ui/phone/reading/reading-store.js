@@ -18,7 +18,8 @@
 //   listBookHighlightGroups 给它读：只读书架里 hl > 0 的书的 bookmeta，不读几 MB 的正文（q 里存着原文）。
 //   editBookHighlights 给它删 / 改备注：一个事务改完所有涉及的书，全成或全不成。
 //
-// 整体备份这一版还没接（登记在 data-inventory.js：暂不进备份）：isBackupKey 的白名单里没有这三种键，备份不带、恢复不碰。
+// 整体备份（2026-11-30）：带书时备份是 zip，每本书一个 JSON 放在 books/ 文件夹里（ui/media-backup.js、src/media-backup.js）；
+// 恢复时一本一个事务并进来（同样走 patchPhone），之后 loadIndex({fresh: true}) 重读书架。isBackupKey（JSON 那一份的白名单）里仍然没有这三种键。
 
 import { store } from '../../../store.js';
 import { uid } from '../../dom.js';
