@@ -14,7 +14,7 @@
 //   不能看图 → 不读、不发，notes 里一句提示；带了图却失败 → 错误后面补一句「这个模型可能不能看图」，不自动重发不带图的。报错文字里的 base64 一律换掉（scrubImageData）。
 // 角色搜图 / 发网址（2026-11-29，types.js「角色搜图」「发网址」；开关是聊天预设的 webImage / webPage，默认开）：
 //   发网址：phonePromptFor 认出这一批还没被回过的用户气泡里的网址（args.webPages 先是占位）；phoneReply 在发请求【之前】抓（fetchWebPages，带缓存），
-//     抓到的正文只附在这一次请求的最后一条用户消息后面；抓不到的给 notes 一句「它不让我看」（手机壳里输入框上方那条提示），请求照发。
+//     抓到的正文只附在这一次请求的最后一条用户消息后面；抓不到的把【原因】（HTTP 状态码 / 超时 / 内容是空的 / 要登录）附给模型，请求照发；界面上不出任何提示（2026-11-29 用户定的）。
 //   角色搜图：splitReply 认出 [图片:关键词] 行（带 webq），回复结束后【搜一次】（searchWebImage，最多几张见 WEB_IMAGE_MAX_PER_REPLY），
 //     结果写进气泡的 webimg（只有关键词和地址，不下载、不存图）；搜不到的 webimg 只有关键词。
 // 主动消息 / 约定（2026-11-29，types.js「主动消息、约定」）：
@@ -33,18 +33,12 @@ import { buildPhonePrompt } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
-import { extractUrls, freshUserTexts, WEB_PAGE_FAIL_NOTE, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
+import { extractUrls, freshUserTexts, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
 import { appointOn, APPOINT_RULE, parseAppointment, isSkipBubble } from '../../phone-auto.js';
 import { searchWebImage } from './web-image.js';
 import { fetchWebPages } from './web-page.js';
 import { state, persist } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked } from './phone-store.js';
-
-/** 网址缩成给人看的短形式（提示里用）：去掉协议，最长 60 字 */
-function shortUrl(url) {
-    const s = String(url).replace(/^https?:\/\//i, '');
-    return s.length > 60 ? s.slice(0, 59) + '…' : s;
-}
 
 /**
  * splitReply 切出来的 [图片:关键词] 气泡（带 webq）：搜图，写成 webimg（{q, thumb, full?, page?, title?}；没搜到 / 出错 / 被停止 / 超出一次回复的上限 = 只有 {q}），并去掉 webq。
@@ -155,12 +149,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         if (ctx.urls.length) {
             const pages = await fetchWebPages(ctx.urls, { signal: phoneGen.abort.signal });
             if (phoneGen.abort.signal.aborted) return { ok: false, added: 0, replaced: 0, aborted: true, notes };
-            ctx.args.webPages = pages;
-            const failed = pages.filter(p => !p.text);
-            if (failed.length) {
-                notes = [...notes, ...failed.map(p => `${WEB_PAGE_FAIL_NOTE}：${shortUrl(p.url)}`)];
-                try { onNotes?.(notes); } catch (e) { console.error(e); }
-            }
+            ctx.args.webPages = pages;   // 没抓到的带 reason，pagesBlock 把原因写给模型；界面上什么都不提示
         }
         stickers = ctx.args.stickers; maxBubbles = ctx.args.preset.maxBubbles; charName = ctx.args.cards[0].name ?? '';
         const prompt = buildPhonePrompt(ctx.args);

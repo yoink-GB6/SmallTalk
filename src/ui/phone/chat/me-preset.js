@@ -123,7 +123,7 @@ export function makePreset() {
         h('div', { class: 'ph-me-group' },
             intField('maxBubbles', '一次最多几条', '对方一次最多回几条短消息')),
         boolField('timeHint', '带上现在的时间', '在最后加一句现在是几月几日几点（放在最后，不会让接口的缓存失效）。'),
-        onByDefault('webImage', '让对方可以发网上的图片', '开着时，对方想分享图片会单独写一行 [图片:关键词]，你的浏览器会拿关键词向维基共享资源（commons.wikimedia.org）请求一张图来显示（不会存到本机）。这条规则每次发送时自动加进提示，不在上面的文字里。关掉就不加规则，也不会去搜。'),
+        onByDefault('webImage', '让对方可以发网上的图片', '开着时，对方想分享图片会单独写一行 [图片:关键词]，你的浏览器会拿关键词去搜一张图来显示（不会存到本机）：先让第三方的网页转文字服务（r.jina.ai，它会知道关键词）去读必应图片搜索页、挑一张必应的缩略图；搜不到再向维基共享资源（commons.wikimedia.org）搜。这条规则每次发送时自动加进提示，不在上面的文字里。关掉就不加规则，也不会去搜。'),
         onByDefault('webPage', '发链接时让对方看网页内容', '开着时，你发的网址（一次最多前 2 个）会发给第三方的网页转文字服务（r.jina.ai，它会知道这个网址），抓到的正文只在这一次请求里给对方看。关掉后网址只是普通文字。'),
         h('div', { class: 'ph-me-group' }, historyField()),
         h('div', { class: 'ph-me-group' }, PARAMS_MAIN.map(paramField)),

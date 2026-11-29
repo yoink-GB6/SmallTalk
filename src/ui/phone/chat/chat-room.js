@@ -35,7 +35,7 @@ import { showPhoneNotice } from './chat-notify.js';
 import { openAssembly } from './chat-assembly.js';
 import { fileToPhoneImage } from '../pick-image.js';
 import { MAX_PHOTOS_PER_SEND } from '../../../phone-photo.js';
-import { webImageMissText } from '../../../phone-web.js';
+import { WEB_IMAGE_FAIL_TEXT } from '../../../phone-web.js';
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
@@ -235,8 +235,9 @@ function photoContent(m) {
  */
 function webImageContent(m) {
     const wi = m.webimg;
-    const miss = () => h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-webimg-miss' }, webImageMissText(wi.q));
-    if (!wi.thumb) return { node: miss(), sticker: false };
+    // 搜不到 / 加载失败：像聊天软件里「图片加载失败」的灰色占位（和图片气泡一样的框，文字不带关键词；2026-11-29 用户定的）
+    const miss = () => h('span', { class: 'ph-bub-imgfail', 'data-fk': 'bub-webimg-miss' }, WEB_IMAGE_FAIL_TEXT);
+    if (!wi.thumb) return { node: miss(), sticker: false, photo: true };
     const img = h('img', { class: 'ph-bub-photo ph-bub-webphoto', alt: wi.title || wi.q, draggable: false, 'data-fk': 'bub-webimg' });
     img.referrerPolicy = 'no-referrer';   // 不把我们的网址告诉图片服务器
     img.crossOrigin = 'anonymous';        // 跨域图片默认会带上那个站自己的 cookie；anonymous = 不带（Wikimedia 的图片服务器回 access-control-allow-origin: *，所以能正常显示）
@@ -340,11 +341,12 @@ function paintLive() {
     const prevThem = msgs.length > 0 && speaker(msgs[msgs.length - 1]) === 'them';   // 接在对方上一组后面：不再带头像
     const av = k => (k === 0 && !prevThem ? avatarEl(card?.avatar ?? '', nameNow(sessionNow())) : avatarGap());
     const cls = k => `ph-bub-row them live${k === 0 && !prevThem ? ' grp-first' : ' cont'}`;
-    const rows = live.bubbles.map((b, k) => h('div', { class: cls(k) }, av(k),
-        h('div', { class: 'ph-bub' }, b.webq ? h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-webimg-live' }, `正在找图：${b.webq}`)
-            : b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content))));
+    // [图片:关键词] 的行（带 webq）生成中不画：搜图期间只有「正在输入」的三个点，等图或失败占位出来（2026-11-29 用户定的：不显示「正在找图」）
+    const shown = live.bubbles.filter(b => !b.webq);
+    const rows = shown.map((b, k) => h('div', { class: cls(k) }, av(k),
+        h('div', { class: 'ph-bub' }, b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content))));
     // 没写完的那一行：只画三个点（不逐字蹦，用户定的）。一个字都还没来时也画，告诉用户 TA 在打字
-    rows.push(h('div', { class: cls(live.bubbles.length) + ' grp-last' }, av(live.bubbles.length),
+    rows.push(h('div', { class: cls(shown.length) + ' grp-last' }, av(shown.length),
         h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i'))));
     el.live.replaceChildren(...rows);
     if (stick) toBottom();
@@ -683,7 +685,7 @@ function roomMenu(btn) {
             onclick: async () => {
                 const text = await askText({
                     title: '我的介绍', value: s.intro ?? '', rows: 5, maxLength: INTRO_MAX,
-                    hint: '加好友时写的那段好友验证消息：TA 每次回复都会记得这些（真名、想让 TA 知道的事）。改了之后从下一次回复起按新的来；聊天里已经发出去的那条不变。',
+                    hint: '加好友时写的那段好友验证消息：TA 每次回复都会记得这些（名字、身份、关系）。改了之后从下一次回复起按新的来；聊天里已经发出去的那条不变。',
                 });
                 if (text == null) return;
                 run(() => setSessionOptions(id, { intro: text }), '已保存');

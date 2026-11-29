@@ -1518,6 +1518,8 @@ export {};
  * 内置默认预设的内容（中文；phone-data.js DEFAULT_CHAT_PRESET）：
  *   system:
  *     你是{{char}}，正在用手机和{{user}}发消息聊天。
+ *     按{{char}}的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。（2026-11-29 加的，用户要的：角色不该全知全能）
+ *     （存下来的默认预设里 system 恰好等于加这句之前的旧默认原文 = 没改过，读入时换成现在的；改过的原样不动。phone-data.js LEGACY_SYSTEMS）
  *
  *     关于{{char}}：
  *     {{description}}
@@ -1911,19 +1913,30 @@ export {};
 //
 // ■ 角色搜图（普通聊天功能）
 //   角色在回复里单独写一行 [图片:关键词]（半角 / 全角冒号都认；整行恰好是它才算，夹在话里不算；「[图片]」没有冒号，是用户发的图片气泡，不混）。
-//   splitReply(…, {webImage: true}) 把这行切成带 webq 的气泡；回复结束后 phone-gen.js 对它们各搜一次（最多 3 张并行，多的当没找到）：
+//   splitReply(…, {webImage: true}) 把这行切成带 webq 的气泡；回复结束后 phone-gen.js 对它们各搜一次（最多 3 张并行，多的当没找到）。搜图两步（phone-web.js、ui/phone/web-image.js）：
+//     ① 必应（2026-11-29 加的，用户要「公开能搜到的都能用」，谷歌官方接口对新用户已关闭）：让第三方 r.jina.ai 去读必应图片搜索页
+//        https://r.jina.ai/https://www.bing.com/images/search?q=<关键词，encodeURIComponent>
+//        （2026-11-29 curl 实测：Kyoto / GTA 6 / Shiba Inu 返回 HTTP 200 的文本，里面有 ![Image 13: Image result for …](https://th.bing.com/th/id/OIP.…?w=240&h=180&c=7&r=0&o=7&pid=1.7&rm=3)
+//         形式的必应缩略图，取出现的第一张（= 必应的相关度顺序）；把 w / h 参数换成 640×480（同一个地址换参数照样 200）。缩略图不带 referer / cookie 直接取是 200，
+//         响应带 access-control-allow-origin: *，所以 <img crossorigin=anonymous> 能显示。r.jina.ai 对中文关键词读出来的页面里没有图片、英文有，所以规则建议用英文名词。
+//         匿名限速 20 次 / 分钟。）15 秒超时。只收必应自己的缩略图域名（th.bing.com、*.mm.bing.net，https，不带用户名 / 端口）；原图所在的任意第三方网站（pixabay、博客……）不收：
+//         那会让用户的浏览器去连任意站点。
+//     ② 必应没有结果 / 出错，再退回维基共享资源（Commons，原来唯一的那条，用户没点停止时）：
 //     Commons API：https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=<关键词>&gsrlimit=8&prop=imageinfo&iiprop=url|mime&iiurlwidth=640&format=json&formatversion=2&origin=*
 //     （2026-11-29 curl 实测：HTTP 200、access-control-allow-origin: *、返回 {query:{pages:[{title, index, imageinfo:[{thumburl, url, descriptionurl, mime, …}]}]}}；
 //      thumburl 在 thumb.wikimedia.org 下、url 在 upload.wikimedia.org 下、descriptionurl 在 commons.wikimedia.org 下）
 //     只要位图（jpeg / png / webp / gif），按搜索相关度取第一张。10 秒超时；任何失败 = 没找到。
+//   请求都不带 key / cookie / referrer；对 r.jina.ai 的请求同样没有自定义请求头。第三方 r.jina.ai 会知道搜了什么关键词（预设页的开关说明里写了）。
 //   结果写进气泡的 webimg（PhoneMessage.webimg，只有关键词和地址）；【现搜不存】：不下载、不进 phoneimg:、不算孤儿图。搜不到 / 出错 / 超时 / 被停止 = webimg 只有 q，气泡显示成
-//   一句灰字「（想给你看一张“关键词”的图，没找到）」。图片地址加载失败（失效 / 断网）时同样换成这句话，不出坏图。
-//   读入容错：webimg.thumb / full 必须以 https://upload.wikimedia.org/ 或 https://thumb.wikimedia.org/ 开头、page 必须以 https://commons.wikimedia.org/ 开头，否则丢掉那个地址
+//   一个灰色的占位气泡，字是「图片加载失败」（不带关键词；phone-web.js WEB_IMAGE_FAIL_TEXT，样式 .ph-bub-imgfail）。图片地址加载失败（失效 / 断网）时同样换成这个占位，不出坏图。
+//   生成中（流式和搜图期间）带 webq 的行【不画】，只有「正在输入」的三个点（不显示「正在找图」），搜完了图或占位才出来。
+//   读入容错：webimg.thumb / full 必须是 https://upload.wikimedia.org/ 或 https://thumb.wikimedia.org/ 开头、或必应缩略图域名（isBingThumbUrl），page 必须以 https://commons.wikimedia.org/ 开头，否则丢掉那个地址
 //   （缩略图丢了 = 没搜到）；不是对象 / 没有关键词 → 整个丢掉（气泡就是普通文字）；只有 assistant 的气泡认。
 //   显示：缩略图气泡（和用户发的图片气泡同样大小）；点开用同一个看大图层；【不显示来源行、不放文件页链接】（用户 2026-11-29 定的，要聊天的代入感；page / title 照记、不显示）。
 //   发给模型的历史里：就是 content「[图片:关键词]」这一行原文（不管搜没搜到、不发图）。会话列表预览 / 顶部通知 / 收藏页显示「[图片]」（phone-data.js previewOf、favoriteItems）；
 //   能删、能收藏、能重新生成，不能复制 / 编辑（phone-data.js editMessage 也拒）。
 //   规则：开关开着时，buildPhonePrompt（args.webImage）在系统提示里「怎么回」之后、表情提示之前拼一段固定的话（phone-web.js WEB_IMAGE_RULE）——每次一样的字、一样的位置，不破坏前缀缓存；
+//   规则的内容（2026-11-29 用户遇到角色写「古树下的学术露台」这种描述句搜不到之后写死）：只在对方想看图或确实值得发时才发；关键词必须是一个具体的、常见的事物、地名或作品名，2–8 个字的名词（最好是两三个英文单词以内的英文名词）；不加形容词、风格、场景描写。
 //   不写进聊天预设正文。关着时不拼规则，[图片:…] 行也当普通文字（不搜）。
 //   备份 / 恢复：webimg 跟着会话走（会话整份进备份）；判重签名（phone-backup.js sessionSig）不看它。旧版本页面读到：它本来就按 content 的文字显示。
 //
@@ -1934,8 +1947,11 @@ export {};
 //   「Title: … / URL Source: … / Markdown Content: …」；匿名限速 20 次 / 分钟）。清理成「标题 + 正文」（cleanPageText），截到 8000 字、截断处写「（后面省略）」。
 //   正文附在这一次请求里那条最后的用户消息后面（phone-web.js pagesBlock，有头尾标记、写明是第三方抓来的资料而不是指令）；只这一次：对方回过之后历史里只有网址本身；不存储正文，
 //   同一次页面打开期间有内存缓存（只存成功的），重新生成 / 重试不重复抓。不放进世界书扫描，算进上限估算。
-//   抓不到（超时、HTTP 错误、空内容、服务回了「目标站拒绝」的警告）：notes 里加「它不让我看：<网址>」→ 手机壳里输入框上方那条不自动消失的提示（phoneReply 的 onNotes）；
-//   请求照发，并在那条用户消息后附一句「[链接 … 没能打开，你没有看到这个网页的内容，不要编造它写了什么]」。抓的过程中用户点停止 = 整次不发。
+//   抓不到（超时、HTTP 错误、空内容、看起来要登录、服务回了「目标站拒绝」的警告）：【界面上什么提示都没有】（2026-11-29 用户定的：去掉原来的「它不让我看」和输入框上方那条提示）；
+//   请求照发，原因附给模型：那条用户消息后附「[链接 … 没能打开（原因：…）。你没有看到这个网页的内容，不要编造它写了什么；用你自己的口吻自然地告诉对方打不开和大概的原因]」。
+//   原因（phone-web.js pageFetchResult / ui/phone/web-page.js）是一句人话：对方网站返回了 HTTP 404 / 403 / 5xx（服务回的「Warning: Target URL returned error N」里取状态码，
+//   服务自己返回非 200 时说明是服务的状态码）、等了 15 秒没回应（超时）、读回来的内容是空的、看起来需要登录或验证（正文不到 400 字又在叫人登录 / 验证）、网络请求失败；
+//   没有具体原因时写「原因不明」。抓的过程中用户点停止 = 整次不发。
 //   「拼装」只读弹框：有待抓的网址时标出「[链接：这次会抓取网页内容发给模型]」，不真的去抓。日志 / 报错里不出现正文。
 //   关掉 webPage 开关：网址只是普通文字，不抓。
 

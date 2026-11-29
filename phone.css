@@ -683,3 +683,5 @@ button.ph-notice:hover { background: var(--panel); }
 :root[data-theme="princesse"] .ph-me-bub.me { background: transparent; color: var(--text); border: var(--border-width) solid var(--pr-gold); }
 :root[data-theme="princesse"] .ph-me-name { font-weight: 400; letter-spacing: .08em; }
 /* ═══ Me 段结束 ═══ */
+/* 角色搜图搜不到 / 图加载失败的占位（2026-11-29）：灰色的一块，像聊天软件里「图片加载失败」，不带关键词 */
+.ph-bub-imgfail { display: grid; place-items: center; width: 150px; height: 100px; border-radius: calc(var(--radius-card) - 2px); background: color-mix(in srgb, var(--dim) 14%, transparent); color: var(--dim); font-size: 12.5px; }

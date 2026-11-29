@@ -68,6 +68,23 @@ export const LEGACY_CONTEXT_TOKENS = 16000;
 /** 回复没写 max_tokens 时给回复预留多少 token（phone-prompt.js 算上限时用） */
 export const DEFAULT_REPLY_TOKENS = 400;
 
+/**
+ * 旧版本内置默认预设的 system 原文（没有「按设定判断自己懂多少」那一句）。存下来的默认预设里 system 恰好等于其中之一 = 用户没改过它
+ * （存的是整份拷贝，所以光靠「有没有存」分不出来），读入时换成现在的默认，这样没改过的人自动拿到新加的话；改过的（哪怕只改一个字）原样不动。
+ */
+const LEGACY_SYSTEMS = Object.freeze([[
+    '你是{{char}}，正在用手机和{{user}}发消息聊天。',
+    '',
+    '关于{{char}}：',
+    '{{description}}',
+    '{{personality}}',
+    '',
+    '{{scenario}}',
+    '',
+    '关于{{user}}：',
+    '{{persona}}',
+].join('\n')]);
+
 /** 内置默认预设（草稿，暂定；见 types.js ChatPreset 下面的原文）。冻结，不要原地改它 */
 export const DEFAULT_CHAT_PRESET = Object.freeze({
     id: DEFAULT_PRESET_ID,
@@ -76,6 +93,8 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
     updatedAt: '',
     system: [
         '你是{{char}}，正在用手机和{{user}}发消息聊天。',
+        // 2026-11-29 用户要的：角色不该全知全能。按设定判断自己懂多少，不懂的就像真人一样说不知道
+        '按{{char}}的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
         '',
         '关于{{char}}：',
         '{{description}}',
@@ -126,7 +145,7 @@ export function normalizeChatPreset(p) {
         name: isStr(p.name) && p.name.trim() ? p.name.trim() : (p.id === DEFAULT_PRESET_ID ? DEFAULT_PRESET_NAME : '未命名聊天预设'),
         createdAt: isStr(p.createdAt) ? p.createdAt : '',
         updatedAt: isStr(p.updatedAt) ? p.updatedAt : '',
-        system: isStr(p.system) ? p.system : d.system,
+        system: isStr(p.system) && !LEGACY_SYSTEMS.includes(p.system) ? p.system : d.system,
         format: isStr(p.format) ? p.format : d.format,
         maxBubbles: clampInt(p.maxBubbles, PRESET_NUMBERS.maxBubbles),
         stickers: typeof p.stickers === 'boolean' ? p.stickers : d.stickers,

@@ -109,7 +109,7 @@ export async function openAddFriend() {
         return;
     }
     const intro = h('textarea', { class: 'ph-chat-dlg-text', 'data-fk': 'chat-add-intro', rows: 4, maxLength: INTRO_MAX,
-        placeholder: '比如：你好，我是林晓，上次在咖啡馆见过～' });
+        placeholder: '名字、身份、和 TA 的关系，再打个招呼' });
     const picks = free.map(c => {
         const b = h('button', { type: 'button', class: 'ph-chat-pick', 'data-fk': `chat-add-card:${c.id}`, role: 'radio', 'aria-checked': 'false',
             onclick: () => {
@@ -124,7 +124,7 @@ export async function openAddFriend() {
         h('p', { class: 'imp-lead' }, '选一张角色卡：'),
         h('div', { class: 'ph-chat-picks', role: 'radiogroup', 'aria-label': '角色卡' }, picks),
         h('label', { class: 'ph-chat-add-label' }, '好友验证消息', intro),
-        h('p', { class: 'dim ph-chat-add-hint' }, '写上你的真名，和想让 TA 一开始就知道的事，简短就行。这段话会作为好友验证消息发过去，之后每次聊天 TA 都记得。'),
+        h('p', { class: 'dim ph-chat-add-hint' }, '写这四样：名字、身份、关系、打招呼。这段话会作为好友验证消息发过去，之后每次聊天 TA 都记得。'),
         blocked ? h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-add-blocked' }, blocked) : null,
     ].filter(Boolean));
     ok.addEventListener('click', () => close({ cardId: picked, intro: intro.value }));
