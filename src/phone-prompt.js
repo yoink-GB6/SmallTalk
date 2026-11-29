@@ -8,7 +8,8 @@
 // 拼出来的样子（从上到下）：
 //   [system]  预设的 system（宏替换、压空行）+ 世界书（位置 0–3）+ format + stickerHint
 //   [历史]    最近 history 个气泡；相邻同角色的合成一条、用换行连起来；@深度的世界书条目插在相应位置
-//   [system]  「现在是……」+ extras（timeHint 关掉且没有 extras 时没有这一条）
+//   [system]  「现在是……」+ extras + 自动请求的说明（timeHint 关掉、约定功能没开、没有 extras 也不是自动请求时没有这一条）
+//   约定功能开着时（2026-11-29）第一条 system 里还多一段固定的约定规则（args.appointRule），见 types.js「主动消息、约定」
 // 会变的东西（新气泡、时间）都在后面，前面的部分每次一样——接口的前缀缓存才命中得上。
 
 import { substitute } from './macros.js';
@@ -18,15 +19,12 @@ import { estimateTokens as defaultEstimate } from './tokens.js';
 import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES } from './phone-data.js';
 import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
 import { WEB_IMAGE_RULE, pagesBlock } from './phone-web.js';
+import { phoneTimeText } from './phone-auto.js';
 
 const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
-const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-const pad2 = n => String(n).padStart(2, '0');
 
-/** 「2026年11月28日 星期六 21:03」：按 now 的本地时间，自己拼，不靠宏（宏的日期格式是照酒馆的，不一定是中文） */
-export function phoneTimeText(now) {
-    return `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 ${WEEKDAYS[now.getDay()]} ${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
-}
+/** 「2026年11月28日 星期六 21:03」：写法搬到了 phone-auto.js（主动消息 / 约定的说明也用它），这里照旧导出，别处的 import 不用改 */
+export { phoneTimeText };
 
 /** 宏替换之后：连续三个以上的换行压成两个、去首尾空白（卡里空着的字段不会留下一串空行） */
 export const squeezeBlankLines = s => String(s ?? '').replace(/\n[ \t]*(\n[ \t]*){2,}/g, '\n\n').trim();
@@ -147,6 +145,8 @@ export function buildPhonePrompt(args) {
     parts.push(squeezeBlankLines(sub(preset.format.replaceAll('{{maxBubbles}}', String(preset.maxBubbles)))));
     // 角色搜图的规则（args.webImage，开关开着才有）：固定的字，放在「怎么回」后面、会变的表情列表前面——每次一样，不破坏前缀缓存。不写进聊天预设正文
     if (args.webImage) parts.push(WEB_IMAGE_RULE);
+    // 约定的规则（args.appointRule，2026-11-29：总开关和这个好友的开关都开着时 phone-gen.js 才传 phone-auto.js APPOINT_RULE）：同样是固定的字、固定的位置
+    if (typeof args.appointRule === 'string' && args.appointRule) parts.push(args.appointRule);
     if (preset.stickers && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
         parts.push(squeezeBlankLines(sub(preset.stickerHint.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));
@@ -155,8 +155,11 @@ export function buildPhonePrompt(args) {
 
     // 6. 最后一条 system：时间 + extras
     const tailLines = [];
-    if (preset.timeHint) tailLines.push(`现在是 ${phoneTimeText(now)}。`);
+    // forceTime（2026-11-29）：约定功能开着时角色要靠这一句算「明天」是几号，预设关了 timeHint 也照样带
+    if (preset.timeHint || args.forceTime) tailLines.push(`现在是 ${phoneTimeText(now)}。`);
     for (const x of Array.isArray(args.extras) ? args.extras : []) if (x && x.text) tailLines.push(`${x.label}：${x.text}`);
+    // 主动消息 / 约定到点的那次请求的说明（args.autoNote，phone-auto.js proactiveNote / appointNote）：放在整个提示的最末尾，前面的前缀一个字都不动
+    if (typeof args.autoNote === 'string' && args.autoNote) tailLines.push(args.autoNote);
     const tail = tailLines.length ? { role: 'system', content: tailLines.join('\n') } : null;
 
     // 3'. @深度的条目：同 RP（populationInjectionPrompts）——深度 d = 它后面还有 d 条历史消息。

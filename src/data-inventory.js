@@ -283,9 +283,22 @@ export const STORE_KEYS = {
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '导出时不带（phoneForBackup 不写）；恢复时永不从备份拿、本机的不动；空浏览器 = 没有（跟着 RP 的模型、默认预设）。只有这两样的 phone 记录不算「有数据」（hasPhoneData）',
     },
+    phoneAuto: {
+        key: 'phone', what: 'PhoneRecord.auto：主动消息的总开关和每天的判断次数 {off?: true, daily?: 0–10}（2026-11-29；默认开、2 次，默认值不写；Me →「聊天设置」→「自动消息」）',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '是行为开关（CLAUDE.md：当前选择包括行为开关）：存本机，导出时不带（phoneForBackup 只挑预设 / 表情 / 壁纸 / 资料 / 会话），恢复时本机的不动（planPhoneImport 以本机记录为底子）；'
+            + '空浏览器 = 默认（开、每天 2 次）。总开关关着 = 主动消息和约定都不触发、平时的请求里不拼约定规则。规则见 types.js「主动消息、约定」',
+    },
+    phoneAutoUsage: {
+        key: 'phone', what: 'PhoneRecord.autoUsage：今天已经做了几次主动消息判断、问过谁 {day: 本地日期, used, who?: 会话 id[]}（2026-11-29）',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '当前状态，不是内容也不是设置：不进备份、恢复时不动、空浏览器 = 今天还没问过。只在真要发一次主动消息判断【之前】写（先落盘再花钱）；翻日后第一次要发时整个换成新的一天。'
+            + '没用过 = 不写。上一次检查的时间只在内存里，不落盘',
+    },
     phonechat: {
         key: 'phonechat:<sessionId>', what: '一个手机会话（PhoneSession）：引用的卡 cards（数组，单聊一张；一张卡只有一个会话，恢复时容忍多个）、好友验证消息 intro（每次发送都进提示）、聊天预设 presetId（不写 = 默认）、'
-            + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶',
+            + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
+            + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、偷偷存的约定 appointments（[{id, at, what, made}]，最多 3 条；2026-11-29）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '恢复时并集：判重只比「换算后的卡 + 每条消息的角色 / 原文 / 时间 / 说话人」，不看 id、标题、intro、预设的选择、readAt、置顶、收藏、消息 id、表情 id。'
             + '重复的不新增，备份里的收藏并进本机那个（mergeHighlights），别的一律不动。新加的换新 id，引用换算：卡（planBackupImport 的 maps.cards；映射不到的原样留着 = 「角色卡已删除」的会话，只能看）、'
@@ -295,7 +308,9 @@ export const STORE_KEYS = {
             + '图片气泡（2026-11-29，messages[].image = 图片 id，content 固定「[图片]」）：恢复时每个图片气泡各给一个新图片 id（备份里没带图的指向不存在的新 id = 显示「图片不在这台设备上」）；'
             + '图只在「新发的、模型还没回过」那一次请求里作为图片内容发给这次手机聊天选的接口（能看图的才发），之后只发「[图片]」。'
             + '角色搜图的气泡（2026-11-29，assistant 消息上的 webimg = {q, thumb?, full?, page?, title?}：关键词和维基共享资源的地址，不是本机存储的图；content 是「[图片:关键词]」）：跟着会话进备份，判重签名不看它；'
-            + '读入时地址必须是 upload / thumb / commons.wikimedia.org 开头的，否则丢掉（缩略图丢了 = 显示成「没找到」那句话）；历史里发给模型的就是 content 那一行原文',
+            + '读入时地址必须是 upload / thumb / commons.wikimedia.org 开头的，否则丢掉（缩略图丢了 = 显示成「没找到」那句话）；历史里发给模型的就是 content 那一行原文。'
+            + '主动消息（2026-11-29）：autoMsg、appointments、消息上的 auto 都跟着会话进备份，判重签名不看它们（恢复时已有会话的约定不动，新会话带着自己的约定进来）；'
+            + '约定界面上哪都不显示，只在到点那次请求的末尾说明里发给模型（事由和时间）；清空聊天记录 / 删除好友时跟着没。规则见 types.js「主动消息、约定」',
     },
     phoneimg: {
         key: 'phoneimg:<imageId>', what: '手机里的一张图（PhoneImage：data URL + 宽高）：一个表情、一张壁纸、个人头像，或聊天里用户发的一张图片（2026-11-29）。静态图超尺寸会缩（表情和头像 512、壁纸 2048、聊天图片 1536），动图（GIF、动态 WebP）原样',

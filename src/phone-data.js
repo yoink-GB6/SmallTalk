@@ -13,6 +13,7 @@ import { pickParams } from './openai-shared.js';
 import { makeUniqueNamer } from './migrate.js';
 import { isSensitivePresetField } from './preset-sanitize.js';
 import { cleanWebImg } from './phone-web.js';
+import { normalizeAutoSettings, normalizeAutoUsage, normalizeAppointments } from './phone-auto.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -405,7 +406,7 @@ export function dataUrlBytes(dataUrl) {
 
 // ═══════════════════════════ 'phone' 记录 ═══════════════════════════
 
-const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId']);
+const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage']);
 
 /**
  * 'phone' 记录的规范化。不是对象 = null（还没有这条记录）。可选字段规范化后是空的就不写（没用过某个功能的人记录上没有那个键）。
@@ -427,6 +428,11 @@ export function normalizePhoneRecord(v, { newId }) {
     if (profile) out.profile = profile;
     if (isObj(v.modelRef) && isStr(v.modelRef.endpoint) && isStr(v.modelRef.model)) out.modelRef = { endpoint: v.modelRef.endpoint, model: v.modelRef.model };
     if (isNonEmptyStr(v.lastPresetId)) out.lastPresetId = v.lastPresetId;
+    // 主动消息的开关 / 每日次数（当前选择）和今天的用量（当前状态）（2026-11-29，types.js「主动消息、约定」）：默认值 / 坏了 = 不写
+    const auto = normalizeAutoSettings(v.auto);
+    if (auto) out.auto = auto;
+    const usage = normalizeAutoUsage(v.autoUsage);
+    if (usage) out.autoUsage = usage;
     return keepUnknown(out, v, RECORD_KNOWN);
 }
 
@@ -516,7 +522,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -548,6 +554,8 @@ export function normalizeMessages(list) {
         for (const k2 of ['gen', 'sticker', 'from', 'image']) if (isNonEmptyStr(m[k2])) e[k2] = m[k2];
         // 角色搜图的气泡（2026-11-29）：只有对方（assistant）的气泡会有；读入时校验地址（phone-web.js cleanWebImg），不合格就当没搜到 / 普通文字
         if (m.role === 'assistant') { const wi = cleanWebImg(m.webimg); if (wi) e.webimg = wi; }
+        // 主动发来的气泡（2026-11-29）：只认 assistant 上的 true（数「连着主动发了几批没回」用）
+        if (m.role === 'assistant' && m.auto === true) e.auto = true;
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -562,7 +570,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /** 好友验证消息最长几个字（按码点） */
@@ -601,6 +609,10 @@ export function normalizeSession(s) {
     const whole = fav ? fav.filter(h => h.whole === true) : [];
     if (whole.length) out.favorites = whole;
     if (s.pinned === true) out.pinned = true;
+    // 主动消息（2026-11-29）：这个好友的开关只在关掉时写 false；约定（偷偷存的）坏项丢掉、最多 3 条、空了不写
+    if (s.autoMsg === false) out.autoMsg = false;
+    const appts = normalizeAppointments(s.appointments);
+    if (appts.length) out.appointments = appts;
     return keepUnknown(out, s, SESSION_KNOWN);
 }
 
@@ -762,13 +774,14 @@ export function splitInput(text, { mode = PHONE_CHOICES.sendMode } = {}) {
  * 造一批气泡（用户发的、或 splitReply 切出来的）。at 从 now 起每条 +1 毫秒，保证同一批里严格递增（排序稳定、主动消息往回填时也不会撞）。
  * @param {'user'|'assistant'} role
  * @param {{content: string, sticker?: string, image?: string, webimg?: object}[]} parts   image：图片气泡的图片 id（只给 user 的）；webimg：角色搜图的结果（只给 assistant 的）
- * @param {{newId: () => string, now: number, gen?: string, from?: string}} deps   gen 只给 assistant 的
+ * @param {{newId: () => string, now: number, gen?: string, from?: string, auto?: boolean}} deps   gen 只给 assistant 的；auto：主动发来的（只给 assistant 的，2026-11-29）
  * @returns {import('./types.js').PhoneMessage[]}
  */
-export function makeBubbles(role, parts, { newId, now, gen, from }) {
+export function makeBubbles(role, parts, { newId, now, gen, from, auto = false }) {
     return parts.map((p, i) => {
         const m = { id: newId(), role, content: p.content, at: now + i };
         if (role === 'assistant' && gen) m.gen = gen;
+        if (role === 'assistant' && auto) m.auto = true;
         if (p.sticker) m.sticker = p.sticker;
         if (p.image && role === 'user') m.image = p.image;
         if (p.webimg && role === 'assistant') { const wi = cleanWebImg(p.webimg); if (wi) m.webimg = wi; }
@@ -822,12 +835,13 @@ export function deleteMessages(session, indexes, { now }) {
 export const deleteMessage = (session, i, deps) => deleteMessages(session, [i], deps);
 
 /**
- * 清空聊天记录（2026-11-29）：messages 清成 []、收藏跟着没（删掉 favorites 键）；intro、预设、标题、置顶等设置都留着。
- * 本来就是空的（也没有收藏）→ changed = false（不写）。
+ * 清空聊天记录（2026-11-29）：messages 清成 []、收藏跟着没（删掉 favorites 键）、偷偷存的约定也跟着没（删掉 appointments 键）；
+ * intro、预设、标题、置顶、这个好友的主动消息开关都留着。本来就是空的（也没有收藏、没有约定）→ changed = false（不写）。
  */
 export function clearMessages(session, { now }) {
-    if (!session.messages.length && !session.favorites?.length) return { session, changed: false };
-    return { session: withFavorites({ ...session, messages: [], updatedAt: now.toISOString() }, null), changed: true };
+    if (!session.messages.length && !session.favorites?.length && !session.appointments?.length) return { session, changed: false };
+    const { appointments: _a, ...rest } = session;
+    return { session: withFavorites({ ...rest, messages: [], updatedAt: now.toISOString() }, null), changed: true };
 }
 
 /**
