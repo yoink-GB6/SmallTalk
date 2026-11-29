@@ -226,6 +226,23 @@ export function pickParams(params) {
   return out;
 }
 
+/**
+ * 一条消息的 content 认不认（服务端 /api/generate 和网页版直连的校验共用）：字符串；或者（2026-11-29，手机聊天发图片）OpenAI 兼容的内容块数组——
+ * 非空，每块是 {type: 'text', text: 字符串} 或 {type: 'image_url', image_url: {url: 'data:image/png|jpeg|webp|gif;base64,…'}}。
+ * 图片只认 data URL（页面自己存的图），不认 http 地址：免得请求替用户去拉别处的东西。别的块类型一律不认。
+ * 原来只认字符串的请求照旧（这条只是放宽，不改字符串的处理）。
+ */
+const IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+export function isMessageContent(c) {
+  if (typeof c === 'string') return true;
+  if (!Array.isArray(c) || c.length === 0) return false;
+  return c.every((p) => p && typeof p === 'object' && (
+    (p.type === 'text' && typeof p.text === 'string') ||
+    (p.type === 'image_url' && p.image_url && typeof p.image_url === 'object' && typeof p.image_url.url === 'string' && IMAGE_DATA_URL.test(p.image_url.url))));
+}
+/** 这批消息里有没有带图片的（命令行类接口要拒绝：它们只吃文字） */
+export const hasImageContent = (messages) => Array.isArray(messages) && messages.some((m) => m && Array.isArray(m.content));
+
 /** 发给上游的消息：{role, content, name?} 原样（name 只在是非空字符串时保留）。 */
 export const toUpstreamMessages = (messages) =>
   messages.map((m) => (typeof m.name === 'string' && m.name ? { role: m.role, content: m.content, name: m.name } : { role: m.role, content: m.content }));

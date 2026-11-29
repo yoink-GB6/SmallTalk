@@ -1611,8 +1611,9 @@ export {};
  *                                显示：id 找得到 → 画那张图；找不到（删了、恢复时没带表情）→ 按 content 里的名字再找一次；还找不到 → 显示成灰色的文字「[表情:名字]」。
  *                                发给模型时：id 找得到就用它【现在】的名字拼「[表情:名字]」（改过名也对得上），找不到就用 content 原样
  * @property {string} [from]      说话人（CardRecord.id）。单聊不写（= cards[0]）；拉群时写
+ * @property {string} [image]     图片气泡（2026-11-29 加的，见本节「发图片」）：'phoneimg:<id>' 的 id。只在用户的气泡上出现；content 固定是「[图片]」（PHOTO_TOKEN）
  * 规范化：不是对象 / content 不是字符串 → 丢掉；role 认不出 → 丢掉；id 缺 / 重复 → 补确定的 'm-<下标>'；at 不是数字 → 前一条的 at（第一条 → 0）；
- *   gen / sticker / from 不是非空字符串 → 删掉。不认识的字段原样保留。
+ *   gen / sticker / from / image 不是非空字符串 → 删掉。不认识的字段原样保留。
  *
  * 粒度（phone-data.js 的纯函数，界面调它们、再交给 phone-store.js 写）：
  *   发送：输入框里的每一行变成一个用户气泡（空行丢掉，用户定的）——和模型「一行一条」对称；一次「发送」= 加这几个气泡 + 请求一次回复。
@@ -1793,6 +1794,8 @@ export {};
  *                                                 个人资料（头像的图内联；图丢了就不带 avatar）。三样都没有 = 不写
  * @property {(PhoneStickerMeta & {dataUrl: string})[]} [stickers]      表情（目录 + 图内联）。导出框里「带上表情包（N 个，约 X MB）」取消勾选时没有这个字段
  * @property {true} [stickersOmitted]              导出时取消了勾选（恢复的结果里说一句「这份备份没带表情包」）
+ * @property {{id: string, dataUrl: string, w?: number, h?: number}[]} [photos]   聊天里图片气泡的图（2026-11-29，见「发图片」）。和表情包同一个勾，取消时没有这个字段
+ * @property {true} [photosOmitted]                取消了勾选、而且本来有聊天图片
  * 都没有时整个 phone 字段不写（没用过手机的人导出的备份和以前逐字相同）。PhoneRecord.modelRef / lastPresetId（当前选择）、'phoneindex'（能重建）不导出。
  * 读存储：ui/backup.js 的 isBackupKey 加上 'phone'、'phonechat:*'、'phoneimg:*'；buildBackup 把它们拼成上面的形状（孤儿图不带）。
  * 旧版本页面读到这种备份：parseBackup / planBackupImport 只认 cards / presets / global / endpoints，顶层多一个 phone 会被忽略——不出错，手机以外的东西照常恢复，手机的数据不恢复。
@@ -1844,4 +1847,51 @@ export {};
 //   音乐（第 8 节）：音频存 Blob（新键，大概 'phonemusic:<id>'），备份时走 zip 里不加密的文件夹，和这里的 data URL 图片分开；播放器挂在 phone.js 的 .ph-persist；
 //     「正在听」经 PhonePromptArgs.extras 进最后那条 system。
 //   读书（第 9 节）：书另起存储键；书里的划线直接用 textsDoc + Highlight；「选一段丢给角色」= 发一个用户气泡（以后可能加 PhoneMessage.quote 之类的字段）或走 extras。
-//   发图片（第 4 节后半）：PhoneMessage 加 image（'phoneimg:<id>'），拼提示时变成多段内容（文字 + 图），只对能看图的模型；这一步的 PhoneImage 就是为它留的形状。
+//   发图片：2026-11-29 做了，见下面「发图片」一节。
+//   朋友圈配图：复用「发图片」的存储（'phoneimg:<id>' + imagePlan kind 'photo' + 「谁引用谁删」），帖子里存图片 id。
+
+/**
+ * 发图片（2026-11-29；纯逻辑 src/phone-photo.js，存储 phone-store.js sendUserText 的 photo 参数，生成 phone-gen.js，界面 chat-room.js）。
+ *
+ * 气泡：用户在聊天画面输入区点「图片」按钮选一张图（一次一张）→ 图先处理好（pick-image.js fileToPhoneImage(file, 'photo')）、暂放在输入框上面（只在内存里，刷新就没了），
+ *   点发送时【和同一次输入的文字一起发】：图片气泡在【前】、文字气泡在后（像发一张图再配一句话）；只有图、没有字也能发。之后照常请求一次回复。
+ *   图片气泡 = PhoneMessage {role: 'user', content: '[图片]', image: <图片 id>}。content 固定是 PHOTO_TOKEN「[图片]」：
+ *   旧版本页面、预览、收藏、判重签名、拼装的文字版、不能看图的模型看到的都是这四个字；图的字节只在 'phoneimg:<id>'，气泡里不存 data URL。
+ *   只有用户发图片（模型回复里不会产生 image）。
+ *
+ * 图片的处理（phone-data.js imagePlan kind 'photo'）：静态图长边超过 1536 的等比缩到 1536 存 JPEG（质量 0.85）；不超过 1536 但大于 1.5 MB 的同尺寸重新存成 JPEG；
+ *   其余原样（PNG 的透明留着）。动图（GIF、动态 WebP）原样存、最多 3 MB（缩了就不动了；多数模型只看第一帧）。别的类型拒收。
+ *
+ * 存储：图和气泡在【同一个事务】里写（sendUserText 的 photo）。「谁引用谁删」：phone-store.js updateSession 每次改会话时比较改之前 / 之后这个会话引用的图片 id
+ *   （phone-photo.js droppedPhotoIds），不再被引用的在同一个事务里删掉——删气泡、从这条往后全删、清空聊天记录都自动带上；删除好友（deleteSession）同样删掉这个会话的全部图片。
+ *   不留孤儿的前提：一张图只被一个气泡引用（发送时新 id；恢复备份时每个引用各给一个新 id，见下）。被表情 / 壁纸 / 头像指着的 id 永远不删（usedImageIds 兜底，正常不会撞）。
+ *   图片气泡不能编辑（编辑入口去掉；数据层 editBubble 遇到图片气泡抛错）；能收藏（收藏页里显示「[图片]」）；能删。
+ *
+ * 发给模型（phone-photo.js freshPhotoIds + phone-prompt.js buildPhonePrompt 的 images 参数）：
+ *   「模型只看一次」：一个图片气泡后面（按 messages 的顺序）【还没有任何 assistant 气泡】= 新发的、模型还没回过 → 这一次请求里它作为真正的图片内容发出去；
+ *   后面已经有了 assistant 气泡 = 看过了 → 之后的历史里只是一行「[图片]」文字。这样不重复花看图的钱，提示缓存的前缀也不会因为图而变来变去。
+ *   重新生成：拼提示前先把要替换的那批去掉（withoutMessageIds），图片后面又没有 assistant 了 → 重新生成的那次请求照样带图。请求失败 / 回复为空时什么都没写，重试也照样带图。
+ *   怎么带：历史里相邻同角色的气泡照旧合并成一条消息；这条消息里有要发的图时，content 从字符串换成内容块数组（OpenAI 兼容格式）：
+ *     按气泡顺序，连续的文字行用 '\n' 连成一个 {type: 'text', text}，每张要发的图是一个 {type: 'image_url', image_url: {url: data URL}}。没有要发的图的消息 content 照旧是字符串
+ *     （所以不带图的请求和以前逐字节相同）。每张图在上限估算里按 PHOTO_TOKENS（1000）算。
+ *   能不能看图（phone-photo.js canSeeImages）：命令行类内置接口（本地版的 Claude Code / Codex）一律不能；OpenAI 兼容接口一律当能（我们不知道上游的模型能不能看，不按模型名猜）。
+ *     不能看图时：不发图片内容，只发「[图片]」，phoneReply 的 notes 里给一句提示（界面 toast）。
+ *     当能看、上游却因为不认图片内容报错（HTTP 400 / 415 / 422 等）：错误照常给人看，后面加一句「这次带了图片：这个模型可能不能看图……」；【不自动重发不带图的】（会多花一次钱），用户自己决定换模型 / 删图 / 重试。
+ *   服务端（server.mjs）和网页版直连（llm-direct.js）对 messages 的校验放宽成「content 是字符串，或 text / image_url 内容块的数组」（openai-shared.js isMessageContent）；
+ *     命令行类接口收到数组 content 直接 400（它们不能看图，phone-gen 本来就不会这么发）。
+ *   图只发给这次手机聊天选的那个接口（PhoneRecord.modelRef / RP 的 chatModel），不发别处；不进用量日志、「拼装」、日志、报错文字（报错里出现的 base64 会被 phone-photo.js scrubImageData 换掉）。
+ *   「拼装」弹框里：要发的图显示成「[图片：这次会发给模型]」，看过的就是「[图片]」，不打出 data URL（phone-photo.js promptContentText）。
+ *
+ * 显示：图片气泡画缩略图，点开是手机壳里的查看层（大图，点一下 / Esc 关）；图不在这台设备上（备份时没带图片、图被删）→ 灰色的「图片不在这台设备上」。
+ *   会话列表的预览、顶部通知：「[图片]」（previewOf）。
+ *
+ * 备份（phone-backup.js）：PhoneBackup 加两个可选字段——
+ *   photos: {id, dataUrl, w?, h?}[]   会话里图片气泡引用的图（id = 本机的图片 id，和 sessions 里 messages[].image 对得上）。图丢了的不带。
+ *   photosOmitted: true              导出框里取消了「带上表情包和聊天图片」（和表情包同一个勾，默认勾着）
+ *   恢复：新加进来的会话里，每个图片气泡各给一个新图片 id（备份里有这张图 → 新图写进去；没有（没带图片 / 图丢了）→ 指向一个不存在的新 id，显示「图片不在这台设备上」）。
+ *   不和本机已有的图按内容判重（判重了两个气泡就会共用一张图，删一个会把另一个的图也删掉）。和本机重复（判重签名相同）的会话照旧跳过，它的图也不用。
+ *   旧版本页面读到带 photos 的备份：忽略这个字段，图片气泡显示成文字「[图片]」。
+ *   没发过图片的人：没有 photos 字段，备份和以前逐字相同。
+ *
+ * 没用过这个功能的人：消息上没有 image 字段、没有图片键，存储形状不变。读入容错：image 不是非空字符串 → 删掉（剩下 content 的文字）；图读不出来 → 显示占位，不影响别的。
+ */

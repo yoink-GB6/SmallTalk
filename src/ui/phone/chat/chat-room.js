@@ -17,6 +17,9 @@
 //
 // 气泡里的文字一律 textContent，不渲染 markdown、不跑正则、不跑前端卡（手机是短消息，美化正则是照 RP 的输出写的）。
 //
+// 发图片（2026-11-29，types.js「发图片」）：表情按钮旁边的「图片」按钮选一张图 → 先处理好（pick-image.js，kind 'photo'）暂放在输入框上面（按会话分开，只在内存里），
+//   点发送时和文字一起发：图片气泡在前、文字在后。图片气泡点一下 = 手机壳里的查看层看大图；长按菜单里没有「复制」「编辑」。
+//
 // UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
 import { h, toast } from '../../dom.js';
@@ -30,6 +33,7 @@ import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX 
 import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl } from './chat-ui.js';
 import { showPhoneNotice } from './chat-notify.js';
 import { openAssembly } from './chat-assembly.js';
+import { fileToPhoneImage } from '../pick-image.js';
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
@@ -48,6 +52,8 @@ let live = null;
 const notices = new Map();
 /** 没发出去的草稿（只在内存里，按会话分开；刷新就没了） */
 const drafts = new Map();
+/** 选好了、还没发出去的图片（按会话分开，只在内存里）：{dataUrl, w, h}。一次一张，再选一张 = 换掉 */
+const pendingPhotos = new Map();
 /** 点了发送、到 startReply 把请求发出去之前的这一小段（要等用户消息落盘）：再点一次 / 再按 Enter 都不处理。
  *  为什么：doSend 先清空输入框再 await 写入，这时发送键还没变「停止」，第二下点击读到空文本、会跳过写入直接请求回复，请求抢在用户消息落盘前发出，模型回的就是没看到这句话的旧内容 */
 let sending = false;
@@ -71,13 +77,20 @@ export function buildRoom(c) {
     el.notice = h('div', { class: 'ph-chat-notice', 'data-fk': 'chat-notice', hidden: true });
     el.ta = h('textarea', { class: 'ph-chat-input', 'data-fk': 'chat-input', rows: 1, placeholder: '发消息', 'aria-label': '输入消息（一行一个气泡）' });
     el.smile = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-smile', 'aria-label': '表情', title: '表情', 'aria-expanded': 'false', onclick: toggleStickers }, icon('chat-smile'));
+    el.photoInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, 'data-fk': 'chat-photo-file', onchange: pickPhoto });
+    el.photo = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-photo', 'aria-label': '发图片', title: '发图片（一次一张，和这次的文字一起发）', onclick: () => el.photoInput.click() }, icon('chat-image'));
+    el.attach = h('div', { class: 'ph-chat-attach', 'data-fk': 'chat-photo-preview', hidden: true });
     el.send = h('button', { type: 'button', class: 'ph-chat-send', 'data-fk': 'chat-send', 'aria-label': '发送', title: '发送（空着点 = 让 TA 接着说）', onclick: doSend }, icon('chat-send'));
     el.stop = h('button', { type: 'button', class: 'ph-chat-send ph-chat-stop', 'data-fk': 'chat-stop', 'aria-label': '停止', title: '停止（已经收到的会留下）', hidden: true, onclick: () => stopPhoneReply() }, icon('chat-stop'));
-    el.row = h('div', { class: 'ph-chat-inputrow' }, el.smile, el.ta, el.send, el.stop);
+    el.row = h('div', { class: 'ph-chat-inputrow' }, el.smile, el.photo, el.photoInput, el.ta, el.send, el.stop);
     el.stickers = h('div', { class: 'ph-chat-stickers', 'data-fk': 'chat-stickers', hidden: true });
     el.why = h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-blocked', hidden: true });
-    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.why, el.row, el.stickers);
-    el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose);
+    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.why, el.attach, el.row, el.stickers);
+    // 看大图的查看层：盖在聊天画面上（在手机壳里面），点一下或 Esc 关
+    el.viewImg = h('img', { alt: '图片', draggable: false });
+    el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'chat-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true, onclick: closeViewer,
+        onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg);
+    el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose, el.viewer);
 
     el.ta.addEventListener('input', () => { fitInput(); if (sid) drafts.set(sid, el.ta.value); });
     el.ta.addEventListener('keydown', e => {
@@ -125,6 +138,7 @@ export async function openRoom(id, { focus = null } = {}) {
     card = cards.get(s.cards[0]) ?? null;
     ctx.enterRoom(header(s));
     el.ta.value = drafts.get(id) ?? '';
+    paintAttach();
     focusNext = focus;
     await render({ bottom: focus == null });
     fitInput();
@@ -145,6 +159,7 @@ export function roomLeft() {
     focusNext = null;
     stickerOpen = false;
     el.stickers.hidden = true;
+    closeViewer();
 }
 
 /** Chat 应用重新显示出来、且停在聊天画面（收起手机再打开、从桌面再进来）：卡可能变了，重查一遍再画；顺手标已读 */
@@ -191,8 +206,23 @@ function fillImage(img, id, fallback) {
     }, () => img.replaceWith(h('span', { class: 'ph-bub-missing' }, fallback)));
 }
 
-/** 气泡里的内容：表情 = 图，认不出的表情 = 灰字，其余 = 原文 */
+/** 图片气泡的内容：缩略图（点开看大图）；图不在这台设备上（备份时没带图片、图被删了）→ 灰色的一行字 */
+function photoContent(m) {
+    const MISSING = '图片不在这台设备上';
+    const img = h('img', { class: 'ph-bub-photo', alt: '图片', draggable: false });
+    getImage(m.image).then(x => {
+        if (!x) { img.replaceWith(h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-photo-missing' }, MISSING)); return; }
+        img.src = x.dataUrl;
+        if (x.w && x.h) img.style.aspectRatio = `${x.w} / ${x.h}`;   // 图还没解码出来时先占好位置，免得滚动跳
+    }, () => img.replaceWith(h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-photo-missing' }, MISSING)));
+    // 点一下看大图。长按 / 右键照旧出菜单（onLongPress 挂在外面的气泡上；长按触发菜单后浏览器不会再派发 click）
+    img.addEventListener('click', e => { e.stopPropagation(); if (img.src) openViewer(img.src); });
+    return { node: img, sticker: false, photo: true };
+}
+
+/** 气泡里的内容：图片 = 缩略图，表情 = 图，认不出的表情 = 灰字，其余 = 原文 */
 function bubbleContent(m) {
+    if (m.image) return photoContent(m);
     const st = stickerFor(m);
     if (st) {
         const img = h('img', { class: 'ph-bub-img', alt: `[表情:${st.name}]`, title: st.name, draggable: false });
@@ -219,12 +249,12 @@ function bubbleRow(m, i, s, mine, pos) {
     if (m.role === 'system') return h('div', { class: 'ph-bub-sys', 'data-i': i }, m.content);
     const me = m.role === 'user';
     const fav = favoriteAt(s, i);
-    const { node, sticker } = bubbleContent(m);
+    const { node, sticker, photo } = bubbleContent(m);
     const meta = h('span', { class: 'ph-bub-meta' },
         fav ? h('span', { class: 'ph-bub-star', 'data-fk': 'bub-star', title: fav.note ? `已收藏：${fav.note}` : '已收藏', 'aria-label': '已收藏' }, icon('chat-star')) : null,
         h('time', null, clockText(m.at)));
     const bub = h('div', {
-        class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${fav ? ' ph-bub-faved' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
+        class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
         'aria-label': `${me ? '我' : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
     }, node, meta);
     onLongPress(bub, at => bubbleMenu(m.id, at));
@@ -309,7 +339,7 @@ function paintCompose() {
         el.why.textContent = blocked || (otherBusy ? '手机里正在给别的好友回复，等那边结束再发。' : '');
         el.stickers.hidden = !stickerOpen;
     }
-    for (const b of [el.ta, el.smile]) b.disabled = !!blocked;
+    for (const b of [el.ta, el.smile, el.photo]) b.disabled = !!blocked;
     el.send.hidden = mineBusy;
     el.stop.hidden = !mineBusy;
     el.send.disabled = !!blocked || otherBusy;
@@ -351,14 +381,19 @@ async function doSend() {
 
 async function sendAndReply() {
     const id = sid, text = el.ta.value;
+    const photo = pendingPhotos.get(id) ?? null;
     el.ta.value = '';
     drafts.delete(id);
+    pendingPhotos.delete(id);
+    paintAttach();
     fitInput();
     if (stickerOpen) { stickerOpen = false; el.stickers.hidden = true; el.smile.setAttribute('aria-expanded', 'false'); }
     try {
-        if (text.trim()) await sendUserText(id, text);   // 一行一个气泡；整行的「[表情:名字]」发成表情气泡（数据层）
+        // 一行一个气泡；整行的「[表情:名字]」发成表情气泡；选了图片就在文字前面加一个图片气泡（数据层，图和气泡一个事务）
+        if (text.trim() || photo) await sendUserText(id, text, photo ? { photo } : {});
     } catch (e) {
-        if (sid === id && !el.ta.value) { el.ta.value = text; drafts.set(id, text); fitInput(); }   // 没写成：字还给输入框
+        if (sid === id && !el.ta.value) { el.ta.value = text; drafts.set(id, text); fitInput(); }   // 没写成：字和图都还给输入框
+        if (photo && !pendingPhotos.has(id)) { pendingPhotos.set(id, photo); if (sid === id) paintAttach(); }
         toast(e?.message ?? String(e), 'error');
         return;
     }
@@ -441,6 +476,44 @@ async function notifyReply(id, added) {
     showPhoneNotice({ sessionId: id, title: s.title || c?.name || '新消息', text: previewOf(first) || '发来一条消息', avatar: c?.avatar ?? '' });
 }
 
+// ───────────────────────────── 图片：选图、暂放、查看 ─────────────────────────────
+
+/** 文件框选好了一张图：按 imagePlan 的 'photo' 规则处理（缩放 / 原样 / 拒收），暂放在输入框上面，等点发送 */
+async function pickPhoto() {
+    const file = el.photoInput.files?.[0];
+    el.photoInput.value = '';                  // 同一张图再选一次也要触发 change
+    if (!file || !sid) return;
+    const id = sid;
+    try {
+        const img = await fileToPhoneImage(file, 'photo');
+        pendingPhotos.set(id, { dataUrl: img.dataUrl, w: img.w, h: img.h });
+        if (sid === id) { paintAttach(); if (!isNarrow()) el.ta.focus({ preventScroll: true }); }
+    } catch (e) { toast(e?.message ?? String(e), 'error'); }
+}
+
+/** 输入框上面那张「待发送」的图（缩略图 + ×）；没有就藏起来 */
+function paintAttach() {
+    const p = sid ? pendingPhotos.get(sid) : null;
+    el.attach.hidden = !p;
+    if (!p) { el.attach.replaceChildren(); return; }
+    el.attach.replaceChildren(
+        h('img', { src: p.dataUrl, alt: '待发送的图片', draggable: false }),
+        h('span', { class: 'dim' }, '点发送和文字一起发'),
+        h('button', { type: 'button', class: 'ph-chat-attach-x', 'data-fk': 'chat-photo-remove', 'aria-label': '不发这张图片', title: '不发这张图片',
+            onclick: () => { if (sid) pendingPhotos.delete(sid); paintAttach(); } }, '×'));
+}
+
+function openViewer(src) {
+    el.viewImg.src = src;
+    el.viewer.hidden = false;
+    el.viewer.focus({ preventScroll: true });
+}
+function closeViewer() {
+    if (!el.viewer || el.viewer.hidden) return;
+    el.viewer.hidden = true;
+    el.viewImg.removeAttribute('src');
+}
+
 // ───────────────────────────── 表情面板 ─────────────────────────────
 
 function toggleStickers() {
@@ -505,9 +578,11 @@ function bubbleMenu(mid, at) {
     const blocked = phoneWriteBlocked();
     const fav = favoriteAt(s, i);
     const gone = () => { const j = indexOf(mid); if (j < 0 || sid !== id) toast('这条消息已经不在了'); return j; };
+    // 图片气泡：没有「复制」「编辑」（原文只是「[图片]」这个占位）；删除时图片跟着删（数据层）
+    const photo = !!m.image;
     popupMenu(at, [
-        { label: '复制', fk: 'bub-copy', onclick: async () => toast((await copyText(m.content)) ? '已复制' : '复制失败', '') },
-        { label: '编辑', fk: 'bub-edit', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能编辑' : ''),
+        photo ? null : { label: '复制', fk: 'bub-copy', onclick: async () => toast((await copyText(m.content)) ? '已复制' : '复制失败', '') },
+        photo ? null : { label: '编辑', fk: 'bub-edit', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能编辑' : ''),
             onclick: async () => {
                 const text = await askText({ title: '编辑这条消息', value: m.content, rows: 4 });
                 if (text == null || text === m.content) return;
@@ -525,7 +600,7 @@ function bubbleMenu(mid, at) {
             } } : null,
         { label: '删除', fk: 'bub-del', danger: true, disabled: !!blocked, why: blocked,
             onclick: async () => {
-                if (!await askConfirm({ title: '删除这条消息？', text: fav ? '它上面的收藏也会一起没了。' : '', ok: '删除' })) return;
+                if (!await askConfirm({ title: photo ? '删除这张图片？' : '删除这条消息？', text: [photo ? '图片会从这台设备上删掉。' : '', fav ? '它上面的收藏也会一起没了。' : ''].join(''), ok: '删除' })) return;
                 const j = gone(); if (j >= 0) run(() => deleteBubble(id, j));
             } },
         { label: '从这条往后全删', fk: 'bub-trunc', danger: true, disabled: !!blocked, why: blocked,

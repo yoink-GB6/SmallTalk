@@ -48,7 +48,7 @@ import { stopScripts, reconcileScripts } from './script-host.js';   // 循环依
 import { CARDVARS_PREFIX, cardVarsKey, unionCardVars } from '../cardvars.js';
 import { invalidateArchiveTab } from './tab-archive.js';
 import { refreshEndpoints } from './tab-provider.js';   // 循环依赖：只在函数体里调用
-import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, profileChanged, countPhone, stickersBytes,
+import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, profileChanged, countPhone, stickersBytes, photosBytes,
     PHONE_KEY, PHONE_INDEX_KEY, sessionKey, imageKey } from '../phone-backup.js';
 import { usedImageIds } from '../phone-data.js';
 import { reloadPhoneFromStore } from './phone/phone-store.js';   // 循环依赖：只在函数体里调用
@@ -211,8 +211,9 @@ export async function exportAll() {
         }
         secrets = (full.endpoints ?? []).map(e => e.apiKey).filter(k => typeof k === 'string' && k);
         const n = countBackup(full);
-        // 表情包：导出框里一个勾（默认勾着，用户定的）。取消勾选时 run 里把 phone 字段换成不带表情的那份
-        const stickerInfo = { count: n.phone.stickers, bytes: stickersBytes(full.phone) };
+        // 表情包：导出框里一个勾（默认勾着，用户定的）。取消勾选时 run 里把 phone 字段换成不带表情的那份。
+        // 聊天里发的图片（2026-11-29）跟着同一个勾：count / bytes 把两样加起来，photos 单独给文案用
+        const stickerInfo = { count: n.phone.stickers + n.phone.photos, stickers: n.phone.stickers, photos: n.phone.photos, bytes: stickersBytes(full.phone) + photosBytes(full.phone) };
         const hasKeys = secrets.length > 0;
         const canEncrypt = cryptoAvailable();
         if (hasKeys && !canEncrypt) {
@@ -267,6 +268,7 @@ export async function exportAll() {
         const bits = [`已备份 ${n.cards} 张卡、${n.chats} 个存档、${n.presets} 个预设${n.global ? '、全局设置' : ''}${phoneBit}${n.endpoints ? `、${n.endpoints} 个接口${hasKeys ? `（${n.keys} 个带 API key）` : kind === 'server' ? '（不含 API key）' : ''}` : ''}`
             + (result.encrypted ? '，文件已用你的密码加密' : '，文件没有加密')];
         if (np.stickersOmitted) bits.push('没有带表情包');
+        if (np.photosOmitted) bits.push('没有带聊天图片');
         if (built.legacyKeys.length) bits.push('旧版本的备份数据没有包含在内');
         if (built.orphanChats) bits.push(`${built.orphanChats} 个存档找不到所属的角色卡（界面上也看不到），没有备份`);
         if (epError) bits.push(epError);
@@ -286,7 +288,7 @@ export async function exportAll() {
 /**
  * 导出对话框。返回 run 的 value（成功下载），取消返回 null。
  * @param {{n: ReturnType<typeof countBackup>, hasKeys: boolean, server: boolean, epError: string, canEncrypt: boolean, readOnly: boolean,
- *          stickers: {count: number, bytes: number},
+ *          stickers: {count: number, stickers?: number, photos?: number, bytes: number},   count = 表情 + 聊天图片（2026-11-29，同一个勾）
  *          run: (password: string, opts: {withStickers: boolean}) => Promise<{error?: string, value?: any}>}} o
  */
 function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers, run }) {
@@ -304,7 +306,9 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
     stickerBox.checked = true;
     const body = [
         h('p', { class: 'imp-sum', 'data-fk': 'bkx-sum' }, sum),
-        stickers.count ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-stickers-row' }, stickerBox, h('span', null, `带上表情包（${stickers.count} 个，约 ${mb} MB）`)) : null,
+        stickers.count ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-stickers-row' }, stickerBox, h('span', null, !stickers.photos
+            ? `带上表情包（${stickers.count} 个，约 ${mb} MB）`
+            : `带上表情包和聊天图片（${stickers.stickers ? `${stickers.stickers} 个表情、` : ''}${stickers.photos} 张图片，约 ${mb} MB）`)) : null,
         h('p', { class: 'dim imp-note' }, '用来换设备（电脑 ↔ 手机、换浏览器、从本地版搬到网页版）。文件只保存在你自己的设备上，SmallTalk 不会上传到任何地方。'),
     ];
     if (readOnly) body.push(h('p', { class: 'dim imp-note' }, '这个标签页是只读的：备份的是存储里已经保存的内容。'));

@@ -16,6 +16,7 @@ import { scanWorldInfo, effectiveWiSettings } from './worldinfo.js';
 import { messageTokens } from './assemble.js';
 import { estimateTokens as defaultEstimate } from './tokens.js';
 import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES } from './phone-data.js';
+import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
 
 const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 const pad2 = n => String(n).padStart(2, '0');
@@ -38,7 +39,9 @@ export function stickerListText(stickers, withDesc) {
 
 /**
  * 历史：去掉 system 气泡、取最后 n 条，表情气泡换成表情【现在】的名字，相邻同角色的合并成一条。
- * 返回的每条另带 bubbles（合并了几个气泡），预算丢楼时数「丢了几个气泡」用。
+ * 返回的每条另带 bubbles（合并了几个气泡），预算丢楼时数「丢了几个气泡」用；
+ * 另带 pieces：合并前每个气泡的 {text, image?}（image = 图片气泡的图片 id，2026-11-29），buildPhonePrompt 据此把要发的图插回原来的位置。
+ * 图片气泡的 text 就是它的原文「[图片]」，所以 content 和以前的做法逐字相同。
  */
 export function historyMessages(messages, n, { stickers, userName, charName }) {
     const byId = new Map(stickers.map(s => [s.id, s]));
@@ -48,16 +51,40 @@ export function historyMessages(messages, n, { stickers, userName, charName }) {
     for (const m of recent) {
         const st = m.sticker ? byId.get(m.sticker) : null;
         const text = st ? stickerToken(st.name) : m.content;
+        const piece = m.image ? { text, image: m.image } : { text };
         const prev = out[out.length - 1];
-        if (prev && prev.role === m.role) { prev.content += '\n' + text; prev.bubbles++; continue; }
-        out.push({ role: m.role, name: m.role === 'user' ? userName : charName, content: text, bubbles: 1 });
+        if (prev && prev.role === m.role) { prev.content += '\n' + text; prev.bubbles++; prev.pieces.push(piece); continue; }
+        out.push({ role: m.role, name: m.role === 'user' ? userName : charName, content: text, bubbles: 1, pieces: [piece] });
     }
     return out;
 }
 
 /**
+ * 一条历史消息要不要带图、带的话 content 换成什么（types.js「发图片」）：
+ *   pieces 里有图片 id 在 send 里的 → content 换成 OpenAI 兼容的内容块数组：连续的文字行用 '\n' 连成一个 text 块，每张图一个 image_url 块，按气泡顺序；
+ *   一张都没有 → null（调用方照旧用字符串 content，不带图的请求和以前逐字节相同）。
+ * @param {{pieces: {text: string, image?: string}[]}} entry
+ * @param {Map<string, string>} send   这次要发的：图片 id → data URL
+ * @returns {{content: any[], count: number}|null}
+ */
+export function photoContent(entry, send) {
+    if (!send.size || !entry.pieces?.some(p => p.image && send.has(p.image))) return null;
+    const parts = [];
+    let lines = [], count = 0;
+    const flush = () => { if (lines.length) parts.push({ type: 'text', text: lines.join('\n') }); lines = []; };
+    for (const p of entry.pieces) {
+        if (p.image && send.has(p.image)) { flush(); parts.push({ type: 'image_url', image_url: { url: send.get(p.image) } }); count++; }
+        else lines.push(p.text);
+    }
+    flush();
+    return { content: parts, count };
+}
+
+/**
  * @type {import('./types.js').BuildPhonePrompt}
  * 额外的可选参数（契约之外、为了好改）：args.stickerDesc（默认 PHONE_CHOICES.stickerDesc）。
+ * args.images（2026-11-29，types.js「发图片」）：{[图片 id]: data URL} 或 Map——调用方（phone-gen.js）只在通道能看图时传，只放读得到的图。
+ *   真正发哪几张由这里再按 freshPhotoIds(messages) 筛一遍（模型只看一次）：不在「还没回过」里的图即使传了也不发。返回值多一个 photos：这次带了几张图。
  */
 export function buildPhonePrompt(args) {
     const preset = normalizeChatPreset(args.preset) ?? builtinPreset();
@@ -74,6 +101,11 @@ export function buildPhonePrompt(args) {
 
     // 2. 历史（先做，宏的 chat 和世界书扫描都要它）
     const hist = historyMessages(args.messages, preset.history, { stickers, userName, charName });
+    // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（freshPhotoIds）
+    const given = args.images instanceof Map ? args.images : new Map(Object.entries(args.images ?? {}));
+    const fresh = freshPhotoIds(args.messages);
+    const send = new Map([...given].filter(([id, url]) => fresh.has(id) && typeof url === 'string' && url));
+    const photoOf = hist.map(e => photoContent(e, send));
 
     // 1. 宏上下文。手机聊天没有自己的变量：{{setvar}} 写进这份一次性的副本，用完就扔
     const variables = { local: {}, global: structuredClone(args.globalVariables ?? {}) };
@@ -125,6 +157,8 @@ export function buildPhonePrompt(args) {
     const budget = preset.contextTokens - reply;
     const required = tokensOf(head) + (tail ? tokensOf(tail) : 0) + injections.filter(x => x.anchor < 0).reduce((n, x) => n + tokensOf(x.msg), 0);
     const injCost = i => injections.filter(x => x.anchor === i).reduce((n, x) => n + tokensOf(x.msg), 0);
+    // 带图的那条：文字照字符串估，每张图另加 PHOTO_TOKENS
+    const histCost = i => tokensOf(hist[i]) + (photoOf[i] ? photoOf[i].count * PHOTO_TOKENS : 0);
     let used = required, from = hist.length;
     const overflow = required > budget;
     if (overflow) {
@@ -132,7 +166,7 @@ export function buildPhonePrompt(args) {
         log.push({ level: 'warn', message: `系统提示本身就超出了上下文上限（${preset.contextTokens}），这次只发系统提示和最新的一条` });
     } else {
         for (let i = hist.length - 1; i >= 0; i--) {
-            const cost = tokensOf(hist[i]) + injCost(i);
+            const cost = histCost(i) + injCost(i);
             if (used + cost > budget) break;
             used += cost; from = i;
         }
@@ -146,8 +180,11 @@ export function buildPhonePrompt(args) {
     const body = [];
     for (let i = from; i <= hist.length; i++) {
         for (const x of kept) if (x.at === i) body.push(x.msg);
-        if (i < hist.length) body.push({ role: hist[i].role, content: hist[i].content });
+        if (i < hist.length) body.push({ role: hist[i].role, content: photoOf[i] ? photoOf[i].content : hist[i].content });
     }
     const messages = [head, ...body, ...(tail ? [tail] : [])];
-    return { messages, log, dropped, overflow, worldInfo };
+    const photos = photoOf.slice(from).reduce((n, p) => n + (p ? p.count : 0), 0);
+    if (photos) info(`这次带了 ${photos} 张图片`);
+    if (send.size > photos) info(`有 ${send.size - photos} 张新发的图片因为上下文上限没带上`);
+    return { messages, log, dropped, overflow, worldInfo, photos };
 }

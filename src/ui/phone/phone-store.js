@@ -36,6 +36,7 @@ import {
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
+import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage } from '../../phone-photo.js';
 import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
 
 /** 内存里的手机数据。别的模块只读它；改一律走下面的函数 */
@@ -200,14 +201,20 @@ function indexWith(idx, id, entry) {
 
 /**
  * 改一个会话：事务里现读、规范化、交给 mutate（纯函数，返回新会话；返回 null / 原对象 = 不用写）。会话和目录一起写。
+ * 聊天图片（2026-11-29，types.js「发图片」）「谁引用谁删」：改之前引用、改之后不再引用的图片（phone-photo.js droppedPhotoIds）在【同一个事务】里删掉——
+ *   删气泡、从这条往后全删、清空聊天记录都自动带上，不用各自记得删图。被表情 / 壁纸 / 头像指着的 id 不删（兜底）。
+ * newImages：这次要一起写进去的新图（发图片时），只在会话真的写了的时候写。
+ * @param {string} id
+ * @param {(s: Object) => Object|null} mutate
+ * @param {{newImages?: Object[]}} [o]
  * @returns {Promise<Object|null>} 写完之后的会话（没写就是读到的那份；会话不在了 = null）
  */
-async function updateSession(id, mutate) {
+async function updateSession(id, mutate, { newImages = [] } = {}) {
     guard();
     await ensurePhoneLoaded();
-    let result = null, index = null;
+    let result = null, index = null, dropped = [];
     const wrote = await patchPhone([sessionKey(id), PHONE_INDEX_KEY], ([raw, idx]) => {
-        result = null; index = null;
+        result = null; index = null; dropped = [];
         const s = raw && raw.id === id ? normalizeSession(raw) : null;
         if (!s) return [];
         result = s;
@@ -215,10 +222,17 @@ async function updateSession(id, mutate) {
         if (!next || next === s) return [];
         result = next;
         index = indexWith(idx, id, sessionIndexEntry(next));
-        return [{ set: sessionKey(id), value: next }, { set: PHONE_INDEX_KEY, value: index }];
+        dropped = droppedPhotoIds(s, next, usedImageIds(phoneMem.record));
+        return [{ set: sessionKey(id), value: next }, { set: PHONE_INDEX_KEY, value: index },
+            ...newImages.map(img => ({ set: imageKey(img.id), value: img })), ...dropped.map(x => ({ del: imageKey(x) }))];
     });
     if (result) phoneMem.sessions.set(id, result); else phoneMem.sessions.delete(id);
-    if (wrote) { phoneMem.index = index; emit('session', id); }
+    if (wrote) {
+        phoneMem.index = index;
+        for (const img of newImages) phoneMem.images.set(img.id, img);
+        for (const x of dropped) phoneMem.images.delete(x);
+        emit('session', id);
+    }
     return result;
 }
 
@@ -277,16 +291,20 @@ export async function addFriend({ cardId, intro, presetId }) {
     return s;
 }
 
-/** 删一个会话（连同它的收藏）。卡被删了的会话也能删 */
+/** 删一个会话（连同它的收藏和聊天图片：图片气泡引用的图在同一个事务里删掉，2026-11-29）。卡被删了的会话也能删 */
 export async function deleteSession(id) {
     guard();
     await ensurePhoneLoaded();
-    let index = null;
-    await patchPhone([PHONE_INDEX_KEY], ([idx]) => {
+    let index = null, dropped = [];
+    await patchPhone([PHONE_INDEX_KEY, sessionKey(id)], ([idx, raw]) => {
         index = indexWith(idx, id, null);
-        return [{ del: sessionKey(id) }, { set: PHONE_INDEX_KEY, value: index }];
+        // 会话记录事务里现读：坏记录（读不出来）就没有图可删，照样把记录和目录条目删掉
+        const s = raw && raw.id === id ? normalizeSession(raw) : null;
+        dropped = s ? droppedPhotoIds(s, null, usedImageIds(phoneMem.record)) : [];
+        return [{ del: sessionKey(id) }, { set: PHONE_INDEX_KEY, value: index }, ...dropped.map(x => ({ del: imageKey(x) }))];
     });
     phoneMem.sessions.delete(id);
+    for (const x of dropped) phoneMem.images.delete(x);
     phoneMem.index = index;
     emit('index');
 }
@@ -312,16 +330,33 @@ export function setSessionOptions(id, patch) {
 /**
  * 用户发消息：输入框的文字按「一行一个气泡」（PHONE_CHOICES.sendMode）加进去。空输入不加（界面接着调 phone-gen.js phoneReply = 「让 TA 接着说」）。
  * 整行恰好是「[表情:名字]」且库里有这个名字的那一行发成表情气泡（phone-reply.js userParts，2026-11-29）；库里没有的照普通文字。
+ * photo（2026-11-29，types.js「发图片」）：一张已经按 imagePlan({kind: 'photo'}) 处理好的图 {dataUrl, w?, h?}（pick-image.js fileToPhoneImage 的结果）。
+ *   给了就在文字气泡【前面】加一个图片气泡；图和气泡在同一个事务里写（图换新 id，气泡里只存 id）。只有图没有字也行。
+ * @param {string} id
+ * @param {string} text
+ * @param {{photo?: {dataUrl: string, w?: number, h?: number}}} [o]
  * @returns {Promise<Object>} 写完的会话
  */
-export async function sendUserText(id, text) {
+export async function sendUserText(id, text, { photo } = {}) {
     await requireUnlocked(id);
     const parts = userParts(text, phoneMem.record?.stickers ?? []);
+    let img = null;
+    if (photo) {
+        img = normalizeImage({ id: uid(), dataUrl: photo.dataUrl, w: photo.w, h: photo.h });
+        if (!img) throw new Error('只能发 PNG、JPEG、WebP、GIF 图片');
+        parts.unshift(photoPart(img.id));
+    }
     if (!parts.length) return getSession(id);
     const now = new Date();
     const msgs = makeBubbles('user', parts, { newId: uid, now: now.getTime() });
-    return updateSession(id, s => markRead(appendMessages(s, msgs, { now, newId: uid })));
+    return updateSession(id, s => markRead(appendMessages(s, msgs, { now, newId: uid })), { newImages: img ? [img] : [] });
 }
+
+/** 一个会话里图片气泡的图（PhoneImage）；不在这台设备上（备份时没带、被删了）= null */
+export const photoImage = imageId => getImage(imageId);
+
+/** 这个会话现在引用了几张图（界面不用；测试、以后的清理用） */
+export const sessionPhotoIds = session => photoIdsOf(session);
 
 /** 用户从表情面板发一个表情 */
 export async function sendUserSticker(id, stickerId) {
@@ -348,9 +383,11 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
     return updateSession(id, s => { const n = replaceBatch(s, replaceIds, msgs, { now, newId: uid }); return markAsRead ? markRead(n) : n; });
 }
 
-/** 编辑第 i 个气泡（收藏不动）。卡被删了的会话不能编辑 */
+/** 编辑第 i 个气泡（收藏不动）。卡被删了的会话不能编辑；图片气泡不能编辑（2026-11-29） */
 export async function editBubble(id, i, content) {
     await requireUnlocked(id);
+    const cur = await getSession(id);
+    if (isPhotoMessage(cur?.messages?.[i])) throw new Error('图片消息不能编辑（可以删掉重发）');
     return updateSession(id, s => editMessage(s, i, content, { now: new Date() }).session);
 }
 

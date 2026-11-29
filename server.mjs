@@ -16,7 +16,7 @@ import { runCli } from './server/cli-common.mjs';
 import { findCodex, codexArgs, codexEnv, codexInstructions, createCodexReader, codexFinish, isSafeModelName } from './server/cli-codex.mjs';
 import {
   FIRST_BYTE_TIMEOUT_MS, MODELS_TIMEOUT_MS, scrub, extractErrorMessage, eventErrorText,
-  pickParams, toUpstreamMessages, createSseParser, contentOf, normalizeUsage, isStreamOptionsRejection, STREAM_OPTIONS, applyPromptCache,
+  pickParams, toUpstreamMessages, createSseParser, contentOf, normalizeUsage, isStreamOptionsRejection, STREAM_OPTIONS, applyPromptCache, isMessageContent, hasImageContent,
 } from './server/openai.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -102,8 +102,10 @@ async function handleGenerate(req, res) {
   const ok = raw
     ? (body.system == null || (typeof body.system === 'string' && (!claude || body.system.length <= 4000)))
     : (Array.isArray(body.messages) && body.messages.length > 0 &&
-      body.messages.every((m) => m && ['system', 'user', 'assistant'].includes(m.role) && typeof m.content === 'string'));
+      body.messages.every((m) => m && ['system', 'user', 'assistant'].includes(m.role) && isMessageContent(m.content)));
   if (!ok) return sendJson(res, 400, { error: 'messages 必须是非空数组，每项形如 {role: system|user|assistant, content: string, name?}；或者给 {system?, prompt}（claude-code 下 system 不超过 4000 字）' });
+  // 带图片的消息（手机聊天发图片，content 是内容块数组）只有 OpenAI 兼容接口能发：命令行类接口只吃压平的文字，页面本来就不会这么发，这里再拦一道
+  if (!raw && (claude || codex) && hasImageContent(body.messages)) return sendJson(res, 400, { error: '这个接口（命令行类）不能看图，只能发文字' });
   if (body.model != null && typeof body.model !== 'string') return sendJson(res, 400, { error: 'model 必须是字符串' });
   if (codex && body.model && !isSafeModelName(body.model)) return sendJson(res, 400, { error: '模型名只能包含字母、数字和 . _ : / -，且以字母或数字开头（不超过 200 个字符）' });
   if (claude) return runClaude(res, body, raw);

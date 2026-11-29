@@ -446,6 +446,15 @@
 .ph-bub-sticker { padding: 0; background: transparent !important; border-color: transparent !important; }
 .ph-bub-img { display: block; max-width: 120px; max-height: 120px; border-radius: var(--radius-card); }
 .ph-bub-sticker .ph-bub-meta { float: none; display: flex; justify-content: flex-end; margin: 3px 2px 0; }
+/* 图片气泡（2026-11-29）：一张缩略图 + 下面的时间，薄边框；点图看大图 */
+.ph-bub-photobox { padding: 3px; }
+.ph-bub-photo { display: block; max-width: min(200px, 100%); max-height: 240px; width: auto; height: auto; border-radius: calc(var(--radius-card) - 2px); cursor: zoom-in; background: color-mix(in srgb, var(--dim) 12%, transparent); }
+.ph-bub-photobox .ph-bub-meta { float: none; display: flex; justify-content: flex-end; margin: 3px 3px 0; }
+.ph-bub-photobox .ph-bub-missing { display: block; padding: 6px 8px; }
+/* 看大图的查看层：盖住整个聊天画面（在手机壳里），点一下关 */
+.ph-chat-room > .ph-photo-view { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 12px; background: rgb(0 0 0 / .86); cursor: zoom-out; }
+.ph-photo-view img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px; }
+.ph-photo-view:focus { outline: none; }
 .ph-bub-flash { animation: ph-bub-flash 1.6s ease-out; }
 @keyframes ph-bub-flash { 0%, 40% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
 /* 正在输入：三个点轮流跳 */
@@ -474,6 +483,11 @@
 #phone button.ph-chat-stop { background: var(--bad); color: #fff; }
 .ph-chat-send .ph-ico svg, .ph-chat-icobtn .ph-ico svg { width: 20px; height: 20px; }
 #phone .ph-chat-compose :disabled { opacity: .45; cursor: not-allowed; }
+/* 选好了、还没发的图片：输入框上面一小条（缩略图 + 说明 + ×） */
+.ph-chat-attach { display: flex; align-items: center; gap: 8px; margin: 0 2px 6px; font-size: 12px; }
+.ph-chat-attach img { width: 44px; height: 44px; object-fit: cover; border-radius: var(--radius-control); border: var(--border-width) solid var(--line); }
+.ph-chat-attach > span { flex: 1; min-width: 0; }
+#phone button.ph-chat-attach-x { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; font-size: 16px; color: var(--dim); }
 .ph-chat-blocked { margin: 0 2px 6px; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
 .ph-chat-notice {
   display: flex; align-items: center; gap: 6px; margin: 0 0 6px; padding: 6px 8px; font-size: 12px; overflow-wrap: anywhere;

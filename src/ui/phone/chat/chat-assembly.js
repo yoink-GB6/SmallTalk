@@ -10,6 +10,7 @@ import { endpointById, endpointsLoading, refProblem } from '../../model-picker.j
 import { buildPhonePrompt } from '../../../phone-prompt.js';
 import { messageTokens } from '../../../assemble.js';
 import { phonePromptFor } from '../phone-gen.js';
+import { promptContentText, PHOTO_TOKENS } from '../../../phone-photo.js';
 import { openDialog } from './chat-ui.js';
 
 const ROLE_NAME = { system: '系统', user: '我', assistant: '对方' };
@@ -29,12 +30,14 @@ export async function openAssembly(session) {
         ctx = await phonePromptFor(session);
         built = buildPhonePrompt(ctx.args);
     } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
-    const msgs = built.messages;
-    // 估算 token：和拼装时的上限判断同一把尺（messageTokens 默认的估算）
-    const tokens = msgs.reduce((n, m) => n + messageTokens({ role: m.role, content: m.content }), 0);
+    // 带图片的消息 content 是内容块数组（2026-11-29）：这里一律换成文字版，图片显示「[图片：这次会发给模型]」，不把 data URL 打出来
+    const msgs = built.messages.map(m => ({ role: m.role, content: promptContentText(m.content) }));
+    // 估算 token：和拼装时的上限判断同一把尺（messageTokens 默认的估算；每张图另按 PHOTO_TOKENS 算）
+    const tokens = msgs.reduce((n, m) => n + messageTokens(m), 0) + (built.photos ?? 0) * PHOTO_TOKENS;
     const bits = [`共 ${msgs.length} 条消息`, `约 ${tokens} token`,
         built.dropped ? `因上限没带上最早的 ${built.dropped} 个气泡` : '没有气泡被上限挡掉',
         built.overflow ? '系统提示本身就超出了上限' : null,
+        built.photos ? `带 ${built.photos} 张图片` : null,
         `模型：${modelText(ctx.modelRef)}`].filter(Boolean);
     const { overlay, panel, close } = openDialog('chat-assembly-dialog', '拼装');
     const list = h('div', { class: 'ph-asm-list', 'data-fk': 'chat-assembly-list' }, msgs.map((m, i) =>

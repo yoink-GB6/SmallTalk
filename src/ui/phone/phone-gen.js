@@ -10,6 +10,8 @@
 //   - 重新生成（2026-11-29 改的）：发请求之前【不删】旧的一批，只记下它们的 id；拼提示时从历史里去掉；
 //     按上一条的规矩真要写回时，在同一次写里删掉旧的、接上新的（phone-store.js appendReply 的 replaceIds）。什么都不写的情况下旧回复和收藏原样都在。
 // 用户量：generate 带 usageLog: false，手机的请求不顶掉「拼装」页「上次请求」那一行（那是 RP 的）。
+// 发图片（2026-11-29，types.js「发图片」）：phonePromptFor 按「通道能不能看图」（phone-photo.js canSeeImages）把还没被回过的图（freshPhotoIds）读出来放进 args.images；
+//   不能看图 → 不读、不发，notes 里一句提示；带了图却失败 → 错误后面补一句「这个模型可能不能看图」，不自动重发不带图的。报错文字里的 base64 一律换掉（scrubImageData）。
 
 import { store } from '../../store.js';
 import { cardKey } from '../../migrate.js';
@@ -19,8 +21,9 @@ import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
+import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { state, persist } from '../state.js';
-import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, appendReply, phoneWriteBlocked } from './phone-store.js';
+import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked } from './phone-store.js';
 
 /** 手机的忙碌标记（和 RP 的 ui.busy 分开）。sessionId：正在给哪个会话回；abort：停止用 */
 export const phoneGen = { busy: false, sessionId: null, abort: null };
@@ -32,8 +35,10 @@ export function stopPhoneReply() { phoneGen.abort?.abort(); }
 /**
  * 一个会话这次生成要用的全部东西（BuildPhonePrompt 的参数）+ 用哪个模型。也给以后「看看发了什么」的调试界面用。
  * 卡：是当前 RP 卡就用内存里的（可能有还没保存的改动），否则读存储。世界书：和 RP 通的，按这张卡现在生效的现算（books.js entriesForCard）。
- * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[]}>}
- *          notes：给人看的提醒（原来选的聊天预设已删除，改用了默认）
+ * 图片（2026-11-29）：通道能看图（canSeeImages）时，把还没被回过的图片气泡（freshPhotoIds）的图读出来放进 args.images（读不到的不放，那个气泡就只是「[图片]」）；
+ *   不能看图时不读，notes 里加 NO_VISION_NOTE。photos = 这次本来该带几张（不管能不能看）。
+ * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[], photos: number}>}
+ *          notes：给人看的提醒（原来选的聊天预设已删除，改用了默认；这个接口不能看图）
  */
 export async function phonePromptFor(session) {
     await ensurePhoneLoaded();
@@ -53,7 +58,17 @@ export async function phonePromptFor(session) {
         wi: effectiveWiSettings(state.wi), globalVariables: state.variables.global ?? {},
         seed: `phone:${session.id}`, now: new Date(),
     };
-    return { args, modelRef: phoneModelRef(phoneMem.record, state.chatModel), notes };
+    const modelRef = phoneModelRef(phoneMem.record, state.chatModel);
+    const fresh = freshPhotoIds(session.messages);
+    if (fresh.size) {
+        if (!canSeeImages(modelRef?.endpoint)) notes.push(NO_VISION_NOTE);
+        else {
+            const images = new Map();
+            for (const id of fresh) { const img = await getImage(id).catch(() => null); if (img) images.set(id, img.dataUrl); }
+            if (images.size) args.images = images;
+        }
+    }
+    return { args, modelRef, notes, photos: fresh.size };
 }
 
 /**
@@ -100,7 +115,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
             });
         } catch (e) {
             aborted = e?.name === 'AbortError';
-            if (!aborted) error = e?.message ?? String(e);
+            // 报错里可能回显了请求内容（有的上游会）：base64 一律换掉；这次带了图就补一句「可能不能看图」
+            if (!aborted) error = scrubImageData(e?.message ?? String(e));
+            if (error && prompt.photos) error = photoErrorHint(error);
         }
         // 结束（或停止 / 出错）：收到多少存多少。最后一行也算写完了（不带 partial）
         const { bubbles } = splitReply(text, opts);
@@ -113,7 +130,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         await appendReply(sessionId, bubbles, { markAsRead, replaceIds });
         return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {
-        return { ok: false, added: 0, replaced: 0, error: e?.message ?? String(e), notes };
+        return { ok: false, added: 0, replaced: 0, error: scrubImageData(e?.message ?? String(e)), notes };
     } finally {
         phoneGen.busy = false;
         phoneGen.sessionId = null;

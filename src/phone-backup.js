@@ -76,6 +76,8 @@ export const hasPhoneData = (keys, phoneRecord) =>
  *   wallpaper：每个位置各自的图内联成 {dataUrl, w?, h?}（图丢了的位置不带）；
  *   profile：个人资料（设置），头像的图内联成 avatar: {dataUrl, w?, h?}（图丢了就不带 avatar；剩下什么都没有就不写 profile）；
  *   stickers：带图（opts.stickers 为 false 时不带，另写 stickersOmitted: true——库是空的就不写这个标记）。图丢了的表情不带。
+ *   photos（2026-11-29，types.js「发图片」）：会话里图片气泡引用的图 [{id, dataUrl, w?, h?}]（id 是本机的，和 sessions 里的 messages[].image 对得上）；
+ *     和表情包跟着同一个勾：opts.stickers 为 false 时不带，另写 photosOmitted: true（本来就没有聊天图片就不写）。图丢了的不带。
  *   不导出：modelRef、lastPresetId（当前选择）、'phoneindex'（能重建）、孤儿图。
  * @param {Record<string, any>} entries   键 → 存储里的值（只看手机的键，别的忽略）
  * @param {{stickers?: boolean}} [opts]
@@ -97,6 +99,12 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
     if (lib.length) {
         if (stickers) out.stickers = lib.map(s => ({ ...structuredClone(s), ...inlineImage(images.get(s.id)) }));
         else out.stickersOmitted = true;
+    }
+    // 聊天图片：按会话、按气泡的顺序，同一个 id 只带一次
+    const photoIds = [...new Set(sessions.flatMap(s => s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image)))].filter(id => images.has(id));
+    if (photoIds.length) {
+        if (stickers) out.photos = photoIds.map(id => ({ id, ...inlineImage(images.get(id)) }));
+        else out.photosOmitted = true;
     }
     return Object.keys(out).length ? out : null;
 }
@@ -122,11 +130,15 @@ export function countPhone(p) {
         wallpapers: ok && isObj(p.wallpaper) ? WALLPAPER_SLOTS.filter(s => isObj(p.wallpaper[s])).length : 0,
         profile: ok && !!backupProfile(p.profile) ? 1 : 0,
         stickersOmitted: ok && p.stickersOmitted === true,
+        photos: ok && Array.isArray(p.photos) ? p.photos.length : 0,
+        photosOmitted: ok && p.photosOmitted === true,
     };
 }
 
 /** 表情包大概多大（导出框里「带上表情包（N 个，约 X MB）」用）：data URL 字符串的总长度，按字节算 */
 export const stickersBytes = p => (isObj(p) && Array.isArray(p.stickers) ? p.stickers.reduce((n, s) => n + (typeof s.dataUrl === 'string' ? s.dataUrl.length : 0), 0) : 0);
+/** 聊天图片大概多大（和表情包同一个勾，导出框里一起说） */
+export const photosBytes = p => (isObj(p) && Array.isArray(p.photos) ? p.photos.reduce((n, s) => n + (typeof s?.dataUrl === 'string' ? s.dataUrl.length : 0), 0) : 0);
 
 // ───────────────────────────── 单独导出 / 导入表情包 ─────────────────────────────
 
@@ -287,7 +299,7 @@ export function unionStickers(mine, images, theirs, { newId, now }) {
  */
 export function planPhoneImport(backupPhone, local, { newId, now, fresh = false, applyWallpaper = false, applyProfile = false, cardIdMap = new Map() }) {
     const summary = { sessionsAdded: 0, sessionsDup: 0, favMerged: 0, presetsAdded: 0, presetsDup: 0, stickersAdded: 0, stickersDup: 0,
-        stickersOmitted: false, wallpaperApplied: [], profileApplied: false, renamed: [], skipped: [] };
+        stickersOmitted: false, photosAdded: 0, photosMissing: 0, photosOmitted: false, wallpaperApplied: [], profileApplied: false, renamed: [], skipped: [] };
     const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, summary };
     if (!isObj(backupPhone)) return out;
     const nowMs = now.getTime();
@@ -369,6 +381,16 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
     }
 
     // ── 会话 ──
+    // 聊天图片（2026-11-29，types.js「发图片」）：备份里的图按本机 id 找；新会话里每个图片气泡各给一个新 id（不和本机的图按内容判重：
+    // 判重了两个气泡就会共用一张图，删一个会把另一个的图也删掉）。备份里没有这张图 → 新 id 也指向不存在的记录 = 显示「图片不在这台设备上」
+    summary.photosOmitted = backupPhone.photosOmitted === true;
+    const photoData = new Map();
+    for (const raw of Array.isArray(backupPhone.photos) ? backupPhone.photos : []) {
+        const img = isObj(raw) && isNonEmptyStr(raw.id) ? backupImage(raw) : null;
+        if (img && !photoData.has(raw.id)) photoData.set(raw.id, img);
+    }
+    const takenImageIds = new Set(images.keys());
+    const newImageId = () => { let id = newId(); while (takenImageIds.has(id)) id = newId(); takenImageIds.add(id); return id; };
     const mapCard = id => cardIdMap.get(id) ?? id;   // 映射不到的原样留着 = 「角色卡已删除」的会话（只能看）
     const localSessions = local?.sessions ?? [];
     const bySig = new Map();   // 签名 → {session, isNew, local}
@@ -403,6 +425,11 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
                 const n = { ...m };
                 if (n.from) n.from = mapCard(n.from);
                 if (n.sticker && st.idMap.has(n.sticker)) n.sticker = st.idMap.get(n.sticker);
+                if (n.image) {
+                    const img = photoData.get(n.image);
+                    n.image = newImageId();
+                    if (img) { out.images.push({ ...img, id: n.image }); summary.photosAdded++; } else summary.photosMissing++;
+                }
                 return n;
             }),
             readAt: lastAt,   // 恢复进来的都算已读
@@ -431,6 +458,10 @@ export function phoneSummaryBits(s) {
     if (s.stickersAdded) bits.push(`新增 ${s.stickersAdded} 个表情`);
     if (s.stickersDup) bits.push(`${s.stickersDup} 个表情这里已经有了，跳过`);
     if (s.stickersOmitted) bits.push('这份备份没带表情包（导出时取消了勾选），聊天里的表情会显示成文字');
+    if (s.photosAdded) bits.push(`带进来 ${s.photosAdded} 张聊天图片`);
+    if (s.photosMissing) bits.push(s.photosOmitted
+        ? `这份备份没带聊天图片（导出时取消了勾选），${s.photosMissing} 个图片气泡会显示「图片不在这台设备上」`
+        : `${s.photosMissing} 张聊天图片备份里没有，会显示「图片不在这台设备上」`);
     // 换了壁纸 / 个人资料不在这里说：它们是设置，summaryText 的「已应用备份里的……」那一句里已经有「手机壁纸」「手机个人资料」
     // （settingsApplied 的 'phoneWallpaper' / 'phoneProfile'）
     return bits;

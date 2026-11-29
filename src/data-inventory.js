@@ -290,13 +290,17 @@ export const STORE_KEYS = {
             + '重复的不新增，备份里的收藏并进本机那个（mergeHighlights），别的一律不动。新加的换新 id，引用换算：卡（planBackupImport 的 maps.cards；映射不到的原样留着 = 「角色卡已删除」的会话，只能看）、'
             + '预设（映射不到 = 默认）、旧的 personaId（2026-11-29 作废）读到就丢、表情（映射不到的留着，显示时退回按名字找 / 显示成文字）；恢复进来的都算已读。'
             + '世界书不存在会话里：每次生成时按这张卡在 RP 里现在生效的现算（books.js entriesForCard，用户定的「和 RP 是通的」）；旧数据里的 worlds 字段读到就丢掉。'
-            + '删卡时不删会话（会话留着、只能看，按「卡在不在」现算，不落盘）。会发给模型：最近的消息（ChatPreset.history 条、受上下文上限约束）、intro。收藏不发；前端卡和脚本读不到',
+            + '删卡时不删会话（会话留着、只能看，按「卡在不在」现算，不落盘）。会发给模型：最近的消息（ChatPreset.history 条、受上下文上限约束）、intro。收藏不发；前端卡和脚本读不到。'
+            + '图片气泡（2026-11-29，messages[].image = 图片 id，content 固定「[图片]」）：恢复时每个图片气泡各给一个新图片 id（备份里没带图的指向不存在的新 id = 显示「图片不在这台设备上」）；'
+            + '图只在「新发的、模型还没回过」那一次请求里作为图片内容发给这次手机聊天选的接口（能看图的才发），之后只发「[图片]」',
     },
     phoneimg: {
-        key: 'phoneimg:<imageId>', what: '手机里的一张图（PhoneImage：data URL + 宽高）：一个表情、一张壁纸，或个人头像。静态图超尺寸会缩（表情和头像 512、壁纸 2048），动图（GIF、动态 WebP）原样',
+        key: 'phoneimg:<imageId>', what: '手机里的一张图（PhoneImage：data URL + 宽高）：一个表情、一张壁纸、个人头像，或聊天里用户发的一张图片（2026-11-29）。静态图超尺寸会缩（表情和头像 512、壁纸 2048、聊天图片 1536），动图（GIF、动态 WebP）原样',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: '表情的图跟着表情包文件导出 / 导入',
-        how: '不按键原样搬：表情的图内联进备份 phone.stickers[].dataUrl（导出框里「带上表情包」取消勾选时不带，标 stickersOmitted），壁纸的图内联进 phone.wallpaper，头像的图内联进 phone.profile.avatar。'
-            + '恢复时新图换新 id（所以 fresh = remap）。没被目录 / 壁纸 / 头像指着的孤儿图不导出、也不自动删（phone-data.js orphanImageIds 的说明）。不发给模型',
+        how: '不按键原样搬：表情的图内联进备份 phone.stickers[].dataUrl（导出框里「带上表情包和聊天图片」取消勾选时不带，标 stickersOmitted），壁纸的图内联进 phone.wallpaper，头像的图内联进 phone.profile.avatar，'
+            + '聊天图片进 phone.photos[{id, dataUrl}]（同一个勾，取消时标 photosOmitted）。'
+            + '恢复时新图换新 id（所以 fresh = remap；聊天图片不按内容判重，每个气泡各一张）。没被目录 / 壁纸 / 头像 / 图片气泡指着的孤儿图不导出、也不自动删（phone-data.js orphanImageIds 的说明）。'
+            + '聊天图片删气泡 / 清空 / 删好友时同一个事务删掉。表情、壁纸、头像的图不发给模型；聊天图片见 phonechat 那一行',
     },
     phoneindex: {
         key: 'phoneindex', what: '手机会话目录（每个会话的卡、预览、条数、未读、收藏数 fav、预设 id），会话列表、「收藏」页和未读角标只读它',

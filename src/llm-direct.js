@@ -24,7 +24,7 @@ import {
   CLAUDE_ID, isBuiltinId, MAX_ENDPOINTS, DEFAULT_FIRST_BYTE_TIMEOUT_MS, DEFAULT_MODELS_TIMEOUT_MS,
   sanitizeEndpoints, publicEndpoint, newEndpoint, patchEndpoint, parseModelList,
   scrub, extractErrorMessage, pickParams, toUpstreamMessages, createCompletionReader,
-  STREAM_OPTIONS, isStreamOptionsRejection, applyPromptCache,
+  STREAM_OPTIONS, isStreamOptionsRejection, applyPromptCache, isMessageContent,
 } from './openai-shared.js';
 
 /** IndexedDB 里存接口列表的键（不要放进 global：global 会被整体备份原样带走，key 不能走那条不加密也照样写出的路） */
@@ -238,7 +238,7 @@ export function createDirectBackend({
     const ok = raw
       ? (body.system == null || typeof body.system === 'string')
       : (Array.isArray(body.messages) && body.messages.length > 0 &&
-        body.messages.every((m) => m && ['system', 'user', 'assistant'].includes(m.role) && typeof m.content === 'string'));
+        body.messages.every((m) => m && ['system', 'user', 'assistant'].includes(m.role) && isMessageContent(m.content)));   // 数组 = 手机聊天带图片的消息（2026-11-29）
     if (!ok) throw new Error('messages 必须是非空数组，每项形如 {role: system|user|assistant, content: string, name?}；或者给 {system?, prompt}');
     if (body.model != null && typeof body.model !== 'string') throw new Error('model 必须是字符串');
 

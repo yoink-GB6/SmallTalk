@@ -1,4 +1,4 @@
-// 手机里所有"选一张图存进来"的地方（表情、头像、三张壁纸）共用的一步：把用户选的文件变成能直接交给 phone-store.js 的 {dataUrl, w, h}。
+// 手机里所有"选一张图存进来"的地方（表情、头像、三张壁纸、聊天里发的图片）共用的一步：把用户选的文件变成能直接交给 phone-store.js 的 {dataUrl, w, h}。
 // 该不该收、要不要缩、缩到多大、存成什么格式，规则都在 src/phone-data.js 的 imagePlan（纯函数）；这里只负责照它说的去读文件、量尺寸、用 canvas 缩。
 //
 // 【接缝，2026-11-29 定的签名】
@@ -43,7 +43,7 @@ async function measure(file) {
 
 /**
  * @param {File} file
- * @param {'sticker'|'avatar'|'wallpaper'} kind   对应 imagePlan 的 kind
+ * @param {'sticker'|'avatar'|'wallpaper'|'photo'} kind   对应 imagePlan 的 kind（'photo' = 聊天里发的图片，2026-11-29）
  * @returns {Promise<{dataUrl: string, w: number, h: number, name: string}>}  name = 文件名去掉扩展名（表情的默认名字）
  */
 export async function fileToPhoneImage(file, kind) {

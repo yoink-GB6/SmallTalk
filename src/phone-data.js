@@ -188,6 +188,15 @@ export const WALLPAPER_JPEG_QUALITY = 0.85;
 export const WALLPAPER_ANIMATED_MAX_BYTES = 5 * 1024 * 1024;
 /** 静态图原样存时的上限（没超过尺寸、不用缩的那种）：防止一张几十 MB 的 PNG 原样进库、进备份 */
 export const WALLPAPER_STATIC_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * 聊天里发的图片（2026-11-29，kind 'photo'）：静态图长边超过 1536 缩到 1536 存 JPEG（质量 0.85）；不超过 1536 但大于 1.5 MB 的同尺寸重新存成 JPEG；
+ * 动图原样、最多 3 MB。为什么是 1536：常见的看图模型会把大图自己缩到 1500～2000 左右再看，发更大的只多花流量和存储；
+ * 为什么动图只给 3 MB：图要整张 base64 进请求体，有的上游单张图片上限是 5 MB（编码后还要再大三分之一）。
+ */
+export const PHOTO_MAX_SIDE = 1536;
+export const PHOTO_JPEG_QUALITY = 0.85;
+export const PHOTO_STATIC_KEEP_BYTES = 1.5 * 1024 * 1024;
+export const PHOTO_ANIMATED_MAX_BYTES = 3 * 1024 * 1024;
 
 /**
  * 这张图是不是动图（看文件头，不靠扩展名）。
@@ -213,12 +222,15 @@ export function isAnimatedImage(bytes) {
  *   kind 'sticker'：动图原样（超过 1 MB 拒收）；静态图长边 ≤ 512 原样（超过 1 MB 拒收），超过就缩到 512、存 PNG。
  *   kind 'avatar'（个人头像，2026-11-29）：和表情完全一样（头像显示得比表情还小，512 足够；PNG 留透明）。
  *   kind 'wallpaper'：动图原样（超过 5 MB 拒收）；静态图长边 ≤ 2048 原样（超过 8 MB 拒收），超过就缩到 2048、存 JPEG。三个壁纸位置都用它。
+ *   kind 'photo'（聊天里发的图片，2026-11-29）：动图原样（超过 3 MB 拒收）；静态图长边超过 1536 缩到 1536 存 JPEG；不超过 1536 但大于 1.5 MB 的
+ *     同尺寸重新存成 JPEG（action 'resize'，w / h 不变）；其余原样。静态图不拒收（再大的照片缩完也就几百 KB）。
  *   不认识的类型（不是 png / jpeg / webp / gif，比如视频、SVG）拒收。
- * @param {{kind: 'sticker'|'avatar'|'wallpaper', type: string, bytes: number, w: number, h: number, animated: boolean}} f   type 是文件的 MIME，bytes 是字节数
+ * @param {{kind: 'sticker'|'avatar'|'wallpaper'|'photo', type: string, bytes: number, w: number, h: number, animated: boolean}} f   type 是文件的 MIME，bytes 是字节数
  * @returns {{action: 'keep'} | {action: 'resize', w: number, h: number, type: 'image/png'|'image/jpeg', quality?: number} | {action: 'reject', reason: string}}
  */
 export function imagePlan({ kind, type, bytes, w, h, animated }) {
     if (!IMAGE_TYPES.includes(type)) return { action: 'reject', reason: '只能用 PNG、JPEG、WebP、GIF 图片' };
+    if (kind === 'photo') return photoPlan({ bytes, w, h, animated });
     // 「小图」规则：表情和头像共用（尺寸上限 512、1 MB、缩了存 PNG）
     const sticker = kind === 'sticker' || kind === 'avatar';
     const what = kind === 'avatar' ? '头像' : '表情';
@@ -236,6 +248,21 @@ export function imagePlan({ kind, type, bytes, w, h, animated }) {
     }
     const cap = sticker ? STICKER_MAX_BYTES : WALLPAPER_STATIC_MAX_BYTES;
     return bytes > cap ? { action: 'reject', reason: `图片太大了（${mb(bytes)}），最多 ${mb(cap)}` } : { action: 'keep' };
+}
+
+/** imagePlan 的 'photo' 分支（规则见 PHOTO_MAX_SIDE 的说明） */
+function photoPlan({ bytes, w, h, animated }) {
+    const mb = n => `${Math.round(n / 1024 / 1024 * 10) / 10} MB`;
+    if (animated) return bytes > PHOTO_ANIMATED_MAX_BYTES ? { action: 'reject', reason: `动图太大了（${mb(bytes)}），聊天里的动图最多 ${mb(PHOTO_ANIMATED_MAX_BYTES)}` } : { action: 'keep' };
+    const long = Math.max(w || 0, h || 0);
+    const jpeg = { type: 'image/jpeg', quality: PHOTO_JPEG_QUALITY };
+    if (long > PHOTO_MAX_SIDE) {
+        const s = PHOTO_MAX_SIDE / long;
+        return { action: 'resize', w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)), ...jpeg };
+    }
+    // 尺寸不大、文件却大（未压缩的 PNG、高质量 JPEG）：同尺寸重新存一遍 JPEG。量不出尺寸（w / h 是 0）时只能原样
+    if (bytes > PHOTO_STATIC_KEEP_BYTES && w > 0 && h > 0) return { action: 'resize', w, h, ...jpeg };
+    return { action: 'keep' };
 }
 
 // 换行类字符（含 U+0085、U+2028、U+2029）。用 fromCharCode 拼，源码里不直接写看不见的字符（同 personas.js）
@@ -466,12 +493,13 @@ export function usedImageIds(rec) {
 }
 
 /**
- * 孤儿图：'phoneimg:*' 里没有被表情目录、壁纸或头像指着的 id。
+ * 孤儿图：'phoneimg:*' 里没有被表情目录、壁纸、头像或任何会话的图片气泡（sessions 里 messages[].image，2026-11-29）指着的 id。
  * 【不自动删】（B 阶段定的）：所有写入都是一个事务里同时写目录和图片，正常不会出现孤儿；真出现了多半是记录读坏了，这时删图就是丢数据。
- * 只给界面 / 以后的「清理」按钮用。
+ * 只给界面 / 以后的「清理」按钮用。sessions 不给 = 只看 'phone' 记录（那样聊天图片全算孤儿，所以要清理时一定要把全部会话传进来）。
  */
-export function orphanImageIds(rec, imageIds) {
+export function orphanImageIds(rec, imageIds, sessions = []) {
     const used = usedImageIds(rec);
+    for (const s of Array.isArray(sessions) ? sessions : []) for (const m of Array.isArray(s?.messages) ? s.messages : []) if (isNonEmptyStr(m?.image)) used.add(m.image);
     return [...imageIds].filter(id => !used.has(id));
 }
 
@@ -484,10 +512,16 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
+
+/**
+ * 图片气泡的原文（2026-11-29，types.js「发图片」）：固定的「[图片]」。图的字节在 'phoneimg:<image>'，气泡里不存。
+ * 旧版本页面、预览、收藏、判重签名、看过的历史、不能看图的模型看到的都是这四个字。放在这里（而不是 phone-photo.js）：previewOf 要用它，phone-photo.js 又要 import 这个文件。
+ */
+export const PHOTO_TOKEN = '[图片]';
 
 /**
  * 消息列表的规范化（normalizeSession 调它）：
@@ -507,7 +541,7 @@ export function normalizeMessages(list) {
         const at = typeof m.at === 'number' && Number.isFinite(m.at) ? m.at : prevAt;
         prevAt = at;
         const e = { id, role: m.role, content: m.content, at };
-        for (const k2 of ['gen', 'sticker', 'from']) if (isNonEmptyStr(m[k2])) e[k2] = m[k2];
+        for (const k2 of ['gen', 'sticker', 'from', 'image']) if (isNonEmptyStr(m[k2])) e[k2] = m[k2];
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -644,9 +678,10 @@ export function markRead(s) {
 
 export const PREVIEW_MAX = 40;
 
-/** 列表上那一行的预览：表情气泡 = 「[表情]」；其余压成一行、最多 PREVIEW_MAX 字（按码点） */
+/** 列表上那一行的预览：表情气泡 = 「[表情]」；图片气泡 = 「[图片]」；其余压成一行、最多 PREVIEW_MAX 字（按码点） */
 export function previewOf(m) {
     if (!m) return '';
+    if (m.image) return PHOTO_TOKEN;
     if (m.sticker || /^\[表情[:：][^\]]*\]$/.test(m.content)) return '[表情]';
     const flat = String(m.content).replace(/\s+/g, ' ').trim();
     const chars = Array.from(flat);
@@ -720,7 +755,7 @@ export function splitInput(text, { mode = PHONE_CHOICES.sendMode } = {}) {
 /**
  * 造一批气泡（用户发的、或 splitReply 切出来的）。at 从 now 起每条 +1 毫秒，保证同一批里严格递增（排序稳定、主动消息往回填时也不会撞）。
  * @param {'user'|'assistant'} role
- * @param {{content: string, sticker?: string}[]} parts
+ * @param {{content: string, sticker?: string, image?: string}[]} parts   image：图片气泡的图片 id（只给 user 的）
  * @param {{newId: () => string, now: number, gen?: string, from?: string}} deps   gen 只给 assistant 的
  * @returns {import('./types.js').PhoneMessage[]}
  */
@@ -729,6 +764,7 @@ export function makeBubbles(role, parts, { newId, now, gen, from }) {
         const m = { id: newId(), role, content: p.content, at: now + i };
         if (role === 'assistant' && gen) m.gen = gen;
         if (p.sticker) m.sticker = p.sticker;
+        if (p.image && role === 'user') m.image = p.image;
         if (from) m.from = from;
         return m;
     });
@@ -751,7 +787,8 @@ export function appendMessages(session, msgs, { now, newId }) {
  */
 export function editMessage(session, i, content, { now }) {
     const m = session.messages[i];
-    if (!m || !isStr(content) || m.content === content) return { session, changed: false };
+    // 图片气泡不能编辑（2026-11-29）：它的 content 只是「[图片]」这个占位，改了字图也还在，没有意义；界面上没有这个入口
+    if (!m || !isStr(content) || m.content === content || m.image) return { session, changed: false };
     const { sticker: _s, ...rest } = m;
     const next = [...session.messages];
     next[i] = { ...rest, content };

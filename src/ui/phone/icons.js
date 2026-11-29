@@ -29,6 +29,8 @@ const ICONS = {
     'chat-star': wrap('<path d="m12 4 2.4 5 5.4.7-4 3.7 1 5.4L12 16.2 7.2 18.8l1-5.4-4-3.7 5.4-.7z"/>'),
     'chat-regen': wrap('<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19 4.5V8h-3.5"/>'),
     'chat-moments': wrap('<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5 9 12M20.5 12l-8.5-3M12 20.5l3-8.5M3.5 12l8.5 3"/>'),
+    // 发图片（2026-11-29）：一张相片的框，里面一座小山和一个太阳
+    'chat-image': wrap('<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 17.5 5-4.5 3.5 3 2.5-2 4 3.5"/>'),
     'chat-person': wrap('<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.6-3.6 3.4-6 7-6s6.4 2.4 7 6"/>'),
 };
 

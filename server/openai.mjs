@@ -6,7 +6,7 @@ import { DEFAULT_FIRST_BYTE_TIMEOUT_MS, DEFAULT_MODELS_TIMEOUT_MS } from '../src
 
 export {
   scrub, extractErrorMessage, eventErrorText, pickParams, toUpstreamMessages, createSseParser, contentOf,
-  normalizeUsage, isStreamOptionsRejection, STREAM_OPTIONS, applyPromptCache,
+  normalizeUsage, isStreamOptionsRejection, STREAM_OPTIONS, applyPromptCache, isMessageContent, hasImageContent,
 } from '../src/openai-shared.js';
 
 export const FIRST_BYTE_TIMEOUT_MS = Number(process.env.SMALLTALK_UPSTREAM_TIMEOUT_MS) || DEFAULT_FIRST_BYTE_TIMEOUT_MS; // 连接 / 首字节（响应头）超时
