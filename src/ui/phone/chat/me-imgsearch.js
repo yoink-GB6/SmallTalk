@@ -25,7 +25,7 @@ export function makeImgSearchSection() {
     const formBox = h('div', { class: 'ph-me-imgs-formbox' });
     const el = h('section', { class: 'ph-me-imgs', 'data-fk': 'me-imgs' },
         h('h3', { class: 'ph-me-sechead' }, '图片搜索'),
-        h('p', { class: 'ph-me-dim' }, `角色发「[图片:关键词]」时，先用这里开着的服务按顺序搜（一次最多试 ${IMGSEARCH_MAX_PER_SEARCH} 个），搜不到再用必应和维基共享资源。`
+        h('p', { class: 'ph-me-dim' }, `角色发图时可以指定先用哪个来源（[图片@名字:关键词]）；没指定就先用这里开着的服务按顺序搜（一次最多试 ${IMGSEARCH_MAX_PER_SEARCH} 个），搜不到再用必应和维基共享资源。`
             + 'key 只存在这个浏览器里，只发给它自己那个网站。'),
         list, h('div', { class: 'ph-me-btnrow' }, addBtn), formBox);
 
@@ -84,6 +84,8 @@ export function makeImgSearchSection() {
         const prefix = h('input', { type: 'text', class: 'ph-me-input', 'data-fk': 'me-imgs-prefix', maxLength: LIMITS.keyPrefix, value: p?.keyPrefix ?? '', placeholder: '比如 Bearer 、Client-ID （可以不填）', spellcheck: false });
         const header = h('input', { type: 'text', class: 'ph-me-input', 'data-fk': 'me-imgs-header', maxLength: LIMITS.headerName, value: p?.headerName ?? '', placeholder: '比如 X-Api-Key', spellcheck: false });
         const path = h('input', { type: 'text', class: 'ph-me-input', 'data-fk': 'me-imgs-path', maxLength: LIMITS.path, value: p?.path ?? '', placeholder: 'hits.*.webformatURL', spellcheck: false });
+        // 「擅长什么」（2026-11-30）：给角色挑来源用，会原样写进发给角色的规则里（「名字：这句话」）；可以不填
+        const note = h('input', { type: 'text', class: 'ph-me-input', 'data-fk': 'me-imgs-note', maxLength: LIMITS.note, value: p?.note ?? '', placeholder: '比如 好看的摄影图：风景、食物' });
         const result = h('div', { class: 'ph-me-imgs-result', 'data-fk': 'me-imgs-result', 'aria-live': 'polite' });
         const keyRow = field('key', h('div', { class: 'ph-me-imgs-keyrow' }, key, clearBtn), '只存在这个浏览器里；界面上不会再显示出来。', 'me-imgs-keyfield');
         const prefixRow = field('前缀（可选）', prefix, '加在 key 前面一起放进请求头，注意末尾的空格。', 'me-imgs-prefixfield');
@@ -98,10 +100,10 @@ export function makeImgSearchSection() {
         tpl.addEventListener('change', () => {
             const t = IMGSEARCH_TEMPLATES.find(x => x.id === tpl.value);
             if (!t) return;
-            name.value = t.name; url.value = t.url; keyIn.value = t.keyIn; prefix.value = t.keyPrefix ?? ''; header.value = t.headerName ?? ''; path.value = t.path;
+            name.value = t.name; url.value = t.url; keyIn.value = t.keyIn; prefix.value = t.keyPrefix ?? ''; header.value = t.headerName ?? ''; path.value = t.path; note.value = t.note ?? '';
             showByKeyIn();
         });
-        const draft = () => ({ name: name.value, url: url.value, keyIn: keyIn.value, keyPrefix: prefix.value, headerName: header.value, path: path.value,
+        const draft = () => ({ name: name.value, url: url.value, keyIn: keyIn.value, keyPrefix: prefix.value, headerName: header.value, path: path.value, note: note.value,
             ...(key.value.trim() ? { apiKey: key.value } : {}), ...(clearKey ? { clearKey: true } : {}) });
         const say = (text, bad) => { result.className = 'ph-me-imgs-result' + (bad ? ' bad' : ''); result.replaceChildren(text); };
 
@@ -145,6 +147,7 @@ export function makeImgSearchSection() {
             h('p', { class: 'ph-me-label' }, p ? `编辑「${p.name}」` : '添加图片搜索接口'),
             h('div', { class: 'ph-me-field' }, tpl, h('span', { class: 'ph-me-hint', 'data-fk': 'me-imgs-tplnote' }, '模板是凭记忆写的，没验证过，填了点「测试」看看。')),
             field('名字', name),
+            field('擅长什么（可选）', note, '一句话，会写进给角色看的规则里，帮它挑来源（它写 [图片@名字:关键词] 就先用这一家）。', 'me-imgs-notefield'),
             field('请求地址模板', url, '必须 https://。用 {q} 代表关键词；key 要放在地址里的话用 {key}。比如 https://pixabay.com/api/?key={key}&q={q}'),
             field('key 放哪', keyIn),
             keyRow, prefixRow, headerRow,

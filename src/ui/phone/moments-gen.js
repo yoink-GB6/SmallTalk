@@ -90,15 +90,16 @@ export async function momentsRequest(job, { clock, rand }) {
         } catch (e) {
             return { ...out, error: e?.name === 'AbortError' ? '停止了' : scrubImageData(e?.message ?? String(e)) };
         }
-        const parsed = parseMomentsReply(text, { refs: view.refs, kind: job.kind });
+        const parsed = parseMomentsReply(text, { refs: view.refs, kind: job.kind, ...(ctx.args.webSources ? { sources: ctx.args.webSources } : {}) });
         if (!parsed.actions.length) return { ...out, ok: true, skipped: true, added: { posts: 0, comments: 0, likes: 0 } };
         // 新帖的配图：走角色搜图那条路（自定义接口 → 必应 → 维基），只记关键词和地址；预设里关了「让对方可以发网上的图片」就不搜（parseMomentsReply 照样认，这里丢掉）
         for (const a of parsed.actions) {
             if (a.type !== 'post' || !a.q) continue;
             if (!webImage) { delete a.q; continue; }
-            const hit = await searchWebImage(a.q, { signal: phoneGen.abort.signal }).catch(() => null);
+            const hit = await searchWebImage(a.q, { signal: phoneGen.abort.signal, via: a.via }).catch(() => null);
             a.webimg = hit ? { q: a.q, ...hit } : { q: a.q };
             delete a.q;
+            delete a.via;
         }
         const added = await applyActions(job.cardId, parsed.actions, { kind: job.kind, now: clock(), rand });
         return { ...out, ok: true, added };

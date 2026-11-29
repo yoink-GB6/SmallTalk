@@ -11,7 +11,7 @@
 //   流式结束（或停止）时再调一次不带 partial 的：最后那行也算完整的，得到最终要存的气泡。
 
 import { findSticker, stickerToken, splitInput } from './phone-data.js';
-import { parseWebImageLine, webImageToken } from './phone-web.js';
+import { parseWebImageMark, webImageToken, BUILTIN_SOURCES } from './phone-web.js';
 import { stripAppointTokens } from './phone-auto.js';
 import { stripAvatarTokens, isAvatarTokenPrefix } from './phone-avatar.js';
 import { isMomentEchoLine } from './phone-moments.js';
@@ -126,14 +126,16 @@ export function userParts(text, stickers, opts) {
  * @param {string} text   到目前为止的全文
  * webImage（2026-11-29，角色搜图开关开着时传 true）：整行恰好是 [图片:关键词] 的行切成一个带 webq（关键词）的气泡，
  *   content 是规范的「[图片:关键词]」；真的去搜、把结果写成 webimg 是 phone-gen.js 的事（这里是纯函数，不碰网络）。关着时这种行和普通文字一样。
+ *   2026-11-30：也认带来源的 [图片@来源:关键词]（webSources = 这一次认得的来源，phone-web.js buildWebSources；不给 = 只认必应、维基）：
+ *   认得的来源记在 webvia（代号），content 写成「[图片@代号:关键词]」——历史里模型看到的就是它自己写的那种写法。
  * 约定（2026-11-29，types.js「主动消息、约定」）：每一行里的 [约定:…] 标记【不管开关】一律去掉（写到一半没有右括号的也算），永远不显示成气泡；
  *   去掉的原文放进 appointments（只收已经写完的行里的；冒号后面那段原文，认不认得出、存不存由 phone-gen.js 决定）。去掉后这行空了就整行不要。
  * 换头像（2026-11-29，types.js「头像」）：[换头像:…] / [搜图换头像:…] / [换回头像] 同样【不管开关】一律去掉、永远不显示（写到一半的也算），
  *   已经写完的行里的放进 avatar（{kind, arg}[]，执不执行、执行哪一个由 phone-gen.js 决定）。
- * @param {{maxBubbles?: number, stickers?: {id: string, name: string}[], charName?: string, partial?: boolean, webImage?: boolean}} [opts]
- * @returns {{bubbles: {content: string, sticker?: string, webq?: string}[], pending: string, appointments: string[], avatar: {kind: string, arg: string}[]}}
+ * @param {{maxBubbles?: number, stickers?: {id: string, name: string}[], charName?: string, partial?: boolean, webImage?: boolean, webSources?: {code: string, kind: string}[]}} [opts]
+ * @returns {{bubbles: {content: string, sticker?: string, webq?: string, webvia?: string}[], pending: string, appointments: string[], avatar: {kind: string, arg: string}[]}}
  */
-export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '', partial = false, webImage = false } = {}) {
+export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '', partial = false, webImage = false, webSources = BUILTIN_SOURCES } = {}) {
     const body = stripWrappers(text);
     const lines = body.split(LINE_SPLIT);
     // 流式中：最后一段还没遇到换行 = 没写完，单独放进 pending（它可能是半个表情标记，先不切）
@@ -150,8 +152,8 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         if (!line || isTagLine(line)) continue;
         // 朋友圈（2026-11-29）：历史里有「[朋友圈] ……」这种事件行，模型偶尔会照抄一行到聊天回复里——这种行不是聊天，不变成气泡
         if (isMomentEchoLine(line)) continue;
-        const q = webImage ? parseWebImageLine(line) : null;
-        if (q) { bubbles.push({ content: webImageToken(q), webq: q }); continue; }
+        const wm = webImage ? parseWebImageMark(line, webSources) : null;
+        if (wm) { bubbles.push({ content: webImageToken(wm.q, wm.via), webq: wm.q, ...(wm.via ? { webvia: wm.via } : {}) }); continue; }
         bubbles.push(...splitStickers(line, stickers));
     }
     // 第 5 步：不硬卡 maxBubbles（模型常多一两条，丢了反而怪）；太多了才把多出来的并进最后一个

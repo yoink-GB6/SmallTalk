@@ -1,5 +1,6 @@
-// 角色搜图的网络部分：拿关键词搜一张位图。顺序（2026-11-29）：用户自己加的、开着的图片搜索接口按顺序试（最多 2 个）→ 让 r.jina.ai 去读必应图片搜索页
+// 角色搜图的网络部分：拿关键词搜一张位图。默认顺序（2026-11-29）：用户自己加的、开着的图片搜索接口按顺序试（最多 2 个）→ 让 r.jina.ai 去读必应图片搜索页
 // （挑必应自己的缩略图）→ 维基共享资源（Commons）的公开 API → 都没有 = null（「图片加载失败」）。
+// 2026-11-30：角色可以在标记里指定先用哪个来源（[图片@必应:…]），指定的先试，搜不到再按默认顺序试其余的（phone-web.js searchPlan）。
 // 纯逻辑（拼地址、挑图）在 src/phone-web.js、src/phone-imgsearch.js；自定义接口的存储在 imgsearch-store.js。
 //
 // 规矩（用户定的，types.js「角色搜图」）：
@@ -9,7 +10,7 @@
 //   - 现搜不存：这里只管搜，不下载图片、不写存储。
 // 搜索函数做成可替换（setWebImageSearch）：浏览器测试里换成假的，不依赖外网。
 
-import { commonsSearchUrl, pickWebImage, bingSearchUrl, pickBingImage } from '../../phone-web.js';
+import { commonsSearchUrl, pickWebImage, bingSearchUrl, pickBingImage, buildWebSources, searchPlan } from '../../phone-web.js';
 import { buildRequest, pickImageUrl, failText, IMGSEARCH_TIMEOUT_MS, IMGSEARCH_MAX_PER_SEARCH } from '../../phone-imgsearch.js';
 import { enabledForSearch } from './imgsearch-store.js';   // 循环依赖（imgsearch-store 也 import 这里的 fetchProvider）：只在函数体里调用
 
@@ -74,49 +75,60 @@ export async function fetchProvider(p, q, { signal, timeoutMs = IMGSEARCH_TIMEOU
     }
 }
 
-/** 用户自己加的接口：开着的按顺序试，最多 IMGSEARCH_MAX_PER_SEARCH 个；某个失败只影响这一次（不自动关掉它） */
-async function customSearch(q, { signal }) {
-    const list = await enabledForSearch();
-    let tried = 0;
-    for (const p of list) {
-        if (signal?.aborted || tried >= IMGSEARCH_MAX_PER_SEARCH) break;
-        tried++;
-        const r = await fetchProvider(p, q, { signal });
-        if (r.thumb) return { thumb: r.thumb, src: 'custom' };
-        if (r.kind !== 'aborted') console.warn(`[图片搜索] 「${p.name}」这次没搜到：${r.reason}`);   // 只有名字和我们自己写的原因，不含 key
+/**
+ * 真的去搜（2026-11-30 改成「由角色指定先用哪个来源」）：按 phone-web.js searchPlan 排的顺序一个一个试，第一个搜到的就用；
+ *   via = 角色在标记里写的来源代号（[图片@必应:…]）；不给 / 认不出 = 默认顺序：用户自己加的接口（最多 IMGSEARCH_MAX_PER_SEARCH 个）→ 必应 → 维基。
+ *   指定的来源没结果 / 出错 → 按默认顺序试其余的（跳过已经试过的）；用户的接口一次最多试 2 个（指定的那个也算）。
+ * 用户的接口这里现读（含 key，只交给 fetchProvider）；代号和给角色看的规则按同一份列表算（buildWebSources），所以对得上。
+ * 某个用户的接口失败只影响这一次（不自动关掉它；控制台记一行「名字 + 原因」，不含 key）。用户点了停止 = 马上不再试。
+ */
+async function realSearch(q, { signal, timeoutMs, via } = {}) {
+    let customs = [];
+    try { customs = await enabledForSearch(); } catch { customs = []; }
+    const byId = new Map(customs.map(p => [p.id, p]));
+    for (const s of searchPlan(via, buildWebSources(customs), IMGSEARCH_MAX_PER_SEARCH)) {
+        if (signal?.aborted) return null;
+        try {
+            if (s.kind === 'custom') {
+                const p = byId.get(s.id);
+                if (!p) continue;
+                const r = await fetchProvider(p, q, { signal });
+                if (r.thumb) return { thumb: r.thumb, src: 'custom' };
+                if (r.kind !== 'aborted') console.warn(`[图片搜索] 「${p.name}」这次没搜到：${r.reason}`);   // 只有名字和我们自己写的原因，不含 key
+            } else if (s.kind === 'bing') {
+                const hit = await timedGet(bingSearchUrl(q), async r => pickBingImage(await r.text()), { signal, timeoutMs: timeoutMs ?? BING_IMAGE_TIMEOUT_MS });
+                if (hit) return hit;
+            } else if (s.kind === 'wiki') {
+                const hit = await timedGet(commonsSearchUrl(q), async r => pickWebImage(await r.json()), { signal, timeoutMs: timeoutMs ?? WEB_IMAGE_TIMEOUT_MS });
+                if (hit) return hit;
+            }
+        } catch { /* 这一处不行就换下一处 */ }
     }
     return null;
 }
 
-/** 真的去搜：先用户自己加的接口，再必应（经 r.jina.ai），没有结果 / 出错（用户没点停止时）再 Commons */
-async function realSearch(q, { signal, timeoutMs } = {}) {
-    if (!signal?.aborted) {
-        try {
-            const hit = await customSearch(q, { signal });
-            if (hit) return hit;
-        } catch { /* 自定义接口出了岔子：照样往下试必应 */ }
-    }
-    if (!signal?.aborted) {
-        try {
-            const hit = await timedGet(bingSearchUrl(q), async r => pickBingImage(await r.text()), { signal, timeoutMs: timeoutMs ?? BING_IMAGE_TIMEOUT_MS });
-            if (hit) return hit;
-        } catch { /* 这一处不行就换下一处 */ }
-    }
-    if (signal?.aborted) return null;
-    return timedGet(commonsSearchUrl(q), async r => pickWebImage(await r.json()), { signal, timeoutMs: timeoutMs ?? WEB_IMAGE_TIMEOUT_MS });
-}
-
 let searcher = realSearch;
 
-/** 换掉搜索函数（测试用）；不传 = 换回真的。函数签名：(关键词, {signal}) => Promise<{thumb, full?, page?, title?, src?}|null> */
+/** 换掉搜索函数（测试用）；不传 = 换回真的。函数签名：(关键词, {signal, via}) => Promise<{thumb, full?, page?, title?, src?}|null> */
 export function setWebImageSearch(fn) { searcher = typeof fn === 'function' ? fn : realSearch; }
 
 /**
  * 搜一张图。永远不抛错：搜不到 / 出错 / 超时 / 被停止 = null。
  * @param {string} q
- * @param {{signal?: AbortSignal}} [o]
- * @returns {Promise<{thumb: string, full?: string, page?: string, title?: string, src?: 'custom'}|null>}   src: 'custom' = 来自用户自己加的接口
+ * @param {{signal?: AbortSignal, via?: string}} [o]   via：角色指定先试的来源代号（phone-web.js parseWebImageMark 的 via）
+ * @returns {Promise<{thumb: string, full?: string, page?: string, title?: string, src?: 'custom'}|null>}   src: 'custom' = 来自用户自己加的接口（必应 / 维基的不写 src，照原来的约定：看地址的域名就分得出）
  */
-export async function searchWebImage(q, { signal } = {}) {
-    try { return (await searcher(q, { signal })) ?? null; } catch { return null; }
+export async function searchWebImage(q, { signal, via } = {}) {
+    try { return (await searcher(q, { signal, ...(via ? { via } : {}) })) ?? null; } catch { return null; }
+}
+
+/**
+ * 这一次给角色看的来源列表（规则文字用；phone-gen.js / moments-gen.js 拼提示时调）：内置的必应、维基 + 用户加的、开着的、能用的接口（名字 + 「擅长什么」）。
+ * 只拿名字和说明，不碰 key。读不出来 = 只有内置的两个。
+ * @returns {Promise<{code: string, kind: string, id?: string, desc: string}[]>}
+ */
+export async function webSourcesNow() {
+    let customs = [];
+    try { customs = await enabledForSearch(); } catch { customs = []; }
+    return buildWebSources(customs.map(p => ({ id: p.id, name: p.name, ...(p.note ? { note: p.note } : {}) })));
 }

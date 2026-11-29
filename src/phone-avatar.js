@@ -10,7 +10,9 @@
 //      标记行和约定标记一样：永远不显示成气泡、写到一半也不显示、格式不对整行丢掉；一次回复只认第一个。
 //   C. 用户换了头像之后，对每个好友的下一次请求在最末尾带一句提醒（只这一次，按会话记「已告知」）。
 //
-// 不 import phone-data.js：phone-data.js 规范化会话 / 个人资料时要用这里的函数，反过来会成环。
+// 不 import phone-data.js：phone-data.js 规范化会话 / 个人资料时要用这里的函数，反过来会成环。（phone-web.js 不 import 任何东西，可以用）
+
+import { parseSourced, BUILTIN_SOURCES } from './phone-web.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyStr = v => typeof v === 'string' && v !== '';
@@ -54,18 +56,24 @@ export const normalizeAvatarSeen = v => (typeof v === 'number' && Number.isFinit
 
 // 半角 / 全角方括号、【】都认；冒号半角全角都认；没有右括号（写到一半 / 写坏了）从开头到行尾都算。
 // 换回头像 / 搜图换头像 / 换头像 三个词互不为前缀（「换回头像」第二个字就不同），按这个顺序试
-const AVATAR_TOKEN = /[[［【]\s*(换回头像|搜图换头像|换头像)\s*(?:[:：]([^\]］】\n]*))?(?:[\]］】]|$)/g;
+// 2026-11-30：搜图换头像可以指定来源 [搜图换头像@必应:关键词]（同角色搜图）：词后面可以跟一段 @来源（第 2 组），冒号后面是第 3 组
+const AVATAR_TOKEN = /[[［【]\s*(换回头像|搜图换头像|换头像)\s*(?:[@＠]([^:：\]］】\n]*))?\s*(?:[:：]([^\]］】\n]*))?(?:[\]］】]|$)/g;
 const KIND = { 换头像: 'photo', 搜图换头像: 'search', 换回头像: 'reset' };
 
 /**
  * 从一行里去掉所有换头像标记（不管能不能执行：标记永远不显示）。
  * @param {string} line
- * @returns {{line: string, tokens: {kind: 'photo'|'search'|'reset', arg: string}[]}}
+ * @returns {{line: string, tokens: {kind: 'photo'|'search'|'reset', arg: string, via?: string}[]}}   via：@ 后面那段来源名的原文（没写 = 没有这个字段）
  */
 export function stripAvatarTokens(line) {
     const tokens = [];
     const src = String(line ?? '');
-    const rest = src.replace(AVATAR_TOKEN, (_m, word, arg) => { tokens.push({ kind: KIND[word], arg: String(arg ?? '').trim() }); return ''; });
+    const rest = src.replace(AVATAR_TOKEN, (_m, word, via, arg) => {
+        const tk = { kind: KIND[word], arg: String(arg ?? '').trim() };
+        if (via !== undefined) tk.via = String(via).trim();
+        tokens.push(tk);
+        return '';
+    });
     return { line: tokens.length ? rest.trim() : src, tokens };
 }
 
@@ -79,19 +87,20 @@ export function isAvatarTokenPrefix(pending) {
 /**
  * 一次回复里的标记 → 要执行的那一个（只认第一个格式对的）：
  *   photo  → {kind: 'photo', desc?}（描述可以空）；
- *   search → {kind: 'search', q}（关键词空 = 格式不对，看下一个）；webImage 关着时 search 一律无效（也看下一个）；
+ *   search → {kind: 'search', q, via?}（关键词空 = 格式不对，看下一个）；webImage 关着时 search 一律无效（也看下一个）；
+ *            来源（2026-11-30）的认法同角色搜图（phone-web.js parseSourced）：[搜图换头像@必应:x]、[搜图换头像:必应:x] 都认，认不出的来源不给 via；
  *   reset  → {kind: 'reset'}（后面写了字也照样算）。
  * 没有 = null。
  * @param {{kind: string, arg: string}[]} tokens
- * @param {{webImage?: boolean}} [o]
+ * @param {{webImage?: boolean, sources?: {code: string, kind: string}[]}} [o]   sources：这一次认得的来源（phone-web.js buildWebSources）
  */
-export function pickAvatarAction(tokens, { webImage = true } = {}) {
+export function pickAvatarAction(tokens, { webImage = true, sources = BUILTIN_SOURCES } = {}) {
     for (const t of Array.isArray(tokens) ? tokens : []) {
         if (t?.kind === 'reset') return { kind: 'reset' };
         if (t?.kind === 'photo') { const desc = cleanAvatarDesc(t.arg); return desc ? { kind: 'photo', desc } : { kind: 'photo' }; }
         if (t?.kind === 'search' && webImage) {
-            const q = Array.from(String(t.arg ?? '').replace(/\s+/g, ' ').trim()).slice(0, 80).join('');
-            if (q) return { kind: 'search', q };
+            const r = parseSourced(`${t.via !== undefined ? `@${t.via}` : ''}:${t.arg ?? ''}`, sources);
+            if (r) return r.via ? { kind: 'search', q: r.q, via: r.via } : { kind: 'search', q: r.q };
         }
     }
     return null;
@@ -119,7 +128,7 @@ export function recentUserPhoto(messages, lookback = AVATAR_PHOTO_LOOKBACK) {
 export function avatarRule(webImage) {
     return '你可以换自己在聊天软件里的头像，但只有对方明确提出让你换头像、或者你们商量好了要换时才用，每次回复最多一个，单独占一行：'
         + '用对方刚发给你的那张图片当头像，写 [换头像:一句对这张图的简短描述]；'
-        + (webImage ? '自己去网上找一张，写 [搜图换头像:关键词]（关键词规则和发网上的图片一样）；' : '')
+        + (webImage ? '自己去网上找一张，写 [搜图换头像@来源:关键词]（来源和关键词的写法和发网上的图片一样）；' : '')
         + '换回原来的头像，写 [换回头像]。这一行对方看不到，页面会替你换好。';
 }
 

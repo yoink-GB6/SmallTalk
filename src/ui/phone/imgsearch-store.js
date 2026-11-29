@@ -116,9 +116,12 @@ export const moveImgSearch = (id, dir) => mutate(list => {
     return next;
 });
 
-/** 搜图用：开着的那几条（含 key），按顺序。读不出来 = []（搜图照常退回必应 / 维基） */
+/**
+ * 搜图用：开着、而且能用的那几条（含 key），按顺序。读不出来 = []（搜图照常退回必应 / 维基）。
+ * 「能用」（2026-11-30）：要 key 的得已经填了 key——没填的发不出请求（buildRequest 会报「还没填 key」），不该占「一次最多试 2 个」的名额，也不该出现在给角色看的来源列表里。
+ */
 export async function enabledForSearch() {
-    try { return (await readAll()).filter(p => !p.off); } catch { return []; }
+    try { return (await readAll()).filter(p => !p.off && (p.keyIn === 'none' || !!p.apiKey)); } catch { return []; }
 }
 
 /**

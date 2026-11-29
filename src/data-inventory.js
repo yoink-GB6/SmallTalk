@@ -249,7 +249,7 @@ export const STORE_KEYS = {
             + '恢复时 planEndpointImport：没有同地址的新建，同地址的只在本机没 key 时补 key',
     },
     imgSearch: {
-        key: 'imgsearch', what: '用户自己加的图片搜索接口和它们的 key（{version: 1, list: [{id, name, url（地址模板，{q} / {key}）, host, keyIn, keyPrefix?, headerName?, path, apiKey?, off?}]}；2026-11-29，types.js「图片搜索接口」）。'
+        key: 'imgsearch', what: '用户自己加的图片搜索接口和它们的 key（{version: 1, list: [{id, name, url（地址模板，{q} / {key}）, host, keyIn, keyPrefix?, headerName?, path, note?（「擅长什么」，2026-11-30，写进给角色的搜图规则；判重不看）, apiKey?, off?}]}；2026-11-29，types.js「图片搜索接口」）。'
             + '两种版本都存在这个浏览器里（请求是页面直接发的，不经本地服务端）；没加过 = 没有这个键',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
         how: '不按键原样搬（键名故意不以 phone 开头，不在 isBackupKey 的白名单里）：经 imgsearch-store.js exportImgSearchForBackup 进备份顶层的 imgSearch 字段，'

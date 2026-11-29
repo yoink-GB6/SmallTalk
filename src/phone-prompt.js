@@ -23,7 +23,7 @@ import { messageTokens } from './assemble.js';
 import { estimateTokens as defaultEstimate } from './tokens.js';
 import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES } from './phone-data.js';
 import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
-import { WEB_IMAGE_RULE, pagesBlock } from './phone-web.js';
+import { webImageRule, pagesBlock } from './phone-web.js';
 import { phoneTimeText } from './phone-auto.js';
 import { charAvatarLine, cleanAvatarDesc } from './phone-avatar.js';
 import { mergeTimeline } from './phone-moments.js';
@@ -168,7 +168,8 @@ export function buildPhonePrompt(args) {
     if (wiText) parts.push(wiText);
     parts.push(squeezeBlankLines(sub(preset.format.replaceAll('{{maxBubbles}}', String(preset.maxBubbles)))));
     // 角色搜图的规则（args.webImage，开关开着才有）：固定的字，放在「怎么回」后面、会变的表情列表前面——每次一样，不破坏前缀缓存。不写进聊天预设正文
-    if (args.webImage) parts.push(WEB_IMAGE_RULE);
+    // 2026-11-30：规则里列出这次能用的来源（args.webSources，phone-web.js buildWebSources；不给 = 只有必应和维基）。来源没变时一字不差
+    if (args.webImage) parts.push(webImageRule(args.webSources));
     // 约定的规则（args.appointRule，2026-11-29：总开关和这个好友的开关都开着时 phone-gen.js 才传 phone-auto.js APPOINT_RULE）：同样是固定的字、固定的位置
     if (typeof args.appointRule === 'string' && args.appointRule) parts.push(args.appointRule);
     // 换头像的规则（args.avatarRule，phone-avatar.js avatarRule；平时的请求才有，自动请求不传）：同样是固定的字、固定的位置

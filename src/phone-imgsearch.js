@@ -32,12 +32,12 @@ export const TEST_QUERY = 'cat';
 /** key 放哪：不用 / 地址里的 {key} / 请求头 Authorization / 自定义请求头 */
 export const KEY_IN = Object.freeze(['none', 'url', 'header', 'customHeader']);
 
-export const LIMITS = Object.freeze({ name: 40, url: 2000, apiKey: 500, keyPrefix: 30, headerName: 64, path: 200, pathSegments: 12 });
+export const LIMITS = Object.freeze({ name: 40, url: 2000, apiKey: 500, keyPrefix: 30, headerName: 64, path: 200, pathSegments: 12, note: 60 });
 
 /** 「从模板填」：只是把表单预填好（凭记忆写的，没注册验证过——界面上写明「没验证过，填了点测试」）。不放谷歌（已关）、Pexels（不发新 key） */
 export const IMGSEARCH_TEMPLATES = Object.freeze([
-    Object.freeze({ id: 'pixabay', name: 'Pixabay', url: 'https://pixabay.com/api/?key={key}&q={q}&image_type=photo&per_page=5', keyIn: 'url', path: 'hits.*.webformatURL' }),
-    Object.freeze({ id: 'unsplash', name: 'Unsplash', url: 'https://api.unsplash.com/search/photos?query={q}&per_page=5', keyIn: 'header', keyPrefix: 'Client-ID ', path: 'results.*.urls.small' }),
+    Object.freeze({ id: 'pixabay', name: 'Pixabay', url: 'https://pixabay.com/api/?key={key}&q={q}&image_type=photo&per_page=5', keyIn: 'url', path: 'hits.*.webformatURL', note: '好看的摄影图和插画：风景、食物、动物、物品' }),
+    Object.freeze({ id: 'unsplash', name: 'Unsplash', url: 'https://api.unsplash.com/search/photos?query={q}&per_page=5', keyIn: 'header', keyPrefix: 'Client-ID ', path: 'results.*.urls.small', note: '高质量摄影图：风景、城市、氛围照；关键词用英文' }),
 ]);
 
 // 浏览器不让页面设的请求头（设了也会被丢掉或报错），以及会改变请求语义的；自定义请求头名不许是这些
@@ -146,7 +146,7 @@ export function templateHost(url, keyIn) {
 
 /**
  * 校验一条配置（界面上的表单 → 要存的那条）。key 的去留由调用方（imgsearch-store.js）决定，这里只校验格式。
- * @param {Object} d   {name, url, keyIn, keyPrefix?, headerName?, path, apiKey?, off?}
+ * @param {Object} d   {name, url, keyIn, keyPrefix?, headerName?, path, note?, apiKey?, off?}
  * @param {{needKey?: boolean}} [o]  needKey：key 放哪不是「不用」时要不要求一定有 key（保存时不要求——可以先存后填；测试时要求）
  * @returns {{ok: true, provider: Object} | {ok: false, error: string}}  provider 不含 id
  */
@@ -176,6 +176,9 @@ export function validateProvider(d, { needKey = false } = {}) {
         out.apiKey = k;
     }
     if (needKey && keyIn !== 'none' && !out.apiKey) return { ok: false, error: '还没填 key' };
+    // 「擅长什么」（2026-11-30）：一行字，给角色挑来源用（规则里「名字：擅长什么」那一行）。可选，空 = 不写字段
+    const note = clip(oneLine(d.note), LIMITS.note).trim();
+    if (note) out.note = note;
     if (d.off === true) out.off = true;
     return { ok: true, provider: out };
 }
@@ -246,7 +249,7 @@ export function failText(kind, { status, host } = {}) {
 
 // ═══════════════════════════ 整体备份 ═══════════════════════════
 //
-// 备份对象顶层的 imgSearch: [{name, url, keyIn, keyPrefix?, headerName?, path, apiKey?}]（没有 id、host、off：id 和 host 本机重算，开关是「当前选择」）。
+// 备份对象顶层的 imgSearch: [{name, url, keyIn, keyPrefix?, headerName?, path, note?, apiKey?}]（没有 id、host、off：id 和 host 本机重算，开关是「当前选择」）。
 // 跟着「接口和 key」那一套走（ui/backup.js）：带 key 时整个文件强制加密；明文文件里不出现 apiKey（自检 exportSelfCheck 查名为 apiKey 的字段）；
 // 解析时只有从加密容器里解出来的才保留 apiKey（cleanBackupImgSearch 的 allowKeys）。
 
@@ -256,6 +259,7 @@ export function imgSearchForBackup(list, { withKeys = true } = {}) {
         const o = { name: p.name, url: p.url, keyIn: p.keyIn, path: p.path };
         if (p.keyPrefix) o.keyPrefix = p.keyPrefix;
         if (p.headerName) o.headerName = p.headerName;
+        if (p.note) o.note = p.note;   // 「擅长什么」跟着这条配置进备份（不是 key，明文备份里也带）
         if (withKeys && p.apiKey) o.apiKey = p.apiKey;
         return o;
     });
@@ -277,7 +281,7 @@ export function cleanBackupImgSearch(raw, { allowKeys = false } = {}) {
 }
 
 const FROM_BACKUP = '（来自备份）';
-/** 判重：同一个地址模板 + 同一个 key 放法 + 同一个请求头 + 同一个位置 = 同一条（名字、开关、key 不看） */
+/** 判重：同一个地址模板 + 同一个 key 放法 + 同一个请求头 + 同一个位置 = 同一条（名字、开关、key、「擅长什么」不看） */
 const sameShape = (a, b) => a.url === b.url && a.keyIn === b.keyIn && (a.headerName ?? '') === (b.headerName ?? '') && (a.keyPrefix ?? '') === (b.keyPrefix ?? '') && a.path === b.path;
 
 /**

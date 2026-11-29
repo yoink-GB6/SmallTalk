@@ -43,7 +43,7 @@ import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessa
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, freshUserTexts, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
 import { appointOn, APPOINT_RULE, parseAppointment, isSkipBubble } from '../../phone-auto.js';
-import { searchWebImage } from './web-image.js';
+import { searchWebImage, webSourcesNow } from './web-image.js';
 import { avatarRule, avatarNoteDue, avatarChangedNote, pickAvatarAction, recentUserPhoto, avatarDescMessages, AVATAR_DESC_PARAMS, descFromReply } from '../../phone-avatar.js';
 import { dataUrlToAvatarImage, webHitToAvatarImage } from './avatar-image.js';
 import { endpointById, endpointsLoading, endpointsUnavailable, refProblem } from '../model-picker.js';
@@ -61,9 +61,11 @@ async function resolveWebImages(bubbles, signal) {
     if (!todo.length) return;
     await Promise.all(todo.map(async (b, k) => {
         const q = b.webq;
-        const hit = k < WEB_IMAGE_MAX_PER_REPLY ? await searchWebImage(q, { signal }) : null;
+        // webvia（2026-11-30）：角色在标记里指定的来源，先试它（web-image.js searchPlan）
+        const hit = k < WEB_IMAGE_MAX_PER_REPLY ? await searchWebImage(q, { signal, via: b.webvia }) : null;
         b.webimg = hit ? { q, ...hit } : { q };
         delete b.webq;
+        delete b.webvia;
     }));
 }
 
@@ -107,6 +109,8 @@ export async function phonePromptFor(session, { auto = null } = {}) {
         wi: effectiveWiSettings(state.wi), globalVariables: state.variables.global ?? {},
         seed: `phone:${session.id}`, now: auto?.now instanceof Date ? auto.now : new Date(),
     };
+    // 搜图的来源（2026-11-30）：规则里列出这一次能用的来源（必应、维基 + 用户加的、开着的接口的名字和「擅长什么」），切气泡时按同一份认 [图片@来源:…]
+    if (args.webImage) args.webSources = await webSourcesNow();
     // 约定：开着时拼固定的规则（位置固定，见 phone-prompt.js），末尾一定带时间（角色要靠它算日期）。关着时这两样都没有，请求和以前逐字节一致
     // 自动请求（主动消息判断、约定到点）里【不拼约定规则、回复里的约定标记也不存】（2026-11-29 复核：约定触发的那次若还能写新约定，模型每次都给自己续一条，
     // 约定触发的请求又不计每日次数——每次检查都会花钱）。自动请求里都不产生新约定
@@ -157,7 +161,7 @@ async function resolveAvatar(action, session, signal) {
         return img ? { img, ...(action.desc ? { desc: action.desc } : {}) } : null;
     }
     if (action.kind === 'search') {
-        const hit = await searchWebImage(action.q, { signal });
+        const hit = await searchWebImage(action.q, { signal, via: action.via });
         if (signal?.aborted) return null;
         const img = hit ? await webHitToAvatarImage(hit, { signal }) : null;
         return img ? { img, desc: action.q } : null;
@@ -206,7 +210,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         }
         stickers = ctx.args.stickers; maxBubbles = ctx.args.preset.maxBubbles; charName = ctx.args.cards[0].name ?? '';
         const prompt = buildPhonePrompt(ctx.args);
-        const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage };
+        const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage, ...(ctx.args.webSources ? { webSources: ctx.args.webSources } : {}) };
         let error = null, aborted = false;
         try {
             text = await generate(prompt.messages, {
@@ -234,7 +238,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const appointments = ctx.appoint ? split.appointments.map(b => parseAppointment(b, appointNow)).filter(Boolean) : [];
         await resolveWebImages(bubbles, phoneGen.abort.signal);   // [图片:关键词] 的行：搜图，把结果记进气泡（没有这种行 = 什么都不做）
         // 换头像的标记：只在平时的请求里、而且这次真的要写下气泡时才执行（一次回复只认第一个）
-        const avatar = !auto && bubbles.length ? await resolveAvatar(pickAvatarAction(split.avatar, { webImage: ctx.args.webImage }), session, phoneGen.abort.signal) : null;
+        const avatar = !auto && bubbles.length ? await resolveAvatar(pickAvatarAction(split.avatar, { webImage: ctx.args.webImage, ...(ctx.args.webSources ? { sources: ctx.args.webSources } : {}) }), session, phoneGen.abort.signal) : null;
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
         if (!bubbles.length && skipLines && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         if (!bubbles.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };

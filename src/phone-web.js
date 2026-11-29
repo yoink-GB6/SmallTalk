@@ -60,19 +60,145 @@ export function isPublicHttpsUrl(u) {
     return !isPrivateHost(p.hostname);
 }
 
-/** 整行恰好是 [图片:关键词]（半角 / 全角冒号都认）。注意「[图片]」（没有冒号）是用户发的图片气泡的原文，不匹配 */
-const WEB_IMAGE_LINE = /^\[图片[:：]\s*([^\]\n]+?)\s*\]$/;
+// ─────────── 搜图的来源（2026-11-30 用户定的：由角色在标记里指定先用哪个来源，搜不到再自动换别的） ───────────
+//
+// 来源有三种：必应（经 r.jina.ai）、维基共享资源、用户自己加的、开着的图片搜索接口（phone-imgsearch.js）。
+// 给角色看的规则里每个来源一行（代号 + 擅长什么），角色写 [图片@代号:关键词]；不写来源的老写法 [图片:关键词] 照旧有效（按默认顺序）。
+// 为什么用「@」：关键词里本来就可能有冒号（Re:Zero、2:00 AM），再用冒号隔开来源会认错；@ 在关键词里几乎不会出现。
+// 另外也认 [图片:必应:GTA 6] 这种「冒号隔开」的写法（模型照着老规则的样子顺手写出来的）——只在冒号前面那段【恰好是一个认得的来源名】时才算来源，
+// 认不出就整段当关键词（[图片:Re:Zero] 的关键词还是 Re:Zero）。
 
-/** 一行（已经 cleanLine 过）是不是 [图片:关键词]：是 → 关键词（去首尾空白、压缩连续空白、截到上限），不是 / 关键词是空的 → null */
-export function parseWebImageLine(line) {
-    const m = WEB_IMAGE_LINE.exec(String(line ?? '').trim());
-    if (!m) return null;
-    const q = Array.from(m[1].replace(/\s+/g, ' ').trim()).slice(0, WEB_IMAGE_KEYWORD_MAX).join('');
-    return q || null;
+/** 内置的两个来源：代号（给模型看的名字）、种类、擅长什么（规则里的那一行）。顺序 = 规则里列出来的顺序 */
+export const BUILTIN_SOURCES = Object.freeze([
+    Object.freeze({ code: '必应', kind: 'bing', desc: '什么都有：游戏、影视、产品、人物、梗图；关键词必须是英文' }),
+    Object.freeze({ code: '维基', kind: 'wiki', desc: '地点、建筑、动植物、历史文物；中英文都行' }),
+]);
+/** 内置来源的别名（模型可能写英文名 / 全称）。比较时不分大小写 */
+const BUILTIN_ALIASES = new Map([
+    ['必应', 'bing'], ['bing', 'bing'], ['微软必应', 'bing'],
+    ['维基', 'wiki'], ['wiki', 'wiki'], ['wikipedia', 'wiki'], ['commons', 'wiki'], ['wikimedia', 'wiki'], ['维基百科', 'wiki'], ['维基共享资源', 'wiki'],
+]);
+/** 代号最长几个字（按码点）：太长的名字在规则里占地方，也不好让模型照抄 */
+export const SOURCE_CODE_MAX = 20;
+/** 「擅长什么」最长几个字 */
+export const SOURCE_DESC_MAX = 60;
+
+/** 一个来源名规整成代号：去掉会和标记混淆的字符（冒号、各种括号、@、换行），压缩空白、去首尾空白、截到 SOURCE_CODE_MAX 字；空了 = '' */
+export function sourceCode(name) {
+    const t = String(name ?? '').replace(/[:：()（）[\]［］【】{}@＠<>《》\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim();
+    return Array.from(t).slice(0, SOURCE_CODE_MAX).join('').trim();
+}
+const lower = s => String(s ?? '').toLowerCase();
+
+/**
+ * 这一次能用的来源（给规则文字和搜图共用，两边按同一份算 = 代号对得上）。
+ * customs：用户加的、开着的、能用的图片搜索接口（按列表顺序），每条 {id, name, note?}。
+ * 代号规整后空了 = 「接口」；和内置的（含别名）、和前面的重名时加序号「名字2」「名字3」。
+ * @param {{id: string, name: string, note?: string}[]} customs
+ * @returns {{code: string, kind: 'bing'|'wiki'|'custom', id?: string, desc: string}[]}  内置的在前（规则里的顺序），用户的在后
+ */
+export function buildWebSources(customs = []) {
+    const out = BUILTIN_SOURCES.map(s => ({ ...s }));
+    const taken = new Set([...BUILTIN_ALIASES.keys()]);
+    for (const c of Array.isArray(customs) ? customs : []) {
+        if (!isObj(c) || !isStr(c.id)) continue;
+        const base = sourceCode(c.name) || '接口';
+        let code = base;
+        for (let i = 2; taken.has(lower(code)); i++) code = `${Array.from(base).slice(0, SOURCE_CODE_MAX - String(i).length).join('')}${i}`;
+        taken.add(lower(code));
+        const note = isStr(c.note) ? Array.from(c.note.replace(/\s+/g, ' ').trim()).slice(0, SOURCE_DESC_MAX).join('') : '';
+        out.push({ code, kind: 'custom', id: c.id, desc: note || '用户自己加的图片搜索服务' });
+    }
+    return out;
 }
 
-/** 气泡的原文：规范的「[图片:关键词]」（也是发给模型的历史里的样子） */
-export const webImageToken = q => `[图片:${q}]`;
+/** 来源名 → 认得的来源（不分大小写；内置的认别名）；认不出 = null */
+export function matchSource(name, sources = BUILTIN_SOURCES) {
+    const n = lower(sourceCode(name));
+    if (!n) return null;
+    const kind = BUILTIN_ALIASES.get(n);
+    const list = Array.isArray(sources) ? sources : [];
+    if (kind) return list.find(s => s.kind === kind) ?? null;
+    return list.find(s => s.kind === 'custom' && lower(s.code) === n) ?? null;
+}
+
+const cleanKeyword = s => Array.from(String(s ?? '').replace(/\s+/g, ' ').trim()).slice(0, WEB_IMAGE_KEYWORD_MAX).join('').trim();
+
+/**
+ * 标记里「词」后面那一段 → {q: 关键词, via?: 来源代号}；关键词空了 = null。
+ * 「词」= 图片 / 配图 / 搜图换头像，调用方先把它和外面的括号去掉。via 是规整后的代号（sources 里那个），认不出的来源不给 via。
+ *   '@必应:GTA 6'   → {q: 'GTA 6', via: '必应'}；'＠bing：GTA 6' 一样
+ *   '@谷歌:cat'     → {q: 'cat'}（@ 写法里来源认不出：照常搜，按默认顺序）
+ *   ':必应:GTA 6'   → {q: 'GTA 6', via: '必应'}（冒号前那段恰好是认得的来源名）
+ *   ':Re:Zero'      → {q: 'Re:Zero'}（认不出 → 整段当关键词）
+ *   ':Kyoto'        → {q: 'Kyoto'}
+ * @param {string} rest
+ * @param {{code: string, kind: string}[]} [sources]
+ */
+export function parseSourced(rest, sources = BUILTIN_SOURCES) {
+    const t = String(rest ?? '').trim();
+    const at = /^[@＠]\s*([^:：]*?)\s*[:：]([\s\S]*)$/.exec(t);
+    if (at) {
+        const q = cleanKeyword(at[2]);
+        if (!q) return null;
+        const src = matchSource(at[1], sources);
+        return src ? { q, via: src.code } : { q };
+    }
+    const m = /^[:：]([\s\S]*)$/.exec(t);
+    if (!m) return null;
+    const body = m[1];
+    const two = /^\s*([^:：]{1,40}?)\s*[:：]([\s\S]+)$/.exec(body);
+    if (two) {
+        const src = matchSource(two[1], sources);
+        const q = cleanKeyword(two[2]);
+        if (src && q) return { q, via: src.code };
+    }
+    const q = cleanKeyword(body);
+    return q ? { q } : null;
+}
+
+/** 整行恰好是 [图片…]（方括号半角全角、【】都认）：里面那段交给 parseSourced。注意「[图片]」（后面什么都没有）是用户发的图片气泡的原文，不匹配 */
+const WEB_IMAGE_LINE = /^[[［【]\s*图片\s*([@＠:：][^\]］】\n]*?)\s*[\]］】]$/;
+
+/**
+ * 一行（已经 cleanLine 过）是不是 [图片:关键词] / [图片@来源:关键词]：是 → {q, via?}（关键词去首尾空白、压缩连续空白、截到上限），不是 / 关键词是空的 → null。
+ * @param {string} line
+ * @param {{code: string, kind: string}[]} [sources]   这一次认得的来源（buildWebSources；不给 = 只认内置的两个）
+ */
+export function parseWebImageMark(line, sources = BUILTIN_SOURCES) {
+    const m = WEB_IMAGE_LINE.exec(String(line ?? '').trim());
+    return m ? parseSourced(m[1], sources) : null;
+}
+
+/** 旧接口：只要关键词（不关心来源）。是 → 关键词，不是 → null */
+export function parseWebImageLine(line, sources) {
+    return parseWebImageMark(line, sources)?.q ?? null;
+}
+
+/** 气泡的原文：规范的「[图片:关键词]」/「[图片@来源:关键词]」（也是发给模型的历史里的样子：它看到的是自己写的那种写法） */
+export const webImageToken = (q, via) => (via ? `[图片@${via}:${q}]` : `[图片:${q}]`);
+
+/**
+ * 一次搜图按什么顺序试来源（纯函数，web-image.js realSearch 照着走）：
+ *   指定了来源（via，认得的）→ 它先试；然后按默认顺序试其余的（跳过已经排进去的）：用户的接口（列表顺序）→ 必应 → 维基。
+ *   用户的接口一次最多 maxCustom 个（「一次搜图里带 key 的接口最多试 2 个」照旧；指定的那个也算在里面）。
+ * @param {string|undefined} via
+ * @param {{code: string, kind: string, id?: string}[]} sources   buildWebSources 的结果
+ * @param {number} [maxCustom]
+ * @returns {{code: string, kind: string, id?: string}[]}
+ */
+export function searchPlan(via, sources, maxCustom = 2) {
+    const list = Array.isArray(sources) ? sources : [];
+    const order = [...list.filter(s => s.kind === 'custom'), ...list.filter(s => s.kind === 'bing'), ...list.filter(s => s.kind === 'wiki')];
+    const first = via ? matchSource(via, list) : null;
+    const out = [];
+    let customs = 0;
+    for (const s of first ? [first, ...order.filter(x => x !== first)] : order) {
+        if (s.kind === 'custom') { if (customs >= maxCustom) continue; customs++; }
+        out.push(s);
+    }
+    return out;
+}
 
 /** 搜不到 / 出错 / 超时 / 地址失效时气泡里灰色占位上的字（像聊天软件里图片加载失败的样子；不带关键词。发给模型的历史里仍是 [图片:关键词] 原文） */
 export const WEB_IMAGE_FAIL_TEXT = '图片加载失败';
@@ -83,9 +209,18 @@ export const WEB_IMAGE_FAIL_TEXT = '图片加载失败';
  * 关键词为什么要这么死板（2026-11-29 用户实际遇到的）：角色写「古树下的学术露台」「GTA6风格的霓虹海岸城市」这种描述句，图片搜索根本搜不到；
  * 另外 2026-11-29 实测必应图片经 r.jina.ai 读，中文关键词读不出图片、英文可以，所以建议英文。
  */
-export const WEB_IMAGE_RULE = '只在对方想看图片，或者确实值得发一张时，才单独写一行 [图片:关键词]；一次回复最多一张，这一行里不要写别的字。'
-    + '关键词必须是一个具体的、常见的事物、地名或作品名，用 2 到 8 个字的名词（最好是两三个英文单词以内的英文名词，更容易搜到），比如 [图片:Kyoto]、[图片:Shiba Inu]、[图片:GTA 6]。'
-    + '不要加形容词、风格或场景描写，不要写成一句话。';
+// 2026-11-30：规则里多了「可用的来源」一段（一行一个：代号：擅长什么），角色挑最可能搜到的那个写进标记。
+// 规则文字只随「可用的来源」变（用户加 / 删 / 开关图片搜索接口、改名字或说明的那一次，前缀断一次）；平时每次请求一字不差。
+export function webImageRule(sources = BUILTIN_SOURCES) {
+    const list = (Array.isArray(sources) && sources.length ? sources : BUILTIN_SOURCES);
+    return '只在对方想看图片，或者确实值得发一张时，才单独写一行 [图片@来源:关键词]；一次回复最多一张，这一行里不要写别的字。'
+        + '来源选最可能搜到这张图的那个（搜不到页面会自动换别的来源再试；不写来源 [图片:关键词] 也行）。可用的来源：\n'
+        + list.map(s => `${s.code}：${s.desc}`).join('\n')
+        + '\n关键词必须是一个具体的、常见的事物、地名或作品名，用 2 到 8 个字的名词或两三个英文单词，比如 [图片@必应:GTA 6]、[图片@维基:Kyoto]、[图片@必应:Shiba Inu]。'
+        + '不要加形容词、风格或场景描写，不要写成一句话。';
+}
+/** 没加任何图片搜索接口时的规则（只有必应和维基） */
+export const WEB_IMAGE_RULE = webImageRule(BUILTIN_SOURCES);
 
 /** 必应图片搜索的请求地址：让 r.jina.ai 去读必应的搜索结果页（2026-11-29 curl 实测：匿名可用、HTTP 200、返回的文本里有 ![..](https://th.bing.com/…) 缩略图）。关键词必须编码（含中文时不编码会 400） */
 export const bingSearchUrl = q => `https://r.jina.ai/https://www.bing.com/images/search?q=${encodeURIComponent(q)}`;

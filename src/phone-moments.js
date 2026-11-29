@@ -9,7 +9,7 @@
 //
 // 只 import phone-web.js（搜图气泡的地址清洗）和 phone-auto.js（时间、本地日期、模拟时间戳）：phone-reply.js / phone-prompt.js / phone-backup.js 都要 import 这里，反过来会成环。
 
-import { cleanWebImg, parseWebImageLine } from './phone-web.js';
+import { cleanWebImg, parseSourced, BUILTIN_SOURCES } from './phone-web.js';
 import { localDay, phoneTimeText, simulatedAt, MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings } from './phone-auto.js';
 
 export { MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings };
@@ -606,7 +606,7 @@ export function momentsView(rec, viewer, { kind, postId, commentId, userName, na
         note = [`（这不是对方发来的消息。）现在是 ${time}，你在刷朋友圈。你能看到的最近的朋友圈（编号只在这一次有效，新的在前）：`,
             ...(lines.length ? lines : ['（现在没有能看到的朋友圈）']),
             '你可以按你的性格和你们的关系做这些事（每样单独一行，都可以不做）：',
-            `自己发一条朋友圈：[发朋友圈:内容]（最多 ${ROUND_MAX_POSTS} 条）${webImage ? '；想配一张网上的图，再单独写一行 [配图:关键词]（关键词规则和发图片一样）' : ''}`,
+            `自己发一条朋友圈：[发朋友圈:内容]（最多 ${ROUND_MAX_POSTS} 条）${webImage ? '；想配一张网上的图，再单独写一行 [配图@来源:关键词]（来源和关键词的写法和发图片一样）' : ''}`,
             '评论一条：[评论:编号:内容]，比如 [评论:1:真好看]；回复一条评论：[回复:编号:内容]，比如 [回复:1-2:哈哈]；点赞：[点赞:编号]',
             `评论、回复和点赞加起来最多 ${ROUND_MAX_REACTS} 个；同一条朋友圈下你最多说 ${REPLIES_PER_POST} 句话（之前说过的也算）。什么都不想做就只回一行 ${SKIP_TOKEN}。`,
             tail].join('\n');
@@ -630,7 +630,8 @@ export function momentsView(rec, viewer, { kind, postId, commentId, userName, na
 const L = '[［【', R = '\\]］】', C = '[:：]';
 const BODY = `([^${R}\\n]+)`;
 const RE_POST = new RegExp(`^[${L}]\\s*发朋友圈\\s*${C}${BODY}[${R}]$`);
-const RE_IMG = new RegExp(`^[${L}]\\s*配图\\s*${C}${BODY}[${R}]$`);
+// 配图（2026-11-30）：同角色搜图可以指定来源——[配图@必应:关键词] / [配图:必应:关键词]；「配图」后面那一整段交给 phone-web.js parseSourced
+const RE_IMG = new RegExp(`^[${L}]\\s*配图\\s*([@＠:：][^${R}\\n]*)[${R}]$`);
 const RE_COMMENT = new RegExp(`^[${L}]\\s*评论\\s*${C}\\s*[#＃【]?\\s*(\\d+)\\s*】?\\s*${C}${BODY}[${R}]$`);
 const RE_REPLY = new RegExp(`^[${L}]\\s*回复\\s*${C}\\s*[#＃【]?\\s*(\\d+)\\s*[-－—–]\\s*(\\d+)\\s*】?\\s*${C}${BODY}[${R}]$`);
 const RE_LIKE = new RegExp(`^[${L}]\\s*点赞\\s*${C}\\s*[#＃【]?\\s*(\\d+)\\s*】?\\s*[${R}]$`);
@@ -657,7 +658,7 @@ function stripNoise(text) {
  * @returns {{actions: ({type: 'post', text: string, q?: string}|{type: 'comment', postId: string, text: string, re?: string}|{type: 'like', postId: string})[], dropped: number, skipped: boolean}}
  *   dropped：认不出 / 超出上限丢掉的标记行数（不算普通文字）；skipped：回了 [不发]
  */
-export function parseMomentsReply(text, { refs, kind }) {
+export function parseMomentsReply(text, { refs, kind, sources = BUILTIN_SOURCES }) {
     const lines = stripNoise(text).split(/\r\n|\n|\u2028/).map(s => s.trim().replace(/^[`"“「『]+|[`"”」』]+$/g, '').trim()).filter(Boolean);
     const actions = [];
     let dropped = 0, skipped = false, posts = 0, reacts = 0, comments = 0, likes = 0, q = null;
@@ -670,7 +671,7 @@ export function parseMomentsReply(text, { refs, kind }) {
             if (!round || !t || posts >= ROUND_MAX_POSTS) { dropped++; continue; }
             posts++; actions.push({ type: 'post', text: t });
         } else if ((m = RE_IMG.exec(line))) {
-            const kw = parseWebImageLine(`[图片:${m[1]}]`);
+            const kw = parseSourced(m[1], sources);
             if (!round || !kw || q) { dropped++; continue; }
             q = kw;
         } else if ((m = RE_COMMENT.exec(line))) {
@@ -690,7 +691,7 @@ export function parseMomentsReply(text, { refs, kind }) {
         } else if (/^[[［【]\s*(发朋友圈|配图|评论|回复|点赞)/.test(line)) dropped++;   // 像标记、但格式不对：整行丢掉
         // 其余文字（闲话、解释）：丢掉，不计数
     }
-    if (q) { const p = actions.find(a => a.type === 'post'); if (p) p.q = q; else dropped++; }
+    if (q) { const p = actions.find(a => a.type === 'post'); if (p) { p.q = q.q; if (q.via) p.via = q.via; } else dropped++; }
     return { actions, dropped, skipped };
 }
 
