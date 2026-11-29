@@ -35,6 +35,10 @@ export const AUTO_DAILY_MAX = 10;
 export const MOMENTS_DAILY_DEFAULT = 2;
 export const MOMENTS_DAILY_MIN = 0;
 export const MOMENTS_DAILY_MAX = 10;
+/** 朋友圈最多保留多少条帖子（用户定的默认 200，可调 20–2000；改小以后下一次写朋友圈时才裁，不在改设置那一刻删） */
+export const MOMENTS_KEEP_DEFAULT = 200;
+export const MOMENTS_KEEP_MIN = 20;
+export const MOMENTS_KEEP_MAX = 2000;
 /** 连着主动发了几批你都没回，就不再主动找你（用户定的 2） */
 export const AUTO_MAX_UNANSWERED = 2;
 /** 模拟时间戳的窗口：「最近两小时里的随机一刻」，最晚到「现在前 1 分钟」 */
@@ -87,9 +91,10 @@ export function appointNote(appt, now) {
 
 const clampDaily = v => (typeof v === 'number' && Number.isFinite(v) ? Math.min(AUTO_DAILY_MAX, Math.max(AUTO_DAILY_MIN, Math.round(v))) : AUTO_DAILY_DEFAULT);
 const clampMoments = v => (typeof v === 'number' && Number.isFinite(v) ? Math.min(MOMENTS_DAILY_MAX, Math.max(MOMENTS_DAILY_MIN, Math.round(v))) : MOMENTS_DAILY_DEFAULT);
+const clampKeep = v => (typeof v === 'number' && Number.isFinite(v) ? Math.min(MOMENTS_KEEP_MAX, Math.max(MOMENTS_KEEP_MIN, Math.round(v))) : MOMENTS_KEEP_DEFAULT);
 
 /**
- * PhoneRecord.auto 的规范化：{off?: true, daily?: 整数, moments?: 整数, react?: false}。默认值不写（开、2 次；朋友圈每天 2 轮、发帖后让好友反应）；都是默认 = null（不写这个键）。
+ * PhoneRecord.auto 的规范化：{off?: true, daily?: 整数, moments?: 整数, react?: false, keep?: 整数}。默认值不写（开、2 次；朋友圈每天 2 轮、发帖后让好友反应）；都是默认 = null（不写这个键）。
  * off 只认 true（别的一律当开）；daily / moments 不是数字 = 默认，超范围夹回来；react 只认 false（别的一律当开）。
  * moments / react（2026-11-29，types.js「朋友圈」）：朋友圈自己的两样设置，和主动消息的总开关互不相干（总开关关着不管朋友圈）。
  */
@@ -102,13 +107,15 @@ export function normalizeAutoSettings(v) {
     const m = clampMoments(v.moments);
     if (m !== MOMENTS_DAILY_DEFAULT) out.moments = m;
     if (v.react === false) out.react = false;
+    const k = clampKeep(v.keep);
+    if (k !== MOMENTS_KEEP_DEFAULT) out.keep = k;   // 朋友圈最多保留的帖子数，默认 200 不写
     return Object.keys(out).length ? out : null;
 }
 
-/** 朋友圈的设置（读 PhoneRecord；没有 = 默认）：{daily: 每天几轮（0 = 关）, react: 用户发帖 / 评论后让好友回应} */
+/** 朋友圈的设置（读 PhoneRecord；没有 = 默认）：{daily: 每天几轮（0 = 关）, react: 用户发帖 / 评论后让好友回应, keep: 最多保留几条帖子} */
 export function momentsSettings(record) {
     const s = normalizeAutoSettings(record?.auto) ?? {};
-    return { daily: s.moments ?? MOMENTS_DAILY_DEFAULT, react: s.react !== false };
+    return { daily: s.moments ?? MOMENTS_DAILY_DEFAULT, react: s.react !== false, keep: s.keep ?? MOMENTS_KEEP_DEFAULT };
 }
 
 /** 现在的设置（读 PhoneRecord；没有 = 默认）：{on, daily} */

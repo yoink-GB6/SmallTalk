@@ -926,3 +926,71 @@ button.ph-notice:hover { background: var(--panel); }
 #phone button.mu-bar-btn .ph-ico svg { width: 20px; height: 20px; }
 @media (prefers-reduced-motion: reduce) { .mu-row.running .mu-row-ico .ph-ico, .mu-bar[data-playing="1"] .mu-bar-disc .ph-ico { animation: none; } }
 /* ═══ Music 段结束 ═══ */
+/* ═══ Moments 段（Chat 底部的朋友圈栏：时间线、发帖页、评论条、未读数）。2026-11-29。只有做这一块的人改这一段 ═══ */
+/* 颜色全走主题变量，所以默认 / Princesse、浅色 / 深色自动跟着变；头像沿用 .ph-chat-av（Princesse 下是方的） */
+/* 栏本身：纵向 flex，时间线自己滚，评论条在下面，发帖页和看大图层盖在上面（栏要 relative 才盖得住） */
+.ph-chat-pane.ph-mo-pane { display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.ph-mo-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.ph-mo-list { padding: 4px 0 16px; }
+.ph-mo-empty { padding: 40px 20px; }
+#phone button.ph-chat-tab { position: relative; }
+/* Moments 图标右上角的未读数 */
+.ph-chat-tab .ph-mo-count {
+  position: absolute; top: 2px; left: calc(50% + 6px); min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box;
+  border-radius: 8px; background: var(--bad); color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums;
+}
+/* 「好友正在看你的朋友圈」小条 */
+.ph-mo-pending { margin: 8px 10px 0; padding: 6px 10px; font-size: 12px; color: var(--dim); text-align: center; border-radius: var(--radius-card); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+#phone button.ph-mo-pending-stop { padding: 0 2px; border: 0; background: none; color: var(--accent); font-size: 12px; cursor: pointer; }
+/* 一条帖子：左头像、右边一列 */
+.ph-mo-post { display: flex; gap: 10px; padding: 12px 12px 10px; border-bottom: var(--border-width) solid var(--line); }
+.ph-mo-av.ph-chat-av { width: 38px; height: 38px; font-size: 16px; }
+.ph-mo-main { flex: 1; min-width: 0; }
+.ph-mo-name { font-weight: 600; font-size: 14px; color: var(--accent); overflow-wrap: anywhere; }
+.ph-mo-text { margin-top: 3px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 图：1 张一列大图；2–4 张两列；5–9 张三列九宫格 */
+.ph-mo-imgs { display: grid; gap: 4px; margin-top: 6px; }
+.ph-mo-imgs.c1 { grid-template-columns: minmax(0, 1fr); max-width: 70%; }
+.ph-mo-imgs.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 75%; }
+.ph-mo-imgs.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ph-mo-img { display: block; aspect-ratio: 1; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, var(--dim) 14%, transparent); }
+.ph-mo-img img { display: block; width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; }
+.ph-mo-imgs.c1 .ph-mo-img { aspect-ratio: var(--ar, 1); max-height: 280px; }
+.ph-mo-imgs.c1 .ph-mo-img img { object-fit: contain; }
+.ph-mo-img .ph-bub-missing { display: grid; place-items: center; height: 100%; padding: 4px; font-size: 11px; text-align: center; }
+.ph-mo-webimg { display: block; max-width: 100%; max-height: 280px; border-radius: 4px; cursor: zoom-in; background: color-mix(in srgb, var(--dim) 14%, transparent); }
+/* 时间 + 删除 + 右边的「··」 */
+.ph-mo-foot { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 12px; color: var(--dim); }
+.ph-mo-time { flex: none; }
+#phone button.ph-mo-del { padding: 0; border: 0; background: none; color: var(--accent); font-size: 12px; cursor: pointer; }
+#phone button.ph-mo-del:disabled { opacity: .45; cursor: not-allowed; }
+#phone button.ph-mo-dots { margin-left: auto; width: 34px; height: 22px; padding: 0; border-radius: 4px; border: 0; background: color-mix(in srgb, var(--dim) 14%, transparent); color: var(--text); font-size: 14px; font-weight: 700; letter-spacing: 1px; line-height: 1; cursor: pointer; }
+/* 赞的人和评论：一块浅底，赞在上、评论在下 */
+.ph-mo-reacts { margin-top: 6px; padding: 5px 8px; border-radius: 4px; background: color-mix(in srgb, var(--dim) 12%, transparent); font-size: 13px; line-height: 1.5; }
+.ph-mo-likes { color: var(--accent); overflow-wrap: anywhere; }
+.ph-mo-likes + .ph-mo-cm { margin-top: 3px; padding-top: 3px; border-top: var(--border-width) solid var(--line); }
+.ph-mo-cm { overflow-wrap: anywhere; cursor: pointer; }
+.ph-mo-cm b { color: var(--accent); font-weight: 600; }
+.ph-mo-cm:focus-visible { outline: 1px solid var(--accent); }
+#phone button.ph-mo-more { display: block; width: calc(100% - 24px); margin: 10px 12px; padding: 8px; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); color: var(--dim); font-size: 13px; }
+/* 评论输入条：在时间线下面，样子和聊天输入区一样 */
+.ph-mo-bar { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 6px 8px; background: var(--panel); border-top: var(--border-width) solid var(--line); }
+#phone .ph-mo-bar :disabled { opacity: .45; cursor: not-allowed; }
+/* 看大图层（盖在朋友圈栏上） */
+.ph-mo-pane > .ph-photo-view { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 12px; background: rgb(0 0 0 / .86); cursor: zoom-out; }
+/* 发帖页：盖在时间线上，自己滚，底部一条操作栏 */
+.ph-mo-compose { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; background: var(--bg); }
+.ph-mo-compose-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
+#phone textarea.ph-mo-compose-text { width: 100%; box-sizing: border-box; min-height: 90px; resize: vertical; padding: 8px 10px; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); color: var(--text); font: inherit; font-size: 14px; line-height: 1.5; }
+.ph-mo-compose-imgs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 10px 0; }
+.ph-mo-compose-img, .ph-mo-compose-add { position: relative; aspect-ratio: 1; }
+.ph-mo-compose-img img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 4px; border: var(--border-width) solid var(--line); box-sizing: border-box; }
+#phone button.ph-mo-compose-add { border: var(--border-width) dashed var(--line); border-radius: 4px; background: var(--panel); color: var(--dim); font-size: 28px; line-height: 1; cursor: pointer; }
+#phone button.ph-mo-compose-x { position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border-radius: 50%; font-size: 15px; line-height: 1; color: var(--text); background: var(--panel); border: var(--border-width) solid var(--line); cursor: pointer; }
+.ph-mo-compose-vis { margin-top: 8px; }
+.ph-mo-radio, .ph-mo-friend { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 14px; cursor: pointer; }
+.ph-mo-compose-friends { margin: 2px 0 0 4px; padding-left: 10px; border-left: var(--border-width) solid var(--line); max-height: 200px; overflow-y: auto; }
+.ph-mo-compose-foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel); border-top: var(--border-width) solid var(--line); }
+.ph-mo-compose-msg { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+#phone button.ph-mo-publish:disabled { opacity: .45; cursor: not-allowed; }
+/* ═══ Moments 段结束 ═══ */

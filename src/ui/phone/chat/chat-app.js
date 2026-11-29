@@ -5,7 +5,7 @@
 //     header.ph-app-head       标题栏：返回、标题（进了会话 = 对方头像 + 名字）、右边一个按钮（Chats 栏是「+」，会话里是「⋯」）
 //     div.ph-app-body.ph-chat-body
 //       .ph-chat-pane[data-pane=chats]     会话列表（chat-list.js）
-//       .ph-chat-pane[data-pane=moments]   朋友圈：这一步只是占位
+//       .ph-chat-pane[data-pane=moments]   朋友圈（moments.js 时间线 + moments-compose.js 发帖页；发帖页开着时标题栏换成「发朋友圈」、底部三栏藏起来）
 //       .ph-chat-pane[data-pane=me]        个人设置（me.js，另一个人做的；这里只调它导出的三个函数）
 //       .ph-chat-pane[data-pane=room]      聊天画面（chat-room.js）
 //     nav.ph-chat-tabs          底部三栏（进了会话、或在 Me 的下一页里时藏起来，照常见聊天软件）
@@ -27,6 +27,8 @@ import { buildMePage, renderMePage, openMeSub } from './me.js';
 import { buildChatList, renderChatList } from './chat-list.js';
 import { buildRoom, openRoom, roomSessionId, roomShown, roomLeft } from './chat-room.js';
 import { cardInfo, menuBelow } from './chat-ui.js';
+import { buildMoments, momentsShown, momentsLeft, momentsComposing, startCompose, leaveCompose, momentsBlocked } from './moments.js';
+import { momentsUnreadCount, onMomentsChange } from '../moments-store.js';
 
 const TABS = [
     { id: 'chats', name: 'Chats', icon: 'chat' },
@@ -51,6 +53,7 @@ export function isShowingSession(id) {
 /** 重画标题栏和底部三栏的显示状态 */
 function paintChrome() {
     const meSub = tab === 'me' && !!meHeader.onBack;
+    const composing = tab === 'moments' && !inRoom && momentsComposing();
     el.title.replaceChildren();
     el.right.replaceChildren();
     let backLabel = '返回桌面';
@@ -62,8 +65,16 @@ function paintChrome() {
     } else if (tab === 'me') {
         el.title.textContent = meHeader.title || 'Me';
         if (meSub) backLabel = '返回';
+    } else if (tab === 'moments' && composing) {
+        el.title.textContent = '发朋友圈';
+        backLabel = '返回朋友圈';
     } else {
         el.title.textContent = TABS.find(t => t.id === tab).name;
+        if (tab === 'moments') {
+            const why = momentsBlocked();
+            const cam = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-moments-post', 'aria-label': '发朋友圈', title: why || '发朋友圈', disabled: !!why, onclick: startCompose }, icon('chat-camera'));
+            el.right.append(cam);
+        }
         if (tab === 'chats') {
             const plus = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-plus', 'aria-label': '添加', title: '添加朋友 / 新建群聊', onclick: () => onPlus?.(plus) }, icon('chat-plus'));
             el.right.append(plus);
@@ -74,7 +85,7 @@ function paintChrome() {
     section.dataset.tab = tab;
     section.dataset.room = inRoom ? '1' : '0';
     for (const [id, pane] of Object.entries(el.panes)) pane.hidden = inRoom ? id !== 'room' : id !== tab;
-    el.tabs.hidden = inRoom || meSub;
+    el.tabs.hidden = inRoom || meSub || composing;
     for (const b of el.tabs.children) {
         const on = b.dataset.tab === tab;
         b.classList.toggle('on', on);
@@ -84,6 +95,7 @@ function paintChrome() {
 
 function onBack() {
     if (inRoom) leaveRoom();
+    else if (tab === 'moments' && momentsComposing()) leaveCompose();
     else if (tab === 'me' && meHeader.onBack) meHeader.onBack();
     else appNav.back();
 }
@@ -98,13 +110,27 @@ function leaveRoom() {
     renderChatList();
 }
 
+/** Moments 图标右上角的未读数（0 = 不显示） */
+function paintMomentsBadge() {
+    const btn = el.tabs?.querySelector('[data-tab=moments]');
+    if (!btn) return;
+    let dot = btn.querySelector('.ph-mo-count');
+    const n = momentsUnreadCount();
+    if (!dot) { dot = h('span', { class: 'ph-mo-count', 'data-fk': 'mo-tab-count' }); btn.querySelector('.ph-ico')?.after(dot); }
+    dot.hidden = n <= 0;
+    dot.textContent = n > 99 ? '99+' : String(n);
+    btn.setAttribute('aria-label', n > 0 ? `Moments，${n} 条未读` : 'Moments');
+}
+
 /** 切到底部的某一栏 */
 function switchTab(id) {
     if (inRoom) { inRoom = false; roomHead = null; roomLeft(); }
+    if (tab === 'moments' && id !== 'moments') momentsLeft();
     tab = id;
     if (id === 'me') { meHeader = { title: 'Me', onBack: null }; renderMePage(); }
     paintChrome();
     if (id === 'chats') renderChatList();
+    if (id === 'moments') momentsShown();
     el.body.scrollTop = 0;
 }
 
@@ -124,6 +150,9 @@ export function buildChatView(app, nav) {
         setRoomHeader(head) { if (inRoom) { roomHead = head; paintChrome(); } },
         leaveRoom,
         setPlus(fn) { onPlus = fn; },
+        /** 朋友圈（moments.js）用：重画标题栏 / 现在是不是正看着朋友圈 */
+        repaint: paintChrome,
+        isMomentsShowing: () => isPhoneOpen() && phoneView() === 'chat' && tab === 'moments' && !inRoom,
         /** 表情面板的「管理」：切到 Me 栏、进表情包那一页 */
         openStickerManager() { switchTab('me'); openMeSub('stickers'); },
         openSession: (id, i) => openChatSession(id, i),
@@ -131,10 +160,9 @@ export function buildChatView(app, nav) {
     el.back = h('button', { class: 'ph-back', type: 'button', onclick: onBack }, icon('back'));
     el.title = h('h2', { class: 'ph-app-title' });
     el.right = h('span', { class: 'ph-app-head-pad ph-chat-head-right' });
-    const moments = h('div', { class: 'ph-empty ph-chat-moments' }, icon('chat-moments'), h('p', null, '朋友圈还没做。'));
     el.panes = {
         chats: buildChatList(ctx),
-        moments: h('div', { class: 'ph-chat-pane', 'data-pane': 'moments' }, moments),
+        moments: buildMoments(ctx),
         me: h('div', { class: 'ph-chat-pane ph-chat-pane-me', 'data-pane': 'me' }, buildMePage({
             openSession: (id, i) => openChatSession(id, i),
             setHeader(hd) { meHeader = { title: hd?.title || 'Me', onBack: hd?.onBack ?? null }; if (tab === 'me' && !inRoom) paintChrome(); },
@@ -148,6 +176,9 @@ export function buildChatView(app, nav) {
     section = h('section', { class: 'ph-view ph-app ph-chat-app', 'data-view': app.id, hidden: true },
         h('header', { class: 'ph-app-head' }, el.back, el.title, el.right), el.body, el.tabs);
     paintChrome();
+    // 朋友圈的未读数亮在底部「Moments」图标上（数据层说它也算进 Chat 图标和顶栏的总数）
+    onMomentsChange(paintMomentsBadge);
+    paintMomentsBadge();
     // 从桌面点 Chat：每次都从 Chats 栏的会话列表开始（2026-11-29 用户定的；离开会话、Me 的下一页下次切过去时也回首页）。
     // 带目标的打开（通知、收藏跳转、openChatSession）不走这里
     onAppHome('chat', () => switchTab('chats'));
@@ -157,6 +188,7 @@ export function buildChatView(app, nav) {
         cardInfo({ fresh: true }).catch(() => {}).then(() => {
             if (inRoom) roomShown();
             else if (tab === 'chats') renderChatList();
+            else if (tab === 'moments') momentsShown();
         });
     });
     return section;

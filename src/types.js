@@ -2164,7 +2164,7 @@ export {};
 //     likes?: {by, at}[]（同一个人只有一个）, comments?: {id, by, text, at, re?: 回复的那条评论的 id}[]（按时间排）}
 //   【内容】：posts。【当前状态】（只在本机、不进备份、恢复时不动）：readAt（朋友圈已读到哪）、rounds（今天轮了几次「刷朋友圈」、轮到过谁）、
 //     lastRound（每张卡上一次轮到的时间，轮换用）、roundAt（上一轮的时间，两轮之间的间隔用）、pending（还没发的回应请求）。
-//   上限（phone-moments.js 的常量）：帖子最多 MAX_POSTS（200）条、每条最多 MAX_COMMENTS（50）条评论——【写的时候】裁（capMoments，丢最老的），
+//   上限（phone-moments.js 的常量）：帖子最多 MAX_POSTS（200；用户可在设置里改，auto.keep）条、每条最多 MAX_COMMENTS（50）条评论——【写的时候】裁（capMoments，丢最老的），
 //     被裁掉 / 删掉的帖子里的图在同一个事务里删掉（droppedMomentImages，「谁引用谁删」）。读入时不按它裁（恢复取并集时不能顺手删本机的东西），
 //     只有防坏数据的兜底（2000 条 / 500 条）。正文最长 1000 字、评论 300 字（按码点）。
 //   读入容错（normalizeMoments / normalizePost）：不是对象 = 没有；坏帖子（没有 id、作者、时间，或者没字没图没搜图）丢掉；id 重复丢后一个；图只认用户的、搜图只认角色的；
@@ -2174,8 +2174,9 @@ export {};
 // ■ 设置（PhoneRecord.auto 上，和主动消息的设置同一处；【当前选择】：存本机、不进备份；默认值不写）
 //   moments?: 0–10   每天最多几个角色轮到一次「刷朋友圈」，默认 2（不写）；0 = 关（朋友圈自己的开关就是它）
 //   react?: false    用户发帖 / 评论之后让好友回应，默认开（不写）；关着时用户在朋友圈的操作【一个请求都不发】
+//   keep?: 20–2000   朋友圈最多保留多少条帖子，默认 200（不写；phone-auto.js MOMENTS_KEEP_*）。只在【写朋友圈时】裁（capMoments(rec, keep)），改小设置那一刻不删帖子
 //   【主动消息的总开关（auto.off）、好友的主动消息开关（PhoneSession.autoMsg）都不管朋友圈】（用户定的）。
-//   读写：moments-store.js momentsSettingsNow() / setMomentsSettings({daily, react})（内部是 phone-store.js setAutoSettings 的 moments / react）。
+//   读写：moments-store.js momentsSettingsNow() / setMomentsSettings({daily, react, keep})（内部是 phone-store.js setAutoSettings 的 moments / react）。
 //
 // ■ 并进每个角色平时的聊天请求（phone-gen.js phonePromptFor → args.momentEvents → phone-prompt.js buildPhonePrompt）
 //   - 这个角色看得见的每一件事一条事件（phone-moments.js momentEvents）：帖子、评论、回复、点赞各一行，开头是「[朋友圈] 」，比如

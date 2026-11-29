@@ -296,7 +296,7 @@ export const STORE_KEYS = {
     },
     phoneAuto: {
         key: 'phone', what: 'PhoneRecord.auto：主动消息的总开关和每天的判断次数 {off?: true, daily?: 0–10}（2026-11-29；默认开、2 次，默认值不写；Me →「聊天设置」→「自动消息」）；'
-            + '朋友圈的两样 moments?: 每天几轮「刷朋友圈」0–10（默认 2）、react?: false（用户发帖 / 评论后不让好友回应；默认开），和主动消息的总开关互不相干',
+            + '朋友圈的两样 moments?: 每天几轮「刷朋友圈」0–10（默认 2）、react?: false（用户发帖 / 评论后不让好友回应；默认开）、keep?: 朋友圈最多保留几条帖子 20–2000（默认 200；改小后下次写朋友圈时才裁），和主动消息的总开关互不相干',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '是行为开关（CLAUDE.md：当前选择包括行为开关）：存本机，导出时不带（phoneForBackup 只挑预设 / 表情 / 壁纸 / 资料 / 会话），恢复时本机的不动（planPhoneImport 以本机记录为底子）；'
             + '空浏览器 = 默认（开、每天 2 次）。总开关关着 = 主动消息和约定都不触发、平时的请求里不拼约定规则。规则见 types.js「主动消息、约定」',

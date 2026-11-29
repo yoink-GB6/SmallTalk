@@ -10,9 +10,9 @@
 // 只 import phone-web.js（搜图气泡的地址清洗）和 phone-auto.js（时间、本地日期、模拟时间戳）：phone-reply.js / phone-prompt.js / phone-backup.js 都要 import 这里，反过来会成环。
 
 import { cleanWebImg, parseWebImageLine } from './phone-web.js';
-import { localDay, phoneTimeText, simulatedAt, MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, momentsSettings } from './phone-auto.js';
+import { localDay, phoneTimeText, simulatedAt, MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings } from './phone-auto.js';
 
-export { MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, momentsSettings };
+export { MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -191,14 +191,14 @@ export function normalizeMoments(v) {
 export const momentsEmpty = rec => !rec || Object.keys(rec).every(k => k === 'v');
 
 /**
- * 写之前的裁剪：只留最新的 MAX_POSTS 条帖子、每条最新的 MAX_COMMENTS 条评论。返回新记录（没变就是原对象）。
+ * 写之前的裁剪：只留最新的 keep 条帖子（默认 MAX_POSTS；用户在「聊天设置」里可调，auto.keep）、每条最新的 MAX_COMMENTS 条评论。返回新记录（没变就是原对象）。
  * 被裁掉的帖子里的图由调用方按 momentsImageIds 前后对比、在同一个事务里删掉。
  */
-export function capMoments(rec) {
+export function capMoments(rec, keep = MAX_POSTS) {
     if (!rec?.posts) return rec;
     let changed = false;
     let posts = rec.posts;
-    if (posts.length > MAX_POSTS) { posts = posts.slice(-MAX_POSTS); changed = true; }
+    if (posts.length > keep) { posts = posts.slice(-keep); changed = true; }
     posts = posts.map(p => {
         if (!p.comments || p.comments.length <= MAX_COMMENTS) return p;
         changed = true;

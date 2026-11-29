@@ -130,17 +130,18 @@ export async function momentsFriends() {
     return [...out].map(([cardId, sessionId]) => ({ cardId, sessionId }));
 }
 
-/** 朋友圈的设置：{daily: 每天几轮「刷朋友圈」（0 = 关，默认 2）, react: 用户发帖 / 评论后让好友回应（默认开）}。同步，读内存 */
+/** 朋友圈的设置：{daily: 每天几轮「刷朋友圈」（0 = 关，默认 2）, react: 用户发帖 / 评论后让好友回应（默认开）, keep: 最多保留几条帖子（默认 200）}。同步，读内存 */
 export const momentsSettingsNow = () => momentsSettings(phoneMem.record);
 
 /**
  * 改朋友圈的设置（存在 PhoneRecord.auto 上，和主动消息的设置同一处；当前选择：存本机、不进备份；默认值不写）。
- * @param {{daily?: number, react?: boolean}} patch
+ * @param {{daily?: number, react?: boolean, keep?: number}} patch   keep：最多保留几条帖子（20–2000，默认 200）；改小以后下一次写朋友圈时才裁
  */
 export function setMomentsSettings(patch) {
     const p = {};
     if ('daily' in patch) p.moments = patch.daily;
     if ('react' in patch) p.react = patch.react !== false;
+    if ('keep' in patch) p.keep = patch.keep;
     return setAutoSettings(p);
 }
 
@@ -176,7 +177,7 @@ async function updateMoments(mutate, { newImages = [] } = {}) {
         const r = mutate(cur);
         result = r?.result;
         if (!r || !r.rec || r.rec === cur) return [];
-        const n = capMoments(r.rec);
+        const n = capMoments(r.rec, momentsSettings(phoneMem.record).keep);
         if (JSON.stringify(n) === JSON.stringify(cur)) return [];
         next = n;
         dropped = droppedMomentImages(cur, n, usedImageIds(phoneMem.record));

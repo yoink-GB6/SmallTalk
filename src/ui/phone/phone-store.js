@@ -616,7 +616,7 @@ export function deleteChatPreset(id) {
  * 改主动消息的总开关 / 每天的判断次数（Me →「聊天设置」→「自动消息」）。当前选择：存本机、不进备份。默认值不写（都是默认 = 删掉 auto 键）；没变 = 不写。
  * 朋友圈的两样（2026-11-29，types.js「朋友圈」；界面走 moments-store.js setMomentsSettings）：moments = 每天几轮「刷朋友圈」（0–10，默认 2）、
  *   react = 用户发帖 / 评论后让好友回应（默认开；false = 关）。和主动消息的总开关互不相干。
- * @param {{on?: boolean, daily?: number, moments?: number, react?: boolean}} patch
+ * @param {{on?: boolean, daily?: number, moments?: number, react?: boolean, keep?: number}} patch   keep：朋友圈最多保留几条帖子（20–2000，默认 200，默认不写）
  */
 export function setAutoSettings(patch) {
     return updateRecord(r => {
@@ -626,6 +626,7 @@ export function setAutoSettings(patch) {
         if ('daily' in patch) want.daily = patch.daily;
         if ('moments' in patch) want.moments = patch.moments;
         if ('react' in patch) { if (patch.react === false) want.react = false; else delete want.react; }
+        if ('keep' in patch) want.keep = patch.keep;
         const n = normalizeAutoSettings(want);
         const next = { ...r };
         if (n) next.auto = n; else delete next.auto;

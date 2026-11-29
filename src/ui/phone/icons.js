@@ -31,6 +31,8 @@ const ICONS = {
     'chat-moments': wrap('<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5 9 12M20.5 12l-8.5-3M12 20.5l3-8.5M3.5 12l8.5 3"/>'),
     // 发图片（2026-11-29）：一张相片的框，里面一座小山和一个太阳
     'chat-image': wrap('<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 17.5 5-4.5 3.5 3 2.5-2 4 3.5"/>'),
+    // 朋友圈的发帖按钮：一台相机
+    'chat-camera': wrap('<path d="M4.5 8h3l1.5-2.5h6L16.5 8h3A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-8A1.5 1.5 0 0 1 4.5 8Z"/><circle cx="12" cy="13.4" r="3.4"/>'),
     'chat-person': wrap('<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.6-3.6 3.4-6 7-6s6.4 2.4 7 6"/>'),
     // ── Music 应用（2026-11-29）：名字都带 mu- 前缀 ──
     'mu-play': wrap('<path d="M8 5.5v13l11-6.5z" fill="currentColor"/>'),

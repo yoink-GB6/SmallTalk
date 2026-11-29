@@ -1,0 +1,383 @@
+// Chat 应用的「Moments」栏：朋友圈时间线（2026-11-29；契约 types.js「朋友圈」，数据层 moments-store.js，发帖页 moments-compose.js）。
+// 照微信朋友圈的样子：头像 + 名字 + 正文 + 图（1 张大图 / 2–4 张两列 / 5–9 张三列）+ 时间 + 右下角「··」（赞 / 评论），下面是赞的人和评论。
+//
+// 这个文件只管「画」和「把用户的操作交给数据层」：所有写入口都是 moments-store.js 的函数，被拒时它们抛带原因的 Error，这里弹出来；
+// 【这里不新增任何会发模型请求的路径】——发帖 / 评论之后好友要不要回应、发几次请求，全是数据层决定的（moments-gen.js）。
+//
+// 画面结构（pane = chat-app.js 放进 Moments 栏的节点）：
+//   div.ph-chat-pane.ph-mo-pane[data-pane=moments]
+//     div.ph-mo-scroll              时间线（自己滚）：顶上「好友正在看你的朋友圈（还剩 N 个）· 停止」小条 + 一条一条的帖子 + 「加载更多」
+//     div.ph-mo-bar                 评论输入条（点「评论」或点某条评论后出现，平时藏着）
+//     div.ph-mo-compose             发帖页（盖在时间线上面，moments-compose.js 建）
+//     div.ph-photo-view             看大图的层（点一下关）
+//
+// 几个规矩：
+//   - 时间线很长时不一次画完：先画 BATCH 条，滚到底（或点「加载更多」）再加 BATCH 条；图片用 IntersectionObserver 懒加载（滚到附近才去读存储）。
+//   - 只在这一栏看得见时才画（pane.hidden 时什么都不做）；每次数据变了（onMomentsChange）整条时间线重画一遍并保持滚动位置。
+//   - 「进入 Moments 并停留」时标已读（markMomentsRead）：进来时标一次；停在这里时好友的回应到了也跟着标（用户正看着，不算新消息）。
+//   - 名字 / 正文 / 评论都是不可信内容（模型写的、卡里的）：一律经 h() 当文字放进去，不拼 innerHTML。
+// UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
+
+import { h } from '../../dom.js';
+import { icon } from '../icons.js';
+import { phoneMem, listSessions, phoneWriteBlocked, onPhoneChange } from '../phone-store.js';
+import {
+    ensureMomentsLoaded, listMoments, momentImage, deleteMyPost, toggleMyLike, addMyComment, deleteMyComment,
+    markMomentsRead, onMomentsChange, pendingReactionCount, stopReactions,
+} from '../moments-store.js';
+import { reactionsBusy } from '../moments-gen.js';
+import { WEB_IMAGE_FAIL_TEXT } from '../../../phone-web.js';
+import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, popupMenu, onLongPress, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
+import { sayError } from './me-common.js';
+import { buildCompose } from './moments-compose.js';
+
+/** 一批画几条帖子（滚到底再加一批） */
+export const BATCH = 20;
+const NARROW = '(max-width: 900px)';   // 和 chat-room.js / phone.js 的窄屏断点一致：窄屏回车换行、要点发送键
+const isNarrow = () => matchMedia(NARROW).matches;
+const MISSING_IMG = '图片不在这台设备上';
+
+let ctx = null;            // chat-app.js 给的 {repaint, isMomentsShowing}
+let pane = null;
+const el = {};
+let shown = BATCH;         // 现在画到第几条
+let posts = [];            // 最近一次读到的时间线（新的在前）
+let people = new Map();    // 卡 id → {name, avatar}
+let me = { name: '', avatar: '' };
+let drawing = 0;           // 防止旧的一次重画在新的一次之后才画完
+let comment = null;        // 评论输入条正对着谁：{postId, replyTo?: 评论 id, replyName?: 名字}
+let compose = null;        // moments-compose.js 的 {el, open, close, isOpen, refresh}
+let pendTimer = null;
+let io = null;             // 图片懒加载
+
+/** 用户的网名（没起 = 占位 nickname，和 Me 页一致） */
+const myName = () => phoneMem.record?.profile?.name || 'nickname';
+
+// ───────────────────────────── 建 ─────────────────────────────
+
+/**
+ * chat-app.js 调：建 Moments 栏（只建一次）。
+ * @param {{repaint: () => void, isMomentsShowing: () => boolean}} c   repaint = 重画标题栏（进 / 出发帖页时标题栏要换）；isMomentsShowing = 用户现在正看着这一栏
+ */
+export function buildMoments(c) {
+    ctx = c;
+    el.pending = h('div', { class: 'ph-mo-pending', 'data-fk': 'mo-pending', role: 'status', hidden: true });
+    el.list = h('div', { class: 'ph-mo-list', 'data-fk': 'mo-list' });
+    el.scroll = h('div', { class: 'ph-mo-scroll', 'data-fk': 'mo-scroll' }, el.pending, el.list);
+    el.scroll.addEventListener('scroll', () => { if (el.scroll.scrollTop + el.scroll.clientHeight >= el.scroll.scrollHeight - 160) more(); }, { passive: true });
+
+    el.ta = h('textarea', { class: 'ph-chat-input ph-mo-input', 'data-fk': 'mo-comment-input', rows: 1, maxLength: 300, placeholder: '评论', 'aria-label': '写评论' });
+    el.send = h('button', { type: 'button', class: 'ph-chat-send', 'data-fk': 'mo-comment-send', 'aria-label': '发送评论', title: '发送', onclick: sendComment }, icon('chat-send'));
+    el.cancel = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'mo-comment-cancel', 'aria-label': '不评论了', title: '不评论了', onclick: closeBar }, '×');
+    el.bar = h('div', { class: 'ph-mo-bar', 'data-fk': 'mo-bar', hidden: true }, el.cancel, el.ta, el.send);
+    el.ta.addEventListener('input', fitBar);
+    el.ta.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isNarrow()) { e.preventDefault(); sendComment(); }
+        else if (e.key === 'Escape') { e.stopPropagation(); closeBar(); }
+    });
+
+    compose = buildCompose({
+        repaint: () => ctx.repaint(),
+        onPublished: () => { shown = BATCH; render({ top: true }); },
+    });
+
+    el.viewImg = h('img', { alt: '图片', draggable: false });
+    el.viewImg.referrerPolicy = 'no-referrer';
+    el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'mo-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true, onclick: closeViewer,
+        onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg);
+
+    pane = h('div', { class: 'ph-chat-pane ph-mo-pane', 'data-pane': 'moments' }, el.scroll, el.bar, compose.el, el.viewer);
+
+    // 数据变了：看着这一栏就重画（并把新到的标已读）；手机整体的变化（改了网名 / 头像、写权限变了）也重画
+    onMomentsChange(() => { if (showing()) { render().then(() => readNow()); paintPending(); } });
+    onPhoneChange(({ what }) => { if (showing() && (what === 'record' || what === 'index' || what === 'reload')) render(); });
+    return pane;
+}
+
+const showing = () => !!pane && !pane.hidden && ctx.isMomentsShowing();
+
+/** 在发帖页里吗（chat-app.js 的标题栏要换成「发朋友圈」） */
+export const momentsComposing = () => !!compose?.isOpen();
+/** 标题栏右边「发帖」按钮：打开发帖页 */
+export function startCompose() { closeBar(); compose.open(); ctx.repaint(); }
+/** 发帖页的返回（草稿留着，下次打开还在） */
+export function leaveCompose() { compose.close(); ctx.repaint(); }
+/** 现在没有写权限吗（给 chat-app.js 灰掉「发帖」按钮用）：返回原因或 null */
+export const momentsBlocked = () => phoneWriteBlocked();
+
+/** 切到这一栏（或手机重新打开时停在这一栏）：回到时间线顶部、重画、标已读 */
+export async function momentsShown() {
+    if (!pane) return;
+    shown = BATCH;
+    clearInterval(pendTimer);
+    pendTimer = setInterval(paintPending, 500);   // 回应的进度（还剩几个）：停在这一栏时每半秒看一眼，只在变了才动 DOM
+    await render({ top: true });
+    await readNow();
+}
+
+/** 离开这一栏：收起评论条、看大图层、发帖页（草稿留着），停掉进度的定时器 */
+export function momentsLeft() {
+    clearInterval(pendTimer);
+    pendTimer = null;
+    if (!pane) return;
+    closeBar();
+    closeViewer();
+    compose.close();
+}
+
+async function readNow() {
+    if (!showing()) return;
+    try { await markMomentsRead(); } catch { /* 只读标签页 / 停止保存时标不了已读：不打扰 */ }
+}
+
+// ───────────────────────────── 画 ─────────────────────────────
+
+/** 卡 id → {name, avatar}：好友（会话）的名字和头像。角色卡删了的好友 = 「角色卡已删除」、没头像 */
+async function readPeople() {
+    const cards = await cardInfo().catch(() => new Map());
+    const sessions = await listSessions();
+    const out = new Map();
+    for (const s of sessions) {
+        const id = s.cards?.length === 1 ? s.cards[0] : null;
+        if (!id || out.has(id)) continue;
+        const c = cards.get(id);
+        out.set(id, { name: c?.name || s.title || '角色卡已删除', avatar: s.locked ? '' : await themAvatarUrl(s.avatar, c?.avatar ?? '') });
+    }
+    return out;
+}
+
+const nameOf = by => (by === 'me' ? me.name : people.get(by)?.name || '好友');
+
+/** 重画整条时间线（只在这一栏看得见时）。top：滚回顶部；否则保持原来的滚动位置 */
+async function render({ top = false } = {}) {
+    if (!pane || pane.hidden) return;
+    const n = ++drawing;
+    let list, ppl, av;
+    try {
+        await ensureMomentsLoaded();
+        [list, ppl, av] = await Promise.all([listMoments(), readPeople(), myAvatarUrl()]);
+    } catch (e) {
+        if (n === drawing) el.list.replaceChildren(h('p', { class: 'ph-chat-hint' }, '读不出朋友圈：' + (e?.message ?? e)));
+        return;
+    }
+    if (n !== drawing) return;
+    posts = list;
+    people = ppl;
+    me = { name: myName(), avatar: av };
+    const st = el.scroll.scrollTop;
+    paintList();
+    paintPending();
+    el.scroll.scrollTop = top ? 0 : st;
+    // 评论条对着的帖子已经不在了（被删）：收起
+    if (comment && !posts.some(p => p.id === comment.postId)) closeBar();
+}
+
+function paintList() {
+    io?.disconnect();
+    io = typeof IntersectionObserver === 'function' ? new IntersectionObserver(onSeen, { root: el.scroll, rootMargin: '240px' }) : null;
+    if (!posts.length) {
+        el.list.replaceChildren(h('div', { class: 'ph-empty ph-mo-empty', 'data-fk': 'mo-empty' }, icon('chat-moments'),
+            h('p', null, '朋友圈里还没有动态。'),
+            h('p', { class: 'dim' }, '点右上角的相机发一条，好友们会看到。')));
+        return;
+    }
+    const blocked = phoneWriteBlocked();
+    const rows = posts.slice(0, shown).map(p => postEl(p, blocked));
+    if (posts.length > shown) {
+        rows.push(h('button', { type: 'button', class: 'ph-mo-more', 'data-fk': 'mo-more', onclick: more }, `加载更多（还有 ${posts.length - shown} 条）`));
+    }
+    el.list.replaceChildren(...rows);
+}
+
+/** 再加一批（滚到底 / 点「加载更多」）。画完还没撑满一屏就接着加 */
+function more() {
+    if (shown >= posts.length) return;
+    shown += BATCH;
+    const st = el.scroll.scrollTop;
+    paintList();
+    el.scroll.scrollTop = st;
+}
+
+/** 时间：今天 14:05 / 昨天 14:05 / 11月27日 14:05 */
+const timeText = at => `${dayLabel(at)} ${clockText(at)}`;
+
+function postEl(p, blocked) {
+    const mine = p.by === 'me';
+    const name = nameOf(p.by);
+    const avatar = mine ? me.avatar : people.get(p.by)?.avatar ?? '';
+    const dots = h('button', {
+        type: 'button', class: 'ph-mo-dots', 'data-fk': 'mo-dots', 'aria-label': '赞或评论', title: '赞 / 评论',
+        onclick: () => {
+            const r = dots.getBoundingClientRect();
+            const liked = (p.likes ?? []).some(l => l.by === 'me');
+            const why = phoneWriteBlocked() || undefined;
+            popupMenu({ x: r.left - 110, y: r.top - 4 }, [
+                { label: liked ? '取消赞' : '赞', fk: 'mo-like', disabled: !!why, why, onclick: () => attemptDo(() => toggleMyLike(p.id)) },
+                { label: '评论', fk: 'mo-comment', disabled: !!why, why, onclick: () => openBar({ postId: p.id }) },
+            ], '朋友圈操作');
+        },
+    }, '··');
+    const foot = h('div', { class: 'ph-mo-foot' }, h('span', { class: 'ph-mo-time', 'data-fk': 'mo-time' }, timeText(p.at)),
+        mine ? h('button', {
+            type: 'button', class: 'ph-mo-del', 'data-fk': 'mo-del-post', disabled: !!blocked, title: blocked || '删除这条朋友圈', onclick: () => delPost(p),
+        }, '删除') : null, dots);
+    return h('article', { class: `ph-mo-post${mine ? ' mine' : ''}`, 'data-fk': 'mo-post', 'data-post': p.id, 'data-by': p.by },
+        avatarEl(avatar, name, { me: mine && !avatar, cls: 'ph-mo-av' }),
+        h('div', { class: 'ph-mo-main' },
+            h('div', { class: 'ph-mo-name', 'data-fk': 'mo-name' }, name),
+            p.text ? h('div', { class: 'ph-mo-text', 'data-fk': 'mo-text' }, p.text) : null,
+            imagesEl(p), foot, reactsEl(p)));
+}
+
+// ── 图 ──
+
+/** 帖子的图：用户的帖子 = 本机存的图（1 张一列大图 / 2–4 张两列 / 5–9 张三列）；角色的帖子 = 一张网上的图（webimg） */
+function imagesEl(p) {
+    if (p.images?.length) {
+        const n = p.images.length;
+        const cols = n === 1 ? 1 : n <= 4 ? 2 : 3;
+        return h('div', { class: `ph-mo-imgs c${cols}`, 'data-fk': 'mo-imgs', 'data-cols': cols, 'data-n': n }, p.images.map(id => localImg(id)));
+    }
+    if (p.webimg) return h('div', { class: 'ph-mo-imgs c1', 'data-fk': 'mo-imgs', 'data-cols': 1, 'data-n': 1 }, webImg(p.webimg));
+    return null;
+}
+
+/** 本机的一张图。懒加载：滚到附近才读存储；读不到 = 灰字 */
+function localImg(id) {
+    const box = h('span', { class: 'ph-mo-img', 'data-fk': 'mo-img' });
+    box.dataset.imgid = id;
+    if (io) io.observe(box); else fillLocal(box);
+    return box;
+}
+function onSeen(entries) {
+    for (const e of entries) if (e.isIntersecting) { io?.unobserve(e.target); fillLocal(e.target); }
+}
+function fillLocal(box) {
+    const miss = () => box.replaceChildren(h('span', { class: 'ph-bub-missing', 'data-fk': 'mo-img-missing' }, MISSING_IMG));
+    momentImage(box.dataset.imgid).then(x => {
+        if (!x) return miss();
+        const img = h('img', { alt: '朋友圈图片', draggable: false, src: x.dataUrl, 'data-fk': 'mo-img-el' });
+        if (x.w && x.h) box.style.setProperty('--ar', `${x.w} / ${x.h}`);
+        img.addEventListener('click', () => openViewer(x.dataUrl));
+        box.replaceChildren(img);
+    }, miss);
+}
+
+/** 角色发的网上的图（和聊天里的搜图气泡同一套：现搜不存、没地址 / 加载失败 = 灰色的「图片加载失败」） */
+function webImg(wi) {
+    const miss = () => h('span', { class: 'ph-bub-imgfail', 'data-fk': 'mo-webimg-miss' }, WEB_IMAGE_FAIL_TEXT);
+    if (!wi.thumb) return miss();
+    const img = h('img', { alt: wi.title || wi.q, draggable: false, 'data-fk': 'mo-webimg', class: 'ph-mo-webimg' });
+    img.referrerPolicy = 'no-referrer';
+    const cors = wi.src !== 'custom';   // 用户自己加的图片搜索接口的图不加 crossorigin（很多图床不回跨域头），理由同 chat-room.js webImageContent
+    if (cors) img.crossOrigin = 'anonymous';
+    img.loading = 'lazy';
+    img.addEventListener('error', () => img.replaceWith(miss()), { once: true });
+    img.src = wi.thumb;
+    img.addEventListener('click', () => { if (img.src) openViewer(img.src, { cors }); });
+    return img;
+}
+
+function openViewer(src, { cors = true } = {}) {
+    if (cors) el.viewImg.crossOrigin = 'anonymous'; else el.viewImg.removeAttribute('crossorigin');
+    el.viewImg.src = src;
+    el.viewer.hidden = false;
+    el.viewer.focus({ preventScroll: true });
+}
+function closeViewer() {
+    if (!el.viewer || el.viewer.hidden) return;
+    el.viewer.hidden = true;
+    el.viewImg.removeAttribute('src');
+}
+
+// ── 赞和评论 ──
+
+function reactsEl(p) {
+    const likes = p.likes ?? [], comments = p.comments ?? [];
+    if (!likes.length && !comments.length) return null;
+    const byId = new Map(comments.map(c => [c.id, c]));
+    const rows = comments.map(c => {
+        const mine = c.by === 'me';
+        const re = c.re ? byId.get(c.re) : null;
+        const row = h('div', { class: `ph-mo-cm${mine ? ' mine' : ''}`, 'data-fk': 'mo-cm', 'data-cm': c.id, tabindex: 0, role: 'button',
+            'aria-label': `回复 ${nameOf(c.by)} 的评论` },
+            h('b', null, nameOf(c.by)), re ? [' 回复 ', h('b', null, nameOf(re.by))] : null, '：', c.text);
+        row.addEventListener('click', () => openBar({ postId: p.id, replyTo: c.id, replyName: nameOf(c.by) }));
+        row.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); row.click(); } });
+        // 自己的评论：长按 / 右键 = 删除
+        if (mine) onLongPress(row, at => popupMenu(at, [{ label: '删除评论', fk: 'mo-del-cm', danger: true, disabled: !!phoneWriteBlocked(), why: phoneWriteBlocked() || undefined,
+            onclick: () => attemptDo(() => deleteMyComment(p.id, c.id)) }], '评论'));
+        return row;
+    });
+    return h('div', { class: 'ph-mo-reacts', 'data-fk': 'mo-reacts' },
+        likes.length ? h('div', { class: 'ph-mo-likes', 'data-fk': 'mo-likes' }, '♡ ', likes.map(l => nameOf(l.by)).join('、')) : null, rows);
+}
+
+// ── 操作 ──
+
+/** 跑一个会写数据的动作：被拒 / 出错就把原因弹出来 */
+async function attemptDo(fn) {
+    try { return await fn(); } catch (e) { sayError(e); return undefined; }
+}
+
+async function delPost(p) {
+    const ok = await askConfirm({ title: '删除这条朋友圈？', text: '连同下面的赞和评论一起删掉，配的图也会从这台设备上删掉。', ok: '删除' });
+    if (ok) await attemptDo(() => deleteMyPost(p.id));
+}
+
+// ── 评论输入条 ──
+
+function openBar(target) {
+    comment = target;
+    el.ta.value = '';
+    el.ta.placeholder = target.replyName ? `回复 ${target.replyName}` : '评论';
+    el.bar.hidden = false;
+    fitBar();
+    paintBar();
+    el.ta.focus({ preventScroll: true });
+}
+function closeBar() {
+    comment = null;
+    if (!el.bar) return;
+    el.bar.hidden = true;
+    el.ta.value = '';
+}
+function paintBar() {
+    const why = phoneWriteBlocked();
+    el.ta.disabled = !!why;
+    el.send.disabled = !!why;
+    el.send.title = why || '发送';
+}
+function fitBar() {
+    el.ta.style.height = 'auto';
+    el.ta.style.height = `${Math.min(el.ta.scrollHeight, 96)}px`;
+}
+async function sendComment() {
+    const text = el.ta.value.trim();
+    if (!comment || !text) return;
+    const c = comment;
+    el.send.disabled = true;
+    try {
+        await addMyComment(c.postId, text, { replyTo: c.replyTo });
+        if (comment === c) closeBar();   // 发出去的过程中用户可能换了评论对象：只收起自己这一次的
+    } catch (e) { sayError(e); }
+    finally { paintBar(); }
+}
+
+// ── 「好友正在看你的朋友圈」小条 ──
+
+/**
+ * 回应还没发完时，时间线顶上一个不打扰的小条：还剩几个 + 「停止」。数字 = 清单里还没发的（pendingReactionCount）；
+ * 清单空了但最后一个还在发 / 在等 = 1（数据层的清单只数「还没开始发的」，最后一个正在路上时清单已经是空的，小条不能这时就消失）。
+ */
+function paintPending() {
+    if (!el.pending) return;
+    const left = Math.max(pendingReactionCount(), reactionsBusy() ? 1 : 0);
+    const key = String(left);
+    if (el.pending.dataset.left === key) return;   // 没变：不动 DOM（定时器每半秒来一次）
+    el.pending.dataset.left = key;
+    el.pending.hidden = left <= 0;
+    if (left <= 0) { el.pending.replaceChildren(); return; }
+    el.pending.replaceChildren(h('span', { 'data-fk': 'mo-pending-text' }, `好友正在看你的朋友圈（还剩 ${left} 个）`), ' · ',
+        h('button', { type: 'button', class: 'ph-mo-pending-stop', 'data-fk': 'mo-pending-stop', onclick: () => { stopReactions().then(paintPending, paintPending); } }, '停止'));
+}
