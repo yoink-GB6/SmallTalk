@@ -36,6 +36,7 @@ import {
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
+import { autoBaseAt, addAppointments, withAppointments, removeAppointment, normalizeAutoSettings, bumpUsage, normalizeAppointments } from '../../phone-auto.js';
 import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage, MAX_PHOTOS_PER_SEND } from '../../phone-photo.js';
 import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
 
@@ -310,11 +311,12 @@ export async function deleteSession(id) {
 }
 
 /**
- * 改会话的设置：intro（好友验证消息；'' = 去掉）、presetId（'default' / null = 默认）、title（'' = 去掉，显示卡名）、pinned。
+ * 改会话的设置：intro（好友验证消息；'' = 去掉）、presetId（'default' / null = 默认）、title（'' = 去掉，显示卡名）、pinned、
+ * autoMsg（这个好友的主动消息开关，2026-11-29：false = 关；true = 开，开是默认、不写字段）。
  * 改 intro 只改「每次发送都带上的那段」，不动加好友时写进去的那个气泡。
  * 不动 updatedAt（不算「消息变了」）。卡被删了的会话也能改。
  * @param {string} id
- * @param {{intro?: string, presetId?: string|null, title?: string, pinned?: boolean}} patch
+ * @param {{intro?: string, presetId?: string|null, title?: string, pinned?: boolean, autoMsg?: boolean}} patch
  */
 export function setSessionOptions(id, patch) {
     return updateSession(id, s => {
@@ -323,6 +325,7 @@ export function setSessionOptions(id, patch) {
         if ('presetId' in patch) { if (patch.presetId && patch.presetId !== DEFAULT_PRESET_ID) next.presetId = patch.presetId; else delete next.presetId; }
         if ('title' in patch) { const t = String(patch.title ?? '').trim(); if (t) next.title = t; else delete next.title; }
         if ('pinned' in patch) { if (patch.pinned) next.pinned = true; else delete next.pinned; }
+        if ('autoMsg' in patch) { if (patch.autoMsg === false) next.autoMsg = false; else delete next.autoMsg; }
         return JSON.stringify(next) === JSON.stringify(s) ? s : next;
     });
 }
@@ -375,12 +378,34 @@ export async function sendUserSticker(id, stickerId) {
  * markAsRead：会话正开着（用户看得到）时传 true。
  * replaceIds：重新生成时要替换掉的旧气泡 id（phone-data.js regenerateIds）。删旧的和接新的在【同一次】写里（replaceBatch）；
  *   期间用户已经删掉的 id 就跳过。parts 为空时什么都不做——旧的一批也不删（失败 / 空回复不能把旧回复弄丢）。
+ * 主动消息 / 约定（2026-11-29，types.js「主动消息、约定」）：
+ *   at：这批气泡想要的时间（模拟的 / 约定时间；不给 = 现在）。在事务里按【现读的】会话再夹一次（phone-auto.js autoBaseAt：不早于最后一条、不早于已读位置），顺序不会乱；
+ *   auto：气泡标上 auto: true（数「连着主动发了几批没回」用）；
+ *   appointments：这次回复里认出来的约定（phone-auto.js parseAppointment 的结果），和气泡在同一次写里存进会话（最多 3 条）。parts 为空时同样不存。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [] } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, appointments = [] } = {}) {
     if (!parts.length) return getSession(id);
     const now = new Date();
-    const msgs = makeBubbles('assistant', parts, { newId: uid, now: now.getTime(), gen });
-    return updateSession(id, s => { const n = replaceBatch(s, replaceIds, msgs, { now, newId: uid }); return markAsRead ? markRead(n) : n; });
+    return updateSession(id, s => {
+        const base = at == null ? now.getTime() : autoBaseAt(at, s);
+        const msgs = makeBubbles('assistant', parts, { newId: uid, now: base, gen, auto });
+        let n = replaceBatch(s, replaceIds, msgs, { now, newId: uid });
+        if (appointments.length) n = withAppointments(n, addAppointments(n.appointments, appointments, { now: now.getTime(), newId: uid }));
+        return markAsRead ? markRead(n) : n;
+    });
+}
+
+/**
+ * 到点的约定触发之前【先把它删掉】（落盘成功才发请求；契约：不管结果如何都不再发第二次）。
+ * @returns {Promise<boolean>} 这一次真的删掉了（= 可以发请求）；约定已经不在了（别处删了 / 清空了）= false，调用方就不发
+ */
+export async function takeAppointment(id, apptId) {
+    let took = false;
+    await updateSession(id, s => {
+        took = normalizeAppointments(s.appointments).some(a => a.id === apptId);
+        return took ? removeAppointment(s, apptId) : null;
+    });
+    return took;
 }
 
 /** 编辑第 i 个气泡（收藏不动）。卡被删了的会话不能编辑；图片气泡不能编辑（2026-11-29） */
@@ -529,6 +554,34 @@ export function deleteChatPreset(id) {
         if (next.lastPresetId === id) delete next.lastPresetId;
         return { record: next };
     });
+}
+
+// ── 主动消息的设置和今天的用量（2026-11-29，types.js「主动消息、约定」）──
+
+/**
+ * 改主动消息的总开关 / 每天的判断次数（Me →「聊天设置」→「自动消息」）。当前选择：存本机、不进备份。默认值不写（都是默认 = 删掉 auto 键）；没变 = 不写。
+ * @param {{on?: boolean, daily?: number}} patch
+ */
+export function setAutoSettings(patch) {
+    return updateRecord(r => {
+        const cur = normalizeAutoSettings(r.auto) ?? {};
+        const want = { ...cur };
+        if ('on' in patch) { if (patch.on === false) want.off = true; else delete want.off; }
+        if ('daily' in patch) want.daily = patch.daily;
+        const n = normalizeAutoSettings(want);
+        const next = { ...r };
+        if (n) next.auto = n; else delete next.auto;
+        return JSON.stringify(next) === JSON.stringify(r) ? null : { record: next };
+    });
+}
+
+/**
+ * 要发一次主动消息判断之前：今天的用量 +1、记下轮到了谁，【写成功才返回】（调度拿到 true 才发请求；写失败 = 抛错 = 不发）。
+ * 当前状态：不进备份。翻日时整个换成新的一天（phone-auto.js bumpUsage）。
+ */
+export async function bumpAutoUsage(sessionId, now) {
+    await updateRecord(r => ({ record: { ...r, autoUsage: bumpUsage(r.autoUsage, sessionId, now) } }));
+    return true;
 }
 
 /** 手机聊天用的「接口 + 模型」（null = 跟着 RP 的 chatModel）。当前选择：存本机、不进备份 */

@@ -127,3 +127,4 @@ renderAll();
 scrollChatToEnd();
 initPwaUi();          // 网页版：注册离线缓存、盯着有没有新版本（不 await，不挡启动；本地版什么都不做）
 refreshEndpoints();   // 读接口列表 → 「接口」页顶部 / 记忆页的模型选择器、手机图标上的红点和健康灯
+import('./ui/phone/phone-auto.js').then(m => m.initPhoneAuto());   // 手机的主动消息 / 约定：就绪后检查一次、回到页面时再查（规则见 types.js「主动消息、约定」）

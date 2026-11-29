@@ -68,6 +68,8 @@ const regens = new Map();
 const el = {};
 
 export const roomSessionId = () => sid;
+/** 开着的聊天画面重画一次（主动消息的调度 phone-auto.js 在自动请求开始 / 结束时调：发送键要跟着「手机正在回复」灰掉 / 恢复）。没开着会话 = 什么都不做 */
+export function roomRefresh() { if (sid) render(); }
 const isNarrow = () => matchMedia(NARROW).matches;
 const sessionNow = () => (sid ? phoneMem.sessions.get(sid) ?? null : null);
 const nameNow = s => s?.title || card?.name || '角色卡已删除';
@@ -668,7 +670,7 @@ function bubbleMenu(mid, at) {
     ].filter(Boolean), '消息菜单');
 }
 
-/** 标题栏「⋯」：我的介绍、拼装、清空聊天记录、删除好友（两个删除类的挨着放最后） */
+/** 标题栏「⋯」：我的介绍、主动消息开关（2026-11-29）、拼装、清空聊天记录、删除好友（两个删除类的挨着放最后） */
 function roomMenu(btn) {
     const s = sessionNow();
     if (!s) return;
@@ -685,6 +687,13 @@ function roomMenu(btn) {
                 });
                 if (text == null) return;
                 run(() => setSessionOptions(id, { intro: text }), '已保存');
+            } },
+        // 这个好友的主动消息开关（types.js「主动消息、约定」；默认开）：关掉后 TA 不会再主动找你，约好的事到点了也不提醒
+        { label: s.autoMsg === false ? '主动消息：关' : '主动消息：开', fk: 'room-auto', disabled: !!blocked, why: blocked,
+            onclick: async () => {
+                const on = s.autoMsg === false;
+                const r = await run(() => setSessionOptions(id, { autoMsg: on }));
+                if (r !== undefined) toast(on ? '已打开：TA 有时会主动给你发消息' : '已关掉：TA 不会再主动给你发消息');
             } },
         { label: '拼装', fk: 'room-assembly', disabled: !!locked, why: locked ? '角色卡已删除，没法拼装' : '',
             onclick: () => openAssembly(s) },

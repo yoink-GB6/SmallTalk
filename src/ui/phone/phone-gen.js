@@ -17,6 +17,12 @@
 //     抓到的正文只附在这一次请求的最后一条用户消息后面；抓不到的给 notes 一句「它不让我看」（手机壳里输入框上方那条提示），请求照发。
 //   角色搜图：splitReply 认出 [图片:关键词] 行（带 webq），回复结束后【搜一次】（searchWebImage，最多几张见 WEB_IMAGE_MAX_PER_REPLY），
 //     结果写进气泡的 webimg（只有关键词和地址，不下载、不存图）；搜不到的 webimg 只有关键词。
+// 主动消息 / 约定（2026-11-29，types.js「主动消息、约定」）：
+//   - 自动请求（opts.auto，只有 phone-auto.js 的调度会传）走的就是这一条路：同一套拼提示、同一个模型、同一套 key 规矩，没有另写的发请求代码。
+//     和平时的区别：不抓网页、不带图（那两样只认用户刚发的一批）；最后那条 system 的末尾多一段说明（auto.note）；回复里的 [不发] 行去掉，
+//     只剩它 = 不写任何东西；写回的气泡带 auto: true、时间用 auto.at（事务里再夹一次，见 phone-store.js appendReply）。
+//   - 约定：总开关和这个好友的开关都开着时（phone-auto.js appointOn），平时的请求也在系统提示里拼固定的约定规则、末尾一定带「现在是……」；
+//     回复里的 [约定:…] 行 splitReply 不管开关一律去掉不显示，开着时认得出的和气泡在同一次写里存进会话（偷偷存，界面哪都不显示）。
 
 import { store } from '../../store.js';
 import { cardKey } from '../../migrate.js';
@@ -28,6 +34,7 @@ import { splitReply } from '../../phone-reply.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, freshUserTexts, WEB_PAGE_FAIL_NOTE, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
+import { appointOn, APPOINT_RULE, parseAppointment, isSkipBubble } from '../../phone-auto.js';
 import { searchWebImage } from './web-image.js';
 import { fetchWebPages } from './web-page.js';
 import { state, persist } from '../state.js';
@@ -66,10 +73,14 @@ export function stopPhoneReply() { phoneGen.abort?.abort(); }
  * 卡：是当前 RP 卡就用内存里的（可能有还没保存的改动），否则读存储。世界书：和 RP 通的，按这张卡现在生效的现算（books.js entriesForCard）。
  * 图片（2026-11-29）：通道能看图（canSeeImages）时，把还没被回过的图片气泡（freshPhotoIds）的图读出来放进 args.images（读不到的不放，那个气泡就只是「[图片]」）；
  *   不能看图时不读，notes 里加 NO_VISION_NOTE。photos = 这次本来该带几张（不管能不能看）。
- * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[], photos: number, urls: string[]}>}
+ * 自动请求（auto，2026-11-29）：不认网址、不读图（发网址 / 发图片只认用户刚发的一批）；args.autoNote = auto.note；args.now = auto.now（测试注入的时钟）。
+ * 约定功能对这个会话开着（appointOn）：args.appointRule = APPOINT_RULE、args.forceTime = true；appoint = true。
+ * @param {Object} session
+ * @param {{auto?: {note: string, now?: Date}}} [o]
+ * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[], photos: number, urls: string[], appoint: boolean}>}
  *          notes：给人看的提醒（原来选的聊天预设已删除，改用了默认；这个接口不能看图）
  */
-export async function phonePromptFor(session) {
+export async function phonePromptFor(session, { auto = null } = {}) {
     await ensurePhoneLoaded();
     const cardId = session.cards[0];
     const card = cardId === persist.cardId && state.card ? state.card : (await store.get(cardKey(cardId)))?.card;
@@ -81,17 +92,22 @@ export async function phonePromptFor(session) {
     const pr = resolvePreset(phoneMem.record, session.presetId);
     if (pr.missing) notes.push('原来选的聊天预设已删除，这次用的是默认聊天预设');
     // 发网址：开关开着才认。网址先当占位放进 args.webPages（「拼装」直接用，显示成「这次会抓取」）；真的抓在 phoneReply 里，抓完把它换成结果
-    const urls = pr.preset.webPage === false ? [] : extractUrls(freshUserTexts(session.messages));
+    const urls = auto || pr.preset.webPage === false ? [] : extractUrls(freshUserTexts(session.messages));
     const args = {
         webImage: pr.preset.webImage !== false, webPages: urls.map(url => ({ url, pending: true })),
         preset: pr.preset, cards: [card], persona, messages: session.messages,
         worldEntries: entriesForCard(card, cardId, state.books),
         stickers: pr.preset.stickers ? (phoneMem.record?.stickers ?? []) : [],
         wi: effectiveWiSettings(state.wi), globalVariables: state.variables.global ?? {},
-        seed: `phone:${session.id}`, now: new Date(),
+        seed: `phone:${session.id}`, now: auto?.now instanceof Date ? auto.now : new Date(),
     };
+    // 约定：开着时拼固定的规则（位置固定，见 phone-prompt.js），末尾一定带时间（角色要靠它算日期）。关着时这两样都没有，请求和以前逐字节一致
+    const appoint = appointOn(phoneMem.record, session);
+    if (appoint) { args.appointRule = APPOINT_RULE; args.forceTime = true; }
+    if (auto?.note) args.autoNote = auto.note;
     const modelRef = phoneModelRef(phoneMem.record, state.chatModel);
-    const fresh = freshPhotoIds(session.messages);
+    // 自动请求不带图（图只在用户发它的那一次请求里给模型看；自动请求不是那一次）
+    const fresh = auto ? new Set() : freshPhotoIds(session.messages);
     if (fresh.size) {
         if (!canSeeImages(modelRef?.endpoint)) notes.push(NO_VISION_NOTE);
         else {
@@ -100,22 +116,24 @@ export async function phonePromptFor(session) {
             if (images.size) args.images = images;
         }
     }
-    return { args, modelRef, notes, photos: fresh.size, urls };
+    return { args, modelRef, notes, photos: fresh.size, urls, appoint };
 }
 
 /**
  * 给一个会话生成一批回复。
  * @param {string} sessionId
- * @param {{regenerate?: boolean, markAsRead?: boolean, onNotes?: (notes: string[]) => void, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string, replaces: string[]}) => void}} [opts]
+ * @param {{regenerate?: boolean, markAsRead?: boolean, auto?: {kind: string, note: string, at: number, now?: Date}, onNotes?: (notes: string[]) => void, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string, replaces: string[]}) => void}} [opts]
  *   regenerate：替换最后一批（PHONE_CHOICES.regenerate）——请求成功拿到非空回复时才在写回的同一次里删旧的，失败 / 空回复时旧的原样留着；
  *   markAsRead：会话正开着时传 true（新气泡不算未读）；
  *   onNotes：提示（notes）一算出来、请求发出去【之前】就调一次（2026-11-29：以前要等整次回复结束才看得到，用户以为没提示）；返回值里的 notes 照旧也给；
+ *   auto（2026-11-29，只有 phone-auto.js 的调度传）：{kind: 'proactive'|'appointment', note: 末尾说明, at: 气泡想要的时间, now?: 现在（测试注入）}。
+ *     见文件头「主动消息 / 约定」；回复只有 [不发] = 什么都不写，返回 {ok: true, added: 0, skipped: true}。
  *   onProgress：流式中每来一段调一次（splitReply partial 的结果），界面据此画「已经写完的气泡 + 正在输入」。
  *     replaces = 这次要替换掉的旧气泡 id（不是重新生成 = []）：流式期间它们【还在会话里】，界面想在流式时把它们藏起来 / 画淡可以按这个认
- * @returns {Promise<{ok: boolean, added: number, replaced: number, aborted?: boolean, error?: string, notes: string[]}>}
+ * @returns {Promise<{ok: boolean, added: number, replaced: number, aborted?: boolean, error?: string, skipped?: boolean, notes: string[]}>}
  *   ok = false 且 added = 0：什么都没写（被拒 / 出错 / 回复是空的），error 是给人看的原因；replaced：这次替换掉了几个旧气泡（没写 = 0）
  */
-export async function phoneReply(sessionId, { regenerate = false, markAsRead = false, onProgress, onNotes } = {}) {
+export async function phoneReply(sessionId, { regenerate = false, markAsRead = false, auto = null, onProgress, onNotes } = {}) {
     const blocked = phoneWriteBlocked();
     if (blocked) return { ok: false, added: 0, replaced: 0, error: blocked, notes: [] };
     if (phoneGen.busy) return { ok: false, added: 0, replaced: 0, error: '手机里正在回复，等这次结束再发', notes: [] };
@@ -129,8 +147,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const session = await getSession(sessionId);
         if (!session) return { ok: false, added: 0, replaced: 0, error: '这个会话已经不在了', notes };
         // 重新生成：只记下要换掉的那批，发给模型的历史里去掉它们；真删在写回时（见文件头）
-        const replaceIds = regenerate ? regenerateIds(session) : [];
-        const ctx = await phonePromptFor(withoutMessageIds(session, replaceIds));
+        const replaceIds = regenerate && !auto ? regenerateIds(session) : [];
+        const ctx = await phonePromptFor(withoutMessageIds(session, replaceIds), { auto });
         notes = ctx.notes;
         if (notes.length) { try { onNotes?.(notes); } catch (e) { console.error(e); } }
         // 发网址：发请求之前先抓（最多 15 秒；用户点停止就整次不发）。抓不到的在 notes 里加一句，请求照发（提示里会告诉模型链接没打开）
@@ -165,15 +183,22 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
             if (error && prompt.photos) error = photoErrorHint(error);
         }
         // 结束（或停止 / 出错）：收到多少存多少。最后一行也算写完了（不带 partial）
-        const { bubbles } = splitReply(text, opts);
+        const split = splitReply(text, opts);
+        // 自动请求：模型回的 [不发] 行去掉（只剩它 = 不想发，下面按「什么都不写」走，但不算出错）
+        const skipLines = auto ? split.bubbles.filter(isSkipBubble).length : 0;
+        const bubbles = skipLines ? split.bubbles.filter(b => !isSkipBubble(b)) : split.bubbles;
+        // 约定：功能开着才认、才存（关着时 splitReply 已经把标记行去掉了，这里直接丢）。认不出的整条丢掉
+        const appointNow = ctx.args.now;
+        const appointments = ctx.appoint ? split.appointments.map(b => parseAppointment(b, appointNow)).filter(Boolean) : [];
         await resolveWebImages(bubbles, phoneGen.abort.signal);   // [图片:关键词] 的行：搜图，把结果记进气泡（没有这种行 = 什么都不做）
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
+        if (!bubbles.length && skipLines && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         if (!bubbles.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
         // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
         const replaced = replaceIds.filter(id => still.has(id)).length;
-        await appendReply(sessionId, bubbles, { markAsRead, replaceIds });
+        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && !auto, replaceIds, appointments, ...(auto ? { auto: true, at: auto.at } : {}) });
         return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {
         return { ok: false, added: 0, replaced: 0, error: scrubImageData(e?.message ?? String(e)), notes };
