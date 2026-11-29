@@ -119,12 +119,14 @@ export async function openAddFriend() {
             } }, avatarEl(c.avatar, c.name), h('span', null, c.name));
         return b;
     });
-    body.append(
+    // 注意：原生 append(null) 会把 null 当文字塞进去（显示成字面的「null」），只有 h() 会跳过 null——所以这里用 h 的子节点列表，别直接 append 可能是 null 的东西
+    body.append(...[
         h('p', { class: 'imp-lead' }, '选一张角色卡：'),
         h('div', { class: 'ph-chat-picks', role: 'radiogroup', 'aria-label': '角色卡' }, picks),
         h('label', { class: 'ph-chat-add-label' }, '好友验证消息', intro),
         h('p', { class: 'dim ph-chat-add-hint' }, '写上你的真名，和想让 TA 一开始就知道的事，简短就行。这段话会作为好友验证消息发过去，之后每次聊天 TA 都记得。'),
-        blocked ? h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-add-blocked' }, blocked) : null);
+        blocked ? h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-add-blocked' }, blocked) : null,
+    ].filter(Boolean));
     ok.addEventListener('click', () => close({ cardId: picked, intro: intro.value }));
     panel.append(body, h('div', { class: 'bk-foot' }, cancel, ok));
     document.body.append(overlay);

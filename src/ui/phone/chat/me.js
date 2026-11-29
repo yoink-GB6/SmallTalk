@@ -8,19 +8,20 @@
 //   每个下一页是一个文件（me-favorites / me-background / me-stickers / me-preset / me-model.js），都返回 {el, render, sync}：
 //   render = 进页时画一遍；sync = 手机数据变了、这页正开着时调（不能打断正在输入的框，各页自己处理）。
 //
-// 【网名】用户定的：这是「网名 / 昵称」，不是真名（真名写在各会话的好友验证消息里）。没填时显示 RP 当前人设的名字，旁边淡色小字说明。
-//   双击改名；触屏上双击不好用，所以名字和签名旁边各有一个小铅笔按钮，点一下和双击一样。没做长按（和系统的选字手势冲突）。
+// 【网名】用户定的：这是「网名 / 昵称」，不是真名（真名写在各会话的好友验证消息里）。没填时显示淡色的占位字 nickname（不再借用 RP 人设的名字）。
+//   只有双击能改（触屏上连点两下，onDoubleTap 自己判断间隔）；没有铅笔按钮，也没做长按（和系统的选字手势冲突）。
+//   版面：第一行头像，第二行名字 + 签名，没有外框；下面是菜单，菜单后面一行「每次带上最近的气泡数」（默认聊天预设的 history）。
 //
 // 所有写操作先问 phoneWriteBlocked（只读标签页 / 停止保存后 / 正在恢复备份）：不能写时控件灰掉并写明原因（applyBlocked）；
 // store 函数抛的 Error 一律 toast 它的 message。
 
 import { h } from '../../dom.js';
-import { state } from '../../state.js';
 import { onEndpointsChange } from '../../model-picker.js';
-import { ensurePhoneLoaded, onPhoneChange, phoneProfile, setPhoneProfile, setPhoneAvatar, clearPhoneAvatar, avatarImage, phoneWriteBlocked } from '../phone-store.js';
+import { phoneMem, ensurePhoneLoaded, onPhoneChange, phoneProfile, setPhoneProfile, setPhoneAvatar, clearPhoneAvatar, avatarImage, phoneWriteBlocked, saveChatPreset } from '../phone-store.js';
 import { fileToPhoneImage } from '../pick-image.js';
 import { icon } from '../icons.js';
-import { PROFILE_NAME_MAX, PROFILE_SIGNATURE_MAX } from '../../../phone-data.js';
+import { PROFILE_NAME_MAX, PROFILE_SIGNATURE_MAX, DEFAULT_PRESET_ID, PRESET_NUMBERS, resolvePreset } from '../../../phone-data.js';
+import { menuBelow } from './chat-ui.js';
 import { applyBlocked, attempt, blockNote, meIcon, sayError } from './me-common.js';
 import { makeFavorites } from './me-favorites.js';
 import { makeBackground } from './me-background.js';
@@ -134,12 +135,19 @@ function paintHome() {
 
 function drawHome() {
     const p = phoneProfile();
-    const personaName = state.persona?.name?.trim() || '';
 
-    // 头像：点了换；有头像时旁边出现「移除」。图是异步读的，先放默认头像
+    // 头像：没有头像时点一下直接选图；有头像时点一下出「换头像 / 移除头像」小菜单（移除不单占一行，免得破坏「第一行头像、第二行名字 + 签名」的排法）。图是异步读的，先放默认头像
     const avatarInput = h('input', { type: 'file', accept: 'image/*', hidden: true, 'data-w': '', 'data-fk': 'me-avatar-input' });
     const avatarBox = h('span', { class: 'ph-me-avatar-img' }, meIcon('person'));
-    const avatarBtn = h('button', { class: 'ph-me-avatar', type: 'button', 'data-w': '', 'data-fk': 'me-avatar', title: '点一下换头像', 'aria-label': '换头像', onclick: () => avatarInput.click() },
+    const hasAvatar = !!p.avatar;
+    const avatarBtn = h('button', { class: 'ph-me-avatar', type: 'button', 'data-w': '', 'data-fk': 'me-avatar', title: hasAvatar ? '换头像 / 移除头像' : '点一下换头像', 'aria-label': hasAvatar ? '头像：换头像或移除' : '换头像',
+        onclick: () => {
+            if (!hasAvatar) return avatarInput.click();
+            menuBelow(avatarBtn, [
+                { label: '换头像', fk: 'me-avatar-change', onclick: () => avatarInput.click() },
+                { label: '移除头像', fk: 'me-avatar-remove', danger: true, onclick: () => attempt(() => clearPhoneAvatar()) },
+            ], '头像');
+        } },
         avatarBox, h('span', { class: 'ph-me-avatar-cam' }, '换'));
     avatarInput.addEventListener('change', async () => {
         const file = avatarInput.files?.[0];
@@ -150,36 +158,64 @@ function drawHome() {
             await setPhoneAvatar({ dataUrl: img.dataUrl, w: img.w, h: img.h });
         });
     });
-    const hasAvatar = !!p.avatar;
     if (hasAvatar) {
         avatarImage().then(img => { if (img && avatarBox.isConnected) avatarBox.replaceChildren(h('img', { src: img.dataUrl, alt: '' })); }).catch(() => {});
     }
-    const removeBtn = h('button', { class: 'ph-me-btn small', type: 'button', hidden: !hasAvatar, 'data-w': '', 'data-fk': 'me-avatar-remove',
-        onclick: () => attempt(() => clearPhoneAvatar()) }, '移除头像');
 
-    // 网名和签名：显示一行字，双击或点旁边的铅笔变成输入框
-    const nameShown = p.name || personaName || '（未命名）';
-    const nameEl = h('span', { class: 'ph-me-name', 'data-fk': 'me-name', title: '双击改网名' }, nameShown);
+    // 网名和签名：显示一行字，双击（触屏上连点两下）变成输入框。没起网名时显示淡色的占位字 nickname（不再借用 RP 人设的名字）
+    const nameEl = h('span', { class: 'ph-me-name' + (p.name ? '' : ' empty'), 'data-fk': 'me-name', title: '双击改网名' }, p.name || 'nickname');
     const sigEl = h('span', { class: 'ph-me-sig' + (p.signature ? '' : ' empty'), 'data-fk': 'me-signature', title: '双击改个性签名' }, p.signature || '双击写个性签名');
-    const pencil = kind => h('button', { class: 'ph-me-pencil', type: 'button', 'data-w': '', 'data-fk': `me-${kind}-edit`, 'aria-label': kind === 'name' ? '改网名' : '改个性签名',
-        onclick: () => beginEdit(kind, kind === 'name' ? nameEl : sigEl, p) }, meIcon('pencil'));
-    nameEl.addEventListener('dblclick', () => beginEdit('name', nameEl, p));
-    sigEl.addEventListener('dblclick', () => beginEdit('signature', sigEl, p));
+    onDoubleTap(nameEl, () => beginEdit('name', nameEl, p));
+    onDoubleTap(sigEl, () => beginEdit('signature', sigEl, p));
 
     const card = h('div', { class: 'ph-me-card' },
-        h('div', { class: 'ph-me-avatarcol' }, avatarBtn, removeBtn, avatarInput),
-        h('div', { class: 'ph-me-who' },
-            h('div', { class: 'ph-me-line' }, nameEl, pencil('name')),
-            p.name ? null : h('div', { class: 'ph-me-namehint', 'data-fk': 'me-name-hint' }, '还没起网名，现在用的是人设的名字'),
-            h('div', { class: 'ph-me-line' }, sigEl, pencil('signature'))));
+        h('div', { class: 'ph-me-avatarcol' }, avatarBtn, avatarInput),
+        h('div', { class: 'ph-me-who' }, nameEl, sigEl));
 
     // 菜单：样子照 Settings 的菜单一行一项，但类名不能用 .ph-menu-row：phone.js 会遍历手机里所有 .ph-menu-row 去找红点（.ph-dot），撞名会报错
     const menu = h('nav', { class: 'ph-me-menu', 'aria-label': '个人设置' },
         Object.entries(SUBS).map(([id, def]) => h('button', { class: 'ph-me-row', type: 'button', 'data-sub': id, onclick: () => showSub(id) },
             h('span', { class: 'ph-me-rowname' }, def.label), icon('chevron'))));
 
-    homeBody.replaceChildren(card, menu);
+    homeBody.replaceChildren(card, menu, historyRow());
     applyBlocked(root);
+}
+
+/**
+ * 「每次带上最近的气泡数」：读写默认聊天预设的 history（和「聊天预设」页原来那个输入框是同一个值，那边已去掉，免得两处改同一个）。
+ * 范围和夹取交给数据层的规范化（saveChatPreset）：存完下面会按存下来的值重画。
+ * 输入期间 editing 记着 'history'，别处的数据变化不重画首页（会把正在敲的框弄没）。
+ */
+function historyRow() {
+    const r = PRESET_NUMBERS.history;
+    const input = h('input', { type: 'number', class: 'ph-me-input ph-me-histnum', min: r.min, max: r.max, step: 1, 'data-w': '', 'data-fk': 'me-history',
+        value: String(resolvePreset(phoneMem.record, DEFAULT_PRESET_ID).preset.history), 'aria-label': '每次带上最近的气泡数' });
+    input.addEventListener('focus', () => { editing = 'history'; });
+    input.addEventListener('change', () => {
+        const v = input.value.trim();
+        if (v === '' || !Number.isFinite(Number(v))) return;   // 清空 = 不改，blur 后重画会填回原值
+        attempt(() => saveChatPreset({ id: DEFAULT_PRESET_ID, history: Number(v) }));
+    });
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
+    input.addEventListener('blur', () => { if (editing === 'history') { editing = null; if (current === null) paintHome(); } });
+    return h('div', { class: 'ph-me-hist' },
+        h('label', { class: 'ph-me-histline' }, h('span', { class: 'ph-me-rowname' }, '每次带上最近的气泡数：'), input),
+        h('p', { class: 'ph-me-hint' }, '发给对方的最近聊天条数，越多越费额度；不会删除聊天记录。'));
+}
+
+/**
+ * 双击（触屏上连点两下）。为什么不只听 dblclick：iPhone 的 Safari 上双击常被当成缩放、不一定派发 dblclick，
+ * 所以自己用两次抬起的间隔判断；原生 dblclick 也留着（电脑上、以及手机浏览器真的派发时），beginEdit 自己防重入。
+ * CSS 里这两个元素有 touch-action: manipulation，免得双击变成缩放。
+ */
+function onDoubleTap(target, fn) {
+    let last = 0;
+    target.addEventListener('pointerup', e => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        const now = Date.now();
+        if (now - last < 350) { last = 0; fn(); } else last = now;
+    });
+    target.addEventListener('dblclick', () => fn());
 }
 
 /**

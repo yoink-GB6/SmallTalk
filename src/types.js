@@ -1434,7 +1434,8 @@ export {};
 //   - 没用过手机的人：下面这几种键一个都没有（第一次真写东西才建）；记录上的可选字段默认值时不写。
 //   - 所有记录上不认识的字段原样保留（以后的版本加的），只挡 __proto__ / constructor / prototype——旧版本页面读写一次不会把它们丢掉。
 //   - 都不含 API key；会发给模型的只有：会话消息、聊天预设的文字、卡 / 这张卡在 RP 里生效的世界书、表情的名字（描述不发）、
-//     「我」的名字（profile.name 或 RP 人设名）/ 个性签名 / 这个会话的 intro。图片（含头像）永远不发。
+//     「我」的名字（profile.name，没有就是固定的「对方」；RP 的人设一概不读）/ 个性签名 / 这个会话的 intro。图片（含头像）永远不发。
+//   - 手机聊天【不跑任何正则】：RP 的全局 / 预设 / 卡的正则，显示的、发送的都不跑（理由见 BuildPhonePrompt 的「不做」）。
 //
 // 存储键（IndexedDB smalltalk / kv，和别的键并列；纯逻辑 src/phone-data.js、备份 src/phone-backup.js，读写 src/ui/phone/phone-store.js，生成 src/ui/phone/phone-gen.js）：
 //   'phone'                   → PhoneRecord   手机这一层的小记录：聊天预设、表情库目录、三张壁纸的指向、个人资料、手机里的「当前选择」
@@ -1468,16 +1469,19 @@ export {};
  * @typedef {Object} PhoneProfile
  * @property {string} [name]       【网名 / 昵称】，不是真名（用户 2026-11-29 补充的）：真名由用户写在加好友的验证消息（PhoneSession.intro）里——
  *                                 加好友弹窗要提示用户在验证消息里写上真名（界面的事）。去首尾空白、压成一行、最长 40 字（按码点）；空 = 不写。
- *                                 没有 = 发给模型时用 RP 当前人设的名字（现算，不存）
+ *                                 没有 = 发给模型时 {{user}} 是固定的「对方」（phone-data.js PHONE_USER_FALLBACK；2026-11-29 用户定的：手机和 RP 的人设分开，不借 RP 人设的名字）。
+ *                                 界面上没起网名时显示的占位字是界面的事，和发给模型的这个无关
  * @property {string} [signature]  个性签名：去首尾空白、压成一行、最长 100 字；空 = 不写
  * @property {string} [avatar]     头像：'phoneimg:<id>' 的 id。上传规则同表情（phone-data.js imagePlan kind 'avatar'）：静态图长边超过 512 缩到 512 存 PNG，
  *                                 动图原样、最多 1 MB；换头像 = 新图写进去、指过去、旧图（没有别处在用的话）删掉，一个事务（phone-store.js setPhoneAvatar / clearPhoneAvatar）
  * 规范化（phone-data.js normalizeProfile）：不是对象 = 没有；每个字段各自按上面的规则，不对就丢；三样都没有 = null（不写 profile）。不认识的字段原样保留。
- * 发给模型：name（或 RP 人设名）和 signature，见 PhonePromptArgs.persona。头像永远不发。
+ * 发给模型：name（没有就是「对方」）和 signature，见 PhonePromptArgs.persona。头像永远不发。
  */
 
 /**
- * 聊天预设：我们自己的小格式（不是酒馆预设，不在酒馆预设上加东西——酒馆预设要原样导出回酒馆）。纯逻辑 src/phone-data.js，编辑界面在「预设」页下半节。
+ * 聊天预设：我们自己的小格式（不是酒馆预设，不在酒馆预设上加东西——酒馆预设要原样导出回酒馆）。纯逻辑 src/phone-data.js。
+ * 编辑界面（2026-11-29 实际做成的样子）：在 Chat 应用 →「Me」→「聊天预设」，界面上【只有默认那一份】，不能新建 / 改名 / 删除
+ *   （数据层 saveChatPreset / deleteChatPreset / PhoneSession.presetId 仍支持多份，留给以后）；「最多带几条历史」（history）在 Me 首页单独一行可改。
  * 一个会话用哪个预设：PhoneSession.presetId。
  * @typedef {Object} ChatPreset
  * @property {string} id            我们生成的 id；'default' 是保留 id = 「默认聊天预设」（见下）
@@ -1486,7 +1490,7 @@ export {};
  * @property {string} updatedAt     ISO（内容或名字改动时）
  * @property {string} system        系统提示的模板。宏照常替换（macros.js：{{char}} {{user}} {{description}} {{personality}} {{scenario}} {{persona}} 等），
  *                                  替换后连续三个以上的换行压成两个、去首尾空白（卡里空着的字段不会留下一串空行）
- * @property {string} format        「怎么回」的说明：告诉模型发短消息、一行一条。只认一个我们自己的占位符 {{maxBubbles}}（换成下面那个数）
+ * @property {string} format        「怎么回」的说明：告诉模型发短消息、一行一条、只输出聊天消息本身（不要状态栏 / 标签 / 代码块等）。只认一个我们自己的占位符 {{maxBubbles}}（换成下面那个数）
  * @property {number} maxBubbles    一次最多几条（写进 format；切分时只当参考，见 SplitReply）。整数 1–12，默认 5
  * @property {boolean} stickers     让不让模型发表情（默认 true）。true 且表情库不空时，拼提示时加上 stickerHint
  * @property {string} stickerHint   怎么告诉模型有哪些表情。只认 {{stickers}} 一个占位符（换成表情名字用顿号连起来的列表；描述不发，用户定的）
@@ -1506,7 +1510,7 @@ export {};
  *     和 RP 预设的不同（RP 是「在内置默认上第一次改动时存成『默认预设（已修改）』并切过去」）：这里一个预设被好几个会话共用，改默认就该改到所有用默认的会话。
  * 规范化（normalizeChatPreset，读档、恢复、导入都走）：不是对象 / 没有字符串 id 的丢掉；id 重复的后一个换新 id；字符串字段不是字符串 → 用默认值；
  *   数字字段不是整数 / 超范围 → 夹到范围内（不是数字 = 默认值）；params 过 pickParams；name 空 = 「未命名聊天预设」。存的是完整的一份（每个字段都写），不是「和默认的差」。
- * 用户能改：全部字段（名字、三段文字、四个数、两个开关、温度和最大回复长度；top_p 等在「更多」里）。界面上每段文字旁边一句固定的提示，说它干什么、哪些占位符能用。
+ * 用户能改：数据层允许改全部字段；界面上能改哪些以 Chat →「Me」→「聊天预设」那一页为准（名字不能改，见上）。
  *
  * 内置默认预设的内容（中文；phone-data.js DEFAULT_CHAT_PRESET）：
  *   system:
@@ -1523,6 +1527,8 @@ export {};
  *   format:
  *     像真人用手机发消息那样回：口语、简短、自然。一次发 1 到 {{maxBubbles}} 条，每条单独占一行。
  *     不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。
+ *     只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。
+ *     （第三行 2026-11-29 加的：用户要求「只输出模仿真实聊天软件里会出现的消息」。没改过默认预设的人立刻生效；改过的（存了 'default'）是用户那时存下的样子，不跟着变。）
  *   stickerHint:
  *     可以发表情包：单独一行写 [表情:名字]，名字只能从这些里选：{{stickers}}。偶尔发就好，别每次都发。
  *   maxBubbles 5、stickers true、history 300、contextTokens 16000、timeHint true、params {temperature: 0.9, max_tokens: 400}
@@ -1543,7 +1549,7 @@ export {};
  * 上传（界面，规则在 phone-data.js imagePlan / isAnimatedImage）：动图（GIF、带动画的 WebP）一律原样（缩了就不动了），超过 1 MB 拒收；
  *   静态图长边超过 512 像素的等比缩到 512 存 PNG（留透明），不超过的原样（超过 1 MB 拒收）。一个库最多 500 个。名字默认取文件名去扩展名。
  * 删除：目录项和图片在同一个事务里删。已经发过它的消息照旧在，显示成文字「[表情:名字]」（见 PhoneMessage.sticker）。
- * 单独导出 / 导入（表情面板或 Settings 里）：一个 JSON 文件 {format: 'smalltalk-stickers', version: 1, stickers: [{name, desc?, dataUrl}]}（明文，不含 key）；
+ * 单独导出 / 导入（界面在 Chat 应用 →「Me」→「表情包库」）：一个 JSON 文件 {format: 'smalltalk-stickers', version: 1, stickers: [{name, desc?, dataUrl}]}（明文，不含 key）；
  *   导入 = 并集，规则同下面「备份和恢复」的表情。
  */
 
@@ -1617,7 +1623,12 @@ export {};
  *   清空聊天记录（clearSessionMessages）：messages 清成 []、收藏跟着没（删掉 favorites），intro、预设、标题、置顶留着；更新 updatedAt 和目录。卡被删了的会话也能清。
  *   编辑：单个气泡改 content（表情气泡改成文字就删掉 sticker）。收藏不动（整条收藏编辑后不删不移）。
  *   删除：单删任意一个气泡（afterDeleteFloors 挪收藏）；另有「从这条往后全删」（afterTruncate）。都要确认一次。删掉的气泡上的收藏静默跟着没。
- *   重新生成（只对最后一批 assistant 气泡）：【替换】（用户定的）——删掉最后那一批（同一个 gen 的那几条，收藏跟着没）、再生成一批；
+ *   重新生成（只对最后一批 assistant 气泡）：【替换】（用户定的）——最后那一批（同一个 gen 的那几条）换成新生成的一批，收藏跟着没。
+ *     怎么替换（2026-11-29 改的，phone-gen.js phoneReply）：发请求之前【不删】，只记下这一批的消息 id（phone-data.js regenerateIds）；
+ *     拼提示时把它们从历史里去掉（withoutMessageIds：模型不该看到要被替换的回复）；拿到【非空】的新气泡后，在写回的【同一次】patchPhone 里
+ *     按 id 删掉旧的（收藏按 afterDeleteFloors 跟着没）、接上新的（replaceBatch）；期间用户已经删掉的 id 只删还在的。
+ *     出错、停止时一个字没收到、回复切完是空的：什么都不动（旧回复和收藏都在）。中途停止但已经收到内容：留下收到的部分，照样替换旧的一批。
+ *     流式期间旧的一批还在会话里，onProgress 的 replaces 给出这些 id（界面要藏要淡自己定）。
  *     「最后一批」= 从末尾往前、和最后一条 gen 相同的连续 assistant 气泡；最后一条没有 gen（老数据 / 手改的）只算它自己（phone-data.js lastBatch）。
  *     代码里两种都有：PHONE_CHOICES.regenerate = 'replace'（用上的）/ 'append'（旧的一批留着、新的接在后面，留着便于改主意）。
  *     最后一条是用户气泡时 = 直接生成。
@@ -1660,10 +1671,10 @@ export {};
  * @property {ChatPreset} preset           已规范化
  * @property {Card[]} cards                已按 PhoneSession.cards 读出来的卡（单聊一张；卡不在了的会话不会走到这里——不能发送）
  * @property {{name: string, description: string}} persona   发给模型的「我」（2026-11-29 改的；调用方 phone-gen.js 用 phone-data.js phonePersona 算好）：
- *                                         name = PhoneRecord.profile.name，没有就用 RP 当前人设的名字（现算，不存）；
- *                                         description = 按行拼：「网名：<name>」（用的是 profile.name 才加；退回 RP 人设名时不加）+「个性签名：<signature>」（有才加）
+ *                                         name = PhoneRecord.profile.name，没有就是固定的「对方」（PHONE_USER_FALLBACK）；
+ *                                         description = 按行拼：「网名：<name>」（有 profile.name 才加）+「个性签名：<signature>」（有才加）
  *                                           + 这个会话的 intro（有才加，真名一般写在这里）；都没有 = ''。
- *                                         RP 人设的描述【不再】发给手机（手机里的身份只看 profile 和 intro）
+ *                                         RP 的人设（名字和描述）【一概不读】（2026-11-29 用户定的：手机和 RP 的人设分开；手机里的身份只看 profile 和 intro）
  * @property {PhoneMessage[]} messages     这个会话的全部消息（含刚加的用户气泡）
  * @property {WorldEntry[]} worldEntries   这张卡这次参与扫描的条目 = books.js entriesForCard(卡, 卡 id, state.books)（和 RP 的 allEntries 同一条规则）
  * @property {{id: string, name: string, desc?: string}[]} stickers   表情库（preset.stickers 为 false 时调用方传 []）。只把名字发给模型（用户定的）
@@ -1690,7 +1701,7 @@ export {};
  *      时间按 now 的本地时间写，自己拼字符串，不靠宏。
  *   7. 上限：contextTokens − （params.max_tokens ?? 400）。第 1、6 条必须发；历史从最老的开始丢，丢到放得下。每个 @深度条目挂在「它后面紧挨着的那条历史」上（在所有历史之后的挂最后一条），那条历史没发它也不发，它的 token 算在那条历史头上；没有历史时照发、算必需内容。
  *      放不下必需内容 → overflow = true，只发第 1 条 + 最新的一条历史 + 第 6 条。
- *   不做：正则（全局 / 预设 / 卡，显示的发送的都不跑）、作者注释、示例对话、开场白、卡的 system_prompt / post_history_instructions / depth_prompt、assistant_prefill、外置记忆（第一版不做，用户定的）。
+ *   不做：正则（手机聊天不跑任何正则：RP 的全局 / 预设 / 卡的正则，显示的、发送的都不跑——它们是照 RP 的输出格式写的）、作者注释、示例对话、开场白、卡的 system_prompt / post_history_instructions / depth_prompt、assistant_prefill、外置记忆（第一版不做，用户定的）。
  *   缓存：前面不变的部分（第 1 条 + 较早的历史）每次一样，变的（新气泡、时间）都在后面；@深度的世界书条目会随聊天变长挪位置，和 RP 一样会打断缓存。
  *
  * 用哪个接口和模型：PhoneRecord.modelRef 有就用它，没有用 state.chatModel（用户定的）。params = preset.params。promptCache 跟 state.promptCache。
@@ -1708,13 +1719,18 @@ export {};
  *          pending：partial 时最后那行没写完的部分（界面画成「正在输入」的气泡）；不是 partial 时为 ''
  *
  * 规则（按顺序）：
- *   1. 去掉思维链：<think>…</think> 整段去掉；只有开头没有结尾（还在想 / 被截断）→ 从 <think> 到末尾都不算。整段被 ``` 围起来的剥掉外层。
+ *   1. 去掉思维链和状态栏：<think>…</think>、<details>…</details>（2026-11-29 加的；RP 卡常让模型带一个折叠的状态栏）整段去掉，不分大小写；
+ *      只有开头没有结尾（还在想 / 被截断 / 流式中写到一半）→ 从那个开头到末尾都不算。之后单独出现的 <summary>…</summary> 整段去掉。
+ *      整段被 ``` 围起来的剥掉外层。只认这几个标签名，不做通用的 HTML 清洗（聊天里的「1 < 2」「<3」不能误伤）。
  *   2. 按换行切（\r\n、\n、U+2028 都算），每行去首尾空白，空行丢掉。
- *   3. 每行：开头是「卡名：」「卡名:」（和 charName 完全相同）的去掉这个前缀；整行被一对引号（"…" “…” 「…」『…』）包着的去掉引号。
+ *   3. 每行：开头是「卡名：」「卡名:」（和 charName 完全相同）的去掉这个前缀；整行被一对反引号（`…`、``…``，两头个数相同、里面没有反引号）包着的去掉反引号（2026-11-29 加的）；
+ *      然后整行被一对引号（"…" “…” 「…」『…』）包着的去掉引号。行中间的反引号不动。
+ *      之后整行只是一个 HTML 标签的（<br>、</div>、<div class="x">；< 后面紧跟字母才算）整行丢掉——状态栏去掉后常剩下这种零碎。
+ *      流式中没写完的那行看着像标签（完整的标签，或「<di」这种写到一半的）先不画「正在输入」。
  *   4. 表情：一行里出现 [表情:名字] / [表情：名字]（全角冒号也认）→ 在那里切开，表情单独成一个气泡，前后的文字各自成气泡（空的丢掉）。
  *      名字在 stickers 里（先完全相同，再去空白、不分大小写）→ 气泡 content 写规范的「[表情:库里的名字]」、带 sticker = id；不在 → content 原样、不带 sticker（显示成灰色文字）。
  *   5. 条数：不硬卡 maxBubbles（模型常多一两条，丢了反而怪）；超过 max(maxBubbles × 2, 12) 时，多出来的行用 '\n' 并进最后一个气泡。
- *   6. 结果一条都没有（全是空白 / 思维链）→ bubbles 为 []：界面当「回复是空的」处理（不写任何东西，提示一句，能重新生成）。
+ *   6. 结果一条都没有（全是空白 / 思维链 / 状态栏）→ bubbles 为 []：界面当「回复是空的」处理（不写任何东西，重新生成时旧的一批也不删；提示一句，能重新生成）。
  * 为什么用「一行一条」（备选和取舍见报告）：每个模型都写得出、流式时能一行一行地冒出来；坏了最多是切多切少，不会整段解析失败。
  *   拉群时用同一套再加「名字：」前缀认说话人（第 3 步那条规则到时改成按名字分派）。
  */
@@ -1728,7 +1744,9 @@ export {};
  *     写完再更新内存里的缓存（打开着的会话、目录、PhoneRecord）。读到的会话已经不在了（被删 / 另一处删了）→ 什么都不写，不复活。
  *     patchPhone 自己也挡：只读、停止保存、persist.paused（恢复备份正在写）时拒绝；排队期间恢复开始了，轮到它时再看一次、照样拒绝。
  *   - 生成：开始时记下 sessionId；回复写回时按 id 走 patchPhone（读出最新的记录、把这一批气泡接在末尾、更新 updatedAt 和目录），不管现在打开的是哪个会话。
- *     中途停止：已经收到的完整的行 + 没写完的那行都留下（同 RP「停止时留下收到的部分」）；一个字没收到 / 出错：不写任何东西，用户气泡留着，可以空发送或重新生成。
+ *     写不写：一个字没收到（出错 / 马上停止）或切完是空的 → 不写任何东西，用户气泡留着，可以空发送或重新生成；
+ *     收到了内容 → 留下（正常结束、中途停止、流到一半出错都一样：已经收到的完整的行 + 没写完的那行，同 RP「停止时留下收到的部分」；流到一半出错时 ok = false、带 error）。
+ *     重新生成的替换也只在「要写」时发生，和接新气泡在同一次写里（见 PhoneMessage「重新生成」）。
  *   - 拒绝（phone-store.js phoneWriteBlocked，所有写入口统一先问它）：只读标签页（persist.readOnly）、停止保存之后（persist.stopped）、正在恢复备份（restoreActive()）。
  *     只读标签页里手机能看、能翻，发送 / 编辑 / 删除 / 收藏 / 上传 / 换壁纸都是灰的并写明原因。
  *   - 恢复备份：ui/backup.js importBlocked 加了一条「手机里正在回复，等它结束再恢复」（isPhoneBusy 时拒绝）；恢复写完后 phone-store.js reloadPhoneFromStore() 让内存跟上。
@@ -1742,7 +1760,7 @@ export {};
  *   - 卡删了：【会话保留、只能看】（用户定的），列表里显示「角色卡已删除」（listSessions 的 locked），能打开看、能删会话 / 删气泡、能看 / 改收藏，
  *     不能发送、重新生成、编辑（phone-store.js sessionLocked）。删卡的确认框里多一句「有 N 个手机会话用到它：会话会留着、能看，但不能再聊」（archive.js deleteCard；
  *     批量删卡那一个统一的确认框没加，见报告）。
- *   - 人设：会话不再引用 RP 的人设（2026-11-29 起），RP 那边删人设 / 切人设只影响 profile.name 没填时用的那个名字。
+ *   - 人设：会话不再引用 RP 的人设（2026-11-29 起），RP 那边删人设 / 切人设对手机没有任何影响（profile.name 没填时用的是固定的「对方」）。
  *   - 额外世界书改了 / 改名 / 删了 / 开关和绑定变了：会话里不存世界书，下一次生成按 RP 现在的样子现算，什么都不用做。
  *   - 聊天预设删了：用到它的会话改用默认（不改记录；会话设置里提示一句）。删的确认框里说「有 N 个会话在用它，会改用默认聊天预设」。
  *   - 表情删了：见 PhoneMessage.sticker。

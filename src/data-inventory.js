@@ -275,7 +275,7 @@ export const STORE_KEYS = {
         how: '备份里是顶层 phone.profile，头像的图内联成 avatar: {dataUrl, w?, h?}（图丢了就不带头像）。空浏览器：直接用备份的。'
             + '已有数据：备份里有、且和本机的不同（名字、签名、头像的图有一样不同；phone-backup.js profileChanged）才算一样可以应用的设置，并进「是否应用备份中的……」那句问话（问话里叫「手机个人资料」），'
             + '答「是」整份换成备份的，换下来的旧头像图在同一个事务里删掉；和壁纸跟着同一个回答。不在 global 里，所以不在 backup.js SETTING_KEYS 里。'
-            + '会发给模型：网名（{{user}}，没有就用 RP 当前人设的名字）和个性签名（phone-data.js phonePersona）；头像不发。前端卡和脚本读不到',
+            + '会发给模型：网名（{{user}}，没有就是固定的「对方」，不读 RP 的人设）和个性签名（phone-data.js phonePersona）；头像不发。前端卡和脚本读不到',
     },
     phoneSelection: {
         key: 'phone', what: 'PhoneRecord 里的【当前选择】：modelRef（手机聊天用的「接口 + 模型」，没有 = 跟 RP 的 chatModel）、lastPresetId（上次新建会话时选的聊天预设）',

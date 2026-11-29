@@ -23,14 +23,22 @@ const LINE_SPLIT = /\r\n|\r|\n|\u2028|\u2029/;
 const QUOTE_PAIRS = [['"', '"'], ['“', '”'], ['「', '」'], ['『', '』']];
 
 /**
- * 第 1 步：去掉思维链和整段的代码围栏。
+ * 第 1 步：去掉思维链、状态栏和整段的代码围栏。
  *   <think>…</think> 整段去掉（不分大小写，可以有好几段）；剩下的里面还有 <think> 却没有结尾（还在想 / 被截断）→ 从那里到末尾都不算。
+ *   <details>…</details> 同样处理（2026-11-29）：RP 卡的角色设定常要求模型在回复末尾带一个折叠的「状态栏」，手机里不该冒出来；
+ *     只有开头没有结尾 = 从那里到末尾都不算（流式中状态栏写到一半，也不先冒半截）。
+ *   之后单独出现的 <summary>…</summary>（没被 details 包着的）整段去掉。
  *   整段被 ``` 围起来（有些模型爱这样包回复）→ 去掉第一行的 ```xxx 和最后的 ```；流式中只出现了开头的 ``` 也先把开头那行去掉。
+ * 只认这几个具体的标签名，不做通用的 HTML 清洗：聊天里正常的尖括号（1 < 2、<3）不能被误伤。
  */
 export function stripWrappers(text) {
-    let t = String(text ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '');
-    const open = t.search(/<think>/i);
-    if (open >= 0) t = t.slice(0, open);
+    let t = String(text ?? '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/<details\b[^>]*>[\s\S]*?<\/details\s*>/gi, '');
+    // 没写完的那一段：两种开头里先出现的那个起，后面都不算
+    const opens = [t.search(/<think>/i), t.search(/<details\b[^>]*>/i)].filter(i => i >= 0);
+    if (opens.length) t = t.slice(0, Math.min(...opens));
+    t = t.replace(/<summary\b[^>]*>[\s\S]*?<\/summary\s*>/gi, '');
     const trimmed = t.trim();
     if (trimmed.startsWith('```')) {
         const nl = trimmed.indexOf('\n');
@@ -42,7 +50,15 @@ export function stripWrappers(text) {
     return t;
 }
 
-/** 第 3 步：去掉「卡名：」前缀（和 charName 完全相同才去）和整行的引号 */
+// 整行被一对反引号包着（`你好。`、``你好``）：模型有时把每条消息当成行内代码写。两头的个数要一样，里面不能再有反引号
+const BACKTICK_WRAP = /^(`+)([^`]+)\1$/;
+// 整行只是一个 HTML 标签（<br>、</div>、<div class="x">、<br/>）：状态栏去掉之后常剩下的零碎。
+// 要求 < 后面紧跟字母（或 /字母），所以 <3、< 2 这种聊天里的尖括号不算
+const TAG_LINE = /^<\/?[A-Za-z][\w-]*(?:\s[^<>]*)?\/?>$/;
+/** 一行（已经 cleanLine 过）是不是只有一个 HTML 标签：是就整行丢掉 */
+export const isTagLine = s => TAG_LINE.test(s);
+
+/** 第 3 步：去掉「卡名：」前缀（和 charName 完全相同才去）、整行的反引号和整行的引号 */
 export function cleanLine(line, charName) {
     let s = line.trim();
     if (charName) {
@@ -51,6 +67,9 @@ export function cleanLine(line, charName) {
             if (s.startsWith(p)) { s = s.slice(p.length).trim(); break; }
         }
     }
+    // 先剥反引号再剥引号：`"你好"` 两层都去掉。行中间的反引号不动
+    const bt = BACKTICK_WRAP.exec(s);
+    if (bt) s = bt[2].trim();
     for (const [a, b] of QUOTE_PAIRS) {
         if (s.length >= 2 && s.startsWith(a) && s.endsWith(b)) {
             const inner = s.slice(a.length, s.length - b.length);
@@ -113,7 +132,7 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     const bubbles = [];
     for (const raw of lines) {
         const line = cleanLine(raw, charName);
-        if (!line) continue;
+        if (!line || isTagLine(line)) continue;
         bubbles.push(...splitStickers(line, stickers));
     }
     // 第 5 步：不硬卡 maxBubbles（模型常多一两条，丢了反而怪）；太多了才把多出来的并进最后一个
@@ -122,5 +141,8 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         const extra = bubbles.splice(cap - 1);
         bubbles.push({ content: extra.map(b => b.content).join('\n') });   // 并起来的那个不再是表情气泡
     }
-    return { bubbles, pending: partial ? cleanLine(pendingRaw, charName) : '' };
+    // 没写完的那行：已经是一个完整标签、或像是标签写到一半（<di、</div）→ 先不画「正在输入」，等这行写完再判断
+    let pending = partial ? cleanLine(pendingRaw, charName) : '';
+    if (pending && (isTagLine(pending) || /^<\/?[A-Za-z][^<>]*$/.test(pending))) pending = '';
+    return { bubbles, pending };
 }

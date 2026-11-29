@@ -421,6 +421,14 @@
 .ph-bub-sys { max-width: 85%; overflow-wrap: anywhere; }
 .ph-bub-row { display: flex; align-items: flex-end; gap: 6px; max-width: 100%; }
 .ph-bub-row.me { flex-direction: row-reverse; }
+.ph-chat-av-gap { visibility: hidden; }   /* 同一个人连续的气泡只有第一个带头像，后面的留空位对齐 */
+.ph-bub-row.cont { margin-top: -4px; }   /* 组内挨得近：行间距 6px → 2px */
+/* 默认主题的「成组」气泡（苹果 / Messenger 那样一摞）：组首上边两角、组尾下边两角是大圆角，组内相接的角（靠头像那一侧）变小圆角；
+   单个气泡的组四角都是大圆角。表情（图片）气泡没有底色，不参与圆角变化。Princesse 保持自己的方形气泡，只跟着做头像规则 */
+:root:not([data-theme="princesse"]) .ph-bub-row.them:not(.grp-first) .ph-bub:not(.ph-bub-sticker) { border-top-left-radius: 4px; }
+:root:not([data-theme="princesse"]) .ph-bub-row.them:not(.grp-last) .ph-bub:not(.ph-bub-sticker) { border-bottom-left-radius: 4px; }
+:root:not([data-theme="princesse"]) .ph-bub-row.me:not(.grp-first) .ph-bub:not(.ph-bub-sticker) { border-top-right-radius: 4px; }
+:root:not([data-theme="princesse"]) .ph-bub-row.me:not(.grp-last) .ph-bub:not(.ph-bub-sticker) { border-bottom-right-radius: 4px; }
 .ph-bub {
   position: relative; max-width: 74%; box-sizing: border-box; padding: 6px 9px 4px; min-width: 0;
   border-radius: calc(var(--radius-message) + 4px); border: var(--border-width) solid var(--line);
@@ -474,6 +482,11 @@
 .ph-chat-notice > span { flex: 1; min-width: 0; }
 #phone .ph-chat-notice button { flex: none; padding: 2px 9px; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); }
 #phone .ph-chat-notice button.ph-chat-notice-x { border: 0; background: none; padding: 0 4px; font-size: 16px; color: var(--dim); }
+/* 「拼装」弹框（在 document.body 上，不在 #phone 里）：一条消息一块，长的在框里滚 */
+.ph-asm-list { max-height: 55vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.ph-asm-msg { border: var(--border-width) solid var(--line); border-radius: var(--radius-control); padding: 6px 8px; min-width: 0; }
+.ph-asm-msg h4 { margin: 0 0 4px; font-size: 12px; color: var(--dim); font-weight: 600; }
+.ph-asm-msg pre { margin: 0; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12.5px; }
 /* 表情面板：输入框下方，格子 + 末尾一个「管理」 */
 .ph-chat-stickers { max-height: 190px; overflow-y: auto; padding-top: 8px; }
 .ph-chat-st-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); gap: 4px; }
@@ -547,23 +560,26 @@ button.ph-notice:hover { background: var(--panel); }
 .ph-me-empty { margin: 36px 8px; text-align: center; color: var(--dim); }
 
 /* 首页：头像 + 网名 + 签名 */
-.ph-me-card { display: flex; gap: 14px; align-items: center; margin-bottom: 16px; padding: 14px; background: var(--panel); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+/* 头像、名字、签名不要框：第一行头像，第二行名字 + 空一点位置 + 签名（同一行） */
+.ph-me-card { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
 .ph-me-avatarcol { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: none; }
 #phone .ph-me button.ph-me-avatar { position: relative; width: 72px; height: 72px; border-radius: 50%; overflow: hidden; background: color-mix(in srgb, var(--accent) 12%, var(--panel)); color: var(--dim); border: var(--border-width) solid var(--line); display: grid; place-items: center; }
 .ph-me-avatar-img { display: grid; place-items: center; width: 100%; height: 100%; }
 .ph-me-avatar-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .ph-me-avatar-img .ph-ico svg { width: 38px; height: 38px; }
 .ph-me-avatar-cam { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 0; text-align: center; font-size: 11px; color: #fff; background: rgb(0 0 0 / .45); }
-.ph-me-who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.ph-me-line { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.ph-me-name { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; cursor: text; }
-.ph-me-sig { color: var(--text); overflow-wrap: anywhere; cursor: text; }
+.ph-me-who { width: 100%; min-width: 0; display: flex; flex-direction: row; align-items: baseline; gap: 18px; }
+.ph-me-who > * { touch-action: manipulation; user-select: none; -webkit-user-select: none; }   /* manipulation：连点两下不当缩放；不可选字：双击不会选中一个词 */
+.ph-me-who > .ph-me-edit { user-select: text; -webkit-user-select: text; }
+.ph-me-name { flex: none; max-width: 45%; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; cursor: text; }
+.ph-me-name.empty { color: var(--dim); font-weight: 400; }
+.ph-me-sig { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; cursor: text; }
 .ph-me-sig.empty { color: var(--dim); }
-.ph-me-namehint { color: var(--dim); font-size: var(--font-size-sm); }
-#phone .ph-me button.ph-me-pencil { flex: none; width: 28px; height: 28px; display: grid; place-items: center; color: var(--dim); border-radius: var(--radius-control); }
-#phone .ph-me button.ph-me-pencil:hover { color: var(--text); }
-.ph-me-pencil .ph-ico svg { width: 15px; height: 15px; }
-.ph-me-edit { flex: 1; min-width: 0; width: 100%; box-sizing: border-box; }
+.ph-me-edit { flex: 1; min-width: 0; box-sizing: border-box; }
+/* 菜单后面「每次带上最近的气泡数」一行 */
+.ph-me-hist { margin-top: 14px; }
+.ph-me-histline { display: flex; align-items: center; gap: 8px; }
+.ph-me-histnum { width: 84px; }
 .ph-me-input { box-sizing: border-box; max-width: 100%; }
 
 /* 首页菜单：样子同 Settings 的 .ph-menu / .ph-menu-row（类名故意不同：phone.js 会遍历 .ph-menu-row 找红点，见 me.js） */
@@ -639,9 +655,11 @@ button.ph-notice:hover { background: var(--panel); }
 .ph-me-modelbox select { max-width: 100%; }
 
 /* Princesse：不要卡片底，细线；按钮不填色（和 Settings 菜单同一个调子） */
-:root[data-theme="princesse"] .ph-me-card, :root[data-theme="princesse"] .ph-me-fav-item, :root[data-theme="princesse"] .ph-me-stk { background: transparent; box-shadow: none; border-radius: 0; }
+:root[data-theme="princesse"] .ph-me-fav-item, :root[data-theme="princesse"] .ph-me-stk { background: transparent; box-shadow: none; border-radius: 0; }
 :root[data-theme="princesse"] .ph-me-bgprev { border-radius: 0; }
 :root[data-theme="princesse"] #phone .ph-me button.ph-me-avatar { border-color: var(--pr-strong-line); }
+/* Princesse：所有头像都是方的（Me 首页、会话列表、气泡旁、聊天标题栏、顶部通知、添加朋友框里的），别的主题保持圆的 */
+:root[data-theme="princesse"] .ph-chat-av, :root[data-theme="princesse"] #phone .ph-me button.ph-me-avatar { border-radius: 0; }
 :root[data-theme="princesse"] #phone .ph-me button.ph-me-btn.primary, :root[data-theme="princesse"] #phone .ph-me button.ph-me-seg[aria-pressed="true"] { background: transparent; color: var(--pr-gold); border-color: var(--pr-gold); }
 :root[data-theme="princesse"] .ph-me-bub.me { background: transparent; color: var(--text); border: var(--border-width) solid var(--pr-gold); }
 :root[data-theme="princesse"] .ph-me-name { font-weight: 400; letter-spacing: .08em; }

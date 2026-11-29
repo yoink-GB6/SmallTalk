@@ -95,9 +95,9 @@ export function makePreset() {
         textField('format', '怎么回', '告诉模型怎么回：发短消息、一行一条。只认一个占位符：{{maxBubbles}}（换成下面「一次最多几条」的数字）。'),
         boolField('stickers', '让对方发表情', '打开且表情库里有表情时，才会附上下面那段表情提示。'),
         textField('stickerHint', '表情提示', '告诉模型有哪些表情可以发。只认一个占位符：{{stickers}}（换成表情名字的列表；只发名字，不发描述）。'),
+        // 「最多带几条历史」挪到了「Me」首页（每次带上最近的气泡数），免得两处改同一个值
         h('div', { class: 'ph-me-group' },
             intField('maxBubbles', '一次最多几条', '对方一次最多回几条短消息'),
-            intField('history', '最多带几条历史', '每次最多带最近几条消息（一条消息算一条，不是一轮）'),
             intField('contextTokens', '上下文上限', '这次请求的估算 token 上限，超了从最老的消息开始丢')),
         boolField('timeHint', '带上现在的时间', '在最后加一句现在是几月几日几点（放在最后，不会让接口的缓存失效）。'),
         h('div', { class: 'ph-me-group' }, PARAMS_MAIN.map(paramField)),

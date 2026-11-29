@@ -31,7 +31,7 @@ import { restoreActive } from '../backup.js';   // 循环依赖：只在函数�
 import {
     normalizePhoneRecord, normalizeSession, normalizeImage, normalizeChatPreset, normalizeWallpaper, normalizeProfile, newSession, sessionIndexEntry, buildPhoneIndex,
     phoneIndexValid, sortIndex, sessionCardsMissing, makeBubbles, appendMessages, editMessage, deleteMessages, truncateFrom, clearMessages,
-    planRegenerate, toggleFavorite, editFavorites, favoriteItems, markRead, addSticker, renameSticker, setStickerDesc, removeSticker, usedImageIds,
+    replaceBatch, toggleFavorite, editFavorites, favoriteItems, markRead, addSticker, renameSticker, setStickerDesc, removeSticker, usedImageIds,
     cardsWithSession as cardsWithSessionIn, cleanIntro, cleanProfileName, cleanSignature,
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
@@ -338,12 +338,14 @@ export async function sendUserSticker(id, stickerId) {
  * 把一批回复的气泡接到会话末尾（phone-gen.js 在回复结束 / 停止时调）。parts 是 splitReply 的 bubbles。
  * 不检查卡在不在：生成开始时检查过，这一刻卡被删了也照样把已经花了额度的回复存下来。
  * markAsRead：会话正开着（用户看得到）时传 true。
+ * replaceIds：重新生成时要替换掉的旧气泡 id（phone-data.js regenerateIds）。删旧的和接新的在【同一次】写里（replaceBatch）；
+ *   期间用户已经删掉的 id 就跳过。parts 为空时什么都不做——旧的一批也不删（失败 / 空回复不能把旧回复弄丢）。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [] } = {}) {
     if (!parts.length) return getSession(id);
     const now = new Date();
     const msgs = makeBubbles('assistant', parts, { newId: uid, now: now.getTime(), gen });
-    return updateSession(id, s => { const n = appendMessages(s, msgs, { now, newId: uid }); return markAsRead ? markRead(n) : n; });
+    return updateSession(id, s => { const n = replaceBatch(s, replaceIds, msgs, { now, newId: uid }); return markAsRead ? markRead(n) : n; });
 }
 
 /** 编辑第 i 个气泡（收藏不动）。卡被删了的会话不能编辑 */
@@ -364,11 +366,8 @@ export const truncateBubbles = (id, i) => updateSession(id, s => truncateFrom(s,
  */
 export const clearSessionMessages = id => updateSession(id, s => clearMessages(s, { now: new Date() }).session);
 
-/** 「重新生成」之前：删掉最后一批（PHONE_CHOICES.regenerate = 'replace'）。phone-gen.js 调；返回删完的会话 */
-export async function prepareRegenerate(id) {
-    await requireUnlocked(id);
-    return updateSession(id, s => planRegenerate(s, { now: new Date() }).session);
-}
+// 「重新生成」以前在发请求之前就把最后一批删了（prepareRegenerate），请求失败时旧回复和收藏就没了（2026-11-29 复核实测）。
+// 现在改成写回时一起替换：phone-gen.js 记下 regenerateIds，appendReply 的 replaceIds。
 
 /** 收藏 / 取消收藏第 i 个气泡。返回 {session, on} */
 export async function toggleBubbleFavorite(id, i) {

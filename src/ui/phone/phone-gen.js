@@ -5,7 +5,10 @@
 //   - 手机自己一个忙碌标记 phoneGen.busy，【不用 ui.busy】（RP 的；记忆、隐藏、前端卡、恢复备份都看它）。同一时间整个手机只有一次生成。
 //   - 恢复备份在手机正在回复时拒绝（ui/backup.js importBlocked 问 isPhoneBusy）。
 //   - 生成开始时记下会话 id；写回时按 id 走 phone-store.js（事务里读最新的记录、接在末尾），不管现在打开的是哪个会话、RP 那边在干什么。
-//   - 中途停止：已经收到的全部留下（同 RP「停止时留下收到的部分」）；一个字没收到 / 出错：什么都不写，用户的气泡留着，可以空发送或重新生成。
+//   - 写回的规矩：一个字没收到（出错 / 马上停止）或回复切完是空的 → 什么都不写，用户的气泡留着，可以空发送或重新生成；
+//     收到了内容（正常结束、中途停止、流到一半出错）→ 收到的全部留下（同 RP「停止时留下收到的部分」）。
+//   - 重新生成（2026-11-29 改的）：发请求之前【不删】旧的一批，只记下它们的 id；拼提示时从历史里去掉；
+//     按上一条的规矩真要写回时，在同一次写里删掉旧的、接上新的（phone-store.js appendReply 的 replaceIds）。什么都不写的情况下旧回复和收藏原样都在。
 // 用户量：generate 带 usageLog: false，手机的请求不顶掉「拼装」页「上次请求」那一行（那是 RP 的）。
 
 import { store } from '../../store.js';
@@ -15,10 +18,9 @@ import { effectiveWiSettings } from '../../worldinfo.js';
 import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
-import { resolvePreset, phonePersona, phoneModelRef } from '../../phone-data.js';
-import { alignPersonas } from '../../personas.js';
+import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { state, persist } from '../state.js';
-import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, prepareRegenerate, appendReply, phoneWriteBlocked } from './phone-store.js';
+import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, appendReply, phoneWriteBlocked } from './phone-store.js';
 
 /** 手机的忙碌标记（和 RP 的 ui.busy 分开）。sessionId：正在给哪个会话回；abort：停止用 */
 export const phoneGen = { busy: false, sessionId: null, abort: null };
@@ -39,9 +41,9 @@ export async function phonePromptFor(session) {
     const card = cardId === persist.cardId && state.card ? state.card : (await store.get(cardKey(cardId)))?.card;
     if (!card) throw new Error('这个会话用到的角色卡已经删了');
     const notes = [];
-    // 「我」：手机里的个人资料（网名、个性签名）+ 这个会话的好友验证消息（intro）；没填网名就用 RP 当前人设的名字（现算，不存）。
-    // 2026-11-29 用户定的：不再从「人设」页选人设，RP 人设的描述也不发给手机（phone-data.js phonePersona）
-    const persona = phonePersona(phoneMem.record?.profile, session.intro, alignPersonas(state).persona?.name ?? '');
+    // 「我」：手机里的个人资料（网名、个性签名）+ 这个会话的好友验证消息（intro）；没填网名 = 「对方」。
+    // 2026-11-29 用户定的：手机和 RP 的人设分开，RP 人设的名字和描述都不读（phone-data.js phonePersona）
+    const persona = phonePersona(phoneMem.record?.profile, session.intro);
     const pr = resolvePreset(phoneMem.record, session.presetId);
     if (pr.missing) notes.push('原来选的聊天预设已删除，这次用的是默认聊天预设');
     const args = {
@@ -57,27 +59,30 @@ export async function phonePromptFor(session) {
 /**
  * 给一个会话生成一批回复。
  * @param {string} sessionId
- * @param {{regenerate?: boolean, markAsRead?: boolean, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string}) => void}} [opts]
- *   regenerate：先删掉最后一批（PHONE_CHOICES.regenerate）再生成；markAsRead：会话正开着时传 true（新气泡不算未读）；
- *   onProgress：流式中每来一段调一次（splitReply partial 的结果），界面据此画「已经写完的气泡 + 正在输入」
- * @returns {Promise<{ok: boolean, added: number, aborted?: boolean, error?: string, notes: string[]}>}
- *   ok = false 且 added = 0：什么都没写（被拒 / 出错 / 回复是空的），error 是给人看的原因
+ * @param {{regenerate?: boolean, markAsRead?: boolean, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string, replaces: string[]}) => void}} [opts]
+ *   regenerate：替换最后一批（PHONE_CHOICES.regenerate）——请求成功拿到非空回复时才在写回的同一次里删旧的，失败 / 空回复时旧的原样留着；
+ *   markAsRead：会话正开着时传 true（新气泡不算未读）；
+ *   onProgress：流式中每来一段调一次（splitReply partial 的结果），界面据此画「已经写完的气泡 + 正在输入」。
+ *     replaces = 这次要替换掉的旧气泡 id（不是重新生成 = []）：流式期间它们【还在会话里】，界面想在流式时把它们藏起来 / 画淡可以按这个认
+ * @returns {Promise<{ok: boolean, added: number, replaced: number, aborted?: boolean, error?: string, notes: string[]}>}
+ *   ok = false 且 added = 0：什么都没写（被拒 / 出错 / 回复是空的），error 是给人看的原因；replaced：这次替换掉了几个旧气泡（没写 = 0）
  */
 export async function phoneReply(sessionId, { regenerate = false, markAsRead = false, onProgress } = {}) {
     const blocked = phoneWriteBlocked();
-    if (blocked) return { ok: false, added: 0, error: blocked, notes: [] };
-    if (phoneGen.busy) return { ok: false, added: 0, error: '手机里正在回复，等这次结束再发', notes: [] };
+    if (blocked) return { ok: false, added: 0, replaced: 0, error: blocked, notes: [] };
+    if (phoneGen.busy) return { ok: false, added: 0, replaced: 0, error: '手机里正在回复，等这次结束再发', notes: [] };
     phoneGen.busy = true;
     phoneGen.sessionId = sessionId;
     phoneGen.abort = new AbortController();
     let text = '', notes = [], stickers = [], maxBubbles = 5, charName = '';
     try {
         const why = await sessionLocked(sessionId);
-        if (why) return { ok: false, added: 0, error: why, notes };
-        if (regenerate) await prepareRegenerate(sessionId);
+        if (why) return { ok: false, added: 0, replaced: 0, error: why, notes };
         const session = await getSession(sessionId);
-        if (!session) return { ok: false, added: 0, error: '这个会话已经不在了', notes };
-        const ctx = await phonePromptFor(session);
+        if (!session) return { ok: false, added: 0, replaced: 0, error: '这个会话已经不在了', notes };
+        // 重新生成：只记下要换掉的那批，发给模型的历史里去掉它们；真删在写回时（见文件头）
+        const replaceIds = regenerate ? regenerateIds(session) : [];
+        const ctx = await phonePromptFor(withoutMessageIds(session, replaceIds));
         notes = ctx.notes;
         stickers = ctx.args.stickers; maxBubbles = ctx.args.preset.maxBubbles; charName = ctx.args.cards[0].name ?? '';
         const prompt = buildPhonePrompt(ctx.args);
@@ -91,7 +96,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
                 params: ctx.args.preset.params,
                 promptCache: state.promptCache !== false,
                 usageLog: false,
-                onDelta: soFar => { text = soFar; try { onProgress?.(splitReply(soFar, { ...opts, partial: true })); } catch (e) { console.error(e); } },
+                onDelta: soFar => { text = soFar; try { onProgress?.({ ...splitReply(soFar, { ...opts, partial: true }), replaces: replaceIds }); } catch (e) { console.error(e); } },
             });
         } catch (e) {
             aborted = e?.name === 'AbortError';
@@ -99,11 +104,16 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         }
         // 结束（或停止 / 出错）：收到多少存多少。最后一行也算写完了（不带 partial）
         const { bubbles } = splitReply(text, opts);
-        if (!bubbles.length) return { ok: false, added: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
-        await appendReply(sessionId, bubbles, { markAsRead });
-        return { ok: !error, added: bubbles.length, aborted, ...(error ? { error } : {}), notes };
+        // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
+        if (!bubbles.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
+        // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）
+        const before = await getSession(sessionId);
+        const still = new Set((before?.messages ?? []).map(m => m.id));
+        const replaced = replaceIds.filter(id => still.has(id)).length;
+        await appendReply(sessionId, bubbles, { markAsRead, replaceIds });
+        return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {
-        return { ok: false, added: 0, error: e?.message ?? String(e), notes };
+        return { ok: false, added: 0, replaced: 0, error: e?.message ?? String(e), notes };
     } finally {
         phoneGen.busy = false;
         phoneGen.sessionId = null;

@@ -64,7 +64,9 @@ export async function fileToPhoneImage(file, kind) {
         // 大小按真实字节数算；动图 isAnimatedImage 看的是文件头前 64KB，够用
         const plan = imagePlan({ kind, type, bytes: file.size, w, h, animated });
         if (plan.action === 'reject') throw new Error(plan.reason);
-        if (plan.action === 'keep') return { dataUrl: await readDataUrl(file), w, h, name };
+        // 原样存：data URL 的类型取自 Blob.type，而 file.type 可能是空的 / 不对（有的系统给 .webp 空类型，改过扩展名的文件类型是错的），
+        // 存下去会被 normalizeImage 当坏图拒掉。所以用文件头认出来的 type 重新包一层再读
+        if (plan.action === 'keep') return { dataUrl: await readDataUrl(new Blob([file], { type })), w, h, name };
         const canvas = document.createElement('canvas');
         canvas.width = plan.w;
         canvas.height = plan.h;

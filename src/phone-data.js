@@ -81,7 +81,10 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
         '{{persona}}',
     ].join('\n'),
     format: '像真人用手机发消息那样回：口语、简短、自然。一次发 1 到 {{maxBubbles}} 条，每条单独占一行。\n'
-        + '不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。',
+        + '不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。\n'
+        // 2026-11-29 用户要求「只输出模仿真实聊天软件里会出现的消息」：RP 卡的设定常要求带状态栏 / 折叠块 / 固定格式，
+        // 这里明说「即使设定要求也不要」，切气泡（phone-reply.js）那边另有兜底去掉 <details> 之类
+        + '只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。',
     maxBubbles: PRESET_NUMBERS.maxBubbles.def,
     stickers: true,
     stickerHint: '可以发表情包：单独一行写 [表情:名字]，名字只能从这些里选：{{stickers}}。偶尔发就好，别每次都发。',
@@ -605,25 +608,27 @@ export function sessionCardsMissing(session, cardIds) {
     return cards.filter(id => !cardIds.has(id));
 }
 
+/** 没起网名时发给模型的 {{user}}（2026-11-29 用户定的：手机和 RP 的人设分开，不再借 RP 人设的名字） */
+export const PHONE_USER_FALLBACK = '对方';
+
 /**
  * 发给模型的「我」（PhonePromptArgs.persona；2026-11-29 用户定的，替掉了以前的「选一个 RP 人设」）：
- *   name        = profile.name，没填就用 RP 当前人设的名字（rpName，调用方现算，不存——RP 那边改名，手机跟着变）；
- *   description = 按行拼：「网名：…」（用的是 profile.name 才加；退回 RP 人设名时不加）+「个性签名：…」（有才加）+ 这个会话的 intro（有才加）；都没有 = ''。
+ *   name        = profile.name，没填就是固定的 PHONE_USER_FALLBACK（「对方」）。【不读 RP 的人设】：手机是另一个身份，
+ *                 借 RP 人设的名字会让模型把剧情里的「我」带进手机（用户定的：两边分开）；
+ *   description = 按行拼：「网名：…」（有 profile.name 才加）+「个性签名：…」（有才加）+ 这个会话的 intro（有才加）；都没有 = ''。
  * profile.name 是【网名 / 昵称】，不是真名（用户 2026-11-29 补充的）：真名由用户写在加好友的验证消息（intro）里，所以「网名：」单独一行告诉模型这是昵称。
- * 为什么 RP 人设的描述不再发：手机是另一个身份（用户自己在手机里写的资料），RP 人设的长描述是给剧情写的，放进短消息里会帮倒忙。
  * @param {any} profile      PhoneRecord.profile（会再规范化一遍，坏的当没有）
  * @param {any} intro        PhoneSession.intro
- * @param {string} rpName    RP 当前人设的名字
  * @returns {{name: string, description: string}}
  */
-export function phonePersona(profile, intro, rpName) {
+export function phonePersona(profile, intro) {
     const p = normalizeProfile(profile);
     const parts = [];
     if (p?.name) parts.push(`网名：${p.name}`);
     if (p?.signature) parts.push(`个性签名：${p.signature}`);
     const i = cleanIntro(intro);
     if (i) parts.push(i);
-    return { name: p?.name || (isStr(rpName) ? rpName : ''), description: parts.join('\n') };
+    return { name: p?.name || PHONE_USER_FALLBACK, description: parts.join('\n') };
 }
 
 /** 未读条数：assistant 的气泡里 at > readAt 的 */
@@ -836,6 +841,38 @@ export function planRegenerate(session, { now, mode = PHONE_CHOICES.regenerate }
     const batch = lastBatch(session.messages);
     if (mode !== 'replace' || !batch.length) return { session, removed: [] };
     return { session: deleteMessages(session, batch, { now }).session, removed: batch };
+}
+
+/**
+ * 「重新生成」要替换掉的那批气泡的 id（2026-11-29 改的做法，phone-gen.js 用）：
+ *   发请求之前【不删】，只记下 id；拼提示时把它们从历史里去掉（模型不该看到要被替换的回复）；
+ *   拿到非空的新回复之后，在写回的同一次事务里按 id 删掉（replaceBatch）——这样请求失败 / 马上停止 / 回复为空时旧回复和上面的收藏都还在。
+ * mode 'append' 或最后一条不是 assistant → []（什么都不替换）。
+ * @returns {string[]}
+ */
+export function regenerateIds(session, { mode = PHONE_CHOICES.regenerate } = {}) {
+    if (mode !== 'replace') return [];
+    const msgs = Array.isArray(session?.messages) ? session.messages : [];
+    return lastBatch(msgs).map(i => msgs[i].id);
+}
+
+/** 从历史里去掉这些 id 的气泡（只给拼提示用，不写回；收藏不管） */
+export function withoutMessageIds(session, ids) {
+    if (!ids?.length) return session;
+    const drop = new Set(ids);
+    return { ...session, messages: session.messages.filter(m => !drop.has(m.id)) };
+}
+
+/**
+ * 删掉 id 在 ids 里的气泡（还在的才删；用户在生成期间删掉了的就跳过），收藏按 afterDeleteFloors 跟着没，再把新的一批接到末尾。
+ * 重新生成写回时用：删旧的和接新的是同一次写，不会出现「旧的删了、新的没写上」。
+ */
+export function replaceBatch(session, ids, msgs, { now, newId }) {
+    const drop = new Set(ids ?? []);
+    const idx = [];
+    session.messages.forEach((m, i) => { if (drop.has(m.id)) idx.push(i); });
+    const base = idx.length ? deleteMessages(session, idx, { now }).session : session;
+    return appendMessages(base, msgs, { now, newId });
 }
 
 /** 第 i 个气泡上的收藏（没有 = null） */

@@ -29,6 +29,7 @@ import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen } from '../phone-gen.
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX } from '../../../phone-data.js';
 import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl } from './chat-ui.js';
 import { showPhoneNotice } from './chat-notify.js';
+import { openAssembly } from './chat-assembly.js';
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
@@ -47,6 +48,13 @@ let live = null;
 const notices = new Map();
 /** 没发出去的草稿（只在内存里，按会话分开；刷新就没了） */
 const drafts = new Map();
+/** 点了发送、到 startReply 把请求发出去之前的这一小段（要等用户消息落盘）：再点一次 / 再按 Enter 都不处理。
+ *  为什么：doSend 先清空输入框再 await 写入，这时发送键还没变「停止」，第二下点击读到空文本、会跳过写入直接请求回复，请求抢在用户消息落盘前发出，模型回的就是没看到这句话的旧内容 */
+let sending = false;
+/** 断网失败后「连上了自动重发一次」的等待：{id, sig, fn}。sig = 失败时这个会话的样子（条数 + 最后一条的 id），回来时对不上就不发（用户期间改过 / 清空过 / 发过新的） */
+let waitOnline = null;
+/** 每个会话最近一次请求是不是「重新生成」（重试 / 自动重发要沿用） */
+const regens = new Map();
 const el = {};
 
 export const roomSessionId = () => sid;
@@ -127,7 +135,8 @@ export async function openRoom(id, { focus = null } = {}) {
 
 /** 标题栏要显示的东西（对方头像 + 名字 + 「⋯」） */
 function header(s) {
-    return { avatar: avatarEl(locked ? '' : card?.avatar ?? '', nameNow(s), { cls: 'ph-chat-av-sm' }), name: nameNow(s), onMenu: roomMenu };
+    // 标题栏只显示名字，不放头像（用户定的）
+    return { avatar: null, name: nameNow(s), onMenu: roomMenu };
 }
 
 /** 离开聊天画面（回列表、切栏、换会话）。生成照常在后台进行 */
@@ -194,7 +203,19 @@ function bubbleContent(m) {
     return { node: h('span', { class: 'ph-bub-text' }, m.content), sticker: false };
 }
 
-function bubbleRow(m, i, s, mine) {
+/** 气泡属于哪个「说话人」：同一个人连续发的算一组（系统行不成组） */
+const speaker = m => (m.role === 'system' ? '' : m.role === 'user' ? 'me' : 'them');
+/** 一组里的位置：first = 组里第一个（只有它带头像、上边两角大圆角），last = 最后一个（下边两角大圆角）。
+ *  中间隔了日期行（天不同）或换了说话人就是新的一组。contLast：这条后面紧跟着生成中的气泡 / 「正在输入」，所以它不是最后一个 */
+function groupPos(msgs, i, contLast) {
+    const m = msgs[i], who = speaker(m);
+    const same = n => n && speaker(n) === who && dayKey(n.at) === dayKey(m.at);
+    return { first: !who || !same(msgs[i - 1]), last: !who || (!same(msgs[i + 1]) && !(contLast && i === msgs.length - 1 && who === 'them')) };
+}
+/** 没有头像的位置：占着同样的宽度，让气泡对齐不变 */
+const avatarGap = () => h('span', { class: 'ph-chat-av ph-chat-av-gap', 'aria-hidden': 'true' });
+
+function bubbleRow(m, i, s, mine, pos) {
     if (m.role === 'system') return h('div', { class: 'ph-bub-sys', 'data-i': i }, m.content);
     const me = m.role === 'user';
     const fav = favoriteAt(s, i);
@@ -207,8 +228,8 @@ function bubbleRow(m, i, s, mine) {
         'aria-label': `${me ? '我' : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
     }, node, meta);
     onLongPress(bub, at => bubbleMenu(m.id, at));
-    return h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}`, 'data-i': i },
-        me ? mine() : avatarEl(locked ? '' : card?.avatar ?? '', nameNow(s)), bub);
+    const av = !pos.first ? avatarGap() : me ? mine() : avatarEl(locked ? '' : card?.avatar ?? '', nameNow(s));
+    return h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
 }
 
 /**
@@ -227,13 +248,19 @@ async function render({ bottom } = {}) {
     const now = new Date();
     const nodes = [];
     let prevDay = '';
+    const liveHere = !!live && live.sessionId === id;   // 后面还要接生成中的气泡：最后一条对方的气泡不算这一组的最后一个
     const mine = () => avatarEl(myAv, '我', { me: true });
+    // 重新生成进行中：旧的那一批还在会话里（写回成功才替换），这里只是不画；失败 / 停了 / 回复为空时它们照原样画回来。成组和头像按「画出来的」算
+    const gone = liveHere ? new Set(live.replaces) : new Set();
+    const shown = s.messages.filter(m => !gone.has(m.id));
+    let j = 0;
     s.messages.forEach((m, i) => {
+        if (gone.has(m.id)) return;
         const day = dayKey(m.at);
         if (day !== prevDay) { nodes.push(h('div', { class: 'ph-chat-day' }, h('span', null, dayLabel(m.at, now)))); prevDay = day; }
-        nodes.push(bubbleRow(m, i, s, mine));
+        nodes.push(bubbleRow(m, i, s, mine, groupPos(shown, j++, liveHere)));
     });
-    if (!s.messages.length) nodes.push(h('p', { class: 'ph-chat-hint', 'data-fk': 'chat-room-empty' }, locked ? '没有聊天记录。' : '还没有消息。说点什么吧——一行一个气泡。'));
+    if (!shown.length) nodes.push(h('p', { class: 'ph-chat-hint', 'data-fk': 'chat-room-empty' }, locked ? '没有聊天记录。' : '还没有消息。说点什么吧——一行一个气泡。'));
     // 「重新生成」：最后一批回复下面的一个小 ↻（替换这一批，用户定的）。卡删了、正在回复时不出
     if (!locked && !isPhoneBusy() && lastBatch(s.messages).length) {
         nodes.push(h('div', { class: 'ph-bub-regen-row' },
@@ -251,11 +278,14 @@ async function render({ bottom } = {}) {
 function paintLive() {
     if (!live || live.sessionId !== sid) { el.live.replaceChildren(); return; }
     const stick = nearBottom();
-    const av = () => avatarEl(card?.avatar ?? '', nameNow(sessionNow()));
-    const rows = live.bubbles.map(b => h('div', { class: 'ph-bub-row them live' }, av(),
+    const msgs = (sessionNow()?.messages ?? []).filter(m => !live.replaces.includes(m.id));
+    const prevThem = msgs.length > 0 && speaker(msgs[msgs.length - 1]) === 'them';   // 接在对方上一组后面：不再带头像
+    const av = k => (k === 0 && !prevThem ? avatarEl(card?.avatar ?? '', nameNow(sessionNow())) : avatarGap());
+    const cls = k => `ph-bub-row them live${k === 0 && !prevThem ? ' grp-first' : ' cont'}`;
+    const rows = live.bubbles.map((b, k) => h('div', { class: cls(k) }, av(k),
         h('div', { class: 'ph-bub' }, b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content))));
     // 没写完的那一行：只画三个点（不逐字蹦，用户定的）。一个字都还没来时也画，告诉用户 TA 在打字
-    rows.push(h('div', { class: 'ph-bub-row them live' }, av(),
+    rows.push(h('div', { class: cls(live.bubbles.length) + ' grp-last' }, av(live.bubbles.length),
         h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i'))));
     el.live.replaceChildren(...rows);
     if (stick) toBottom();
@@ -288,7 +318,7 @@ function paintCompose() {
     el.notice.hidden = !nt;
     if (nt) {
         el.notice.replaceChildren(h('span', { 'data-fk': 'chat-notice-text' }, nt),
-            !locked ? h('button', { type: 'button', 'data-fk': 'chat-retry', disabled: !!blocked || isPhoneBusy(), onclick: () => startReply(sid) }, '重试') : null,
+            !locked ? h('button', { type: 'button', 'data-fk': 'chat-retry', disabled: !!blocked || isPhoneBusy(), onclick: () => startReply(sid, { regenerate: regens.get(sid) === true }) }, '重试') : null,
             h('button', { type: 'button', class: 'ph-chat-notice-x', 'data-fk': 'chat-notice-close', 'aria-label': '关掉这条提示', onclick: () => { notices.delete(sid); paintCompose(); } }, '×'));
     }
 }
@@ -311,10 +341,15 @@ function flashBubble(i) {
 
 /** 点发送 / 电脑上按 Enter */
 async function doSend() {
-    if (!sid || locked) return;
+    if (!sid || locked || sending) return;
     const why = phoneWriteBlocked();
     if (why) { toast(why); return; }
     if (isPhoneBusy()) return;                 // 发送键这时是「停止」或灰的；Enter 也一样不发，文字留在框里
+    sending = true;
+    try { await sendAndReply(); } finally { sending = false; }
+}
+
+async function sendAndReply() {
     const id = sid, text = el.ta.value;
     el.ta.value = '';
     drafts.delete(id);
@@ -328,7 +363,7 @@ async function doSend() {
         return;
     }
     toBottom();
-    startReply(id);
+    startReply(id);   // 它的第一个 await 之前就同步立起了忙碌标记，所以返回后 sending 可以放开：发送键已经是「停止」
 }
 
 /**
@@ -336,10 +371,14 @@ async function doSend() {
  * @param {string} id
  * @param {{regenerate?: boolean}} [o]
  */
-export async function startReply(id, { regenerate = false } = {}) {
+export async function startReply(id, { regenerate = false, auto = false } = {}) {
     if (isPhoneBusy()) { toast('手机里正在回复，等这次结束再发'); return; }
+    if (!auto) cancelWaitOnline();             // 用户自己点了重试 / 发了新消息：不再等断网恢复
     notices.delete(id);
-    live = { sessionId: id, bubbles: [], pending: '' };
+    regens.set(id, regenerate);                // 重试 / 断网后的自动重发沿用同一个选项（重新生成失败了，重试仍是替换，不是再接一批）
+    // 重新生成：先按「最后一批」把要被替换的旧气泡藏起来（和数据层认的是同一批）；流式开始后以 onProgress 给的 replaces 为准
+    const sess = sessionNow();
+    live = { sessionId: id, bubbles: [], pending: '', replaces: regenerate && sess?.id === id ? lastBatch(sess.messages).map(m => m.id) : [] };
     let r;
     // phoneReply 一开始（第一个 await 之前）就同步地立起忙碌标记，所以下面马上重画输入区时，发送键已经能换成「停止」
     const p = phoneReply(id, {
@@ -348,6 +387,7 @@ export async function startReply(id, { regenerate = false } = {}) {
             if (live?.sessionId !== id) return;
             live.bubbles = pr.bubbles;
             live.pending = pr.pending;
+            if (Array.isArray(pr.replaces) && pr.replaces.join() !== live.replaces.join()) { live.replaces = pr.replaces; if (sid === id) render(); }
             if (sid === id) paintLive();
         },
     });
@@ -356,12 +396,40 @@ export async function startReply(id, { regenerate = false } = {}) {
     live = null;
     for (const note of r.notes ?? []) toast(note);
     if (r.error) {
-        const text = r.error === '回复是空的' ? 'TA 的回复是空的（什么都没收到）。' : `没回成：${r.error}`;
+        // 浏览器认为断网：提示改成「连上后自动重发」，并等一次 online。只有断网才自动重试——接口报错、key 不对这类在线时的失败自动重试只会白花额度，照旧留手动的「重试」
+        const offline = !auto && navigator.onLine === false;
+        const text = offline ? '网络断开了，连上后自动重发。' : r.error === '回复是空的' ? 'TA 的回复是空的（什么都没收到）。' : `没回成：${r.error}`;
         notices.set(id, text);
+        if (offline) await armWaitOnline(id);
         if (!ctx.isShowing(id)) toast(text, 'error');
     }
     if (sid) await render();                   // 不管开着的是哪个会话：忙碌结束了，发送键 / ↻ 要恢复
     if (r.added > 0 && !ctx.isShowing(id)) notifyReply(id, r.added);
+}
+
+function cancelWaitOnline() {
+    if (waitOnline) removeEventListener('online', waitOnline.fn);
+    waitOnline = null;
+}
+const sigOf = s => (s ? `${s.messages.length}:${s.messages[s.messages.length - 1]?.id ?? ''}` : '');
+
+/** 等一次 online：连上后若这个会话还在、样子没变，就等同点一次「重试」（只这一次，再失败不再自动） */
+async function armWaitOnline(id) {
+    cancelWaitOnline();
+    const sig = sigOf(await getSession(id).catch(() => null));
+    const fn = async () => {
+        if (waitOnline?.fn !== fn) return;
+        cancelWaitOnline();
+        const s = await getSession(id).catch(() => null);
+        if (!s || sigOf(s) !== sig || await sessionLocked(s)) {
+            // 对不上就不发；提示改掉，免得还写着「会自动重发」
+            if (s && notices.has(id)) { notices.set(id, '网络断开过，聊天内容之后有变动，没有自动重发。可以点「重试」。'); if (sid === id) paintCompose(); }
+            return;
+        }
+        startReply(id, { auto: true, regenerate: regens.get(id) === true });
+    };
+    waitOnline = { id, sig, fn };
+    addEventListener('online', fn);
 }
 
 /** 回复到了、但用户没在看这个会话：顶上滑下一条通知 */
@@ -490,11 +558,15 @@ function roomMenu(btn) {
         { label: '清空聊天记录', fk: 'room-clear', danger: true, disabled: !!why, why,
             onclick: async () => {
                 if (!await askConfirm({ title: '清空和 TA 的聊天记录？', text: '所有消息和收藏都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
+                cancelWaitOnline();
                 run(() => clearSessionMessages(id));
             } },
+        { label: '拼装', fk: 'room-assembly', disabled: !!locked, why: locked ? '角色卡已删除，没法拼装' : '',
+            onclick: () => openAssembly(s) },
         { label: '删除好友', fk: 'room-delete', danger: true, disabled: !!why, why,
             onclick: async () => {
                 if (!await askConfirm({ title: `删除好友「${nameNow(s)}」？`, text: '聊天记录和收藏都会删掉（角色卡本身不动，之后还能再加回来）。', ok: '删除' })) return;
+                cancelWaitOnline();
                 const ok = await run(async () => { await deleteSession(id); return true; });
                 if (ok && sid === id) { roomLeft(); ctx.leaveRoom(); }
             } },
