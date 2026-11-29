@@ -36,6 +36,9 @@ export const THEMES = [
     ] } },
     // 胶卷 / 印样：浅色是看片台（乳白底 + 胶卷盒的暖黄），深色是暗房（近黑底 + 安全灯的暗红）。全是 CSS，没有素材文件。设想见 docs/theme-film-plan.md
     { id: 'mivida', name: 'mi vida' },
+    // 雪山 / 夜空 / 一点墨西哥的热色：深色是夜空蓝黑 + 雪白的字，浅色是白里带蓝的雪原，玫红为主、万寿菊橙为辅。设想见 docs/theme-altitude-plan.md
+    // 素材在 themes/senorita/：雪山（用户的照片描成色块再清理，深浅共用，CSS 上色）和白天的大星体；做法见 style.css 里 señorita 段末尾
+    { id: 'senorita', name: 'señorita' },
 ];
 
 export const DEFAULT_THEME = 'default';

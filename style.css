@@ -716,6 +716,251 @@
   :root[data-theme="mivida"] #inspector::before { box-shadow: 1px 0 0 var(--line); }
 }
 
+/* ───────────── señorita ─────────────
+   科幻 / 说唱 / 滑板 / 雪山 / 孤独 / 外太空 / 墨西哥。底色是冷的（深色 = 夜空的蓝黑 + 雪白的字；浅色 = 白天的雪原，白里带一点蓝），
+   强调色是热的（墨西哥玫红为主，万寿菊橙为辅），冷底上只点一两处：孤独感靠大片留白和那一点热色的反差。设想见 docs/theme-altitude-plan.md。
+   · 小标签（徽标、楼层号、时间、表头、各种计数）= 仪表读数：等宽、大写、拉开字距；
+   · 标题 = 又粗又斜的窄体（Bahnschrift 的粗体窄体 + 斜体；中文落到雅黑 / 苹方的粗体，斜体只是浏览器合成的那一点，不硬凹）；
+   · 按钮 = 贴纸：圆角 + 白色描边 + 一点偏移的投影（不歪斜、不旋转，点按和对齐不受影响）；主按钮是玫红贴纸；
+   · 输入区有一点砂纸颗粒（内联 SVG 噪点当背景，平铺，算一次就缓存，不用 CSS 滤镜）；
+   · 右侧面板左下角是一座雪山（用户的照片描成色块再清理，深浅共用一份图形，CSS 上色）：浅色背后是带淡斑纹的巨大星体，深色是稀疏的星，山顶一个玫红小点。见本段末尾。 */
+:root[data-theme="senorita"] {
+  --bg: #f2f6fb;                   /* 雪原：白里带蓝 */
+  --panel: #ffffff;
+  --panel-2: #e9eff7;
+  --line: #d3dce8;
+  --text: #0f1726;                 /* 夜空色的字 */
+  --dim: #556276;
+  --accent: #c8155f;               /* 墨西哥玫红（能写字的那一档） */
+  --accent-text: #ffffff;
+  --user-bg: #e6edf7;              /* 冷的：用户的楼 / 气泡不用热色 */
+  --bot-bg: #ffffff;
+  --se-rose: #d1105f;              /* 贴纸主按钮的玫红（白字 ≥ 4.5:1） */
+  --se-on-rose: #ffffff;
+  --se-marigold: #f59e0b;          /* 万寿菊橙：只做点缀（当前页签的线、进度条、播放中的那一点），不写字 */
+  --se-sticker-edge: #ffffff;      /* 贴纸的白描边 */
+  --se-sticker-shadow: rgb(15 23 38 / .22);
+  --se-label: #4d5a6e;             /* 仪表读数的小字 */
+  --se-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .06 0 0 0 0 .09 0 0 0 0 .15 0 0 0 -1.6 1.15'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.28'/%3E%3C/svg%3E");
+  --se-planet: #e0e8f2;            /* 白天看到的巨大星体：比天空略深一点（手机壁纸的大圆弧用）*/
+  --se-ring: rgb(87 110 145 / .2);
+  --se-star: #ffffff;
+  --hl-bg: rgb(209 16 95 / .14);
+  --hl-line: #c8155f;
+  --hl-flash-bg: rgb(245 158 11 / .45);
+  --ok: #157a52;
+  --bad: #c0262d;
+  --warn: #9a5b00;
+  --info: #2f62b0;
+  --scrim: rgb(15 23 38 / .42);
+  --cmp-same: #157a52;
+  --cmp-diff: #c56a00;
+  --level-always: #c0262d;
+  --level-chat: #c56a00;
+  --level-minute: #b08a00;
+  --hint-neutral: #7d8899;
+  --src-prompt: #5a4fc4;
+  --src-marker: #0f7a86;
+  --src-chat: #556276;
+  --src-worldinfo: #157a52;
+  --src-depthPrompt: #9a5b00;
+  --src-example: #b0307e;
+  --src-utility: #78849a;
+  --src-prefill: #c0262d;
+  --src-memory: #0f6f8f;
+  --src-authorNote: #2f62b0;
+
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-message: 14px;
+  --radius-large: 18px;
+  --radius-small: 6px;
+  --radius-tiny: 2px;
+  --radius-pill: 999px;
+  --shadow-control: 1px 2px 0 var(--se-sticker-shadow);
+  --shadow-pop: 0 6px 18px rgb(15 23 38 / .16);
+  --shadow-dialog: 0 14px 40px rgb(15 23 38 / .24);
+  --shadow-dropdown: 0 8px 26px rgb(15 23 38 / .2);
+  --control-line: #c2cddb;
+
+  --se-font-head: Bahnschrift, "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Microsoft YaHei UI", "PingFang SC", sans-serif-condensed, sans-serif;
+  --se-font-mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, ui-monospace, monospace;
+  --font-mono: var(--se-font-mono);
+
+  accent-color: var(--se-rose);
+  scrollbar-color: #b9c5d6 transparent;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] {
+    /* 夜：蓝黑的天，雪白的字 */
+    --bg: #060a14;
+    --panel: #0b111f;
+    --panel-2: #0f1729;
+    --line: #1e2a42;
+    --text: #f2f5fa;
+    --dim: #97a5bb;
+    --accent: #ff5c9e;             /* 玫红在蓝黑底上要亮一档才写得了字 */
+    --accent-text: #180510;
+    --user-bg: #121c33;
+    --bot-bg: #0b111f;
+    --se-marigold: #ffb238;
+    --se-sticker-edge: rgb(242 245 250 / .82);
+    --se-sticker-shadow: rgb(0 0 0 / .55);
+    --se-label: #a3b0c4;
+    --se-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .95 0 0 0 0 .96 0 0 0 0 1 0 0 0 -1.6 1.15'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.16'/%3E%3C/svg%3E");
+    --se-star: #f2f5fa;
+    --control-line: #2c3a56;
+    --hl-bg: rgb(255 92 158 / .22);
+    --hl-line: #ff5c9e;
+    --hl-flash-bg: rgb(255 178 56 / .45);
+    --ok: #5fd39a;
+    --bad: #ff7b7f;
+    --warn: #f0b552;
+    --info: #86b2f2;
+    --scrim: rgb(2 5 12 / .7);
+    --cmp-same: #5fd39a;
+    --cmp-diff: #f2a14a;
+    --level-always: #ff7b7f;
+    --level-chat: #f2a14a;
+    --level-minute: #e6cb5c;
+    --hint-neutral: #7f8ca2;
+    --src-prompt: #a69cff;
+    --src-marker: #5fd0d9;
+    --src-chat: #97a5bb;
+    --src-worldinfo: #5fd39a;
+    --src-depthPrompt: #f0b552;
+    --src-example: #f08ccf;
+    --src-utility: #a3adbd;
+    --src-prefill: #ff7b7f;
+    --src-memory: #67c9ec;
+    --src-authorNote: #86b2f2;
+    --shadow-pop: 0 6px 18px rgb(0 0 0 / .5);
+    --shadow-dialog: 0 14px 40px rgb(0 0 0 / .65);
+    --shadow-dropdown: 0 8px 26px rgb(0 0 0 / .6);
+    scrollbar-color: #2c3a56 transparent;
+    color-scheme: dark;
+  }
+}
+
+/* ── señorita：字 ── 标题又粗又斜的窄体；小标签是仪表读数 */
+:root[data-theme="senorita"] :is(.brand, #tabs button, .section-title, .bk-head, .mes_name) {
+  font-family: var(--se-font-head); font-stretch: condensed; font-weight: 800; font-style: italic; text-transform: uppercase; letter-spacing: .03em;
+}
+:root[data-theme="senorita"] #tabs button:not(.active) { font-weight: 600; }
+:root[data-theme="senorita"] .brand { letter-spacing: .06em; }
+:root[data-theme="senorita"] :is(.badge, .mes_idx, .arch-sub, .arch-last, .arch-count, .legend, .usage-pct, .mes_swipes .swipes_counter, table.grid th, .an-mark, .keys) {
+  font-family: var(--se-font-mono); letter-spacing: .06em;
+}
+:root[data-theme="senorita"] :is(.badge, .mes_idx, table.grid th) { text-transform: uppercase; }
+:root[data-theme="senorita"] .mes_idx { color: var(--se-label); font-size: 11px; }
+
+/* ── señorita：聊天 ── 留白多一点：楼之间不画框，角色的楼是一张白卡片（深色是比夜空亮一点的蓝黑），用户的楼是冷的冰蓝；热色只在名字前面的一小点。
+   :where 包住主题前缀：卡的美化 `.mes { background: … }` 照样压得过 */
+:root[data-theme="senorita"] #chat { gap: 14px; }
+:root[data-theme="senorita"] .mes[data-role="assistant"] .mes_name::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--se-rose); margin-right: 6px; vertical-align: .18em; }
+:root[data-theme="senorita"] .mes.mes-hidden { opacity: .7; border-color: var(--line); }
+
+/* ── señorita：按钮 = 贴纸 ── 白描边（box-shadow 的一圈，不占地方）+ 偏移投影；不歪斜不旋转 */
+:root[data-theme="senorita"] button.primary {
+  background: var(--se-rose); border-color: var(--se-rose); color: var(--se-on-rose); font-weight: 700;
+  box-shadow: 0 0 0 2px var(--se-sticker-edge), 2px 3px 0 2px var(--se-sticker-shadow);
+}
+:root[data-theme="senorita"] button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+:root[data-theme="senorita"] button:not(.primary, .ghost, #tabs button, .arch-main, .usage-head, .wbook-toggle, .linkbtn, .import-menu-item):hover:not(:disabled) { border-color: var(--text); }
+:root[data-theme="senorita"] :is(button.ghost, #tabs button, .arch-main, .usage-head, .wbook-toggle, .linkbtn, .import-menu-item, .mp-warn, .seg-edit-btn) { box-shadow: none; }
+:root[data-theme="senorita"] button:disabled { box-shadow: none; }
+:root[data-theme="senorita"] :is(input, textarea, select) { box-shadow: none; }
+:root[data-theme="senorita"] :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:root[data-theme="senorita"] :is(input, textarea, select):focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+:root[data-theme="senorita"] .hl-btn, :root[data-theme="senorita"] .pwa-update-banner { background: var(--se-rose); border-color: var(--se-rose); color: var(--se-on-rose); box-shadow: 0 0 0 2px var(--se-sticker-edge), 2px 3px 0 2px var(--se-sticker-shadow); }
+
+/* ── señorita：输入区的砂纸颗粒 ── */
+:root[data-theme="senorita"] #send_form, :root[data-theme="senorita"] #script-buttons { background-image: var(--se-grain); }
+
+/* ── señorita：页签、当前项 ── 当前页签下面一条万寿菊橙的线（橙只出现在这类点缀上） */
+:root[data-theme="senorita"] #tabs button.active { border-bottom-color: var(--se-marigold); border-bottom-width: 3px; }
+:root[data-theme="senorita"] :is(.arch-card.current, .arch-chat.current) { border-color: var(--line); box-shadow: inset 3px 0 0 var(--accent); }
+:root[data-theme="senorita"] #tab-persona .persona-item.active { border-color: var(--line); box-shadow: inset 3px 0 0 var(--accent); }
+:root[data-theme="senorita"] #tab-persona .persona-item.active > .persona-head { background: transparent; }
+:root[data-theme="senorita"] :is(.mp-item.active, .ep-model.using, .batch-row.batch-picked) { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+:root[data-theme="senorita"] .toast { border-left-color: var(--se-rose); }
+:root[data-theme="senorita"] .budget-meter > i { background: var(--se-marigold); }
+:root[data-theme="senorita"] ::selection { background: rgb(209 16 95 / .2); }
+
+/* ── señorita：右侧面板左下角的装饰（和 Princesse 的装饰图同一处）：雪山 ──
+   山是用户找的照片描成的色块图（VTracer 描完再清理：只留山体和前景山坡、去掉天空 / 星星 / 星体、抽稀成折线，见 themes/senorita/），
+   深浅两色共用同一份图形，颜色全由下面的变量给（用 CSS mask 取形状）：
+     ::before = 山体的剪影（themes/senorita/ridge-body.svg），涂「雪面」色；
+     ::after  = 岩面 + 轮廓 + 前景山坡（themes/senorita/ridge-rock.svg），涂「岩面」色，叠在雪面上。
+   天上的东西画在 #inspector 自己的背景层里（在两层山的后面）：浅色是巨大的星体（themes/senorita/planet.svg，带很淡的斑纹），深色是稀疏几颗星；
+   两种模式山顶都有一个很小的玫红色光点（像观测站亮着的灯）。都在面板内容后面（z-index:-1 + isolation），浅色里卡片有底色，图只在空白处露出来。
+   深色里没有星体，浅色里没有星星（用户定的）。窄屏抽屉里整体缩小。 */
+:root[data-theme="senorita"] {
+  --se-mtn-w: 440px;               /* 山的宽度（图是 1080 × 372，高度按比例） */
+  --se-mtn-left: -8px;
+  --se-snow: #fbfdff;              /* 雪面：浅色里是比面板略亮的白 */
+  --se-snow-op: .95;
+  --se-rock: #8ea1bd;              /* 岩面 / 山坡：灰蓝 */
+  --se-rock-op: .5;
+  --se-sky: url("themes/senorita/planet.svg") left -40px bottom 36px / 500px 500px no-repeat;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] {
+    --se-snow: #e6edf7;            /* 雪面：雪白，压暗一点免得抢字 */
+    --se-snow-op: .5;
+    --se-rock: #02040a;            /* 岩面 / 山坡：比面板更黑，挡住后面的星星 */
+    --se-rock-op: .92;
+    --se-sky:
+      radial-gradient(circle, var(--se-star) 0 1.4px, transparent 2px) left 46px bottom 300px / 6px 6px no-repeat,
+      radial-gradient(circle, var(--se-star) 0 1px, transparent 1.5px) left 170px bottom 236px / 6px 6px no-repeat,
+      radial-gradient(circle, rgb(242 245 250 / .8) 0 1.8px, transparent 2.6px) left 268px bottom 340px / 8px 8px no-repeat,
+      radial-gradient(circle, var(--se-star) 0 1px, transparent 1.5px) left 330px bottom 205px / 6px 6px no-repeat,
+      radial-gradient(circle, rgb(242 245 250 / .7) 0 1.2px, transparent 1.8px) left 96px bottom 214px / 6px 6px no-repeat,
+      radial-gradient(circle, var(--se-star) 0 1px, transparent 1.5px) left 392px bottom 286px / 6px 6px no-repeat,
+      radial-gradient(circle, rgb(242 245 250 / .6) 0 .9px, transparent 1.4px) left 20px bottom 182px / 6px 6px no-repeat;
+  }
+}
+:root[data-theme="senorita"] #inspector {
+  isolation: isolate; overflow: hidden;
+  background:
+    radial-gradient(circle, var(--se-rose) 0 1.6px, rgb(209 16 95 / .35) 2.4px, transparent 6px) left var(--se-dot-x, 124px) bottom var(--se-dot-y, 138px) / 12px 12px no-repeat,
+    var(--se-sky), var(--panel-2);
+}
+@media (min-width: 901px) { :root[data-theme="senorita"] #inspector { position: relative; } }
+:root[data-theme="senorita"] #inspector::before,
+:root[data-theme="senorita"] #inspector::after {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  left: var(--se-mtn-left); bottom: 0; width: var(--se-mtn-w); aspect-ratio: 1080 / 372;
+}
+:root[data-theme="senorita"] #inspector::before {
+  background: var(--se-snow); opacity: var(--se-snow-op);
+  -webkit-mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat, linear-gradient(to right, #000 72%, transparent);
+  -webkit-mask-composite: source-in;
+  mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat intersect, linear-gradient(to right, #000 72%, transparent);   /* 右端淡出，不留一条硬边 */
+}
+:root[data-theme="senorita"] #inspector::after {
+  background: var(--se-rock); opacity: var(--se-rock-op);
+  -webkit-mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat, linear-gradient(to right, #000 72%, transparent);
+  -webkit-mask-composite: source-in;
+  mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat intersect, linear-gradient(to right, #000 72%, transparent);   /* 右端淡出，不留一条硬边 */
+}
+@media (max-width: 900px) {
+  /* 窄屏抽屉：山缩小，星体 / 星星跟着往下挪（玫红小点照新宽度算：-6 + 339/1080×320 ≈ 94，高 110 − 6） */
+  :root[data-theme="senorita"] { --se-mtn-w: 320px; --se-mtn-left: -6px; --se-dot-x: 88px; --se-dot-y: 98px; }
+  :root[data-theme="senorita"] { --se-sky: url("themes/senorita/planet.svg") left -30px bottom 26px / 360px 360px no-repeat; }
+}
+@media (max-width: 900px) and (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] {
+    --se-sky:
+      radial-gradient(circle, var(--se-star) 0 1.4px, transparent 2px) left 34px bottom 220px / 6px 6px no-repeat,
+      radial-gradient(circle, var(--se-star) 0 1px, transparent 1.5px) left 124px bottom 172px / 6px 6px no-repeat,
+      radial-gradient(circle, rgb(242 245 250 / .8) 0 1.8px, transparent 2.6px) left 196px bottom 248px / 8px 8px no-repeat,
+      radial-gradient(circle, var(--se-star) 0 1px, transparent 1.5px) left 240px bottom 150px / 6px 6px no-repeat,
+      radial-gradient(circle, rgb(242 245 250 / .7) 0 1.2px, transparent 1.8px) left 70px bottom 156px / 6px 6px no-repeat;
+  }
+}
+
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body {
@@ -1522,3 +1767,6 @@ details[open] > .scr-head::before { content: '▾'; }
   box-shadow: inset 0 1px 0 var(--mv-sheen);
   padding-top: 8px; padding-bottom: 8px;
 }
+/* ───────────── señorita（排在共用规则之后的部分） ─────────────
+   故意只有 .mes 的优先级（卡的美化照样压得过），所以写在共用的 .mes 规则之后。主题的其余规则在文件前面「主题」位置的 señorita 段。 */
+:where(:root[data-theme="senorita"]) .mes { border-color: transparent; box-shadow: 0 1px 0 var(--line); }
