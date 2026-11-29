@@ -7,14 +7,17 @@
 // UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
 import { h } from '../../dom.js';
-import { phoneWriteBlocked } from '../phone-store.js';
-import { addEvent, editEvent, deleteEvent, getEvent, calendarFriends } from '../calendar-store.js';
-import { cardInfo, askConfirm } from './chat-ui.js';
+import { phoneWriteBlocked, phoneMem } from '../phone-store.js';
+import { addEvent, editEvent, deleteEvent, getEvent, calendarFriends, calendarGroups } from '../calendar-store.js';
+import { cardInfo, askConfirm, chatName } from './chat-ui.js';
+import { isPrivateChat, isGroupTarget } from '../../../phone-kind.js';
 import { sayError } from './me-common.js';
 import { WHAT_MAX, HOUR_N_MIN, HOUR_N_MAX } from '../../../phone-calendar.js';
 
 /** 删了卡（或者删了好友）的人在「给谁」里的名字（2026-11-30 用户定的文案，和朋友圈一致） */
 export const NOT_FRIEND = '还不是好友';
+/** 删掉了的群（或群里成员的卡都删了）在「给谁」和议程里的名字（2026-11-30） */
+export const NOT_GROUP = '群聊已删除';
 
 const pad = n => String(n).padStart(2, '0');
 const dateValue = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -54,7 +57,7 @@ export function buildCalEdit({ repaint, onDone }) {
             note, byNote,
             field('事由', what),
             field('日期和时间', h('div', { class: 'ph-cal-when' }, date, time), h('span', { class: 'ph-cal-dim' }, '可以选过去的时间：那就直接是一条已结束的记录。')),
-            field('给谁', h('label', { class: 'ph-cal-radio' }, whoAll, '所有好友（以后加的也算）'), h('label', { class: 'ph-cal-radio' }, whoSome, '选几个好友'), friendsBox),
+            field('给谁', h('label', { class: 'ph-cal-radio' }, whoAll, '所有好友（以后加的也算；不含群聊）'), h('label', { class: 'ph-cal-radio' }, whoSome, '选几个好友或群'), friendsBox),
             field('重复', h('div', { class: 'ph-cal-when' }, rep, repNRow)),
             msg),
         h('div', { class: 'ph-cal-edit-foot' }, del, h('span', { class: 'ph-cal-grow' }), save));
@@ -74,14 +77,18 @@ export function buildCalEdit({ repaint, onDone }) {
     }
 
     async function paintFriends(selected) {
-        const [friends, cards] = await Promise.all([calendarFriends(), cardInfo().catch(() => new Map())]);
-        const ids = [...new Set([...friends.map(f => f.cardId), ...selected])];
+        const [friends, groups, cards] = await Promise.all([calendarFriends(), calendarGroups(), cardInfo().catch(() => new Map())]);
+        // 群（2026-11-30）：也能选，值是 'g:<会话 id>'；「所有好友」不包含群
+        const gname = new Map(groups.map(g => [g.target, chatName(phoneMem.index.sessions?.[g.sessionId] ?? {}, cards)]));
+        const ids = [...new Set([...friends.map(f => f.cardId), ...groups.map(g => g.target), ...selected])];
         const known = new Set(friends.map(f => f.cardId));
         if (!ids.length) { friendsBox.replaceChildren(h('p', { class: 'ph-cal-dim', 'data-fk': 'cal-no-friends' }, '还没有好友。先去 Chats 添加朋友。')); return; }
+        const remark = id => Object.values(phoneMem.index.sessions ?? {}).find(e => isPrivateChat(e) && e.cards[0] === id && e.title)?.title;
         friendsBox.replaceChildren(...ids.map(id => {
-            const cb = h('input', { type: 'checkbox', value: id, 'data-fk': 'cal-friend' });
+            const cb = h('input', { type: 'checkbox', value: id, 'data-fk': isGroupTarget(id) ? 'cal-group' : 'cal-friend' });
             cb.checked = selected.includes(id);
-            return h('label', { class: 'ph-cal-friend' }, cb, known.has(id) ? (cards.get(id)?.name || '好友') : NOT_FRIEND);
+            const label = isGroupTarget(id) ? (gname.has(id) ? `群聊：${gname.get(id)}` : NOT_GROUP) : known.has(id) ? (remark(id) || cards.get(id)?.name || '好友') : NOT_FRIEND;
+            return h('label', { class: 'ph-cal-friend' }, cb, label);
         }));
     }
 

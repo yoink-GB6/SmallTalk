@@ -24,7 +24,8 @@ import { momMem, ensureMomentsLoaded, bumpRoundCount } from './moments-store.js'
 import { runMomentsRound, reactionsBusy } from './moments-gen.js';
 import { roundsRemaining, roundCandidates } from '../../phone-moments.js';
 import { isShowingSession } from './chat/chat-app.js';
-import { roomRefresh } from './chat/chat-room.js';
+import { roomRefresh, noticeFor } from './chat/chat-room.js';
+import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
 import { showPhoneNotice } from './chat/chat-notify.js';
 import { cardInfo, themAvatarUrl } from './chat/chat-ui.js';
 import { phoneModelRef, previewOf } from '../../phone-data.js';
@@ -77,16 +78,17 @@ function gate() {
         ?? modelProblem();
 }
 
-/** 现在有哪些单聊好友（会话 id；按目录算，不用把会话整条读出来） */
-const singleIds = () => Object.entries(phoneMem.index.sessions ?? {}).filter(([, e]) => Array.isArray(e?.cards) && e.cards.length === 1).map(([id]) => id);
+/**
+ * 现在有哪些会话能进轮换（会话 id；按目录算，不用把会话整条读出来）：私聊好友 + 群聊（2026-11-30 拉群：群整体当一个会话加入同一个轮换、共用每日次数）。
+ * 卡还在不在由 proactiveCandidates / dueSessions 按现读的会话再判断（phone-auto.js liveChat）。
+ */
+const chatIds = () => Object.entries(phoneMem.index.sessions ?? {}).filter(([, e]) => isPrivateChat(e) || isGroupChat(e)).map(([id]) => id);
 
-/** 回复到了、人不在这个会话：顶上滑下一条通知（和手动发送时同一个通知） */
+/** 回复到了、人不在这个会话：顶上滑下一条通知（和手动发送时同一个通知；群聊的标题是群名、内容带说话人，chat-room.js noticeFor） */
 async function notify(id, added) {
     const s = await getSession(id).catch(() => null);
     if (!s) return;
-    const first = s.messages[s.messages.length - added];
-    const c = (await cardInfo().catch(() => new Map())).get(s.cards[0]);
-    showPhoneNotice({ sessionId: id, title: s.title || c?.name || '新消息', text: previewOf(first) || '发来一条消息', avatar: await themAvatarUrl(s.chatAvatar?.img, c?.avatar ?? '') });
+    showPhoneNotice(await noticeFor(s, added));
 }
 
 /** 发一次自动请求（phoneReply 的 auto），结果只记日志；不抛错 */
@@ -123,7 +125,7 @@ async function doCheck({ now, rand, reason }) {
         const stop = why => { out.stop = why; return out; };
         let why = baseGate();
         if (why) return stop(why);
-        const ids = singleIds();
+        const ids = chatIds();
         if (!ids.length) return stop('一个好友都没有');
         // 主动消息的总开关关着、朋友圈的轮次也是 0（或今天用完了）：什么都不用做
         const autoOn = autoSettings(phoneMem.record).on;

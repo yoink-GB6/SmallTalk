@@ -11,7 +11,7 @@
 import { h, toast } from '../../dom.js';
 import { listSessions } from '../phone-store.js';
 import { sendText } from '../../../reading.js';
-import { avatarEl, cardInfo, themAvatarUrl, openDialog } from '../chat/chat-ui.js';
+import { avatarEl, cardInfo, openDialog, chatName, chatAvatarUrl } from '../chat/chat-ui.js';
 import { openChatSession } from '../chat/chat-app.js';
 import { prefillDraft } from '../chat/chat-room.js';
 
@@ -26,9 +26,9 @@ export async function sendToFriend(title, quote) {
     catch (e) { toast(e?.message ?? String(e), 'error'); return; }
     if (!sessions.length) { toast('还没有好友，先去 Chat 里添加一个朋友，再回来发给 TA', 'error'); return; }
     const rows = await Promise.all(sessions.map(async s => {
-        const c = cards.get(s.cards?.[0]);
-        const name = s.title || c?.name || '角色卡已删除';
-        return { id: s.id, name, locked: !!s.locked, avatar: s.locked ? '' : await themAvatarUrl(s.avatar, c?.avatar ?? '') };
+        // 群聊（2026-11-30）也能发：名字 = 备注 > 群名 > 成员名字，头像 = 群头像 / 九宫格
+        const name = s.locked && !s.title && !s.gname ? '角色卡已删除' : chatName(s, cards);
+        return { id: s.id, name, locked: !!s.locked, avatar: s.locked ? '' : await chatAvatarUrl(s, cards).catch(() => '') };
     }));
     const { overlay, panel, close, result } = openDialog('rd-send-dialog', '发给…');
     const cancel = h('button', { type: 'button', 'data-fk': 'rd-send-cancel', onclick: () => close(null) }, '取消');

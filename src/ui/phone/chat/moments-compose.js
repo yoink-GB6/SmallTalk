@@ -144,7 +144,7 @@ export function buildCompose(c) {
     async function loadFriends() {
         try {
             const [list, cards] = await Promise.all([momentsFriends(), cardInfo().catch(() => new Map())]);
-            friends = list.map(f => ({ cardId: f.cardId, name: cards.get(f.cardId)?.name || phoneMem.index?.sessions?.[f.sessionId]?.title || '好友' }));
+            friends = list.map(f => ({ cardId: f.cardId, name: phoneMem.index?.sessions?.[f.sessionId]?.title || cards.get(f.cardId)?.name || '好友' }));   // 备注名优先（2026-11-30）
             // 草稿里勾过、现在已经不是好友的：去掉
             for (const id of [...draft.picked]) if (!friends.some(f => f.cardId === id)) draft.picked.delete(id);
         } catch { friends = []; }

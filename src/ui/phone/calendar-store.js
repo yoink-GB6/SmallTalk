@@ -17,6 +17,7 @@ import { patchPhone } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, phoneWriteBlocked, existingCardIds, notifyPhoneChange } from './phone-store.js';
 import { sessionKey } from '../../phone-backup.js';
 import { normalizeSession } from '../../phone-data.js';
+import { isGroupChat, isPrivateChat, groupTarget } from '../../phone-kind.js';
 import { CAL_KEY, normalizeCalendar, migrateAppointments, addUserEvent, updateEvent, removeEvent, agendaView } from '../../phone-calendar.js';
 
 /** 内存里的日历。别的模块只读它；改一律走下面的函数 */
@@ -152,10 +153,21 @@ export async function calendarFriends() {
     const cards = await existingCardIds();
     const out = new Map();
     for (const [id, e] of Object.entries(phoneMem.index.sessions ?? {})) {
-        const c = Array.isArray(e?.cards) && e.cards.length === 1 ? e.cards[0] : null;
+        const c = isPrivateChat(e) ? e.cards[0] : null;   // 群聊不算好友（2026-11-30；群另见 calendarGroups）
         if (c && cards.has(c) && !out.has(c)) out.set(c, id);
     }
     return [...out].map(([cardId, sessionId]) => ({ cardId, sessionId }));
+}
+
+/**
+ * 群聊（2026-11-30，types.js「群聊」）：「给谁」里能选的群——还有至少一个成员的卡在的群。{target: 'g:<会话 id>', sessionId}[]。
+ * 「所有好友」不包含群（用户定的），群要单独勾。
+ */
+export async function calendarGroups() {
+    await ensurePhoneLoaded();
+    const cards = await existingCardIds();
+    return Object.entries(phoneMem.index.sessions ?? {}).filter(([, e]) => isGroupChat(e) && (e.cards ?? []).some(c => cards.has(c)))
+        .map(([sessionId]) => ({ target: groupTarget(sessionId), sessionId }));
 }
 
 /** Calendar 页的议程（phone-calendar.js agendaView）：{upcoming, ended}。now 不给 = 现在 */

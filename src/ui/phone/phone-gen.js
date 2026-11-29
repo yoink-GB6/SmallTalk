@@ -41,6 +41,8 @@ import { effectiveWiSettings } from '../../worldinfo.js';
 import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt, fixedRules } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
+import { isGroupChat } from '../../phone-kind.js';
+import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles } from '../../phone-group.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, freshUserTexts, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
@@ -113,10 +115,66 @@ export function armAutoTimeout(ctl) {
  * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[], photos: number, urls: string[], appoint: boolean}>}
  *          notes：给人看的提醒（原来选的聊天预设已删除，改用了默认；这个接口不能看图）
  */
+/** 读一张卡：是当前 RP 卡就用内存里的（可能有还没保存的改动），否则读存储；不在 = null */
+async function readCard(id) {
+    if (id === persist.cardId && state.card) return state.card;
+    return (await store.get(cardKey(id)).catch(() => null))?.card ?? null;
+}
+
+/**
+ * 群聊这次要用的成员和世界书（2026-11-30，types.js「群聊」）：
+ *   成员 = 现在的 cards 里卡还在的（卡删了的成员不进提示；一个都不剩 = 抛错，界面上这个群本来就是「只能看」）；
+ *   labels = 成员和历史里出现过的说话人（含退了群的、卡还在的）的名字（phone-group.js memberLabels：重名加「（2）」）；
+ *   世界书 = 成员各自能用到的条目去重后、没被勾掉的（phone-group.js worldItems / selectedWorldEntries）。
+ */
+async function groupPromptParts(session) {
+    const members = [];
+    for (const id of session.cards) { const card = await readCard(id); if (card) members.push({ id, card }); }
+    if (!members.length) throw new Error('这个群里的角色卡都删了');
+    const exIds = [...new Set(session.messages.map(m => m.from).filter(id => id && !session.cards.includes(id)))];
+    const ex = [];
+    for (const id of exIds) { const card = await readCard(id); if (card) ex.push({ id, name: card.name }); }
+    const labels = memberLabels([...members.map(m => ({ id: m.id, name: m.card.name })), ...ex]);
+    const noDesc = new Set(session.group?.noDesc ?? []);
+    const group = {
+        name: groupPromptName(session, new Map(members.map(m => [m.id, labels.get(m.id)]))),
+        realName: session.group?.name ?? '',   // 用户起的群名（没起 = ''，开头那句不写名字）
+        members: members.map(m => ({ id: m.id, label: labels.get(m.id), description: m.card.description ?? '', personality: m.card.personality ?? '', scenario: m.card.scenario ?? '', withDesc: !noDesc.has(m.id) })),
+        labels,
+        ...(session.chatAvatar?.desc ? { avatarDesc: session.chatAvatar.desc } : {}),
+    };
+    const worldEntries = selectedWorldEntries(worldItems(members, state.books), session.group?.noWi);
+    // 「这一批第一行就认不出名字」时归给谁：会话里最近说过话、还是成员的那位（phone-reply.js splitReply 的 lastSpeaker）
+    const lastSpeaker = [...session.messages].reverse().find(m => m.role === 'assistant' && m.from && members.some(x => x.id === m.from))?.from ?? null;
+    return { group, cards: members.map(m => m.card), worldEntries, lastSpeaker };
+}
+
+/**
+ * 私聊请求里要并进时间线的群消息（2026-11-30，types.js「群聊」：成员私聊时知道群里聊了什么）：这张卡【现在】是成员的那些群的消息。
+ * 没有群 / 读不出来 = []（请求和没有群时逐字节一致；群坏了不能让私聊发不出去）。
+ */
+async function groupEventsFor(cardId, userName) {
+    try {
+        const ids = Object.entries(phoneMem.index.sessions ?? {}).filter(([, e]) => isGroupChat(e) && e.cards?.includes(cardId)).map(([id]) => id);
+        if (!ids.length) return [];
+        const groups = (await Promise.all(ids.map(id => getSession(id).catch(() => null)))).filter(Boolean);
+        const all = [...new Set(groups.flatMap(g => [...g.cards, ...g.messages.map(m => m.from).filter(Boolean)]))];
+        const names = new Map();
+        for (const id of all) { const c = await readCard(id); if (c?.name) names.set(id, c.name); }
+        const labelsOf = g => new Map(g.cards.filter(id => names.has(id)).map(id => [id, names.get(id)]));
+        return groupEvents(groups, cardId, { userName, names, groupName: g => groupPromptName(g, memberLabels([...labelsOf(g)].map(([id, name]) => ({ id, name })))) });
+    } catch (e) {
+        console.warn('[群聊] 群消息没读出来，这次私聊请求不带', e?.message ?? e);
+        return [];
+    }
+}
+
 export async function phonePromptFor(session, { auto = null } = {}) {
     await ensurePhoneLoaded();
+    const isGroup = isGroupChat(session);
     const cardId = session.cards[0];
-    const card = cardId === persist.cardId && state.card ? state.card : (await store.get(cardKey(cardId)))?.card;
+    const gp = isGroup ? await groupPromptParts(session) : null;
+    const card = gp ? gp.cards[0] : await readCard(cardId);
     if (!card) throw new Error('这个会话用到的角色卡已经删了');
     const notes = [];
     // 「我」：手机里的个人资料（网名、个性签名）+ 这个会话的好友验证消息（intro）；没填网名 = 「对方」。
@@ -128,8 +186,9 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     const urls = auto || pr.preset.webPage === false ? [] : extractUrls(freshUserTexts(session.messages));
     const args = {
         webImage: pr.preset.webImage !== false, webPages: urls.map(url => ({ url, pending: true })),
-        preset: pr.preset, cards: [card], persona, messages: session.messages,
-        worldEntries: entriesForCard(card, cardId, state.books),
+        preset: pr.preset, cards: gp ? gp.cards : [card], persona, messages: session.messages,
+        worldEntries: gp ? gp.worldEntries : entriesForCard(card, cardId, state.books),
+        ...(gp ? { group: gp.group } : {}),
         stickers: pr.preset.stickers ? (phoneMem.record?.stickers ?? []) : [],
         wi: effectiveWiSettings(state.wi), globalVariables: state.variables.global ?? {},
         seed: `phone:${session.id}`, now: auto?.now instanceof Date ? auto.now : new Date(),
@@ -142,7 +201,7 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     // 模型每次都给自己续一条，约定触发的请求又不计每日次数——每次检查都会花钱）。自动请求里都不产生新约定
     const ruleOn = appointOn(phoneMem.record, session);
     const appoint = !auto && ruleOn;
-    Object.assign(args, fixedRules({ appoint: ruleOn, webImage: args.webImage }));   // appointRule（开着才有）+ avatarRule
+    Object.assign(args, fixedRules({ appoint: ruleOn, webImage: args.webImage, group: isGroup }));   // appointRule（开着才有）+ avatarRule（群里是换群头像的那一版）
     if (appoint) args.forceTime = true;   // 只动最后那条 system；自动请求的说明里自己带时间
     if (!auto) {
         try { await ensureCalendarLoaded(); } catch { /* 日历读不出来：当没有日程 */ }
@@ -151,10 +210,16 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     }
     if (auto?.note) args.autoNote = auto.note;
     // 头像：角色聊天头像的描述（有才带）；平时的请求拼换头像的规则（自动请求不拼）；用户刚换了头像、这个好友还没被告知过 → 末尾带一句（只这一次）
-    if (session.chatAvatar?.desc) args.charAvatarDesc = session.chatAvatar.desc;
-    // 朋友圈动态：它看得见的帖子 / 评论 / 点赞，每件事一行，并进历史（看不见的一条都不带）
-    const events = await momentEventsFor(cardId, persona.name);
-    if (events.length) args.momentEvents = events;
+    // 群的头像描述在 args.group.avatarDesc 里（进开头那段「现在的群头像」），不当「你现在的聊天头像」
+    if (!isGroup && session.chatAvatar?.desc) args.charAvatarDesc = session.chatAvatar.desc;
+    // 朋友圈动态：它看得见的帖子 / 评论 / 点赞，每件事一行，并进历史（看不见的一条都不带）。群不是朋友圈里的角色，不带
+    if (!isGroup) {
+        const events = await momentEventsFor(cardId, persona.name);
+        if (events.length) args.momentEvents = events;
+        // 群消息（2026-11-30）：它所在的群里聊了什么，并进私聊的时间线（和私聊自己的气泡分开计数）；没有群 = 不放，请求逐字节不变
+        const gev = await groupEventsFor(cardId, persona.name);
+        if (gev.length) args.groupEvents = gev;
+    }
     // 用户正在听什么（Music 的 nowPlaying()）：只给用户亲手触发的请求（平时发送 / 重新生成 / 「拼装」），自动请求不带。动态 import 放在函数体里
     // （UI 模块顶层不能调兄弟模块；音乐模块本身没有加载副作用）；取不到就当没在听
     if (!auto) {
@@ -174,7 +239,7 @@ export async function phonePromptFor(session, { auto = null } = {}) {
             if (images.size) args.images = images;
         }
     }
-    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt };
+    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null };
 }
 
 /**
@@ -241,9 +306,12 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
             if (phoneGen.abort.signal.aborted) return { ok: false, added: 0, replaced: 0, aborted: true, notes };
             ctx.args.webPages = pages;   // 没抓到的带 reason，pagesBlock 把原因写给模型；界面上什么都不提示
         }
-        stickers = ctx.args.stickers; maxBubbles = ctx.args.preset.maxBubbles; charName = ctx.args.cards[0].name ?? '';
+        const g = ctx.args.group;
+        stickers = ctx.args.stickers; maxBubbles = g ? groupMaxBubbles(ctx.args.preset.maxBubbles) : ctx.args.preset.maxBubbles; charName = g ? '' : ctx.args.cards[0].name ?? '';
         const prompt = buildPhonePrompt(ctx.args);
-        const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage, ...(ctx.args.webSources ? { webSources: ctx.args.webSources } : {}) };
+        // 群聊：切气泡时按「名字：」认说话人（members），认不出的规则见 phone-reply.js splitReply
+        const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage, ...(ctx.args.webSources ? { webSources: ctx.args.webSources } : {}),
+            ...(g ? { members: g.members.map(m => ({ id: m.id, label: m.label })), lastSpeaker: ctx.lastSpeaker, userName: ctx.args.persona.name } : {}) };
         let error = null, aborted = false;
         try {
             text = await generate(prompt.messages, {

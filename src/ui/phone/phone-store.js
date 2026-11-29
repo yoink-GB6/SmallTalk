@@ -26,13 +26,16 @@
 
 import { store } from '../../store.js';
 import { uid } from '../dom.js';
-import { persist, patchPhone, STOPPED_TEXT } from '../state.js';
+import { persist, state, patchPhone, STOPPED_TEXT } from '../state.js';
+import { cardKey } from '../../migrate.js';
+import { isGroupChat, isPrivateChat, groupTarget, sessionTarget } from '../../phone-kind.js';
+import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel } from '../../phone-group.js';
 import { restoreActive } from '../backup.js';   // 循环依赖：只在函数体里调用
 import {
     normalizePhoneRecord, normalizeSession, normalizeImage, normalizeChatPreset, normalizeWallpaper, normalizeProfile, newSession, sessionIndexEntry, buildPhoneIndex,
     phoneIndexValid, sortIndex, sessionCardsMissing, makeBubbles, appendMessages, editMessage, deleteMessages, truncateFrom, clearMessages,
     replaceBatch, toggleFavorite, editFavorites, favoriteItems, markRead, addSticker, renameSticker, setStickerDesc, removeSticker, usedImageIds,
-    cardsWithSession as cardsWithSessionIn, cleanIntro, cleanProfileName, cleanSignature,
+    cardsWithSession as cardsWithSessionIn, cleanIntro, newGroupSession, cleanProfileName, cleanSignature,
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
@@ -322,37 +325,167 @@ export async function deleteSession(id) {
     guard();
     await ensurePhoneLoaded();
     await ensureMomentsLoaded().catch(() => {});
-    let index = null, dropped = [], moments, cal;
-    await patchPhone([PHONE_INDEX_KEY, sessionKey(id), MOMENTS_KEY, CAL_KEY], ([idx, raw, momRaw, calRaw]) => {
+    // 群聊（2026-11-30，types.js「群聊」）：删好友（这张卡最后一个私聊）时把它从所有群里移除。要改的群按内存里的目录先挑出来，事务里现读核对
+    const old0 = phoneMem.index.sessions[id];
+    const cardId0 = isPrivateChat(old0) ? old0.cards[0] : null;
+    const groupIds = cardId0 ? Object.entries(phoneMem.index.sessions).filter(([gid, e]) => gid !== id && isGroupChat(e) && e.cards?.includes(cardId0)).map(([gid]) => gid) : [];
+    let index = null, dropped = [], moments, cal, groupsChanged = [], groupsGone = [];
+    await patchPhone([PHONE_INDEX_KEY, sessionKey(id), MOMENTS_KEY, CAL_KEY, ...groupIds.map(sessionKey)], ([idx, raw, momRaw, calRaw, ...groupRaws]) => {
         index = indexWith(idx, id, null);
-        moments = undefined; cal = undefined;
+        moments = undefined; cal = undefined; groupsChanged = []; groupsGone = [];
         // 会话记录事务里现读：坏记录（读不出来）就没有图可删，照样把记录和目录条目删掉
         const s = raw && raw.id === id ? normalizeSession(raw) : null;
         dropped = s ? droppedPhotoIds(s, null, usedImageIds(phoneMem.record)) : [];
         const ops = [{ del: sessionKey(id) }, { set: PHONE_INDEX_KEY, value: index }, ...dropped.map(x => ({ del: imageKey(x) }))];
         const old = phoneMem.index.sessions[id];
-        const cardId = s?.cards?.length === 1 ? s.cards[0] : (old?.cards?.length === 1 ? old.cards[0] : null);
-        // 同一张卡还有别的会话（恢复备份带来的）：它还是好友，朋友圈不动
-        const stillFriend = cardId && Object.values(index.sessions).some(e => Array.isArray(e?.cards) && e.cards.length === 1 && e.cards[0] === cardId);
+        const cardId = isPrivateChat(s) ? s.cards[0] : (!s && isPrivateChat(old) ? old.cards[0] : null);
+        // 同一张卡还有别的私聊（恢复备份带来的）：它还是好友，朋友圈 / 日历 / 群都不动
+        const stillFriend = cardId && Object.values(index.sessions).some(e => isPrivateChat(e) && e.cards[0] === cardId);
         const cur = normalizeMoments(momRaw);
         if (cardId && !stillFriend && cur) {
             const next = removeAuthor(cur, cardId);
             if (next !== cur) { moments = next; ops.push(momentsEmpty(next) ? { del: MOMENTS_KEY } : { set: MOMENTS_KEY, value: next }); }
         }
-        // 日历（2026-11-30）：只属于它的事项删掉、几个好友的去掉它；「所有好友」的留着。同一个事务
-        const curCal = normalizeCalendar(calRaw);
-        if (cardId && !stillFriend && curCal) {
-            const next = removeFriendEvents(curCal, cardId);
+        // 日历（2026-11-30）：只属于它的事项删掉、几个好友的去掉它；「所有好友」的留着。删的是群：给这个群的事项同样处理（对象是 'g:<会话 id>'）。同一个事务
+        let curCal = normalizeCalendar(calRaw);
+        const targets = [];
+        if (cardId && !stillFriend) targets.push(cardId);
+        if (isGroupChat(s ?? old)) targets.push(groupTarget(id));
+        // 群：删好友时把它从这些群里移除；移到一个成员都不剩的群一起删掉（连同它的图、给它的事项）——界面在删好友的确认框里说了会这样
+        if (cardId && !stillFriend) {
+            groupRaws.forEach((gr, i) => {
+                const g = gr && gr.id === groupIds[i] ? normalizeSession(gr) : null;
+                if (!isGroupChat(g) || !g.cards.includes(cardId)) return;
+                const next = removeGroupMember(g, cardId);
+                if (next.cards.length) {
+                    groupsChanged.push(next);
+                    index = indexWith(index, next.id, sessionIndexEntry(next));
+                    ops.push({ set: sessionKey(next.id), value: next });
+                } else {
+                    groupsGone.push(g.id);
+                    index = indexWith(index, g.id, null);
+                    const gd = droppedPhotoIds(g, null, usedImageIds(phoneMem.record));
+                    dropped.push(...gd);
+                    ops.push({ del: sessionKey(g.id) }, ...gd.map(x => ({ del: imageKey(x) })));
+                    targets.push(groupTarget(g.id));
+                }
+            });
+            ops[1] = { set: PHONE_INDEX_KEY, value: index };
+        }
+        if (curCal && targets.length) {
+            let next = curCal;
+            for (const t of targets) next = next ? removeFriendEvents(next, t) : next;
             if (next !== curCal) { cal = next; ops.push(next ? { set: CAL_KEY, value: next } : { del: CAL_KEY }); }
         }
         return ops;
     });
     phoneMem.sessions.delete(id);
+    for (const g of groupsChanged) phoneMem.sessions.set(g.id, g);
+    for (const gid of groupsGone) phoneMem.sessions.delete(gid);
     for (const x of dropped) phoneMem.images.delete(x);
     phoneMem.index = index;
     if (moments !== undefined) adoptMoments(moments);
     if (cal !== undefined) adoptCalendar(cal);
     emit('index');
+    for (const g of groupsChanged) emit('session', g.id);
+}
+
+/**
+ * 删好友之前问一句用：这张卡在哪些群里、其中哪些群删掉它之后就一个成员都不剩（会一起删掉）。按内存里的目录算。
+ * @returns {Promise<{groups: string[], emptied: string[]}>}  会话 id
+ */
+export async function groupsAffectedByUnfriend(cardId) {
+    await ensurePhoneLoaded();
+    const still = Object.values(phoneMem.index.sessions).filter(e => isPrivateChat(e) && e.cards[0] === cardId).length > 1;
+    if (still) return { groups: [], emptied: [] };
+    const groups = Object.entries(phoneMem.index.sessions).filter(([, e]) => isGroupChat(e) && e.cards?.includes(cardId));
+    return { groups: groups.map(([id]) => id), emptied: groups.filter(([, e]) => e.cards.length === 1).map(([id]) => id) };
+}
+
+// ───────────────────────────── 群聊（2026-11-30，types.js「群聊」） ─────────────────────────────
+
+/** 现在的好友（私聊、卡还在；同一张卡只算一次）：建群 / 加人只能从这里选。{cardId, sessionId}[] */
+export async function groupCandidates() {
+    await ensurePhoneLoaded();
+    const cards = await existingCardIds();
+    const out = new Map();
+    for (const [id, e] of Object.entries(phoneMem.index.sessions ?? {})) if (isPrivateChat(e) && cards.has(e.cards[0]) && !out.has(e.cards[0])) out.set(e.cards[0], id);
+    return [...out].map(([cardId, sessionId]) => ({ cardId, sessionId }));
+}
+
+/** 这些卡里有哪个不是现在的好友：有 = 抛错（建群、加人都只能选好友） */
+async function requireFriends(cardIds) {
+    const ok = new Set((await groupCandidates()).map(f => f.cardId));
+    if (cardIds.some(id => !ok.has(id))) throw new Error('只能从已经加过的好友里选（有一个已经不是好友了）');
+}
+
+/**
+ * 建群：成员 = 选的好友（2–9 个，都要是现在的好友）；name、intro（我的介绍：非空时作为第一个用户气泡）、勾选（noDesc / noWi，默认全勾 = 不写）。
+ * 一个事务：会话 + 目录。之后要不要请求一次回复由界面决定（同加好友）。
+ * @param {{cardIds: string[], name?: string, intro?: string, noDesc?: string[], noWi?: string[]}} spec
+ * @returns {Promise<Object>} 新会话
+ */
+export async function createGroup(spec) {
+    guard();
+    await ensurePhoneLoaded();
+    const cardIds = [...new Set(spec?.cardIds ?? [])];
+    await requireFriends(cardIds);
+    const s = newGroupSession({ id: uid(), cardIds, name: spec.name, intro: spec.intro, noDesc: spec.noDesc, noWi: spec.noWi, now: new Date(), newId: uid });
+    let index = null;
+    await patchPhone([PHONE_INDEX_KEY], ([idx]) => {
+        index = indexWith(idx, s.id, sessionIndexEntry(s));
+        return [{ set: sessionKey(s.id), value: s }, { set: PHONE_INDEX_KEY, value: index }];
+    });
+    phoneMem.sessions.set(s.id, s);
+    phoneMem.index = index;
+    emit('index');
+    return s;
+}
+
+/** 改群设定（群名、不进提示的成员描述、没勾的世界书条目）。给了哪样改哪样；之后的请求就按新的来。不动 updatedAt */
+export function setGroupOptions(id, patch) {
+    return updateSession(id, s => (isGroupChat(s) ? setGroupSettings(s, patch) : s));
+}
+
+/** 往群里加人（只能是现在的好友、还不在群里；最多 9 个成员） */
+export async function addGroupMembersTo(id, cardIds) {
+    await requireFriends(cardIds);
+    let err = null;
+    const r = await updateSession(id, s => {
+        if (!isGroupChat(s)) return s;
+        const x = addGroupMembers(s, cardIds);
+        if (x.error) { err = x.error; return s; }
+        return x.session;
+    });
+    if (err) throw new Error(err);
+    return r;
+}
+
+/**
+ * 从群里移除一个成员：它以前说过的话留着。移到一个都不剩时【不在这里删群】，抛错让界面先确认、再调 deleteSession（用户定的：自动删群要先确认）。
+ */
+export async function removeGroupMemberFrom(id, cardId) {
+    const cur = await getSession(id);
+    if (isGroupChat(cur) && cur.cards.length === 1 && cur.cards[0] === cardId) throw new Error('群里只剩这一个成员了：要移除就删除群聊');
+    return updateSession(id, s => {
+        if (!isGroupChat(s) || (s.cards.length === 1 && s.cards[0] === cardId)) return s;
+        return removeGroupMember(s, cardId);
+    });
+}
+
+/**
+ * 建群 / 群设定页的世界书勾选列表：这些成员能用到的条目（和私聊同一个函数逐成员取），去重后的。
+ * 卡：是当前 RP 卡就用内存里的，否则读存储（同 phone-gen.js）。
+ * @param {string[]} cardIds
+ * @returns {Promise<{keys: string[], label: string, sources: {cardId: string, book?: string}[]}[]>}
+ */
+export async function groupWorldChoices(cardIds) {
+    const members = [];
+    for (const id of cardIds) {
+        const card = id === persist.cardId && state.card ? state.card : (await store.get(cardKey(id)).catch(() => null))?.card ?? null;
+        members.push({ id, card });
+    }
+    return worldItems(members, state.books).map(it => ({ keys: [...it.keys], label: itemLabel(it), sources: it.sources.map(x => ({ ...x })) }));
 }
 
 /**
@@ -443,7 +576,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         n = withChatAvatar(n, avatar);
         if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
         return markAsRead ? markRead(n) : n;
-    }, { newImages, ...(calendarMarks.length ? { calendar: (rec, s) => (s.cards.length === 1 ? addCharEvents(rec, calendarMarks, { cardId: s.cards[0], now: now.getTime(), newId: uid }) : rec) } : {}) });
+    }, { newImages, ...(calendarMarks.length ? { calendar: (rec, s) => (sessionTarget(s) ? addCharEvents(rec, calendarMarks, { cardId: sessionTarget(s), now: now.getTime(), newId: uid }) : rec) } : {}) });   // 群里订的事 = 和这个群约的（对象 'g:<会话 id>'，2026-11-30）
 }
 
 /** 会话换上 / 去掉聊天头像（avatar 见 appendReply）；不用变 = 原对象 */
@@ -516,7 +649,9 @@ export async function listFavorites() {
         const s = await getSession(id);
         if (!s) continue;
         const items = favoriteItems(s);
-        if (items.length) out.push({ sessionId: id, cardId: s.cards[0] ?? '', cards: [...s.cards], ...(s.title ? { title: s.title } : {}), items });
+        // 群聊（2026-11-30）：多带 group / gname，收藏页的小标题显示群名（备注 > 群名 > 成员名字）
+        if (items.length) out.push({ sessionId: id, cardId: s.cards[0] ?? '', cards: [...s.cards], ...(s.title ? { title: s.title } : {}),
+            ...(isGroupChat(s) ? { group: true, ...(s.group.name ? { gname: s.group.name } : {}) } : {}), items });
     }
     return out;
 }

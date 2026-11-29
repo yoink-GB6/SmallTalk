@@ -29,6 +29,7 @@ import {
 import { WEB_IMAGE_FAIL_TEXT } from '../../../phone-web.js';
 import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, popupMenu, onLongPress, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
 import { sayError } from './me-common.js';
+import { isPrivateChat } from '../../../phone-kind.js';
 import { buildCompose } from './moments-compose.js';
 
 /** 一批画几条帖子（滚到底再加一批） */
@@ -132,10 +133,11 @@ async function readPeople() {
     const sessions = await listSessions();
     const out = new Map();
     for (const s of sessions) {
-        const id = s.cards?.length === 1 ? s.cards[0] : null;
+        const id = isPrivateChat(s) ? s.cards[0] : null;   // 群聊不是朋友圈里的角色（2026-11-30）
         if (!id || out.has(id)) continue;
         const c = cards.get(id);
-        out.set(id, { name: c?.name || s.title || '还不是好友', avatar: s.locked ? '' : await themAvatarUrl(s.avatar, c?.avatar ?? '') });
+        // 备注名（2026-11-30）优先于卡名：只影响显示
+        out.set(id, { name: s.title || c?.name || '还不是好友', avatar: s.locked ? '' : await themAvatarUrl(s.avatar, c?.avatar ?? '') });
     }
     return out;
 }

@@ -24,6 +24,7 @@ import { endpointsLoading } from '../model-picker.js';
 import { buildPhonePrompt } from '../../phone-prompt.js';
 import { phonePersona, resolvePreset } from '../../phone-data.js';
 import { scrubImageData } from '../../phone-photo.js';
+import { isPrivateChat } from '../../phone-kind.js';
 import { momentsView, parseMomentsReply, momentsSettings } from '../../phone-moments.js';
 
 /** 用户发帖 / 评论后，手机或 RP 正在生成时最多等多久再发回应（等不到就丢掉剩下的、记一行日志） */
@@ -43,7 +44,7 @@ export const reactionsBusy = () => !!draining;
 
 /** 这张卡的单聊会话 id（好几个时取目录里排在前面的）；没有 = null */
 function sessionForCard(cardId) {
-    for (const [id, e] of Object.entries(phoneMem.index.sessions ?? {})) if (Array.isArray(e?.cards) && e.cards.length === 1 && e.cards[0] === cardId) return id;
+    for (const [id, e] of Object.entries(phoneMem.index.sessions ?? {})) if (isPrivateChat(e) && e.cards[0] === cardId) return id;   // 群聊不算（2026-11-30）
     return null;
 }
 

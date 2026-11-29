@@ -231,7 +231,8 @@ export async function openChatSession(sessionId, bubbleIndex) {
 }
 
 /** 会话列表「+」菜单的样子（chat-list.js 用；放这里是为了和标题栏的按钮在一处） */
-export const plusMenu = (btn, onAdd) => menuBelow(btn, [
+export const plusMenu = (btn, onAdd, onGroup) => menuBelow(btn, [
     { label: '添加朋友', fk: 'chat-add-friend', onclick: onAdd },
-    { label: '新建群聊', fk: 'chat-new-group', disabled: true, why: '以后做' },
+    // 新建群聊（2026-11-30，types.js「群聊」）：只能从已经加过的好友里选（group-dialogs.js openNewGroup）
+    { label: '新建群聊', fk: 'chat-new-group', onclick: onGroup },
 ], '添加');

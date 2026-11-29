@@ -587,6 +587,16 @@ button.ph-notice:hover { background: var(--panel); }
 :root[data-theme="princesse"] #phone button.ph-chat-tab { text-transform: uppercase; letter-spacing: .12em; font-size: 10px; }
 :root[data-theme="princesse"] #phone button.ph-chat-tab.on, :root[data-theme="princesse"] #phone button.ph-chat-icobtn[aria-expanded="true"] { color: var(--pr-gold); }
 :root[data-theme="princesse"] .ph-chat-count, :root[data-theme="princesse"] #phone button.ph-chat-send:not(.ph-chat-stop) { background: var(--text); color: var(--bg); }
+/* ── 群聊（2026-11-30）：成员气泡上方的名字、建群 / 群设定 / 成员弹框 ── */
+.ph-bub-col { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; }
+.ph-bub-name { font-size: 11px; color: var(--dim); margin: 0 0 2px 4px; max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-grp-form { display: flex; flex-direction: column; gap: 6px; }
+.ph-grp-list { display: flex; flex-direction: column; gap: 4px; max-height: 32vh; overflow: auto; padding: 2px 0; }
+.ph-grp-check { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; line-height: 1.4; }
+.ph-grp-check input { margin-top: 2px; flex: none; }
+.ph-grp-check small { color: var(--dim); }
+.ph-grp-member { display: flex; align-items: center; gap: 8px; }
+.ph-grp-grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* ═══ Chat 段结束 ═══ */
 
 /* ═══ Chat 的「Me」栏（个人设置和它的下一页）。2026-11-29。只有做这一块的人改这一段 ═══ */

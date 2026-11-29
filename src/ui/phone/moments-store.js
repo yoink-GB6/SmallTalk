@@ -24,6 +24,7 @@ import { phoneMem, ensurePhoneLoaded, phoneWriteBlocked, getImage, existingCardI
 import { drainReactions, stopReactions as stopGenReactions, reactionsBusy } from './moments-gen.js';
 import { imageKey } from '../../phone-backup.js';
 import { normalizeImage, usedImageIds } from '../../phone-data.js';
+import { isPrivateChat } from '../../phone-kind.js';
 import {
     MOMENTS_KEY, normalizeMoments, momentsEmpty, capMoments, momentsImageIds, droppedMomentImages, addUserPost, removePost, toggleLike, addComment, removeComment,
     reactionTargets, reactionRequestCount, replyTarget, momentsUnread, latestAt, momentEvents, bumpRound, applyMomentActions, normalizePending, momentsSettings,
@@ -126,7 +127,7 @@ export async function momentsFriends() {
     const cards = await existingCardIds();
     const out = new Map();
     for (const [id, e] of Object.entries(phoneMem.index.sessions ?? {})) {
-        const c = Array.isArray(e?.cards) && e.cards.length === 1 ? e.cards[0] : null;
+        const c = isPrivateChat(e) ? e.cards[0] : null;   // 群聊不是朋友圈里的角色（2026-11-30）
         if (c && cards.has(c) && !out.has(c)) out.set(c, id);
     }
     return [...out].map(([cardId, sessionId]) => ({ cardId, sessionId }));

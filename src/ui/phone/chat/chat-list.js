@@ -14,7 +14,8 @@ import { icon } from '../icons.js';
 import { openMeetup } from '../phone.js';
 import { listSessions, cardsWithSession, addFriend, phoneWriteBlocked, onPhoneChange } from '../phone-store.js';
 import { INTRO_MAX } from '../../../phone-data.js';
-import { avatarEl, cardInfo, cardInfoCached, listTime, openDialog, themAvatarUrl } from './chat-ui.js';
+import { avatarEl, cardInfo, cardInfoCached, listTime, openDialog, chatName, chatAvatarUrl } from './chat-ui.js';
+import { openNewGroup } from './group-dialogs.js';
 import { plusMenu } from './chat-app.js';
 import { openRoom, startReply } from './chat-room.js';
 
@@ -23,12 +24,8 @@ let listBox = null;
 let ctxRef = null;
 let drawing = 0;      // 防止旧的一次重画在新的一次之后才画完、把新内容盖掉
 
-/** 列表上显示的名字：会话自己起的名字 > 卡名 > 「还不是好友」（2026-11-30 用户改的文案） */
-function nameOf(entry, cards) {
-    if (entry.title) return entry.title;
-    const c = cards.get(entry.cards?.[0]);
-    return c?.name || '还不是好友';
-}
+/** 列表上显示的名字：备注 > 卡名 > 「还不是好友」（2026-11-30 用户改的文案）；群聊 = 备注 > 群名 > 成员名字（chat-ui.js chatName） */
+const nameOf = (entry, cards) => chatName(entry, cards);
 
 /** 重画会话列表（进 Chat、切回这一栏、手机数据变了时调）。只在这一栏看得见时才真的画 */
 export async function renderChatList() {
@@ -38,9 +35,9 @@ export async function renderChatList() {
     try { sessions = await listSessions(); } catch (e) { if (n === drawing) listBox.replaceChildren(h('p', { class: 'ph-chat-hint' }, '读不出会话列表：' + (e?.message ?? e))); return; }
     // 卡名缓存还没有的卡（刚导入的）：重读一次
     let cards = cardInfoCached();
-    if (sessions.some(s => s.cards?.[0] && !cards.has(s.cards[0]) && !s.locked)) cards = await cardInfo({ fresh: true }).catch(() => cards);
-    // 角色的聊天头像（2026-11-29，目录条目的 avatar）：有就用它，没有用卡的头像
-    const avs = await Promise.all(sessions.map(s => (s.locked ? '' : themAvatarUrl(s.avatar, cards.get(s.cards?.[0])?.avatar ?? ''))));
+    if (sessions.some(s => !s.locked && (s.cards ?? []).some(id => id && !cards.has(id)))) cards = await cardInfo({ fresh: true }).catch(() => cards);
+    // 角色的聊天头像（2026-11-29，目录条目的 avatar）：有就用它，没有用卡的头像；群（2026-11-30）没换过群头像 = 成员头像的九宫格
+    const avs = await Promise.all(sessions.map(s => (s.locked ? '' : chatAvatarUrl(s, cards).catch(() => ''))));
     if (n !== drawing) return;
     if (!sessions.length) {
         listBox.replaceChildren(h('div', { class: 'ph-empty ph-chat-empty', 'data-fk': 'chat-empty' }, icon('chat'),
@@ -73,7 +70,7 @@ export function buildChatList(ctx) {
     ctxRef = ctx;
     listBox = h('div', { class: 'ph-chat-list', role: 'list' });
     pane = h('div', { class: 'ph-chat-pane', 'data-pane': 'chats' }, listBox);
-    ctx.setPlus(btn => plusMenu(btn, openAddFriend));
+    ctx.setPlus(btn => plusMenu(btn, openAddFriend, openNewGroup));
     // 手机的数据变了（新消息、标已读、加 / 删好友、恢复备份）：列表开着就重画。几个通知连着来时合成一次
     let queued = false;
     onPhoneChange(() => {

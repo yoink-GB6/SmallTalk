@@ -12,6 +12,8 @@ import { state, persist } from '../../state.js';
 import { listCards } from '../../archive.js';   // 循环依赖：只在函数体里调用
 import { icon } from '../icons.js';
 import { avatarImage, phoneMem, getImage } from '../phone-store.js';
+import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
+import { groupDisplayName, gridAvatarSources, gridLayout } from '../../../phone-group.js';
 
 // ───────────────────────────── 时间 ─────────────────────────────
 
@@ -103,6 +105,93 @@ export async function themAvatarUrl(imgId, cardAvatar = '') {
     if (!imgId) return cardAvatar || '';
     const img = await getImage(imgId).catch(() => null);
     return img?.dataUrl || cardAvatar || '';
+}
+
+// ───────────────────────────── 群聊的名字和头像（2026-11-30，types.js「群聊」） ─────────────────────────────
+
+/** 卡 id → 它私聊会话的聊天头像图片 id（从目录里读；同一张卡几个私聊时取第一个有头像的） */
+export function privateAvatarIds() {
+    const out = new Map();
+    for (const e of Object.values(phoneMem.index?.sessions ?? {})) if (isPrivateChat(e) && e.avatar && !out.has(e.cards[0])) out.set(e.cards[0], e.avatar);
+    return out;
+}
+
+/** 一个群成员（卡 id）显示的头像：它在私聊里的聊天头像（有的话），否则卡的头像；都没有 = '' */
+export function memberAvatarUrl(cardId, cards) {
+    return themAvatarUrl(privateAvatarIds().get(cardId), cards.get(cardId)?.avatar ?? '');
+}
+
+/**
+ * 会话在界面上的名字：私聊 = 备注 > 卡名 > 「还不是好友」（备注只影响显示，不进提示）；群聊 = 群名 > 成员名字拼起来（群没有备注，phone-group.js groupDisplayName）。
+ * @param {Object} s   会话或目录条目
+ * @param {Map<string, {name: string}>} cards
+ */
+export function chatName(s, cards) {
+    if (isGroupChat(s)) return groupDisplayName(s, id => cards.get(id)?.name);
+    return s?.title || cards.get(s?.cards?.[0])?.name || '还不是好友';
+}
+
+const gridCache = new Map();
+/** 把一张图（data URL）读成 Image；读不出来 = null */
+const loadImg = src => new Promise(res => { if (!src) { res(null); return; } const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = src; });
+
+/**
+ * 群的默认头像：成员头像拼的九宫格（微信那样，phone-group.js gridLayout），画成一张 PNG 的 data URL，界面各处当一张普通头像用。
+ * 成员变了 / 某个成员换了头像，钥匙就变，自然重画。头像都是本机的 data URL（同源），画布不会被「污染」。没头像的成员画名字的第一个字。
+ * @param {string[]} memberIds
+ * @param {Map<string, {name: string, avatar: string}>} cards
+ */
+export async function gridAvatarUrl(memberIds, cards) {
+    const priv = privateAvatarIds();
+    const names = new Map(memberIds.map(id => [id, cards.get(id)?.name ?? '?']));
+    const cardAvatar = new Map(memberIds.map(id => [id, cards.get(id)?.avatar ?? '']));
+    const src = gridAvatarSources(memberIds, { privateAvatar: priv, cardAvatar, names });
+    const key = src.map(x => `${x.cardId}|${x.img ?? ''}|${x.url ? x.url.length + x.url.slice(-48) : ''}|${x.name}`).join(';');
+    if (gridCache.has(key)) return gridCache.get(key);
+    const p = (async () => {
+        const urls = await Promise.all(src.map(x => themAvatarUrl(x.img, x.url ?? '')));
+        const imgs = await Promise.all(urls.map(loadImg));
+        const S = 132;
+        const cv = document.createElement('canvas');
+        cv.width = S; cv.height = S;
+        const g = cv.getContext('2d');
+        if (!g) return '';
+        g.fillStyle = '#dedede';
+        g.fillRect(0, 0, S, S);
+        gridLayout(src.length).forEach((c, i) => {
+            const x = c.x * S, y = c.y * S, w = c.size * S;
+            const im = imgs[i];
+            if (im) {
+                const r = Math.min(im.width, im.height);   // 居中裁成正方形（cover）
+                g.drawImage(im, (im.width - r) / 2, (im.height - r) / 2, r, r, x, y, w, w);
+            } else {
+                g.fillStyle = '#a9a9a9';
+                g.fillRect(x, y, w, w);
+                g.fillStyle = '#fff';
+                g.font = `${Math.round(w * 0.5)}px sans-serif`;
+                g.textAlign = 'center';
+                g.textBaseline = 'middle';
+                g.fillText(Array.from(String(src[i].name || '?').trim())[0] ?? '?', x + w / 2, y + w / 2 + 1);
+            }
+        });
+        try { return cv.toDataURL('image/png'); } catch { return ''; }
+    })();
+    if (gridCache.size > 50) gridCache.clear();
+    gridCache.set(key, p);
+    return p;
+}
+
+/**
+ * 会话在列表 / 通知 / 日历里的头像：私聊 = 聊天头像 > 卡头像；群聊 = 群自己的聊天头像（角色们用标记换的）> 九宫格。
+ * @param {Object} s   会话（chatAvatar.img）或目录条目（avatar）
+ */
+export async function chatAvatarUrl(s, cards) {
+    const img = s?.chatAvatar?.img ?? s?.avatar;
+    if (isGroupChat(s)) {
+        if (img) { const u = await themAvatarUrl(img, ''); if (u) return u; }
+        return gridAvatarUrl((s.cards ?? []).filter(id => cards.has(id)), cards);
+    }
+    return themAvatarUrl(img, cards.get(s?.cards?.[0])?.avatar ?? '');
 }
 
 // ───────────────────────────── 弹框 ─────────────────────────────

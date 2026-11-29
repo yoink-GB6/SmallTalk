@@ -30,7 +30,10 @@ import {
 } from '../phone-store.js';
 import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen } from '../phone-gen.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX } from '../../../phone-data.js';
-import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
+import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
+import { isGroupChat } from '../../../phone-kind.js';
+import { openGroupSettings, openGroupMembers } from './group-dialogs.js';
+import { groupsAffectedByUnfriend } from '../phone-store.js';
 import { showPhoneNotice } from './chat-notify.js';
 import { openAssembly } from './chat-assembly.js';
 import { fileToPhoneImage } from '../pick-image.js';
@@ -81,7 +84,35 @@ export function prefillDraft(id, text) {
 export function roomRefresh() { if (sid) render(); }
 const isNarrow = () => matchMedia(NARROW).matches;
 const sessionNow = () => (sid ? phoneMem.sessions.get(sid) ?? null : null);
-const nameNow = s => s?.title || card?.name || '还不是好友';
+/** 标题栏 / 读屏用的名字：私聊 = 备注 > 卡名；群聊 = 备注 > 群名 > 成员名字（chat-ui.js chatName） */
+const nameNow = s => (isGroupChat(s) ? chatName(s, cardInfoCached()) : s?.title || card?.name || '还不是好友');
+/** 关掉聊天画面、回会话列表（群成员页里删了群之后用） */
+export function roomLeftAndBack() { roomLeft(); ctx?.leaveRoom(); }
+
+// ── 群聊（2026-11-30，types.js「群聊」）：每个成员的名字和头像（render 时按会话里出现过的说话人算好） ──
+let groupOn = false;               // 开着的是不是群聊
+let lastHeadName = '';             // 标题栏上次画的名字
+const memberAv = new Map();        // 卡 id → 头像 data URL（私聊里的聊天头像 > 卡头像；'' = 画名字的第一个字）
+/** 群里某个说话人的名字：卡名；卡删了 = 「已删除的角色」；没有 from（不该有）= 第一个成员 */
+function speakerName(s, from) {
+    const id = from || s?.cards?.[0];
+    return cardInfoCached().get(id)?.name || '已删除的角色';
+}
+/** 群里的说话人：没有 from 的（不该有）算第一个成员 */
+const fromOf = (s, m) => m.from || s?.cards?.[0] || '';
+
+/**
+ * 回复到了、人不在这个会话时的顶部通知内容（phone-auto.js 的自动请求也用它）：标题 = 会话的名字（群 = 群名），
+ * 内容 = 第一个新气泡的预览（群里前面带说话人「阿明：……」），头像 = 会话的头像（群 = 群头像 / 九宫格）。
+ */
+export async function noticeFor(s, added) {
+    const first = s.messages[s.messages.length - added];
+    const cards = await cardInfo().catch(() => cardInfoCached());
+    const text = previewOf(first) || '发来一条消息';
+    const group = isGroupChat(s);
+    return { sessionId: s.id, title: chatName(s, cards) || '新消息', text: group && first?.role === 'assistant' ? `${speakerName(s, first.from)}：${text}` : text,
+        avatar: await chatAvatarUrl(s, cards).catch(() => '') };
+}
 
 // ───────────────────────────── 建节点 ─────────────────────────────
 
@@ -117,7 +148,12 @@ export function buildRoom(c) {
     // 手机的数据变了：只管和这个会话有关的
     onPhoneChange(({ what, id }) => {
         if (!sid) return;
-        if (what === 'session' && id === sid) { render(); readIfShowing(); }
+        if (what === 'session' && id === sid) {
+            render(); readIfShowing();
+            // 群名 / 成员 / 备注改了：标题栏跟着换（只在名字真的变了时重画，免得每个新气泡都重画一次标题栏）
+            const s = sessionNow(), prev = lastHeadName, hd = s ? header(s) : null;
+            if (hd && hd.name !== prev) ctx.setRoomHeader(hd);
+        }
         else if (what === 'index' || what === 'reload') {
             if (!phoneMem.index.sessions[sid]) { const gone = sid; roomLeft(); ctx.leaveRoom(); if (what === 'reload') toast('恢复备份后，这个会话已经不在了'); notices.delete(gone); return; }
             render();
@@ -167,8 +203,9 @@ export async function openRoom(id, { focus = null } = {}) {
 
 /** 标题栏要显示的东西（对方头像 + 名字 + 「⋯」） */
 function header(s) {
-    // 标题栏只显示名字，不放头像（用户定的）
-    return { avatar: null, name: nameNow(s), onMenu: roomMenu };
+    // 标题栏只显示名字，不放头像（用户定的）。群聊：群名 +（人数，含我自己）
+    lastHeadName = isGroupChat(s) ? `${nameNow(s)}（${s.cards.length + 1}）` : nameNow(s);
+    return { avatar: null, name: lastHeadName, onMenu: roomMenu };
 }
 
 /** 离开聊天画面（回列表、切栏、换会话）。生成照常在后台进行 */
@@ -275,14 +312,14 @@ function bubbleContent(m) {
     return { node: h('span', { class: 'ph-bub-text' }, m.content), sticker: false };
 }
 
-/** 气泡属于哪个「说话人」：同一个人连续发的算一组（系统行不成组） */
-const speaker = m => (m.role === 'system' ? '' : m.role === 'user' ? 'me' : 'them');
+/** 气泡属于哪个「说话人」：同一个人连续发的算一组（系统行不成组）。群聊里每个成员各是各的（'them:<卡 id>'） */
+const speaker = m => (m.role === 'system' ? '' : m.role === 'user' ? 'me' : groupOn ? `them:${fromOf(sessionNow(), m)}` : 'them');
 /** 一组里的位置：first = 组里第一个（只有它带头像、上边两角大圆角），last = 最后一个（下边两角大圆角）。
  *  中间隔了日期行（天不同）或换了说话人就是新的一组。contLast：这条后面紧跟着生成中的气泡 / 「正在输入」，所以它不是最后一个 */
 function groupPos(msgs, i, contLast) {
     const m = msgs[i], who = speaker(m);
     const same = n => n && speaker(n) === who && dayKey(n.at) === dayKey(m.at);
-    return { first: !who || !same(msgs[i - 1]), last: !who || (!same(msgs[i + 1]) && !(contLast && i === msgs.length - 1 && who === 'them')) };
+    return { first: !who || !same(msgs[i - 1]), last: !who || (!same(msgs[i + 1]) && !(contLast && i === msgs.length - 1 && who.startsWith('them'))) };
 }
 /** 没有头像的位置：占着同样的宽度，让气泡对齐不变 */
 const avatarGap = () => h('span', { class: 'ph-chat-av ph-chat-av-gap', 'aria-hidden': 'true' });
@@ -297,9 +334,17 @@ function bubbleRow(m, i, s, mine, pos) {
         h('time', null, clockText(m.at)));
     const bub = h('div', {
         class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
-        'aria-label': `${me ? '我' : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
+        'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
+        ...(groupOn && !me ? { 'data-from': fromOf(s, m) } : {}),
     }, node, meta);
     onLongPress(bub, at => bubbleMenu(m.id, at));
+    if (groupOn && !me) {
+        // 群聊：头像用这个成员的（私聊里的聊天头像 > 卡头像），一组里第一个气泡上面写名字
+        const who = fromOf(s, m), nm = speakerName(s, m.from);
+        const av = !pos.first ? avatarGap() : avatarEl(memberAv.get(who) ?? '', nm);
+        const col = h('div', { class: 'ph-bub-col' }, pos.first ? h('span', { class: 'ph-bub-name', 'data-fk': 'bub-name' }, nm) : null, bub);
+        return h('div', { class: `ph-bub-row them${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, col);
+    }
     const av = !pos.first ? avatarGap() : me ? mine() : avatarEl(locked ? '' : themAv, nameNow(s));
     return h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
 }
@@ -315,9 +360,19 @@ async function render({ bottom } = {}) {
     const s = await getSession(id);
     const myAv = await myAvatarUrl();
     const tav = await themAvatarUrl(s?.chatAvatar?.img, card?.avatar ?? '');
+    // 群聊：会话里出现过的每个说话人（现在的成员 + 退了群的）的头像
+    const grp = isGroupChat(s);
+    const avs = new Map();
+    if (grp) {
+        const cards = cardInfoCached();
+        for (const who of new Set([...s.cards, ...s.messages.map(m => m.from).filter(Boolean)])) avs.set(who, await memberAvatarUrl(who, cards).catch(() => ''));
+    }
     if (n !== drawing || sid !== id) return;
     if (!s) return;
     themAv = tav;
+    groupOn = grp;
+    memberAv.clear();
+    for (const [k, v] of avs) memberAv.set(k, v);
     const stick = bottom ?? nearBottom();
     const now = new Date();
     const nodes = [];
@@ -352,17 +407,27 @@ async function render({ bottom } = {}) {
 function paintLive() {
     if (!live || live.sessionId !== sid) { el.live.replaceChildren(); return; }
     const stick = nearBottom();
-    const msgs = (sessionNow()?.messages ?? []).filter(m => !live.replaces.includes(m.id));
-    const prevThem = msgs.length > 0 && speaker(msgs[msgs.length - 1]) === 'them';   // 接在对方上一组后面：不再带头像
-    const av = k => (k === 0 && !prevThem ? avatarEl(locked ? '' : themAv, nameNow(sessionNow())) : avatarGap());
-    const cls = k => `ph-bub-row them live${k === 0 && !prevThem ? ' grp-first' : ' cont'}`;
+    const s = sessionNow();
+    const msgs = (s?.messages ?? []).filter(m => !live.replaces.includes(m.id));
     // [图片:关键词] 的行（带 webq）生成中不画：搜图期间只有「正在输入」的三个点，等图或失败占位出来（2026-11-29 用户定的：不显示「正在找图」）
     const shown = live.bubbles.filter(b => !b.webq);
+    // 每个生成中的气泡的说话人（群聊按 from；私聊都是 'them'），最后那个「正在输入」用 pendingFrom
+    const who = k => (groupOn ? `them:${(k < shown.length ? shown[k].from : live.pendingFrom) || s?.cards?.[0] || ''}` : 'them');
+    const prevWho = msgs.length > 0 ? speaker(msgs[msgs.length - 1]) : '';
+    const first = k => (k === 0 ? prevWho !== who(0) : who(k - 1) !== who(k));   // 接在同一个人上一组后面：不再带头像
+    const av = k => {
+        if (!first(k)) return avatarGap();
+        if (!groupOn) return avatarEl(locked ? '' : themAv, nameNow(s));
+        const id = who(k).slice(5);
+        return avatarEl(memberAv.get(id) ?? '', speakerName(s, id));
+    };
+    const cls = k => `ph-bub-row them live${first(k) ? ' grp-first' : ' cont'}`;
+    const wrap = (k, bub) => (groupOn ? h('div', { class: 'ph-bub-col' }, first(k) ? h('span', { class: 'ph-bub-name' }, speakerName(s, who(k).slice(5))) : null, bub) : bub);
     const rows = shown.map((b, k) => h('div', { class: cls(k) }, av(k),
-        h('div', { class: 'ph-bub' }, b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content))));
+        wrap(k, h('div', { class: 'ph-bub', ...(groupOn ? { 'data-from': b.from ?? '' } : {}) }, b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content)))));
     // 没写完的那一行：只画三个点（不逐字蹦，用户定的）。一个字都还没来时也画，告诉用户 TA 在打字
     rows.push(h('div', { class: cls(shown.length) + ' grp-last' }, av(shown.length),
-        h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i'))));
+        wrap(shown.length, h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i')))));
     el.live.replaceChildren(...rows);
     if (stick) toBottom();
 }
@@ -377,7 +442,8 @@ function paintCompose() {
         el.stickers.hidden = true;
         el.why.hidden = false;
         el.why.dataset.fk = 'chat-locked';
-        el.why.textContent = '这张角色卡已经删了：聊天记录留着，能看、能删、能收藏，但不能再发消息。';
+        el.why.textContent = groupOn ? '这个群里成员的角色卡都已经删了：聊天记录留着，能看、能删、能收藏，但不能再发消息。'
+            : '这张角色卡已经删了：聊天记录留着，能看、能删、能收藏，但不能再发消息。';
     } else {
         el.row.hidden = false;
         el.why.dataset.fk = 'chat-blocked';
@@ -478,6 +544,7 @@ export async function startReply(id, { regenerate = false, auto = false } = {}) 
             if (live?.sessionId !== id) return;
             live.bubbles = pr.bubbles;
             live.pending = pr.pending;
+            live.pendingFrom = pr.pendingFrom ?? null;   // 群聊：正在输入的是谁
             if (Array.isArray(pr.replaces) && pr.replaces.join() !== live.replaces.join()) { live.replaces = pr.replaces; if (sid === id) render(); }
             if (sid === id) paintLive();
         },
@@ -527,9 +594,7 @@ async function armWaitOnline(id) {
 async function notifyReply(id, added) {
     const s = await getSession(id).catch(() => null);
     if (!s) return;
-    const first = s.messages[s.messages.length - added];
-    const c = cardInfoCached().get(s.cards[0]);
-    showPhoneNotice({ sessionId: id, title: s.title || c?.name || '新消息', text: previewOf(first) || '发来一条消息', avatar: await themAvatarUrl(s.chatAvatar?.img, c?.avatar ?? '') });
+    showPhoneNotice(await noticeFor(s, added));
 }
 
 // ───────────────────────────── 图片：选图、暂放、查看 ─────────────────────────────
@@ -696,7 +761,20 @@ function roomMenu(btn) {
     const blocked = phoneWriteBlocked();
     const busyHere = isPhoneBusy() && phoneGen.sessionId === id;
     const why = blocked || (busyHere ? '正在回复，等它结束' : '');
+    const grp = isGroupChat(s);
     menuBelow(btn, [
+        // 群聊（2026-11-30）：群设定（群名、成员描述、世界书条目）、成员（移除 / 加人）
+        grp ? { label: '群设定', fk: 'room-group-settings', disabled: !!blocked, why: blocked, onclick: () => openGroupSettings(id) } : null,
+        grp ? { label: '成员', fk: 'room-group-members', onclick: () => openGroupMembers(id) } : null,
+        // 备注名（2026-11-30，只有私聊有；群只有群名，在「群设定」里改）：只影响界面上显示的名字（列表、标题栏、通知、日历、朋友圈、收藏），不进提示——TA 不知道你怎么备注它
+        grp ? null : { label: s.title ? `备注：${s.title}` : '备注', fk: 'room-remark', disabled: !!blocked, why: blocked,
+            onclick: async () => {
+                const text = await askText({ title: '备注', value: s.title ?? '', rows: 1, maxLength: 40,
+                    hint: '只改你这边显示的名字，不发给 TA。空着 = 显示角色卡的名字。' });
+                if (text == null) return;
+                await run(() => setSessionOptions(id, { title: text.replace(/\s+/g, ' ').trim() }), '已保存');
+                if (sid === id) ctx.setRoomHeader(header(sessionNow() ?? s));
+            } },
         { label: '我的介绍', fk: 'room-intro', disabled: !!blocked, why: blocked,
             onclick: async () => {
                 const text = await askText({
@@ -717,16 +795,23 @@ function roomMenu(btn) {
             onclick: () => openAssembly(s) },
         { label: '清空聊天记录', fk: 'room-clear', danger: true, disabled: !!why, why,
             onclick: async () => {
-                if (!await askConfirm({ title: '清空和 TA 的聊天记录？', text: '所有消息和收藏都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
+                if (!await askConfirm({ title: grp ? '清空这个群的聊天记录？' : '清空和 TA 的聊天记录？', text: grp ? '所有消息和收藏都会删掉；群、成员、群设定留着。' : '所有消息和收藏都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
                 cancelWaitOnline();
                 run(() => clearSessionMessages(id));
             } },
-        { label: '删除好友', fk: 'room-delete', danger: true, disabled: !!why, why,
+        { label: grp ? '删除群聊' : '删除好友', fk: 'room-delete', danger: true, disabled: !!why, why,
             onclick: async () => {
-                if (!await askConfirm({ title: `删除好友「${nameNow(s)}」？`, text: '聊天记录和收藏都会删掉（角色卡本身不动，之后还能再加回来）。', ok: '删除' })) return;
+                // 删好友：它会从所在的群里移除；只剩它一个的群会一起删掉（先说清楚）
+                let extra = '';
+                if (!grp) {
+                    const a = await groupsAffectedByUnfriend(s.cards[0]).catch(() => ({ groups: [], emptied: [] }));
+                    if (a.groups.length) extra = `TA 也会从 ${a.groups.length} 个群里移除${a.emptied.length ? `，其中 ${a.emptied.length} 个群只剩 TA 一个成员，会一起删掉` : ''}。`;
+                }
+                if (!await askConfirm({ title: grp ? `删除群聊「${nameNow(s)}」？` : `删除好友「${nameNow(s)}」？`,
+                    text: grp ? '群里的聊天记录和收藏都会删掉（成员各自的好友和私聊不动）。' : `聊天记录和收藏都会删掉（角色卡本身不动，之后还能再加回来）。${extra}`, ok: '删除' })) return;
                 cancelWaitOnline();
                 const ok = await run(async () => { await deleteSession(id); return true; });
                 if (ok && sid === id) { roomLeft(); ctx.leaveRoom(); }
             } },
-    ], '会话菜单');
+    ].filter(Boolean), '会话菜单');
 }

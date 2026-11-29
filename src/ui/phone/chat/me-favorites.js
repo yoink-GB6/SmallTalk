@@ -6,6 +6,7 @@ import { h } from '../../dom.js';
 import { listCards } from '../../archive.js';
 import { listFavorites, editPhoneFavorites, getImage } from '../phone-store.js';
 import { applyBlocked, attempt, blockNote, fmtTime } from './me-common.js';
+import { groupDisplayName } from '../../../phone-group.js';
 
 /**
  * @param {{openSession: (sessionId: string, bubbleIndex?: number) => void}} nav
@@ -35,7 +36,8 @@ export function makeFavorites(nav) {
             return;
         }
         list.replaceChildren(...groups.map(g => {
-            const friend = g.title || names.get(g.cardId) || '（还不是好友）';
+            // 群聊（2026-11-30）：备注 > 群名 > 成员名字拼起来
+            const friend = g.group ? groupDisplayName({ title: g.title, gname: g.gname, cards: g.cards }, id => names.get(id)) : g.title || names.get(g.cardId) || '（还不是好友）';
             return h('section', { class: 'ph-me-fav-group', 'data-session': g.sessionId },
                 h('h3', { class: 'ph-me-fav-head' }, `${friend} · ${g.items.length}`),
                 g.items.map(it => itemRow(g, it, friend)));
@@ -58,7 +60,7 @@ export function makeFavorites(nav) {
             text.replaceChildren(img);
             getImage(it.image).then(p => { if (p) img.src = p.dataUrl; else miss(); }, miss);
         }
-        const meta = h('div', { class: 'ph-me-fav-meta' }, `${it.role === 'user' ? '我' : friend} · ${fmtTime(it.at)}`);
+        const meta = h('div', { class: 'ph-me-fav-meta' }, `${it.role === 'user' ? '我' : (g.group && it.from && names.get(it.from)) || friend} · ${fmtTime(it.at)}`);
         const noteLine = it.note ? h('div', { class: 'ph-me-fav-note', 'data-fk': 'me-fav-note' }, `备注：${it.note}`) : null;
         const row = h('div', { class: 'ph-me-fav-item', 'data-id': it.id, 'data-index': String(it.index) });
         const main = h('button', { class: 'ph-me-fav-main', type: 'button', title: '跳到这条消息', onclick: () => nav.openSession(g.sessionId, it.index) },

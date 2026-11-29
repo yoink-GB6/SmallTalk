@@ -11,8 +11,9 @@ import { h } from '../../dom.js';
 import { icon } from '../icons.js';
 import { listSessions, onPhoneChange, phoneWriteBlocked } from '../phone-store.js';
 import { ensureCalendarLoaded, calendarAgenda, onCalendarChange } from '../calendar-store.js';
-import { avatarEl, cardInfo, clockText, themAvatarUrl } from './chat-ui.js';
-import { buildCalEdit, NOT_FRIEND } from './calendar-edit.js';
+import { avatarEl, cardInfo, clockText, themAvatarUrl, chatName, chatAvatarUrl } from './chat-ui.js';
+import { buildCalEdit, NOT_FRIEND, NOT_GROUP } from './calendar-edit.js';
+import { isGroupChat, isPrivateChat, groupTarget, isGroupTarget } from '../../../phone-kind.js';
 import { repText } from '../../../phone-calendar.js';
 
 let ctx = null;            // chat-app.js 给的 {repaint, isCalendarShowing}
@@ -74,10 +75,16 @@ async function readPeople() {
     const cards = await cardInfo().catch(() => new Map());
     const out = new Map();
     for (const s of await listSessions()) {
-        const id = s.cards?.length === 1 ? s.cards[0] : null;
+        // 群聊（2026-11-30）：对象是 'g:<会话 id>'，名字 = 备注 > 群名 > 成员名字，头像 = 群头像 / 九宫格
+        if (isGroupChat(s)) {
+            out.set(groupTarget(s.id), s.locked ? { name: NOT_GROUP, avatar: '' } : { name: chatName(s, cards), avatar: await chatAvatarUrl(s, cards).catch(() => '') });
+            continue;
+        }
+        const id = isPrivateChat(s) ? s.cards[0] : null;
         if (!id || out.has(id)) continue;
         const c = cards.get(id);
-        out.set(id, s.locked ? { name: NOT_FRIEND, avatar: '' } : { name: c?.name || s.title || '好友', avatar: await themAvatarUrl(s.avatar, c?.avatar ?? '') });
+        // 备注名（2026-11-30）优先于卡名
+        out.set(id, s.locked ? { name: NOT_FRIEND, avatar: '' } : { name: s.title || c?.name || '好友', avatar: await themAvatarUrl(s.avatar, c?.avatar ?? '') });
     }
     return out;
 }
@@ -101,7 +108,7 @@ async function render({ top = false } = {}) {
 
 function whoEl(ev, people) {
     if (ev.who === 'all') return h('span', { class: 'ph-cal-who', 'data-fk': 'cal-row-who' }, h('span', { class: 'ph-chat-av ph-chat-av-none ph-cal-av', 'aria-hidden': 'true' }, icon('chat-person')), '所有好友');
-    const list = ev.who.map(id => people.get(id) ?? { name: NOT_FRIEND, avatar: '' });
+    const list = ev.who.map(id => people.get(id) ?? { name: isGroupTarget(id) ? NOT_GROUP : NOT_FRIEND, avatar: '' });
     return h('span', { class: 'ph-cal-who', 'data-fk': 'cal-row-who' },
         ...list.slice(0, 3).map(p => avatarEl(p.avatar, p.name, { cls: 'ph-cal-av' })),
         list.map(p => p.name).join('、'));
