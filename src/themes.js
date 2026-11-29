@@ -20,6 +20,8 @@
  *   挑中的那张：路径设成 <html> 上的 CSS 变量 cssVar（值是 `url("…")`），摆法设成 <html> 上的属性 fitAttr（值是 fit）。
  *   样式表里用 `var(<cssVar>, url(兜底图))` 取图、用 `[<fitAttr>="width"]` 之类的选择器换摆法，所以没有 JS / 清单为空时也有图。
  *   fit：'corner' = 贴着面板一角、完整露出的一小幅；'width' = 宽度铺满面板、贴着底边、上面留白的一整幅淡背景（太高时顶部被裁到页签栏下沿）。每种摆法的尺寸 / 位置在 style.css 里。
+ *     （这是 Princesse 的意思；mi vida 借同一个字段表示手机片条里的放法，见下面清单里它那一项的注释。）
+ *   清单为空时什么都不设（不设变量、不设属性），样式表里引用它的规则要写成「没有这个属性就不显示」，免得出现空的 url()。
  *   路径相对页面（index.html 所在目录）写，网页版挂在子路径下也能用；
  *   只许字母、数字、_ - . / 组成的相对路径（theme.js 会再校验一遍），文件要放在 themes/ 下才会被打包、进离线缓存。
  */
@@ -34,8 +36,12 @@ export const THEMES = [
         { src: 'themes/princesse/cocktail-1.png', fit: 'corner' },   // 马天尼杯 + 冲剂袋：贴左下角
         { src: 'themes/princesse/cocktail-2.png', fit: 'width' },    // 带纵深的一整幅场景（酒单卡片、桌面、两只杯子）：宽度铺满、贴底
     ] } },
-    // 胶卷 / 印样：浅色是看片台（乳白底 + 胶卷盒的暖黄），深色是暗房（近黑底 + 安全灯的暗红）。全是 CSS，没有素材文件。设想见 docs/theme-film-plan.md
-    { id: 'mivida', name: 'mi vida' },
+    // 胶卷 / 印样：浅色是看片台（乳白底 + 胶卷盒的暖黄），深色是暗房（近黑底 + 安全灯的暗红）。设想见 docs/theme-film-plan.md
+    // decoPick：手机锁屏 / 桌面那条印样片条里的动植物"印样"（每次打开随机一张）。现在清单是空的（素材用户还在找）：空清单什么都不设，片条里就只是空格子，不发任何请求。
+    // 加图：把文件放进 themes/mivida/（黑色线条 / 色块 + 透明底的 SVG，当 mask 用、颜色跟主题走；几 KB 到二三十 KB），再在下面 images 里加一项：
+    //   { src: 'themes/mivida/xxx.svg', fit: 'corner' }   corner = 只放片条正中那一格（适合单只动物 / 一枝植物）；width = 一张横幅横跨整条片条（适合宽的全景图）。样子在 phone.css 的 mi vida 段「壁纸」。
+    { id: 'mivida', name: 'mi vida', decoPick: { cssVar: '--mv-print-pick', fitAttr: 'data-mv-print-fit', images: [
+    ] } },
     // 雪山 / 夜空 / 一点墨西哥的热色：深色是夜空蓝黑 + 雪白的字，浅色是白里带蓝的雪原，玫红为主、万寿菊橙为辅。设想见 docs/theme-altitude-plan.md
     // 素材在 themes/senorita/：雪山（用户的照片描成色块再清理，深浅共用，CSS 上色）和白天的大星体；做法见 style.css 里 señorita 段末尾
     { id: 'senorita', name: 'señorita' },
