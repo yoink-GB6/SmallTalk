@@ -116,11 +116,12 @@ export async function phonePromptFor(session, { auto = null } = {}) {
 /**
  * 给一个会话生成一批回复。
  * @param {string} sessionId
- * @param {{regenerate?: boolean, markAsRead?: boolean, auto?: {kind: string, note: string, at: number, now?: Date}, onNotes?: (notes: string[]) => void, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string, replaces: string[]}) => void}} [opts]
+ * @param {{regenerate?: boolean, markAsRead?: boolean, auto?: {kind: string, note: string, at: number, now?: Date, apptId?: string},onNotes?: (notes: string[]) => void, onProgress?: (p: {bubbles: {content: string, sticker?: string}[], pending: string, replaces: string[]}) => void}} [opts]
  *   regenerate：替换最后一批（PHONE_CHOICES.regenerate）——请求成功拿到非空回复时才在写回的同一次里删旧的，失败 / 空回复时旧的原样留着；
  *   markAsRead：会话正开着时传 true（新气泡不算未读）；
  *   onNotes：提示（notes）一算出来、请求发出去【之前】就调一次（2026-11-29：以前要等整次回复结束才看得到，用户以为没提示）；返回值里的 notes 照旧也给；
- *   auto（2026-11-29，只有 phone-auto.js 的调度传）：{kind: 'proactive'|'appointment', note: 末尾说明, at: 气泡想要的时间, now?: 现在（测试注入）}。
+ *   auto（2026-11-29，只有 phone-auto.js 的调度传）：{kind: 'proactive'|'appointment', note: 末尾说明, at: 气泡想要的时间, now?: 现在（测试注入）, apptId?: 约定 id}。
+ *     apptId：约定触发的那次；写下气泡时在同一次写里把这条约定删掉（appendReply 的 doneAppt）。
  *     见文件头「主动消息 / 约定」；回复只有 [不发] = 什么都不写，返回 {ok: true, added: 0, skipped: true}。
  *   onProgress：流式中每来一段调一次（splitReply partial 的结果），界面据此画「已经写完的气泡 + 正在输入」。
  *     replaces = 这次要替换掉的旧气泡 id（不是重新生成 = []）：流式期间它们【还在会话里】，界面想在流式时把它们藏起来 / 画淡可以按这个认
@@ -187,7 +188,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
         const replaced = replaceIds.filter(id => still.has(id)).length;
-        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && !auto, replaceIds, appointments, ...(auto ? { auto: true, at: auto.at } : {}) });
+        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && !auto, replaceIds, appointments,
+            ...(auto ? { auto: true, at: auto.at, ...(auto.apptId ? { doneAppt: auto.apptId } : {}) } : {}) });
         return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {
         return { ok: false, added: 0, replaced: 0, error: scrubImageData(e?.message ?? String(e)), notes };

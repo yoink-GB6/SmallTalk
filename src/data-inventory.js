@@ -298,7 +298,7 @@ export const STORE_KEYS = {
     phonechat: {
         key: 'phonechat:<sessionId>', what: '一个手机会话（PhoneSession）：引用的卡 cards（数组，单聊一张；一张卡只有一个会话，恢复时容忍多个）、好友验证消息 intro（每次发送都进提示）、聊天预设 presetId（不写 = 默认）、'
             + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
-            + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、偷偷存的约定 appointments（[{id, at, what, made}]，最多 3 条；2026-11-29）',
+            + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、偷偷存的约定 appointments（[{id, at, what, made, tries?, failed?}]，最多 3 条、满了顶掉最早存进来的；失败的留着下次再试一次、一条最多 2 次请求；2026-11-29）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '恢复时并集：判重只比「换算后的卡 + 每条消息的角色 / 原文 / 时间 / 说话人」，不看 id、标题、intro、预设的选择、readAt、置顶、收藏、消息 id、表情 id。'
             + '重复的不新增，备份里的收藏并进本机那个（mergeHighlights），别的一律不动。新加的换新 id，引用换算：卡（planBackupImport 的 maps.cards；映射不到的原样留着 = 「角色卡已删除」的会话，只能看）、'

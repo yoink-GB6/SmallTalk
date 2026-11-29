@@ -39,8 +39,10 @@ export const SIM_LATEST_MS = MINUTE;
 /** autoUsage.who 最多记几个会话 id（一天最多问 10 次，50 足够；防坏数据把它撑大） */
 export const USAGE_WHO_MAX = 50;
 
-/** 每个好友最多挂几条约定（用户定的 3） */
+/** 每个好友最多挂几条约定（用户定的 3）。满了再来新的 = 顶掉最早存进来的那条（先进先出，2026-11-29 用户改的） */
 export const APPOINT_MAX = 3;
+/** 一条约定一生最多发几次请求（用户 2026-11-29 定的：失败了下一次检查再试一次，只再试这一次） */
+export const APPOINT_MAX_TRIES = 2;
 /** 一次检查最多处理几条到点的约定（防异常数据一口气连发） */
 export const APPOINT_PER_CHECK = 3;
 /** 事由最长几个字 */
@@ -264,9 +266,19 @@ export function parseAppointment(body, now) {
 }
 
 /**
+ * 只留最近存进来的 APPOINT_MAX 条（先进先出：按 made 从早到晚，made 一样按传进来的顺序），再按 at 排。
+ * 「最早存进来的」不管它失败没失败、到没到期（用户 2026-11-29 定的）。
+ */
+function keepNewest(list) {
+    const ranked = list.map((a, k) => ({ a, k })).sort((x, y) => x.a.made - y.a.made || x.k - y.k);
+    return ranked.slice(Math.max(0, ranked.length - APPOINT_MAX)).map(x => x.a).sort((a, b) => a.at - b.at);
+}
+
+/**
  * PhoneSession.appointments 的规范化：不是数组 = []；坏项（不是对象、at 不是有限数、事由空）丢掉；id 缺 / 重复补 'a-<下标>'；
- * 按 at 排；多于 APPOINT_MAX 留最早到期的那几条。
- * @returns {{id: string, at: number, what: string, made: number}[]}
+ * tries（已经开始过几次请求）只认 1–APPOINT_MAX_TRIES 的整数（更大的夹到上限 = 不再发，宁可不发）；failed 只认 true。
+ * 多于 APPOINT_MAX 留最近存进来的那几条（keepNewest）；按 at 排。
+ * @returns {{id: string, at: number, what: string, made: number, tries?: number, failed?: true}[]}
  */
 export function normalizeAppointments(list) {
     if (!Array.isArray(list)) return [];
@@ -278,13 +290,17 @@ export function normalizeAppointments(list) {
         let id = isNonEmptyStr(a.id) && !ids.has(a.id) ? a.id : `a-${k}`;
         let n = 2; while (ids.has(id)) id = `a-${k}-${n++}`;
         ids.add(id);
-        out.push({ id, at: a.at, what, made: typeof a.made === 'number' && Number.isFinite(a.made) ? a.made : 0 });
+        const one = { id, at: a.at, what, made: typeof a.made === 'number' && Number.isFinite(a.made) ? a.made : 0 };
+        if (typeof a.tries === 'number' && Number.isFinite(a.tries) && a.tries >= 1) one.tries = Math.min(APPOINT_MAX_TRIES, Math.floor(a.tries));
+        if (a.failed === true) one.failed = true;
+        out.push(one);
     });
-    return out.sort((a, b) => a.at - b.at).slice(0, APPOINT_MAX);
+    return keepNewest(out);
 }
 
 /**
- * 加几条新约定：同一时间同一事由的算重复；加完按时间排，多于 APPOINT_MAX 丢掉最晚到期的那几条。
+ * 加几条新约定：同一时间同一事由的算重复；多于 APPOINT_MAX 时顶掉最早存进来的那几条（先进先出，不管它失败没失败）；按时间排。
+ * 同一次回复里认出来的好几条按出现的顺序算先后：made 依次 +1 毫秒（一次来了 4 条 = 留后 3 条）。
  * @param {any} list          现在的 appointments
  * @param {{at: number, what: string}[]} found   parseAppointment 认出来的
  * @param {{now: number, newId: () => string}} deps
@@ -292,12 +308,14 @@ export function normalizeAppointments(list) {
 export function addAppointments(list, found, { now, newId }) {
     const cur = normalizeAppointments(list);
     const all = [...cur];
+    let k = 0;
     for (const f of Array.isArray(found) ? found : []) {
         if (!f || !Number.isFinite(f.at) || !isNonEmptyStr(f.what)) continue;
         if (all.some(a => a.at === f.at && a.what === f.what)) continue;
-        all.push({ id: newId(), at: f.at, what: f.what, made: now });
+        // 同一次回复里的几条：made 每条 +1 毫秒，存下来以后（按 at 排了序）也认得出谁先出现
+        all.push({ id: newId(), at: f.at, what: f.what, made: now + k++ });
     }
-    return all.sort((a, b) => a.at - b.at).slice(0, APPOINT_MAX);
+    return keepNewest(all);
 }
 
 /** 会话换上新的约定列表（空了删键）；没变 = 原对象 */
@@ -307,13 +325,48 @@ export function withAppointments(session, list) {
     return JSON.stringify(old ?? []) === JSON.stringify(list) ? session : { ...rest, appointments: list };
 }
 
-/** 去掉一条约定（到点触发前先删掉、落盘） */
+/** 去掉一条约定（触发成功之后；清空 / 删好友走别的路） */
 export const removeAppointment = (session, id) => withAppointments(session, normalizeAppointments(session?.appointments).filter(a => a.id !== id));
 
+/** 这条约定还能不能再发请求（开始过的次数没到 APPOINT_MAX_TRIES） */
+export const appointCanTry = a => !((a?.tries ?? 0) >= APPOINT_MAX_TRIES);
+
 /**
- * 这次检查要处理的到点约定：功能对那个会话开着（总开关 + 好友开关）、单聊、卡还在、不在 skip 里，约定时间 ≤ 现在。
+ * 要为一条到点的约定发请求之前：把「第几次尝试」写上（tries + 1），调度【落盘成功之后】才发。
+ * 约定不在了 / 已经试满 APPOINT_MAX_TRIES 次 → null（不发）。
+ * 为什么在发之前写：请求挂着时刷新 / 崩溃，回来看到的 tries 已经是这一次，最多只会再试一次，一条约定一生最多 2 次请求。
+ * @returns {{session: Object, tries: number}|null}
+ */
+export function startAppointmentTry(session, id) {
+    const list = normalizeAppointments(session?.appointments);
+    const a = list.find(x => x.id === id);
+    if (!a || !appointCanTry(a)) return null;
+    const tries = (a.tries ?? 0) + 1;
+    return { session: withAppointments(session, list.map(x => (x.id === id ? { ...x, tries } : x))), tries };
+}
+
+/**
+ * 这一次请求失败了（报错 / 网络失败 / 回复是空的）：约定留着、标上 failed（tries 已经在发之前写过了）。
+ * tries 还没到上限 = 下一次检查再试一次；到了 = 留着占位、不再发（dueAppointments 不再选它）。约定不在了 = 原对象。
+ */
+export function failAppointment(session, id) {
+    const list = normalizeAppointments(session?.appointments);
+    if (!list.some(x => x.id === id)) return session;
+    return withAppointments(session, list.map(x => (x.id === id ? { ...x, failed: true } : x)));
+}
+
+/**
+ * 一次约定请求的结果算不算成功（成功 = 删掉约定；不成功 = failAppointment）。
+ * 成功：模型正常回了 [不发]（skipped），或者写下了至少一个气泡（added > 0，含流到一半出错但已经收到内容的——气泡已经发到了，再试会重复）。
+ * 其余（报错、网络失败、回复是空的、被停止且一个字没收到）都是失败。
+ */
+export const appointAttemptOk = r => !!r && (r.skipped === true || (Number.isFinite(r.added) && r.added > 0));
+
+/**
+ * 这次检查要处理的到点约定：功能对那个会话开着（总开关 + 好友开关）、单聊、卡还在、不在 skip 里，约定时间 ≤ 现在，
+ * 而且还能再试（appointCanTry：试满两次的留着占位、不再选）。
  * 按约定时间先后，最多 APPOINT_PER_CHECK 条。
- * @returns {{sessionId: string, appt: {id: string, at: number, what: string}}[]}
+ * @returns {{sessionId: string, appt: {id: string, at: number, what: string, tries?: number}}[]}
  */
 export function dueAppointments(sessions, { now, record, cardIds, skip = new Set() }) {
     if (!autoSettings(record).on) return [];
@@ -321,7 +374,7 @@ export function dueAppointments(sessions, { now, record, cardIds, skip = new Set
     const out = [];
     for (const s of Array.isArray(sessions) ? sessions : []) {
         if (!s || !liveSingle(s, cardIds) || !friendAutoOn(s) || skip.has(s.id)) continue;
-        for (const a of normalizeAppointments(s.appointments)) if (a.at <= t) out.push({ sessionId: s.id, appt: a });
+        for (const a of normalizeAppointments(s.appointments)) if (a.at <= t && appointCanTry(a)) out.push({ sessionId: s.id, appt: a });
     }
     return out.sort((a, b) => a.appt.at - b.appt.at || (a.sessionId < b.sessionId ? -1 : 1)).slice(0, APPOINT_PER_CHECK);
 }

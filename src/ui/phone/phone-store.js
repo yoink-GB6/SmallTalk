@@ -36,7 +36,7 @@ import {
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
-import { autoBaseAt, addAppointments, withAppointments, removeAppointment, normalizeAutoSettings, bumpUsage, normalizeAppointments } from '../../phone-auto.js';
+import { autoBaseAt, addAppointments, withAppointments, removeAppointment, normalizeAutoSettings, bumpUsage, startAppointmentTry, failAppointment } from '../../phone-auto.js';
 import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage, MAX_PHOTOS_PER_SEND } from '../../phone-photo.js';
 import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
 
@@ -383,29 +383,41 @@ export async function sendUserSticker(id, stickerId) {
  *   auto：气泡标上 auto: true（数「连着主动发了几批没回」用）；
  *   appointments：这次回复里认出来的约定（phone-auto.js parseAppointment 的结果），和气泡在同一次写里存进会话（最多 3 条）。parts 为空时同样不存。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, appointments = [] } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, appointments = [], doneAppt = null } = {}) {
     if (!parts.length) return getSession(id);
     const now = new Date();
     return updateSession(id, s => {
         const base = at == null ? now.getTime() : autoBaseAt(at, s);
         const msgs = makeBubbles('assistant', parts, { newId: uid, now: base, gen, auto });
         let n = replaceBatch(s, replaceIds, msgs, { now, newId: uid });
+        // 约定触发的这次写下了气泡 = 成功：约定和气泡在同一次写里删掉（写完气泡、还没删约定时崩溃，下次就会重复发）
+        if (doneAppt) n = removeAppointment(n, doneAppt);
         if (appointments.length) n = withAppointments(n, addAppointments(n.appointments, appointments, { now: now.getTime(), newId: uid }));
         return markAsRead ? markRead(n) : n;
     });
 }
 
 /**
- * 到点的约定触发之前【先把它删掉】（落盘成功才发请求；契约：不管结果如何都不再发第二次）。
- * @returns {Promise<boolean>} 这一次真的删掉了（= 可以发请求）；约定已经不在了（别处删了 / 清空了）= false，调用方就不发
+ * 到点的约定要发请求之前：先把「第几次尝试」写进去（phone-auto.js startAppointmentTry），【落盘成功才发】。
+ * 2026-11-29 用户改的规则：失败了留着、下一次检查再试一次；试满 2 次（APPOINT_MAX_TRIES）就不再发。
+ * @returns {Promise<number>} 这一次是第几次（1 / 2）；0 = 约定已经不在了 / 已经试满了，调用方就不发
  */
-export async function takeAppointment(id, apptId) {
-    let took = false;
+export async function startAppointment(id, apptId) {
+    let tries = 0;
     await updateSession(id, s => {
-        took = normalizeAppointments(s.appointments).some(a => a.id === apptId);
-        return took ? removeAppointment(s, apptId) : null;
+        const r = startAppointmentTry(s, apptId);
+        tries = r ? r.tries : 0;
+        return r ? r.session : null;
     });
-    return took;
+    return tries;
+}
+
+/**
+ * 约定那次请求结束之后：成功（phone-auto.js appointAttemptOk）= 删掉；失败 = 留着、标上 failed。约定已经不在了 = 不写。
+ * 写失败只是少一个标记：tries 在发之前就落过盘，不会因此多发。
+ */
+export function finishAppointment(id, apptId, ok) {
+    return updateSession(id, s => (ok ? removeAppointment(s, apptId) : failAppointment(s, apptId)));
 }
 
 /** 编辑第 i 个气泡（收藏不动）。卡被删了的会话不能编辑；图片气泡不能编辑（2026-11-29） */

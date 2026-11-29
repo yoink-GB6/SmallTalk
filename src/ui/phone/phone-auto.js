@@ -3,8 +3,9 @@
 // 这是唯一会在用户没点发送时自动花模型额度的地方，所以写法全是「宁可不发」：
 //   - 只有两个入口会自动检查：页面启动就绪后一次（initPhoneAuto）、页面从后台回到可见时（距上一次检查 ≥ 10 分钟）。没有定时器，页面没开就什么都不发生。
 //   - 每发一个请求之前都把「能不能发」的条件全查一遍（gate）：只读 / 停止保存 / 正在恢复、手机或 RP 正忙、总开关关着、手机用的模型没配好——任一条不满足就停下整次检查。
-//   - 一次只发一个请求（runAutoCheck 自己防重入，phoneReply 也有全手机唯一的忙碌标记）；任何失败都不重试，记一行 console.warn，不弹东西打扰用户。
-//   - 花钱之前先落盘：主动消息先把「今天用了几次、轮到过谁」写下去，约定先把这条约定删掉；写不成就不发。刷新 / 崩溃都不会让同一次再花一次钱。
+//   - 一次只发一个请求（runAutoCheck 自己防重入，phoneReply 也有全手机唯一的忙碌标记）；同一次检查里任何失败都不当场重试，记一行 console.warn，不弹东西打扰用户。
+//     唯一的「再试」是约定（2026-11-29 用户改的）：失败了留着，【下一次检查】再试一次，一条约定一生最多 2 次请求。
+//   - 花钱之前先落盘：主动消息先把「今天用了几次、轮到过谁」写下去，约定先把「这是第几次尝试」写下去；写不成就不发。刷新 / 崩溃最多让约定多试一次（总数仍 ≤ 2）。
 //   - 请求一律走 phone-gen.js phoneReply（opts.auto），不另写发请求的代码：同一个模型、同一套 key 规矩。
 //
 // 给测试留的入口（模块导出，不挂 window）：autoClock（换掉「现在几点」和随机数）、runAutoCheck({now, rand})（手动触发一次检查，走的是同一条路）、lastAutoCheck()。
@@ -13,7 +14,7 @@
 
 import { state, ui } from '../state.js';
 import { endpointById, endpointsLoading, endpointsUnavailable, refProblem, onEndpointsChange } from '../model-picker.js';
-import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, phoneWriteBlocked, takeAppointment, bumpAutoUsage } from './phone-store.js';
+import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, phoneWriteBlocked, startAppointment, finishAppointment, bumpAutoUsage } from './phone-store.js';
 import { phoneReply, isPhoneBusy } from './phone-gen.js';
 import { isShowingSession } from './chat/chat-app.js';
 import { roomRefresh } from './chat/chat-room.js';
@@ -21,7 +22,7 @@ import { showPhoneNotice } from './chat/chat-notify.js';
 import { cardInfo } from './chat/chat-ui.js';
 import { phoneModelRef, previewOf } from '../../phone-data.js';
 import {
-    autoSettings, remainingToday, proactiveCandidates, dueAppointments, simulatedAt, lastActivityAt, proactiveNote, appointNote, AUTO_RECHECK_MS,
+    autoSettings, remainingToday, proactiveCandidates, dueAppointments, simulatedAt, lastActivityAt, proactiveNote, appointNote, appointAttemptOk, AUTO_RECHECK_MS,
 } from '../../phone-auto.js';
 
 /** 「现在几点」和随机数从这里拿（测试换掉它们就能造时间，不用真等） */
@@ -75,7 +76,7 @@ async function sendAuto(id, auto) {
     let r;
     try { r = await p; } catch (e) { r = { ok: false, added: 0, error: e?.message ?? String(e) }; }
     try { roomRefresh(); } catch (e) { console.error(e); }   // 忙完了：发送键恢复
-    if (r.error) console.warn(`[主动消息] ${auto.kind === 'appointment' ? '约定' : '主动消息'}的请求没成（不重试）：${r.error}`);
+    if (r.error) console.warn(`[主动消息] ${auto.kind === 'appointment' ? '约定' : '主动消息'}的请求没成（主动消息不重试；约定留到下一次检查再试一次）：${r.error}`);
     if (r.added > 0 && !isShowingSession(id)) notify(id, r.added).catch(() => {});
     return { kind: auto.kind, sessionId: id, added: r.added ?? 0, skipped: !!r.skipped, ...(r.error ? { error: r.error } : {}) };
 }
@@ -108,15 +109,19 @@ async function doCheck({ now, rand, reason }) {
         const load = async () => (await Promise.all(ids.map(id => getSession(id).catch(() => null)))).filter(Boolean);
         const skip = () => new Set(ids.filter(id => isShowingSession(id)));   // 正显示在屏幕上的好友这次跳过（用户正看着 / 正在打字）
 
-        // ── 1. 到点的约定：先删（落盘）再发；不算每日次数 ──
+        // ── 1. 到点的约定：先把「第几次尝试」写下（落盘）再发；成功删掉、失败留着（下次再试一次，最多 2 次）；不算每日次数 ──
         for (const { sessionId, appt } of dueAppointments(await load(), { now: clock(), record: phoneMem.record, cardIds, skip: skip() })) {
             if ((why = gate())) return stop(why);
             if (isShowingSession(sessionId)) continue;
             const t = clock();
-            let took = false;
-            try { took = await takeAppointment(sessionId, appt.id); } catch (e) { return stop(`删约定没写成：${e?.message ?? e}`); }
-            if (!took) continue;   // 已经不在了（别处清空了）：不发
-            out.sent.push(await sendAuto(sessionId, { kind: 'appointment', note: appointNote(appt, t), at: appt.at, now: t }));
+            let tries = 0;
+            try { tries = await startAppointment(sessionId, appt.id); } catch (e) { return stop(`约定的尝试次数没写成：${e?.message ?? e}`); }
+            if (!tries) continue;   // 已经不在了（别处清空了）/ 已经试满了：不发
+            const res = await sendAuto(sessionId, { kind: 'appointment', note: appointNote(appt, t), at: appt.at, now: t, apptId: appt.id });
+            res.tries = tries;
+            out.sent.push(res);
+            // 成功 = 删掉（写下了气泡的那种已经在同一次写里删过了）；失败 = 标上 failed 留着。这一步写不成不要紧：tries 已经落过盘
+            try { await finishAppointment(sessionId, appt.id, appointAttemptOk(res)); } catch (e) { console.warn('[主动消息] 约定的结果没写成', e?.message ?? e); }
         }
 
         // ── 2. 主动消息判断：轮到谁在本地定；先记次数（落盘）再发 ──
