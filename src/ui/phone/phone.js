@@ -273,7 +273,8 @@ function placeDefault() {
 
 /**
  * 打开手机。没解过锁 = 锁屏；解过锁 = 回到收起前停的那个画面（2026-11-29 用户定的「只是收起手机再打开（没回桌面）时保持原位」：
- * 在应用里被收起——Esc、Meetup 里点了存档、Clippings 里跳转——再打开还是那个应用、那个位置；收起前在桌面就是桌面）。
+ * 在应用里被收起——Esc、Clippings 里跳转——再打开还是那个应用、那个位置；收起前在桌面就是桌面。
+ * 例外：Meetup 里选了存档走 closePhoneToHome，再打开是桌面）。
  */
 export function openPhone() {
     if (open) return;
@@ -294,6 +295,16 @@ export function closePhone() {
     syncChrome();
     // 只有焦点还在手机里时才把它还给顶栏的图标，免得抢走用户已经点去别处的焦点
     if (root.contains(document.activeElement)) toggleBtn?.focus({ preventScroll: true });
+}
+
+/**
+ * 「进入 RP」用的收起（Meetup 里点了存档、新对话、导入聊天记录切到新存档）：收起，并且让手机回到桌面——
+ * 下次点手机图标看到的是桌面（没解过锁就是锁屏），不是刚才选存档的那一页（2026-11-30 用户定的：选完存档这件事就办完了）。
+ * 别的收起（Esc、Clippings 跳转、搜索）仍然是 closePhone：再打开回到原位。
+ */
+export function closePhoneToHome() {
+    if (unlocked && view !== 'lock' && view !== 'home') showView('home');
+    closePhone();
 }
 
 /** 顶栏图标和 home 条共用的那一下：见文件头「导航」 */

@@ -24,7 +24,7 @@ import { importChatFiles } from './import-chats.js';   // 同上：只在函数�
 import { openImportMenu } from './import-menu.js';
 import { sessionsUsingCard } from './phone/phone-store.js';   // 只在函数体里调用（和 archive.js 同样的循环依赖顾虑）
 import { openSearch } from './chat-search.js';   // 「搜索聊天记录」按钮用（只在函数体里调用）
-import { closePhone, isMeetupShown } from './phone/phone.js';   // 这一页现在住在手机的 Meetup 里；进入 RP = 收起手机（规则见 enterRp）
+import { closePhone, closePhoneToHome, isMeetupShown } from './phone/phone.js';   // 这一页现在住在手机的 Meetup 里；进入 RP = 收起手机（规则见 enterRp）
 import { writerOwnsTab, drawWriter, openWriter, editCard } from './card-writer.js';   // 循环依赖：只在函数体里调用
 
 // ───────────────────────────── 运行期界面状态（不持久化，刷新页面就没了） ─────────────────────────────
@@ -105,7 +105,7 @@ const tabIsActive = () => isMeetupShown();
  *   导入角色、改名、删除、导出、选择模式、写卡都留在 Meetup 里。选择模式下点行是勾选，根本不会走到这里。
  * @param {unknown} ok 切换函数的返回值（archive.js op：true = 做完了）
  */
-const enterRp = ok => { if (ok) closePhone(); };
+const enterRp = ok => { if (ok) closePhoneToHome(); };   // 收起并回桌面：再点手机图标不该还停在选存档这一页
 
 /** 存储里的卡 / 存档变了（任何存档操作之后、消息写完之后）：下次画之前重新读；这一页正开着就马上读 */
 export function invalidateArchiveTab() {
@@ -454,7 +454,7 @@ function chatRow(c, x, ro) {
         // 只读标签页里切不了别的存档，但选择模式下点它是勾选，所以那时不禁用
         h('button', { class: 'arch-main', 'data-fk': `chat:${x.id}`, disabled: ro && !active && !batch,
             title: batch ? `选中 / 取消存档「${x.name}」` : active ? `当前存档：${x.name}` : (ro ? RO_TIP : `切换到存档「${x.name}」${c.active ? '' : `（角色卡「${c.name}」）`}`),
-            onclick: () => { if (c.id === persist.cardId && x.id === persist.chatId) closePhone(); else act(() => openChat(c.id, x.id)).then(enterRp); } },   // 点的就是当前存档：直接收起手机
+            onclick: () => { if (c.id === persist.cardId && x.id === persist.chatId) closePhoneToHome(); else act(() => openChat(c.id, x.id)).then(enterRp); } },   // 点的就是当前存档：直接收起手机
             // 时间放进悬停提示；楼数拿出来显示在改名按钮左边（当前存档的数字取 state.chat.length，见 archive.js liveChats）
             h('span', { class: 'arch-text' }, h('span', { class: 'arch-name', title: timeText(x.updatedAt) }, x.name))),
         // 「当前」小标记去掉了（同卡那一行）：靠 .current 的边框、aria-current 和 title（「当前存档：…」）认
