@@ -58,7 +58,8 @@ export const resetDecoPicks = () => picked.clear();
 /**
  * 给带 decoPick 的主题各抽一张装饰图：路径设成 <html> 上的 CSS 变量（如 --pr-deco-pick: url("themes/princesse/cocktail-2.png")），
  * 摆法设成 <html> 上的属性（如 data-pr-deco-fit="width"），style.css 按它换尺寸和位置；
- * 清单写了 posAttr 的（mi vida）再按那张图的 pos 设 / 去掉一个位置属性（如 data-mv-print-pos="right"，贴右下角）。
+ * 清单写了 posAttr 的（mi vida）再按那张图的 pos 设 / 去掉一个位置属性（如 data-mv-print-pos="right"，贴右下角）；
+ * 写了 rawAttr 的（bubble gum）按那张图的 raw 设 / 去掉"按原图显示"的属性（如 data-gum-deco-raw="1"）。
  * 启动时调一次，之后深浅变化时由 watchDecoMode 再调（只对当前模式适用的项抽，已抽过的复用）。
  * 不管当前是不是这个主题都设：变量和属性只在该主题的样式里被引用，别的主题不受影响。
  * 当前模式下没有可用的图时：把变量和属性去掉（和清单为空一样不显示、不发请求）。
@@ -74,10 +75,13 @@ export function pickThemeDecos(random = Math.random, dark = isDark()) {
         const all = (d.images || []).filter(p => p && typeof p.src === 'string' && SAFE_PATH.test(p.src) && FITS.includes(p.fit));
         const list = decoCandidates(all, mode);
         // posAttr（可选，只有 mi vida 写了）：抽中的那张写了 pos（'left' / 'right'）就设，没写就去掉（= 样式表里的默认左下角）
+        // rawAttr（可选，只有 bubble gum 写了）：抽中的那张 raw 为 true 就设成 "1"（按原图显示），否则去掉（当 mask）
         const posAttr = typeof d.posAttr === 'string' && /^data-[a-z0-9-]+$/.test(d.posAttr) ? d.posAttr : null;
+        const rawAttr = typeof d.rawAttr === 'string' && /^data-[a-z0-9-]+$/.test(d.rawAttr) ? d.rawAttr : null;
         if (!list.length) {
             root.style.removeProperty(d.cssVar); root.removeAttribute(d.fitAttr);
             if (posAttr) root.removeAttribute(posAttr);
+            if (rawAttr) root.removeAttribute(rawAttr);
             continue;
         }
         const key = t.id + ':' + (all.some(p => p.mode) ? mode : '*');
@@ -89,6 +93,7 @@ export function pickThemeDecos(random = Math.random, dark = isDark()) {
         root.style.setProperty(d.cssVar, `url("${pick.src}")`);
         root.setAttribute(d.fitAttr, pick.fit);
         if (posAttr) { if (POSES.includes(pick.pos)) root.setAttribute(posAttr, pick.pos); else root.removeAttribute(posAttr); }
+        if (rawAttr) { if (pick.raw === true) root.setAttribute(rawAttr, '1'); else root.removeAttribute(rawAttr); }
     }
 }
 

@@ -14,8 +14,8 @@
 // 那段脚本不导入本模块、不校验 id，所以：值不在这个清单里时，后面 src/ui/theme.js 初始化时会把它当默认并把 data-theme 去掉。
 
 /**
- * @typedef {{src: string, fit: 'corner' | 'width', mode?: 'light' | 'dark', pos?: 'left' | 'right'}} DecoImage
- * @typedef {{id: string, name: string, decoPick?: {cssVar: string, fitAttr: string, posAttr?: string, images: DecoImage[]}}} ThemeInfo
+ * @typedef {{src: string, fit: 'corner' | 'width', mode?: 'light' | 'dark', pos?: 'left' | 'right', raw?: boolean}} DecoImage
+ * @typedef {{id: string, name: string, decoPick?: {cssVar: string, fitAttr: string, posAttr?: string, rawAttr?: string, images: DecoImage[]}}} ThemeInfo
  * decoPick（可选）：每次打开页面从 images 里随机挑一张，由 src/ui/theme.js 的 initTheme 做；同一次打开期间不换，刷新才重抽。
  *   挑中的那张：路径设成 <html> 上的 CSS 变量 cssVar（值是 `url("…")`），摆法设成 <html> 上的属性 fitAttr（值是 fit）。
  *   样式表里用 `var(<cssVar>, url(兜底图))` 取图、用 `[<fitAttr>="width"]` 之类的选择器换摆法，所以没有 JS / 清单为空时也有图。
@@ -26,6 +26,9 @@
  *   pos（可选，只对 corner 有意义）：'right' = 这张贴右下角（构图朝左、或右边留白多的图放右边更顺）；不写 / 'left' = 默认的左下角。
  *     只有 decoPick 里写了 posAttr 的主题才用它：抽中的那张写了 pos 就把 <html> 上的 posAttr 属性设成它，没写就去掉这个属性（= 左下角）；
  *     没写 posAttr 的主题（Princesse、bubble gum）完全不受影响。2026-11-30 第七轮给 mi vida 加的（印样从手机片条搬到面板角落）。
+ *   raw（可选）：true = 这张图自带颜色，按原图显示（样式表用 background-image 画），不当 mask 上单色。
+ *     只有 decoPick 里写了 rawAttr 的主题才用它：抽中的那张 raw 为 true 就把 <html> 上的 rawAttr 属性设成 "1"，否则去掉；
+ *     样式表用 `[<rawAttr>]` 选中后换画法。没写 rawAttr 的主题不受影响。2026-11-30 第七轮给 bubble gum 的手绘小猫加的。
  *   清单为空时什么都不设（不设变量、不设属性），样式表里引用它的规则要写成「没有这个属性就不显示」，免得出现空的 url()。
  *   路径相对页面（index.html 所在目录）写，网页版挂在子路径下也能用；
  *   只许字母、数字、_ - . / 组成的相对路径（theme.js 会再校验一遍），文件要放在 themes/ 下才会被打包、进离线缓存。
@@ -67,10 +70,13 @@ export const THEMES = [
     // 只用通用的视觉语言，不出现任何具体游戏 / 角色的名字、形象、标志。手机锁屏 / 桌面是网格地平线（themes/bubblegum/grid.svg + CSS）。
     // decoPick：右侧面板左下角的像素小物件（每次打开随机一个），themes/bubblegum/ 下用方块拼的 SVG（只有 alpha 有信息，当 mask 用，颜色跟主题走）。
     // 加图：画成同样的像素 SVG 放进 themes/bubblegum/，在下面加一项 { src, fit: 'corner' }（只用 corner：贴面板左下角，尺寸见 style.css 的 --gum-deco-*）。
-    { id: 'bubblegum', name: 'bubble gum', decoPick: { cssVar: '--gum-deco-pick', fitAttr: 'data-gum-deco-fit', images: [
+    { id: 'bubblegum', name: 'bubble gum', decoPick: { cssVar: '--gum-deco-pick', fitAttr: 'data-gum-deco-fit', rawAttr: 'data-gum-deco-raw', images: [
         { src: 'themes/bubblegum/bubble.svg', fit: 'corner' },     // 吹大的口香糖泡泡 + 亮斑 + 几颗碎泡和闪光
         { src: 'themes/bubblegum/gamepad.svg', fit: 'corner' },    // 游戏手柄：十字键、两个圆钮、选择 / 开始
-        { src: 'themes/bubblegum/cat.svg', fit: 'corner' },        // 坐着的像素小猫，尾巴从右边绕上来
+        // 戴紫墨镜、拿着几块全息面板的手绘小猫（用户给的图，2026-11-30 第七轮换掉原来的像素小猫）：自带颜色，raw = 按原图显示、不当 mask；
+        // 浅色用去了底的原色版，深色用把线条亮度抬高的版本（原图的深蓝线在近黑底上看不清）。处理脚本和原图不进仓库。
+        { src: 'themes/bubblegum/cat.png', fit: 'corner', mode: 'light', raw: true },
+        { src: 'themes/bubblegum/cat-dark.png', fit: 'corner', mode: 'dark', raw: true },
         { src: 'themes/bubblegum/handheld.svg', fit: 'corner' },   // 竖的老式掌机，屏幕里一颗像素心
     ] } },
 ];

@@ -1170,7 +1170,9 @@
      主按钮霓虹紫实心（深色是紫底深字、浅色是深紫底白字），次要按钮描边。悬停时字上有一下红蓝错位的"故障"（一次性，尊重 prefers-reduced-motion）。
    · 输入框 = 终端输入栏：更深的内底 + 一道内凹的暗边 + 细的霓虹描边；聚焦时描边变亮、外面一圈很轻的光；聊天输入框聚焦时右下角一个闪烁的下划线光标（装饰，画在背景层里）。
    · 勾选框 / 单选框是像素方块；进度条、未读数、徽标是方的（血条 / 方块）。
-   · 右侧面板（窄屏是抽屉）铺很淡的静态扫描线；左下角一个像素小物件（口香糖泡泡 / 游戏手柄 / 像素猫 / 掌机，每次打开随机一个，清单在 src/themes.js）。
+   · 顶栏是一整条像素紫，下沿两排方块抖动过渡（第七轮）；
+   · 浮在上面的东西（右侧面板 / 抽屉、弹框、菜单、提示条、手机里的菜单 / 通知 / 音乐播放）= 半透明浅蓝、带光晕和角标的全息操作面板（第七轮，见「浮在上面的东西」段）；
+     面板左下角一个小物件（口香糖泡泡 / 游戏手柄 / 掌机这三个像素图，或戴墨镜的手绘小猫，每次打开随机一个，清单在 src/themes.js）。
    · 手机：锁屏 / 桌面是网格地平线（phone.css 的 bubble gum 段），聊天背景是只留一点网格的淡化版；RP 的聊天区不铺背景。
    规则全部写在 :root[data-theme="bubblegum"] 名下；自己的变量用 --gum-* 前缀。聊天里每一楼的规则在文件末尾「bubble gum（排在共用规则之后的部分）」。 */
 :root[data-theme="bubblegum"] {
@@ -1419,8 +1421,39 @@
 :root[data-theme="bubblegum"] input:is([type="checkbox"], [type="radio"]):hover:not(:disabled):not(:checked) { border-color: var(--accent); }
 
 /* ── bubble gum：顶栏、页签、当前项 ── */
-/* 顶栏底下一条霓虹渐变线（粉 → 紫 → 蓝），代替原来的灰线 */
-:root[data-theme="bubblegum"] #top-bar { border-bottom-color: transparent; background: linear-gradient(90deg, var(--gum-pink), var(--accent) 50%, var(--gum-cyan)) left bottom / 100% 1px no-repeat, var(--panel); }
+/* 顶栏 = 一整条像素紫（2026-11-30 第七轮，用户说"整条顶栏都是像素风的紫色、不要细而精致的线"；原来是面板底色 + 一条 1px 的霓虹渐变线）：
+   · 实心的紫底，下沿一条 4px 的深紫（厚的像素边），再往上两排 4px 的深紫方块逐行变稀（50% → 25%），像老游戏里的抖动过渡；
+   · 顶栏外面再往下挂两排同样的方块（::after，50% → 25%），紫色"溶"进下面的聊天区 / 面板，没有一条细线；
+   · 顶栏里的字和图标：在顶栏上把 --text / --dim / --accent / --panel 这几个变量换成白和浅紫，「手动」标记、手机图标、红点的描边都跟着走；
+     白字在紫底上：浅色 #7c3aed 上 5.7:1，深色 #6d28d9 上 7.1:1。
+   ::after 挂在顶栏下面 8px、不拦点击（pointer-events:none）；聊天区自己有 14px 的内边距，盖不到字。 */
+:root[data-theme="bubblegum"] {
+  --gum-bar: #7c3aed;
+  --gum-bar-deep: #5b21b6;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="bubblegum"] { --gum-bar: #6d28d9; --gum-bar-deep: #3b1585; }
+}
+:root[data-theme="bubblegum"] #top-bar {
+  position: relative; z-index: 4;
+  --text: #ffffff; --dim: #efe8ff; --accent: #ffffff; --panel: var(--gum-bar); --warn: #ffe066; --line: rgb(255 255 255 / .6);
+  color: var(--text); border-bottom-color: var(--gum-bar-deep);
+  background:
+    linear-gradient(90deg, var(--gum-bar-deep) 0 4px, transparent 4px) 0 calc(100% - 3px) / 8px 4px repeat-x,
+    linear-gradient(90deg, var(--gum-bar-deep) 0 4px, transparent 4px) 4px calc(100% - 7px) / 16px 4px repeat-x,
+    linear-gradient(var(--gum-bar-deep) 0 0) left bottom / 100% 3px no-repeat,
+    var(--gum-bar);
+}
+:root[data-theme="bubblegum"] #top-bar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 8px; pointer-events: none;
+  margin-top: var(--border-width, 1px);
+  background:
+    linear-gradient(90deg, var(--gum-bar-deep) 0 4px, transparent 4px) 4px 0 / 8px 4px repeat-x,
+    linear-gradient(90deg, var(--gum-bar-deep) 0 4px, transparent 4px) 0 4px / 16px 4px repeat-x;
+}
+:root[data-theme="bubblegum"] #top-bar .brand { font-family: var(--gum-font-mono); }
+/* 「手动」：像素按钮的画法会给它铺控件底色（浅色里是白，黄字看不清），在顶栏上改成深紫底 + 黄字（约 9:1） */
+:root[data-theme="bubblegum"] #top-bar .manual-badge:not(#gm-x):not(#gm-y) { color: var(--warn); border-color: currentColor; background: var(--gum-bar-deep); }
 /* 当前页签：下面一条 3px 的紫（内阴影，不改尺寸），字是正文色 */
 :root[data-theme="bubblegum"] #tabs button.active { border-bottom-color: transparent; box-shadow: inset 0 -3px 0 var(--accent); }
 :root[data-theme="bubblegum"] :is(.arch-card.current, .arch-chat.current) { border-color: var(--line); box-shadow: inset 3px 0 0 var(--gum-pink); }
@@ -1437,12 +1470,85 @@
 :root[data-theme="bubblegum"] .budget-meter > i { background: repeating-linear-gradient(90deg, var(--gum-cyan) 0 5px, transparent 5px 7px); }
 :root[data-theme="bubblegum"] .budget-meter.full > i { background: repeating-linear-gradient(90deg, var(--warn) 0 5px, transparent 5px 7px); }
 
-/* ── bubble gum：弹出的东西 ── 2px 的硬框 + 一格偏移的实心阴影（不用模糊） */
-:root[data-theme="bubblegum"] :is(.bk-panel, .mp-pop, .hl-pop, .import-menu, .fr-guide .fr-card) { border: 2px solid var(--gum-btn-edge); }
-:root[data-theme="bubblegum"] .bk-head { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 18%, var(--panel)), var(--panel) 70%); }
-:root[data-theme="bubblegum"] .toast { border: 2px solid var(--gum-btn-edge); border-left: var(--bar-width) solid var(--accent); }
-:root[data-theme="bubblegum"] .toast.error { border-left-color: var(--bad); }
-:root[data-theme="bubblegum"] .toast.ok { border-left-color: var(--ok); }
+/* ── bubble gum：浮在上面的东西 = 全息操作面板（2026-11-30 第七轮，用户说"悬浮的面板换成虚拟现实里那种半透明浅蓝、带光晕的漂浮操作面板"） ──
+   哪些算"浮在上面的"：右侧面板（窄屏是抽屉）#inspector、页内弹框 .bk-panel（备份 / 恢复 / 导入 / 酒馆互通 / 手机里的「拼装」等都是它）、
+   首次指引 .fr-card、模型下拉 .mp-pop、划线备注 .hl-pop、「导入」小菜单 .import-menu、提示条 .toast、
+   手机里：长按 / 右键 / 标题栏「+」「⋯」的菜单 .ph-chat-menu、顶部来消息的通知 .ph-notice、Reading 选字后的小工具条 .rd-selbar 和备注浮层 .rd-pop、
+   Music 的播放画面 .mu-player 和「正在播放」小条 .mu-bar（桌面 / 锁屏 / 曲库页底下）。
+   不算的（保持复古像素）：聊天区、消息、输入栏、按钮（按钮在面板里也照旧是像素方块）、手机锁屏 / 桌面的网格地平线、手机机身。
+   样子：
+   · 底：浅青蓝的半透明（--gum-holo-bg）+ backdrop-filter 把后面的东西磨糊、提一点饱和度；不认 backdrop-filter 的浏览器用更不透明的底（--gum-holo-bg-solid），字照样看得清；
+   · 边：1px 的发光浅蓝描边 + 外面一圈模糊的蓝色光晕 + 里面一道很细的白色内高光；圆角 6px（比像素块圆一点，不至于圆润成另一种风格）；
+   · 四个角各一个 L 形角标（背景层里的 8 小条）+ 很淡的横向扫描线（静态）；
+   · 面板里面：把 --panel / --panel-2 / --line 在面板上换成半透明的浅蓝（--gum-holo-card 等），卡片、条目、页签栏这些用这几个变量的东西自动变成一层层叠着的全息片；
+     --control-bg、输入框的 --gum-input-bg 是在 :root 上算好的值，不受影响（按钮 / 输入框还是原来的像素样子）。
+   对比度（字压在面板最终的底色上，按"后面是这个主题的页面底色"算，后面是图时 backdrop 磨糊 + 底本身 ≥ 78% 不透明）：
+     浅色 底 ≈ #dbf3fd：正文 #1b1530 15.6:1、次要字 #554d76 7.3:1、强调 #6d28d9 6.6:1；卡片层（再叠一层 --gum-holo-card）≈ #d0eefb：正文 14.7:1、次要 6.9:1；
+     深色 底 ≈ #0f2c42：正文 #e9ecff 12.4:1、次要 #a5a1c9 6.3:1、强调 #c792ff 6.4:1；卡片层 ≈ #163a54：正文 10.6:1、次要 5.4:1。 */
+:root[data-theme="bubblegum"] {
+  --gum-holo-bg: rgb(214 241 253 / .9);          /* 没有 backdrop-filter 时的底，下面 @supports 里换成更透的 */
+  --gum-holo-card: rgb(160 220 245 / .22);        /* 面板里的卡片 / 条目 / 页签栏 */
+  --gum-holo-card-2: rgb(160 220 245 / .32);
+  --gum-holo-line: rgb(8 120 170 / .3);
+  --gum-holo-edge: rgb(14 165 233 / .85);
+  --gum-holo-glow: rgb(56 189 248 / .5);
+  --gum-holo-hi: rgb(255 255 255 / .8);
+  --gum-holo-inner: rgb(56 189 248 / .12);
+  --gum-holo-corner: #0284c7;
+  --gum-holo-scan: rgb(8 120 170 / .045);
+  --gum-holo-blur: blur(12px) saturate(1.4);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="bubblegum"] {
+    --gum-holo-bg: rgb(13 42 64 / .96);
+    --gum-holo-card: rgb(90 190 240 / .1);
+    --gum-holo-card-2: rgb(90 190 240 / .16);
+    --gum-holo-line: rgb(110 220 255 / .24);
+    --gum-holo-edge: rgb(110 220 255 / .85);
+    --gum-holo-glow: rgb(61 200 255 / .42);
+    --gum-holo-hi: rgb(200 245 255 / .28);
+    --gum-holo-inner: rgb(61 200 255 / .1);
+    --gum-holo-corner: #7ee8ff;
+    --gum-holo-scan: rgb(140 230 255 / .035);
+  }
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(214 241 253 / .8); }
+  @media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(13 42 64 / .8); } }
+}
+:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar):not(#gm-x) {
+  --panel: var(--gum-holo-card); --panel-2: var(--gum-holo-card-2); --line: var(--gum-holo-line);
+  border: 1px solid var(--gum-holo-edge); border-radius: 6px;
+  background:
+    linear-gradient(var(--gum-holo-corner) 0 0) left 3px top 3px / 12px 2px no-repeat,
+    linear-gradient(var(--gum-holo-corner) 0 0) left 3px top 3px / 2px 12px no-repeat,
+    linear-gradient(var(--gum-holo-corner) 0 0) right 3px top 3px / 12px 2px no-repeat,
+    linear-gradient(var(--gum-holo-corner) 0 0) right 3px top 3px / 2px 12px no-repeat,
+    linear-gradient(var(--gum-holo-corner) 0 0) left 3px bottom 3px / 12px 2px no-repeat,
+    linear-gradient(var(--gum-holo-corner) 0 0) left 3px bottom 3px / 2px 12px no-repeat,
+    linear-gradient(var(--gum-holo-corner) 0 0) right 3px bottom 3px / 12px 2px no-repeat,
+    linear-gradient(var(--gum-holo-corner) 0 0) right 3px bottom 3px / 2px 12px no-repeat,
+    repeating-linear-gradient(0deg, var(--gum-holo-scan) 0 1px, transparent 1px 3px),
+    var(--gum-holo-bg);
+  box-shadow: 0 0 16px var(--gum-holo-glow), inset 0 0 0 1px var(--gum-holo-hi), inset 0 0 22px var(--gum-holo-inner) !important;
+  -webkit-backdrop-filter: var(--gum-holo-blur); backdrop-filter: var(--gum-holo-blur);
+  color: var(--text);
+}
+/* 小的几种（菜单、提示条、工具条、小条）：角标短一点 */
+:root[data-theme="bubblegum"] :is(.mp-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .mu-bar):not(#gm-x) {
+  background-size: 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, auto, auto;
+}
+/* 右侧面板（宽屏）是贴着页面边的一整列：不要圆角；光晕往里收（往外的那半被页面边裁掉），左边那条描边就是它和聊天区的分界。
+   不加 backdrop-filter：宽屏下它后面只有页面底色，磨糊没意义；而且 backdrop-filter 会让面板里 position:fixed 的东西以面板为参照。 */
+/* 也因此它的底要几乎不透明（窄屏抽屉下面就是聊天区，透出来的字会和面板里的字打架）：在它自己身上把 --gum-holo-bg 换成 97% 的 */
+:root[data-theme="bubblegum"] #inspector:not(#gm-x) { border-radius: 0; border-width: 0 0 0 1px; -webkit-backdrop-filter: none; backdrop-filter: none; --gum-holo-bg: rgb(214 241 253 / .97); }
+@media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector:not(#gm-x) { --gum-holo-bg: rgb(13 42 64 / .97); } }
+/* 弹框的标题栏 / 底栏：一条淡的分隔，标题栏淡淡一层青 */
+:root[data-theme="bubblegum"] .bk-head { background: linear-gradient(90deg, var(--gum-holo-card-2), transparent 80%); }
+/* 提示条：左边那条状态色加粗留着（出错红 / 成功绿 / 普通是霓虹紫），其余三边是全息的发光边 */
+:root[data-theme="bubblegum"] .toast:not(#gm-x) { border-left: var(--bar-width) solid var(--accent); }
+:root[data-theme="bubblegum"] .toast.error:not(#gm-x) { border-left-color: var(--bad); }
+:root[data-theme="bubblegum"] .toast.ok:not(#gm-x) { border-left-color: var(--ok); }
 :root[data-theme="bubblegum"] #gen-error { border-width: 2px 2px 2px var(--bar-width); }
 
 /* ── bubble gum：右侧面板（窄屏是抽屉）── 很淡的静态扫描线铺在面板底上（卡片、条目有自己的底，字不压在线上）；左下角一个像素小物件。
@@ -1455,10 +1561,8 @@
   --gum-deco-left: 20px;
   --gum-deco-bottom: 18px;
 }
-:root[data-theme="bubblegum"] #inspector {
-  isolation: isolate; overflow: hidden;
-  background: repeating-linear-gradient(0deg, var(--gum-scan) 0 1px, transparent 1px 3px), var(--panel-2);
-}
+/* （面板自己的底第七轮起是上面「全息操作面板」那条画的：浅青蓝半透明 + 扫描线 + 角标；这里只管层叠和裁切） */
+:root[data-theme="bubblegum"] #inspector { isolation: isolate; overflow: hidden; }
 :root[data-theme="bubblegum"] #inspector::after {
   content: ""; position: absolute; z-index: -1; pointer-events: none;
   left: var(--gum-deco-left); bottom: var(--gum-deco-bottom); width: var(--gum-deco-size); height: var(--gum-deco-size);
@@ -1467,6 +1571,17 @@
 }
 @media (min-width: 901px) { :root[data-theme="bubblegum"] #inspector { position: relative; } }
 @media (max-width: 900px) { :root[data-theme="bubblegum"] { --gum-deco-size: 104px; --gum-deco-left: 14px; --gum-deco-bottom: 12px; } }
+/* 手绘小猫（第七轮，用户给的图）：自带颜色，按原图显示（<html data-gum-deco-raw>，由 src/ui/theme.js 按清单里那张的 raw 设），不当 mask；
+   它是这个主题的主角，比另外三个像素小物件大一点（宽 210px，素材 333×288），也更不透明一点；仍在内容后面、不拦点击。
+   深色用的是线条提亮过的那张（cat-dark.png），所以不再加滤镜。 */
+:root[data-theme="bubblegum"] { --gum-cat-w: 210px; --gum-cat-opacity: .55; }
+@media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] { --gum-cat-opacity: .68; } }
+@media (max-width: 900px) { :root[data-theme="bubblegum"] { --gum-cat-w: 150px; } }
+:root[data-theme="bubblegum"][data-gum-deco-raw] #inspector::after {
+  width: var(--gum-cat-w); height: auto; aspect-ratio: 333 / 288; opacity: var(--gum-cat-opacity);
+  -webkit-mask: none; mask: none;
+  background: var(--gum-deco-image) left bottom / contain no-repeat;
+}
 @media (prefers-reduced-motion: reduce) {
   :root[data-theme="bubblegum"] :is(button, .ph-tile):hover:not(:disabled) { animation: none; }
   :root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):not(#gm-x):not(#gm-y):focus { animation: none; }

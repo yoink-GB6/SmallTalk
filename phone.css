@@ -1601,8 +1601,8 @@ button.ph-notice:hover { background: var(--panel); }
 :root[data-theme="bubblegum"] .ph-bub-name { font-family: var(--gum-font-mono); font-weight: 700; color: var(--gum-cyan-text); letter-spacing: .02em; }   /* 群聊里说话人的名字 */
 :root[data-theme="bubblegum"] .ph-bub-typing i { border-radius: 0; }
 :root[data-theme="bubblegum"] .ph-chat-compose { border-top-color: transparent; background: linear-gradient(90deg, var(--gum-pink), var(--accent) 50%, var(--gum-cyan)) left top / 100% 1px no-repeat, var(--panel); }
-:root[data-theme="bubblegum"] :is(.ph-chat-menu, button.ph-notice, .ph-chat-notice) { border-radius: 0; border: 2px solid var(--gum-btn-edge); }
-:root[data-theme="bubblegum"] :is(.ph-chat-menu, button.ph-notice) { box-shadow: 4px 4px 0 var(--gum-pop-shadow); }
+/* 菜单 .ph-chat-menu、顶部通知 .ph-notice 第七轮起是全息操作面板（style.css 的 bubble gum 段「浮在上面的东西」）；输入框上方的提示 .ph-chat-notice 不是浮层，保持像素硬框 */
+:root[data-theme="bubblegum"] .ph-chat-notice { border-radius: 0; border: 2px solid var(--gum-btn-edge); }
 :root[data-theme="bubblegum"] .ph-chat-notice { border-width: var(--border-width); }
 :root[data-theme="bubblegum"] #phone button.ph-chat-attach-x { border-radius: 0; }
 :root[data-theme="bubblegum"] #phone button.ph-chat-st { border-radius: 0; }
@@ -1640,7 +1640,9 @@ button.ph-notice:hover { background: var(--panel); }
 }
 :root[data-theme="bubblegum"] .mu-p-title { font-family: var(--gum-font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
 :root[data-theme="bubblegum"] .mu-seek { accent-color: var(--gum-pink); }
-:root[data-theme="bubblegum"] .mu-bar { border-radius: 0; border: 2px solid var(--gum-btn-edge); box-shadow: 3px 3px 0 var(--gum-shadow); }
+/* 播放画面和「正在播放」小条是全息操作面板（画法在 style.css 的 bubble gum 段「浮在上面的东西」）；播放画面四周让出一点空，看起来是浮在屏幕上的一块。
+   第七轮之前小条是 2px 硬框 + 一格实心阴影 */
+:root[data-theme="bubblegum"] .mu-player { margin: 8px 10px 10px; }
 :root[data-theme="bubblegum"] .mu-bar-disc { color: var(--gum-pink-text); }
 :root[data-theme="bubblegum"] #phone button.mu-ly-line.cur { color: var(--accent); }
 /* ⟦/bubblegum⟧ */
