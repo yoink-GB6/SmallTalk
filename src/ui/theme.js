@@ -41,6 +41,7 @@ function fillOne(sel, cur) {
 const SAFE_PATH = /^(?!\/)(?!.*\.\.)[A-Za-z0-9_./-]+$/;   // 只要相对路径、不许 ..，也就不可能拼出 url("…") 之外的东西
 
 const FITS = ['corner', 'width'];
+const POSES = ['left', 'right'];   // DecoImage.pos 的合法值（见 src/themes.js 的说明）
 
 /** 当前是不是深色（跟随系统；这个项目没有单独的深浅开关）。读不到时当浅色 */
 const isDark = () => { try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; } };
@@ -56,7 +57,8 @@ export const resetDecoPicks = () => picked.clear();
 
 /**
  * 给带 decoPick 的主题各抽一张装饰图：路径设成 <html> 上的 CSS 变量（如 --pr-deco-pick: url("themes/princesse/cocktail-2.png")），
- * 摆法设成 <html> 上的属性（如 data-pr-deco-fit="width"），style.css 按它换尺寸和位置。
+ * 摆法设成 <html> 上的属性（如 data-pr-deco-fit="width"），style.css 按它换尺寸和位置；
+ * 清单写了 posAttr 的（mi vida）再按那张图的 pos 设 / 去掉一个位置属性（如 data-mv-print-pos="right"，贴右下角）。
  * 启动时调一次，之后深浅变化时由 watchDecoMode 再调（只对当前模式适用的项抽，已抽过的复用）。
  * 不管当前是不是这个主题都设：变量和属性只在该主题的样式里被引用，别的主题不受影响。
  * 当前模式下没有可用的图时：把变量和属性去掉（和清单为空一样不显示、不发请求）。
@@ -71,7 +73,13 @@ export function pickThemeDecos(random = Math.random, dark = isDark()) {
         if (!d || !/^--[a-z0-9-]+$/.test(d.cssVar || '') || !/^data-[a-z0-9-]+$/.test(d.fitAttr || '')) continue;
         const all = (d.images || []).filter(p => p && typeof p.src === 'string' && SAFE_PATH.test(p.src) && FITS.includes(p.fit));
         const list = decoCandidates(all, mode);
-        if (!list.length) { root.style.removeProperty(d.cssVar); root.removeAttribute(d.fitAttr); continue; }
+        // posAttr（可选，只有 mi vida 写了）：抽中的那张写了 pos（'left' / 'right'）就设，没写就去掉（= 样式表里的默认左下角）
+        const posAttr = typeof d.posAttr === 'string' && /^data-[a-z0-9-]+$/.test(d.posAttr) ? d.posAttr : null;
+        if (!list.length) {
+            root.style.removeProperty(d.cssVar); root.removeAttribute(d.fitAttr);
+            if (posAttr) root.removeAttribute(posAttr);
+            continue;
+        }
         const key = t.id + ':' + (all.some(p => p.mode) ? mode : '*');
         let pick = picked.get(key);
         if (!pick || !list.includes(pick)) {
@@ -80,6 +88,7 @@ export function pickThemeDecos(random = Math.random, dark = isDark()) {
         }
         root.style.setProperty(d.cssVar, `url("${pick.src}")`);
         root.setAttribute(d.fitAttr, pick.fit);
+        if (posAttr) { if (POSES.includes(pick.pos)) root.setAttribute(posAttr, pick.pos); else root.removeAttribute(posAttr); }
     }
 }
 

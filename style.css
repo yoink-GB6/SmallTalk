@@ -525,10 +525,12 @@
    标志性的形状（全部画在原有盒子的内边距 / 背景 / 伪元素里，不新增占位的元素，不缩小消息宽度和控件的可点区域）：
    · 聊天里每一楼 = 印样上的一格：上下两条深色的片边，片边上一排齿孔（.mes 的背景层）；楼层号（只在手动模式下有）当格号，用片边印字那种橙色等宽小字；
    · 用户的消息 = 胶片片基：半透明的琥珀色 + 一道细高光；
-   · 所有按钮 = 方形小包装：方角、四边封边压纹 + 外缘细锯齿 + 右上角一个小撕口；主按钮是暖黄（深色是安全灯红）的箔（第三轮，见「按钮」段）；
+   · 方的按钮（图标、发送、播放、页签）= 方形小包装：方角、上下封边压纹 + 外缘细锯齿 + 中间一圈压痕；主按钮是暖黄（深色是安全灯红）的箔（第三 / 六轮，见「按钮」段）；
+     带字的长按钮 = 一条胶片：上下片边 + 一排小齿孔，中间画面区放字（第七轮，见「长按钮」段）；
    · 输入框 = 一张相纸：白边 + 暖调的画面 + 一点投影（第三轮，见「输入框」段）；
    · 时间（手机气泡、列表、锁屏大钟）= 照片右下角那种橙色数码日期（等宽字 + 拉开字距）；
    · 右侧面板（窄屏是抽屉）的左边缘一条素的细片边（第三轮去掉了竖排齿孔）；手机机身是片边色（同样没有齿孔）；
+   · 动植物印样：面板下角淡淡一幅（第七轮从手机桌面的片条里搬过来，见「印样」段）；
    · 标题用窄体无衬线大写（系统字体凑：Bahnschrift 的窄体宽度 / 苹果的 Avenir Next Condensed / 安卓的 Roboto Condensed；中文落到雅黑 / 苹方），
      小字用等宽（像包装上的规格说明）。
    颜色：强调色 --accent 是能写字的深琥珀（浅）/ 亮安全灯红（深），因为共用规则里很多地方拿它当字色；
@@ -789,6 +791,49 @@
 :root[data-theme="mivida"] :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 :root[data-theme="mivida"] .pwa-update-banner { background: var(--mv-fill); border-color: var(--mv-fill); color: var(--mv-on-fill); }
 
+/* ── mi vida：长按钮 = 一条胶片（2026-11-30 第七轮，用户说"方的保持小包装，长的改成胶卷"） ──
+   CSS 量不出宽高比，所以按 class / 场景分，不动 JS 和 HTML：
+   · 方的（保持上面的小包装）：图标按钮（手机标题栏的返回 / ⋯ / +、Chat 输入栏的表情 / 图片、音乐的上一首 / 下一首 / 模式 / 小条上的按钮、气泡下的 ↻）、
+     发送 / 停止（RP 的 #send_but / #stop、手机的 .ph-chat-send）、播放、页签（右侧面板的 #tabs、Chat 底栏）、顶栏的手机图标和「手动」、
+     朋友圈的 ⋯ / 加图 / 发表 / 删除这类很小的、Reading 标题栏的「目录」和「改名」小按钮；
+   · ghost 按钮（透明底的行内小按钮：✎ ✕ ↑ ↓、存档行里的「改名 / 导出 / 新对话」、聊天里每楼的操作）和聊天区（#chat）里的按钮：保持原样，
+     做成胶片太挤（高 24–28px，放不下上下两条片边再加字）；
+   · 其余带字的按钮（新建 / 导入 / 批量 / 添加 / 删除已完成 / 备份 / 弹框里的确定取消 / 手机里各应用的文字按钮…）= 一条胶片：
+     上下两条片边（1px 边框 + 4px 背景层，共 5px）各一排 3×2 的小齿孔（隔 6px 一个），中间是画面区放字；左右两头的边框也是片边色。
+     齿孔和片边的对比压得很低（齿孔 = 片边色和底色混一下），不晃眼（用户嫌过屏幕两侧竖排的齿孔晃眼）。
+     画面区的底色沿用小包装的 --mv-pk-base（次要 = 控件底色、主按钮 = 暖黄 / 安全灯红的"箔"、停止 = 红），一道淡的斜高光照旧；
+     悬停时画面区提亮一点、按下时压暗一点（--mv-fm-lift）；不用锯齿蒙版、不画圈。字色规则不变（主按钮上的字仍是 --mv-on-fill）。
+   优先级：比小包装那条多一个 :not(#tabs button)（含 id），不管排在哪都压得过它；聚焦那一圈（box-shadow）照旧生效。 */
+:root[data-theme="mivida"] {
+  --mv-fm-band-c: #3b322b;                                         /* 浅色：深棕的片边（比 --mv-film 软一点） */
+  --mv-fm-hole-c: color-mix(in srgb, #3b322b 62%, #f5f3ec);        /* 齿孔：片边色混一点看片台的乳白，对比约 2.5:1 */
+  --mv-fm-lift-hover: rgb(255 255 255 / .35);
+  --mv-fm-lift-press: rgb(28 26 21 / .07);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="mivida"] {
+    --mv-fm-band-c: #000000;                                       /* 暗房：黑的片边 */
+    --mv-fm-hole-c: color-mix(in srgb, #b8402e 38%, #000000);      /* 齿孔透出一点安全灯的暗红，对比约 1.7:1 */
+    --mv-fm-lift-hover: rgb(255 235 220 / .07);
+    --mv-fm-lift-press: rgb(0 0 0 / .2);
+  }
+}
+:root[data-theme="mivida"] button { --mv-fm-band: var(--mv-fm-band-c); --mv-fm-hole: var(--mv-fm-hole-c); --mv-fm-lift: transparent; }
+:root[data-theme="mivida"] button:hover:not(:disabled) { --mv-fm-lift: var(--mv-fm-lift-hover); }
+:root[data-theme="mivida"] button:active:not(:disabled) { --mv-fm-lift: var(--mv-fm-lift-press); }
+:root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-notice, .ph-me-avatar, .ph-finger, .ph-homebar, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .pwa-update-banner, .mes_text button):not(.ghost, .ph-chat-tab, .mu-bar-btn, .mu-ibtn, .mu-play, .ph-back, .ph-bub-regen, .ph-chat-head-btn, .ph-chat-icobtn, .ph-chat-send, .ph-mo-compose-add, .ph-mo-dots, .ph-mo-del, .ph-mo-publish, .phone-btn, .manual-badge, .rd-headbtn, .rd-rename, #send_but, #stop):not(#tabs button, #chat button) {
+  border-color: var(--mv-fm-band);
+  background:
+    linear-gradient(90deg, var(--mv-fm-hole) 0 3px, transparent 3px) 2px 1px / 6px 2px repeat-x,
+    linear-gradient(90deg, var(--mv-fm-hole) 0 3px, transparent 3px) 2px calc(100% - 1px) / 6px 2px repeat-x,
+    linear-gradient(var(--mv-fm-band) 0 0) top / 100% 4px no-repeat,
+    linear-gradient(var(--mv-fm-band) 0 0) bottom / 100% 4px no-repeat,
+    linear-gradient(var(--mv-fm-lift) 0 0),
+    linear-gradient(118deg, transparent 0 30%, var(--mv-pk-sheen) 42%, transparent 54%) no-repeat,
+    var(--mv-pk-base);
+  -webkit-mask-box-image: none;
+}
+
 /* ── mi vida：输入框 = 一张相纸（2026-11-30 第三轮） ──
    四周一圈相纸白边（inset 阴影画在原有内边距里，可点区域、文字区域都不变小）+ 外面一道细边线 + 很轻的一层投影（像纸放在台面上）；
    里面是略带暖调的"画面"底色。聚焦时白边内侧多一道强调色的细线、边线也换成强调色。
@@ -828,6 +873,43 @@
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="mivida"] #inspector::before { box-shadow: 1px 0 0 var(--line); }
+}
+
+/* ── mi vida：印样（2026-11-30 第七轮：从手机桌面的片条里搬出来，像 Princesse 的山茶花那样直接摆在面板角落） ──
+   右侧面板（窄屏是抽屉）的下角一小幅动植物印样，很淡，在内容后面。图是 src/themes.js 里 mivida 的 decoPick 清单，
+   src/ui/theme.js 每次打开随机抽一张，设在 <html> 上：--mv-print-pick（url）、data-mv-print-fit（corner / width）、data-mv-print-pos（right = 贴右下角；没有 = 左下角）。
+   清单为空 / 当前深浅下没有图时 <html> 上没有 data-mv-print-fit：伪元素不显示、也不引用任何 url（没有破图、没有失败的请求）。
+   画法和 Princesse 同一套：#inspector 的 ::after（::before 已经是左边那条片边）、z-index:-1 + isolation、mask 取图的形状、颜色走 --mv-print-fill，
+   不挡点击、不占布局；浅色里卡片 / 条目有白底，图只在空白处露出来。
+   · corner：完整露出的一幅（素材都是接近正方形的），默认左下，pos 为 right 时贴右下；
+   · width：宽的全景图（仙人掌那张 600×112），宽度铺满面板、贴着底边。 */
+:root[data-theme="mivida"] {
+  --mv-print-fill: var(--text);    /* 浅色：墨色的铅笔印 */
+  --mv-print-opacity: .15;
+  --mv-print-size: 250px;
+  --mv-print-side: 16px;           /* 离面板左（或右）边 */
+  --mv-print-bottom: 12px;
+}
+:root[data-theme="mivida"] #inspector { isolation: isolate; overflow: hidden; }
+:root[data-theme="mivida"][data-mv-print-fit] #inspector::after {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  left: var(--mv-print-side); bottom: var(--mv-print-bottom); width: var(--mv-print-size); height: var(--mv-print-size);
+  background: var(--mv-print-fill); opacity: var(--mv-print-opacity);
+  -webkit-mask: var(--mv-print-pick) left bottom / contain no-repeat; mask: var(--mv-print-pick) left bottom / contain no-repeat;
+}
+:root[data-theme="mivida"][data-mv-print-fit="corner"][data-mv-print-pos="right"] #inspector::after {
+  left: auto; right: var(--mv-print-side); -webkit-mask-position: right bottom; mask-position: right bottom;
+}
+:root[data-theme="mivida"][data-mv-print-fit="width"] #inspector::after {
+  left: 0; right: 0; bottom: 0; width: auto; height: auto; aspect-ratio: 600 / 112;
+  -webkit-mask-size: 100% auto; mask-size: 100% auto;
+}
+@media (prefers-color-scheme: dark) {
+  /* 暗房：安全灯红的线描，比浅色的铅笔印再淡一点（线描是实线，同样的透明度看起来更重） */
+  :root[data-theme="mivida"] { --mv-print-fill: #e0543c; --mv-print-opacity: .2; }
+}
+@media (max-width: 900px) {
+  :root[data-theme="mivida"] { --mv-print-size: 180px; --mv-print-side: 12px; --mv-print-bottom: 10px; }
 }
 
 /* ───────────── señorita ─────────────

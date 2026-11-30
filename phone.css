@@ -1129,7 +1129,7 @@ button.ph-notice:hover { background: var(--panel); }
 /* ═════════════════════════════════════════════════════════════════
    mi vida（style.css 里同名主题的手机部分）：机身是片边色（第三轮去掉了左右两排竖的齿孔），图标底板是方形小包装（四边封边压纹），
    按钮 / 输入框的"小包装""相纸"画法在 style.css 的 mi vida 段（对手机里的按钮同样生效，这里不再单独给按钮上底色），
-   壁纸浅色是灯箱 + 一条斜放的底片，深色是暗房 + 安全灯的红光；气泡：对方 = 印样上的一格（上下片边 + 齿孔），我 = 半透明片基 + 细高光；
+   壁纸浅色是灯箱、深色是暗房 + 安全灯的红光，下角淡淡一幅动植物印样（第七轮去掉了片条）；气泡：对方 = 印样上的一格（上下片边 + 齿孔），我 = 半透明片基 + 细高光；
    时间一律是橙色数码日期（等宽、拉开字距）；锁屏的大钟也是。只改已有元素的样子，不加占位，不缩小可点区域。
    ═════════════════════════════════════════════════════════════════ */
 :root[data-theme="mivida"] #phone {
@@ -1149,55 +1149,41 @@ button.ph-notice:hover { background: var(--panel); }
 :root[data-theme="mivida"] .ph-homebar-line { border-radius: 0; height: 3px; }
 
 /* 壁纸（锁屏 / 桌面的 .ph-wall）：一个干净的底。浅色是看片台——乳白 + 中间透出来的灯光 + 极淡的格线；深色是暗房——近黑 + 顶上一团安全灯的暗红晕。
-   下部约五分之一处横着一条印样片条（上下齿孔 + 一格一格的画面，很淡），画面格对准屏幕中线。2026-11-30 第二轮（原来是斜放的一条）
-   【动植物印样】片条正中那一格（::after）：src/themes.js 里 mivida 的 decoPick 清单登记了图，页面启动时 src/ui/theme.js 随机抽一张，
-   设成 <html> 上的 --mv-print-pick（url）和 data-mv-print-fit（corner = 只放中间一格；width = 一张横幅横跨整条片条，格间的竖条照样露出来，像一张全景跨了好几格）。
-   图当 mask 用、颜色是下面的 --mv-print-ink（和 Princesse 的酒杯同一套做法），所以素材要是"黑色线条 / 色块 + 透明底"的 SVG（或 PNG）。
+   2026-11-30 第七轮：去掉了原来横在下部的那条印样片条（上下齿孔 + 一格格画面，用户说桌面上的胶卷不要了），::before 不再画东西。
+   【动植物印样】改成和右侧面板一样直接摆在角落（::after）：src/themes.js 里 mivida 的 decoPick 清单登记了图，页面启动时 src/ui/theme.js 随机抽一张，
+   设成 <html> 上的 --mv-print-pick（url）、data-mv-print-fit（corner / width）、data-mv-print-pos（right = 右下角；没有 = 左下角）。
+   corner：完整的一小幅贴在壁纸下角，下边让出 home 条（28px）；width：一条横幅贴着壁纸底边、宽度铺满。很淡（--mv-print-ink 的透明度），只当底纹。
+   图当 mask 用、颜色是 --mv-print-ink（和 Princesse 的酒杯同一套做法），所以素材要是"黑色线条 / 色块 + 透明底"的 SVG（或只有 alpha 的 PNG）。
    清单为空时：<html> 上没有 data-mv-print-fit，::after 不显示、也不引用任何 url——没有破图、没有失败的网络请求。 */
 :root[data-theme="mivida"] .ph-wall {
-  --mv-strip-h: 118px;              /* 片条高；上下各 15px 是片边，中间 88px 是画面格（第三轮放进动植物印样后从 96 加高，小图才认得出） */
-  --mv-strip-bottom: 19%;
-  --mv-frame-w: 128px;              /* 一格（含格间 4px × 2）：画面 120 × 88 */
-  --mv-print-ink: rgb(42 37 33 / .62);
+  --mv-print-ink: rgb(42 37 33 / .2);
+  --mv-print-w: 50%;                /* 一半宽：锁屏上不太压住下面的指纹 */
   background:
     radial-gradient(90% 60% at 50% 38%, #ffffff, transparent 70%),
     repeating-linear-gradient(0deg, rgb(28 26 21 / .035) 0 1px, transparent 1px 48px),
     repeating-linear-gradient(90deg, rgb(28 26 21 / .035) 0 1px, transparent 1px 48px),
     var(--bg);
 }
-:root[data-theme="mivida"] .ph-wall::before {
-  inset: auto 0 var(--mv-strip-bottom) 0; width: auto; height: var(--mv-strip-h); aspect-ratio: auto; border: 0; border-radius: 0; opacity: .2;
-  background:
-    linear-gradient(90deg, var(--mv-hole) 0 6px, transparent 6px) 50% 5px / 14px 5px repeat-x,
-    linear-gradient(90deg, var(--mv-hole) 0 6px, transparent 6px) 50% calc(100% - 5px) / 14px 5px repeat-x,
-    linear-gradient(90deg, transparent 0 4px, rgb(200 120 40 / .5) 4px calc(100% - 4px), transparent calc(100% - 4px)) 50% 15px / var(--mv-frame-w) calc(100% - 30px) repeat-x,
-    #5a3a1c;
-}
+:root[data-theme="mivida"] .ph-wall::before { display: none; }
 :root[data-theme="mivida"] .ph-wall::after { display: none; }
 :root[data-theme="mivida"][data-mv-print-fit] .ph-wall::after {
-  display: block; content: ""; position: absolute; inset: auto; aspect-ratio: auto; border: 0; border-radius: 0; pointer-events: none;
-  left: 50%; width: calc(var(--mv-frame-w) - 8px); margin-left: calc(var(--mv-frame-w) / -2 + 4px);
-  bottom: calc(var(--mv-strip-bottom) + 15px); height: calc(var(--mv-strip-h) - 30px);
+  display: block; content: ""; position: absolute; inset: auto; border: 0; border-radius: 0; pointer-events: none;
+  left: 6%; bottom: 34px; width: var(--mv-print-w); height: auto; aspect-ratio: 1;
   background: var(--mv-print-ink);
-  -webkit-mask: var(--mv-print-pick) center / contain no-repeat; mask: var(--mv-print-pick) center / contain no-repeat;
+  -webkit-mask: var(--mv-print-pick) left bottom / contain no-repeat; mask: var(--mv-print-pick) left bottom / contain no-repeat;
+}
+:root[data-theme="mivida"][data-mv-print-fit="corner"][data-mv-print-pos="right"] .ph-wall::after {
+  left: auto; right: 6%; -webkit-mask-position: right bottom; mask-position: right bottom;
 }
 :root[data-theme="mivida"][data-mv-print-fit="width"] .ph-wall::after {
-  left: 0; width: 100%; margin-left: 0;
-  /* 一整张横幅横跨整条片条（contain），再和"画面格"的形状取交集：格间的竖条照样露出来，像一张全景跨了好几格 */
-  -webkit-mask: var(--mv-print-pick) center / contain no-repeat, linear-gradient(90deg, transparent 0 4px, #000 4px calc(100% - 4px), transparent calc(100% - 4px)) 50% 0 / var(--mv-frame-w) 100% repeat-x;
-  -webkit-mask-composite: source-in;
-  mask: var(--mv-print-pick) center / contain no-repeat intersect, linear-gradient(90deg, transparent 0 4px, #000 4px calc(100% - 4px), transparent calc(100% - 4px)) 50% 0 / var(--mv-frame-w) 100% repeat-x;
+  left: 0; right: 0; bottom: 30px; width: auto; aspect-ratio: 600 / 112;
+  -webkit-mask-size: 100% auto; mask-size: 100% auto;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="mivida"] .ph-wall {
-    --mv-print-ink: rgb(224 84 60 / .72);
+    --mv-print-ink: rgb(224 84 60 / .3);
     background: radial-gradient(120% 55% at 50% -8%, rgb(190 40 25 / .42), transparent 64%), var(--bg);
   }
-  :root[data-theme="mivida"] .ph-wall::before { opacity: .5; background:
-    linear-gradient(90deg, var(--mv-hole) 0 6px, transparent 6px) 50% 5px / 14px 5px repeat-x,
-    linear-gradient(90deg, var(--mv-hole) 0 6px, transparent 6px) 50% calc(100% - 5px) / 14px 5px repeat-x,
-    linear-gradient(90deg, transparent 0 4px, rgb(60 18 12 / .9) 4px calc(100% - 4px), transparent calc(100% - 4px)) 50% 15px / var(--mv-frame-w) calc(100% - 30px) repeat-x,
-    #000; }
 }
 /* 聊天背景（没设聊天背景图时）：浅色是乳白 + 极淡的片基格线（比锁屏更淡、没有片条）；深色是近黑 + 顶上一点安全灯的暗红。
    画在 .ph-chat-room 自己的背景上（不滚动、不随气泡重绘）。设了聊天背景图（data-wall-chat）就不生效。 */
