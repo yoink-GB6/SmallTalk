@@ -1406,7 +1406,8 @@ export {};
  *        {system?, prompt, model?, provider?, params?}   直通（外置记忆的压缩在用）
  *        provider 省略 = 用配置里当前的。model 省略 = claude-code 用其默认，openai 用配置里的 model。
  *        params 只对 openai 生效，是采样参数的白名单子集：
- *          temperature, top_p, frequency_penalty, presence_penalty, max_tokens（其余键忽略）
+ *          temperature, top_p, frequency_penalty, presence_penalty, max_tokens,
+ *          top_k, min_p, repetition_penalty（后三个给自己跑的模型用，仅在非中性值时由预设带出；其余键忽略）
  *        openai 下直通请求转成 messages：[{role:'system',content:system}?, {role:'user',content:prompt}]
  *        响应不变：分块纯文本流；出错时非 2xx + {error}。上游返回的错误信息要透传给用户看，但不能带出 key。
  *        只转发正文增量，不转发推理内容（reasoning_content 之类）。
@@ -1549,7 +1550,7 @@ export {};
  * @property {boolean} timeHint     在最后加一句「现在是几月几日 星期几 几点几分」（默认 true）。放在【最后】而不是系统提示里：放前面会让接口的前缀缓存每分钟断一次
  * @property {false} [webImage]     「让对方可以发网上的图片」（角色搜图，见本节末尾）。默认开：不写字段 = 开，只在关掉时写 false（默认值不写字段）
  * @property {false} [webPage]      「发链接时让对方看网页内容」（发网址，见本节末尾）。同上
- * @property {{temperature?: number, top_p?: number, frequency_penalty?: number, presence_penalty?: number, max_tokens?: number}} params
+ * @property {{temperature?: number, top_p?: number, frequency_penalty?: number, presence_penalty?: number, max_tokens?: number, top_k?: number, min_p?: number, repetition_penalty?: number}} params
  *                                  采样参数，原样当 generate 的 params（openai-shared.js pickParams 白名单，命令行类接口忽略）。默认 {temperature: 0.9, max_tokens: 400}
  *   以后加的（这一步不做，读到就原样保留）：proactive（主动消息的开关 / 每日上限 / 间隔）、moments（朋友圈每日上限）、group（拉群时的格式说明）、
  *   memory（手机聊天的外置记忆。第一版不做（用户定的）；用户的想法：复用 RP 那套、改成「每 10 轮对话压一段」，字段大概是 {enabled, every: 10}）

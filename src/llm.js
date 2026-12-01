@@ -213,7 +213,7 @@ export async function fetchEndpointModels(id) {
 }
 
 /**
- * 从酒馆预设里取出 OpenAI 兼容接口的采样参数（服务端白名单：temperature / top_p / frequency_penalty / presence_penalty / max_tokens）。
+ * 从酒馆预设里取出 OpenAI 兼容接口的采样参数（服务端白名单：temperature / top_p / frequency_penalty / presence_penalty / max_tokens，外加 top_k / min_p / repetition_penalty，见函数体里的说明）。
  * 选择依据（对照酒馆 public/scripts/openai.js 里构造 generate_data 的地方，约 2803-2812 行）：酒馆对通用的
  * OpenAI 兼容来源是【无条件】把这四个采样值（Number(...)）和 max_tokens 都发出去的，0 也照发——所以这里
  * 也只要预设里这个键是有限数字就带上，包括 0（频率/存在惩罚为 0 是合法值，等同于不设；酒馆本来就发 0），不做「0 视为未设」的猜测。
@@ -227,6 +227,14 @@ export function samplerParamsFromPreset(preset) {
   if (!preset || typeof preset !== 'object') return out;
   const num = (v) => typeof v === 'number' && Number.isFinite(v);
   for (const k of ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty']) if (num(preset[k])) out[k] = preset[k];
+  // 自己跑的开源模型（llama.cpp / KoboldCpp 的 OpenAI 兼容接口）才认的三个采样值（2026-12-01）。
+  // 和上面四个键【规矩不同】：只有"不是中性值"才带。酒馆预设文件里几乎都写着 top_k:0 / min_p:0 / repetition_penalty:1
+  // （酒馆默认值 top_k_openai:0、min_p_openai:0、repetition_penalty_openai:1），而正规 OpenAI 接口不认识这些键、有的会直接 400，
+  // 所以等于默认的就不发。酒馆自己只对 OpenRouter / NanoGPT / Chutes / 自定义（custom）等来源才发它们，
+  // 这里不识别来源，靠"中性值不发"来保护正规接口；预设里真填了值就是用户想发。
+  if (num(preset.top_k) && preset.top_k > 0) out.top_k = Math.floor(preset.top_k);
+  if (num(preset.min_p) && preset.min_p > 0 && preset.min_p <= 1) out.min_p = preset.min_p;
+  if (num(preset.repetition_penalty) && preset.repetition_penalty > 0 && preset.repetition_penalty !== 1) out.repetition_penalty = preset.repetition_penalty;
   if (num(preset.openai_max_tokens) && preset.openai_max_tokens >= 1) out.max_tokens = Math.floor(preset.openai_max_tokens);
   return out;
 }

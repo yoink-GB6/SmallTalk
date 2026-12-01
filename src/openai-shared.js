@@ -222,6 +222,12 @@ export function pickParams(params) {
   for (const k of ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty']) {
     if (typeof params[k] === 'number' && Number.isFinite(params[k])) out[k] = params[k];
   }
+  // 自己跑的模型才认的三个键：这里只校验合法性（有限数字 + 范围）；"中性值不发"由 samplerParamsFromPreset 决定带不带。
+  // 和上面四个键"0 也照发"不一样：这三个正规 OpenAI 接口不认识、可能 400，所以范围外 / 非数字直接丢；top_k 取整。
+  const n = (v) => typeof v === 'number' && Number.isFinite(v);
+  if (n(params.top_k) && params.top_k > 0) out.top_k = Math.floor(params.top_k);
+  if (n(params.min_p) && params.min_p > 0 && params.min_p <= 1) out.min_p = params.min_p;
+  if (n(params.repetition_penalty) && params.repetition_penalty > 0) out.repetition_penalty = params.repetition_penalty;
   if (typeof params.max_tokens === 'number' && Number.isFinite(params.max_tokens) && params.max_tokens >= 1) out.max_tokens = Math.floor(params.max_tokens);
   return out;
 }
