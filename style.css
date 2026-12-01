@@ -1447,12 +1447,13 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
     var(--topbar-bg, var(--bg-page));
 }
 
-/* ── bubble gum：走来走去的像素小猫（第九轮重画，第十轮改腿和尾巴；用户要的"带点捣乱"）──
-   素材 themes/bubblegum/walkcat.svg：自己画的 Q 版小猫，32×20 格（含一圈 1 格的深紫描边，浅底深底都看得清）：大圆头、两只尖耳朵（粉的内侧）、短吻 + 粉鼻子、
-   小墨镜（和抽屉里那只手绘小猫呼应）、长尾巴拖在身后（尾尖一帧上翘一格、一帧放平）；身子淡紫白。
-   腿：侧面看四条都分得清——近侧（画面前面）的前腿、后腿亮色，远侧的两条暗一档（浅紫）、和近侧错开、被近侧盖住一部分。
-   步态（用户定的）：同一侧的前腿和后腿一起动。四帧竖着叠在一张图里：A 近侧两条往前伸、远侧两条往后蹬 → 四条并拢 → B 反过来 → 并拢，steps(4) 循环；
-   往回走时整只镜像，规律不变。
+/* ── bubble gum：走来走去的像素小猫（第九轮重画，第十一轮改腿；用户要的"带点捣乱"）──
+   素材 themes/bubblegum/walkcat.svg：自己画的 Q 版小猫，26×20 格（含一圈 1 格的深紫描边，浅底深底都看得清）：大圆头、两只尖耳朵（粉的内侧）、短吻 + 粉鼻子、
+   小墨镜（和抽屉里那只手绘小猫呼应）、长尾巴从背后竖起来顶上往前弯（尾尖隔两帧摆一下）；身子淡紫白，头身约 1:1。
+   腿：侧面看是前后两组——前腿组在胸口下、后腿组在屁股下（屁股那里身体往下鼓一格当大腿），两组之间是平的肚皮底边。
+   每组是近侧一条白腿盖在远侧一条浅紫腿前面，从同一个肩 / 胯出发；分三层画（远侧腿 → 身体 → 近侧腿），远侧腿上半截被身体和近侧腿挡住。
+   步态（用户定的）：同一侧的前后腿一起动。四帧竖着叠在一张图里：A 近侧两条往前、远侧两条往后（每组白前紫后岔开）→ 并拢（紫腿藏在白腿后面只露一格边）
+   → B 反过来（紫前白后）→ 并拢，steps(4) 循环；往回走时整只镜像，规律不变。
    画法（顶栏和手机各应用的标题栏共用这一套，各处只换变量）：
    · 一个伪元素铺满整条栏的宽（left:0; right:0），高 = 一只猫；猫是它的背景图（no-repeat）。所以猫走出栏的两头时被伪元素自己的边裁掉，不用给栏加 overflow；
    · 换帧：background-position-y 在四帧之间跳（steps(4)）；走：background-position-x 从 -猫宽（左边外面）到 100% + 猫宽（右边外面）；
@@ -1464,7 +1465,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 /* 默认值用 :where 包着（优先级只剩 :root[data-theme]），下面各条栏自己的覆盖才压得过 */
 :root[data-theme="bubblegum"] :where(#top-bar, #phone .ph-app-head, #phone .mu-sub-head) {
   --gum-walk-px: 1.5px;
-  --gum-walk-w: calc(var(--gum-walk-px) * 32);
+  --gum-walk-w: calc(var(--gum-walk-px) * 26);
   --gum-walk-h: calc(var(--gum-walk-px) * 20);
   --gum-walk-bottom: 2px;
   --gum-walk-dur: 56s;
@@ -1493,12 +1494,12 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   92% { background-position-x: calc(100% + var(--gum-walk-w)); transform: scaleX(-1); animation-timing-function: step-end; }
   100% { background-position-x: calc(var(--gum-walk-w) * -1); transform: none; }
 }
-/* RP 顶栏：大一号（2px 一格，64×40），脚踩在台阶边那排 50% 的方块顶上（bottom 7px），72 秒一个来回、1 秒走一轮四帧 */
+/* RP 顶栏：大一号（2px 一格，52×40），脚踩在台阶边那排 50% 的方块顶上（bottom 7px），72 秒一个来回、1 秒走一轮四帧 */
 :root[data-theme="bubblegum"] #top-bar { --gum-walk-px: 2px; --gum-walk-bottom: 7px; --gum-walk-dur: 72s; --gum-walk-step: 1s; --gum-walk-delay: -6s; }
 @media (max-width: 900px) {
   :root[data-theme="bubblegum"] #top-bar { --gum-walk-px: 1.5px; --gum-walk-dur: 48s; }
 }
-/* 手机各应用的标题栏：46px 高，1.5px 一格（48×30），踩在下沿那条 1px 的渐变线上；走得慢一点，各应用错开 */
+/* 手机各应用的标题栏：46px 高，1.5px 一格（39×30），踩在下沿那条 1px 的渐变线上；走得慢一点，各应用错开 */
 :root[data-theme="bubblegum"] #phone :is(.ph-app-head, .mu-sub-head) { position: relative; }
 :root[data-theme="bubblegum"] #phone .ph-view[data-view="settings"] .ph-app-head { --gum-walk-dur: 50s; --gum-walk-delay: -4s; }
 :root[data-theme="bubblegum"] #phone .ph-view[data-view="chat"] .ph-app-head { --gum-walk-dur: 62s; --gum-walk-delay: -20s; }
