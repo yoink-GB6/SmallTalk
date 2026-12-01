@@ -96,8 +96,17 @@ export function liveChats() {
 const LOCK_NAME = 'smalltalk-writer';
 const LOCK_RETRY_MS = 2500, LOCK_RETRY_STEP = 250;   // 抢锁失败后的重试窗口（见 acquireWriterLock）
 
-/** 这个页面现在是不是拿着写入锁（拿到后被 steal 走了会回到 false） */
+/** 这个页面现在是不是拿着写入锁（拿到后被 steal 走了、或自己放掉了会回到 false） */
 let lockHeld = false;
+/** 拿着的锁的放手开关（持锁回调返回的那个 Promise 的 resolve）：只在 releaseOwnLock 里用 */
+let releaseHeld = null;
+/** 自己把拿着的锁放掉（见 writerLockLost 里「令牌对不上但锁还在自己手里」那一支、claimWriter 失败）。闸门要先关上再调 */
+function releaseOwnLock() {
+    if (!lockHeld) return;
+    lockHeld = false;
+    const r = releaseHeld; releaseHeld = null;
+    try { r?.(); } catch { /* 已经放了 */ }
+}
 
 /**
  * 发一次锁请求；拿到了就一直拿着（回调返回永不 resolve 的 Promise：页面关掉 / 刷新时浏览器自动释放）。
@@ -112,7 +121,7 @@ function lockRequest(opts) {
             if (!lock) { resolve('busy'); return undefined; }
             mine = true; lockHeld = true;
             resolve('held');
-            return new Promise(() => {});
+            return new Promise(r => { releaseHeld = r; });   // 不主动 resolve 就一直拿着；releaseOwnLock 才放
         }).catch(err => {
             if (mine) { lockHeld = false; writerLockLost('stolen', err); }   // 拿着的锁被顶走了
             else resolve('none');
@@ -179,10 +188,33 @@ function writerLockLost(why, err) {
     revokeWrites(why);
     loseWriteAccess();
     try { dispatchEvent(new Event('smalltalk:writer-lost')); } catch (e) { console.error(e); }
-    console.info('写入权已被另一个页面接走（' + why + (err?.name ? '：' + err.name : '') + '），这个页面切成只读');
-    showStoreError(readOnlyText(), { takeover: true });
-    toast('已在另一个页面继续使用，这里变成只读', 'error');
+    // 2026-12-02 复核：存储层的令牌对不上（'fenced'），但锁其实还在自己手里（没收到被 steal 的通知）。
+    // 可能是真被顶了、通知还没到；也可能是两个页面换令牌的先后反了（自己的令牌把抢锁那位的盖掉了）——后一种情况下锁不会被抢走，
+    // 要是照旧排队等锁，就是在等自己手里那把锁，永远等不到，别的标签页也只读：所有页面都只读的死局。
+    // 所以主动把锁放掉（闸门上面已经关了，放锁之后不会有写漏出去），再像普通只读页面一样排队：
+    // 没有别人的话马上又拿到 → 整页刷新 → 重新走「拿锁 → 换令牌 → 读数据」；真被顶了的话排在抢锁那位后面，和平时一样
+    const own = why === 'fenced' && lockHeld;
+    if (own) releaseOwnLock();
+    console.info('写入权已被另一个页面接走（' + why + (err?.name ? '：' + err.name : '') + (own ? '；锁还在自己手里，先放掉再重新排队' : '') + '），这个页面切成只读');
+    showStoreError(own ? '写入权核对没对上（可能另一个页面刚接手过），这里先变成只读：这里的改动不会保存。没有别的页面在用的话，这里会自动刷新接手。'
+        : readOnlyText(), { takeover: true });
+    toast(own ? '写入权核对没对上，这里先变成只读' : '已在另一个页面继续使用，这里变成只读', 'error');
     waitForWriterLock();
+}
+
+/**
+ * 拿到了锁，但换写者令牌（claimWriter）失败了（存储写不进去：满了、坏了……）。不能「记日志、照旧当可写页面」：
+ * 之后每笔写都可能因令牌对不上被静默拒绝。所以当作没拿到写入权：闸门关上、锁放掉（别的标签页能拿到）、页面只读并说明是存储出了问题。
+ * 不排队等锁（存储写不进去的话拿到也一样，会一直刷新）；用户刷新页面会再试一次。
+ */
+function claimFailed(e) {
+    if (writerLost) return;
+    writerLost = true;   // 先置上：revokeWrites 会回调 writerLockLost，那里直接返回
+    revokeWrites('claim-failed');
+    releaseOwnLock();
+    persist.readOnly = true;
+    console.error('写者令牌没写成，这次只读', e);
+    showStoreError(`没能确认写入权（浏览器存储写不进去：${e?.message ?? e}）。为了不和别的页面互相覆盖，这个页面这次是只读的，改动不会保存。刷新页面会再试一次。`);
 }
 
 /**
@@ -361,7 +393,7 @@ export async function initArchive() {
         // 被顶走的旧页面此后开的写事务读到不是它的令牌就整个中止（store.js 文件头）
         setOnWritesRevoked(why => writerLockLost(why));
         try { await claimWriter(uid(), { steal: stole }); }
-        catch (e) { if (!writerLost) console.error('写者令牌没写成', e); }
+        catch (e) { if (!writerLost) claimFailed(e); }
         if (stole) console.info('写入权是从另一个页面接过来的（' + stealWhy + '）');
     }
 

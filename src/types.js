@@ -1170,9 +1170,9 @@ export {};
 //   （version 2 在 decryptBackup 里解压）→ 再 parseBackup → 原来的恢复事务，一步都不绕。
 // 兼容矩阵（恢复）：旧的明文 .json、旧的加密 .json（version 1）、旧的 zip、新的 .json.gz、新的加密 .json（version 2）、新的 zip、用户自己解开的 .json.gz（= 明文 .json）全部能恢复。
 //   反过来，旧版本的页面：.json.gz 读不了（说「不是 JSON」），version 2 的加密文件说「更新版本导出的」，zip 里明文那份照样能读。
-// 防解压炸弹：解压是流式的，边解边数字节，超过 MAX_UNPACKED_BYTES（500 MiB）立刻取消并拒绝（不会先整个解出来再判断）；
+// 防解压炸弹：解压是流式的，边解边数字节，超过 MAX_UNPACKED_BYTES（200 MiB）立刻取消并拒绝（不会先整个解出来再判断）；
 //   被截断 / 改坏的 gzip（尾部有 CRC32 和长度）、解出来不是 UTF-8 → 明白的中文错误（GzipError），什么都不写、本机内容不动。
-//   上限取 500 MiB：正常备份远到不了；再大 JS 字符串本身就装不下（V8 约 5.36 亿字符），JSON.parse 也会把手机撑爆。
+//   上限取 200 MiB（复核后从 500 MiB 降下来：解到 500 MB 时进程内存约 680 MB，手机上可能先撑崩标签页）：正常备份远到不了；再大 JSON.parse 也会把手机撑爆。
 // 酒馆互通的 zip 导入导出（src/tavern-*.js）不受影响。
 //
 // ───────────────────────────── 一键备份、提醒备份（2026-12-02；纯逻辑 src/backup-remind.js，读写 / 横幅 src/ui/backup-remind.js，流程 src/ui/backup.js） ─────────────────────────────

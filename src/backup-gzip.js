@@ -12,11 +12,12 @@
 // 这里统一换成看得懂的中文 GzipError；解出来不是合法的 UTF-8 也拒绝。这一步只产出文字，后面照旧走 parseBackup 校验和恢复事务。
 
 /**
- * 解压后最多多少字节。500 MiB：
+ * 解压后最多多少字节。200 MiB（2026-12-02 复核后从 500 MiB 降下来：实测默认上限下，拒绝之前已经累积约 500 MB 的字符串、
+ *   进程内存涨到约 680 MB，手机上可能先把标签页撑崩）：
  *   · 正常的备份远到不了（几千条聊天 + 几百个表情图也就几十 MB）；
  *   · 再大，JS 的字符串本身有上限（V8 约 5.36 亿个字符），JSON.parse 也会把手机撑爆——不如早点说清楚。
  */
-export const MAX_UNPACKED_BYTES = 500 * 1024 * 1024;
+export const MAX_UNPACKED_BYTES = 200 * 1024 * 1024;
 
 /** 压缩 / 解压的错误：code 给程序判断，message 是给人看的中文（不含任何文件内容） */
 export class GzipError extends Error {
