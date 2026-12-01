@@ -1888,6 +1888,7 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 
 /* ── 多卡多存档 ── */
 #store-error { padding: 8px 14px; background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border-bottom: var(--border-width) solid var(--bad); }
+#store-error .ro-takeover { margin-left: 6px; }   /* 只读横幅里的「在这里用」（writer-takeover.js，2026-12-02） */
 
 /* ── 接口 / 模型选择器 ── */
 .model-picker { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }

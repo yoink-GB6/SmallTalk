@@ -181,6 +181,11 @@ export const STORE_KEYS = {
         kind: 'pointer', backup: 'no', restore: 'none', fresh: 'remap', export: null,
         how: '能重建，不进备份；恢复到空浏览器时 ui/backup.js 按 plan.target 切到备份里原来的当前卡和存档',
     },
+    writer: {
+        key: 'writer', what: '写者令牌（2026-12-02）：最近一次把写入权顶过来（steal）的页面写进来的随机串（store.js 文件头「写入闸门」第 2 条）',
+        kind: 'pointer', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '不是用户数据：只用来让被顶走的旧页面的写事务自己中止。平时不存在（没人 steal 过就不写）；不进备份，恢复时不动；「清空所有数据」时跟着删',
+    },
     card: {
         key: 'card:<cardId>', what: '角色卡（CardRecord：卡本体 + 头像 + 停在哪个存档）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: 'Meetup 页：卡的导出（酒馆 PNG / JSON）；导入走拖文件 / 导入…；手机 Settings「和酒馆整体互通」：从酒馆整体备份 zip 导入（合并） / 导出成酒馆目录结构的 zip（characters/）；「脚本」页：单个脚本 / 文件夹的导出导入（酒馆助手脚本 JSON）',

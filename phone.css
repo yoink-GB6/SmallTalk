@@ -116,6 +116,7 @@
   background: var(--panel); color: var(--text); border: 1px solid var(--bad); border-radius: var(--radius-card);
   font-size: 13px; line-height: 1.5; box-shadow: var(--shadow-dropdown); cursor: pointer;
 }
+#phone .ph-ro-note button.ro-takeover { margin-left: 2px; color: var(--accent); text-decoration: underline; font-weight: 600; }   /* 「在这里用」（writer-takeover.js） */
 
 /* ── 子视图 ── */
 .ph-views { position: absolute; inset: 0; z-index: 1; }

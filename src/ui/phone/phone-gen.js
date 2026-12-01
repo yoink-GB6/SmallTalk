@@ -78,6 +78,9 @@ async function resolveWebImages(bubbles, signal) {
 /** 手机的忙碌标记（和 RP 的 ui.busy 分开）。sessionId：正在给哪个会话回；abort：停止用 */
 export const phoneGen = { busy: false, sessionId: null, abort: null };
 export const isPhoneBusy = () => phoneGen.busy;
+// 写入权被别的页面顶走（archive.js 派发，2026-12-02）：正在进行的手机回复 / 朋友圈回应 / 自动请求一并 abort。
+// 收到的部分照「停止」处理，但写回会被拒（只读），所以什么都不落盘。只挂 window 事件、不调别的 ui 模块的函数（顶层规矩）
+if (typeof window !== 'undefined') window.addEventListener('smalltalk:writer-lost', () => { try { phoneGen.abort?.abort(); } catch { /* 已经停了 */ } });
 
 /** 停止正在进行的手机回复（已经收到的会留下） */
 export function stopPhoneReply() { phoneGen.abort?.abort(); }

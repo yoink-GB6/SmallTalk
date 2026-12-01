@@ -18,6 +18,7 @@ import { $, h, toast } from './dom.js';
 import { ui, persist, flushNow } from './state.js';
 import { installHelpNodes, IPHONE_FIRST_NOTE, initFirstRunGuide } from './first-run-guide.js';
 import { setSettingsItemHidden } from './phone/phone.js';
+import { markStealOnNextBoot, clearStealMark } from './writer-takeover.js';   // 更新后的新页面把写入权顶过来（它只导入 dom.js）
 import { pwaEvents, getPwaState, initPwa, setBeforeReload, applyUpdate, promptInstall, requestPersist } from '../pwa.js';
 
 const DRAFT_KEY = 'smalltalk-update-draft';   // sessionStorage 里暂存输入框内容的键
@@ -64,7 +65,11 @@ async function startUpdate() {
     if (why) { toast(why, 'error'); return; }
     if (!await flushNow()) { toast('当前内容没能保存，已取消更新', 'error'); return; }
     if (reloadBlocker()) { toast(reloadBlocker(), 'error'); return; }   // 上面等待落盘期间又开始生成了
-    if (!applyUpdate()) toast('没找到新版本（可能已经在别的标签页更新过了），刷新一下页面试试', 'error');
+    // 2026-12-02（用户定的）：点了「更新」的这个页面重新加载出来后，锁在别人手里（另一个标签页、后台活着的只读页面在重载的空当里抢到了……）
+    // 就用 steal 把写入权顶过来，不再落成只读。标记只打在点按钮的这个标签页里（sessionStorage），被动跟着重载的别的标签页没有它；
+    // 新页面启动时读到就清掉（archive.js initArchive / writer-takeover.js），所以再刷新一次不会再 steal
+    markStealOnNextBoot('update');
+    if (!applyUpdate()) { clearStealMark(); toast('没找到新版本（可能已经在别的标签页更新过了），刷新一下页面试试', 'error'); }
     // 成功的话接下来会收到 controllerchange → prepareReload → 重载（src/pwa.js）
 }
 

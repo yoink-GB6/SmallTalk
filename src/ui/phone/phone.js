@@ -75,7 +75,8 @@ import { onPhoneChange, unreadTotal, ensurePhoneLoaded } from './phone-store.js'
 import { initPlayer } from './music/player.js';       // Music 的 <audio> 放进常驻层（initPhone 里）
 import { createNowBar } from './music/now-bar.js';    // 桌面 / 锁屏上的「正在播放」小条
 import { defineLayerGroup, pushLayer } from '../nav-history.js';  // 后退键（见文件头）
-import { readOnlyText } from '../state.js';   // 只读标记（addReadOnlyMark）；state.js 不导入本模块，只在函数体里调用
+import { readOnlyText, persist } from '../state.js';   // 只读标记（addReadOnlyMark）；state.js 不导入本模块，只在函数体里调用
+import { takeOverButton, canTakeOver } from '../writer-takeover.js';   // 只读说明里的「在这里用」（它只导入 dom.js）
 import { initDesk } from './desk.js';         // 桌面图标自由摆放 + 连片装饰（desk.js 不导入本模块）
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
@@ -472,19 +473,28 @@ function bindDrag(handle) {
 
 /**
  * 只读标签页的常驻标记（2026-12-02）：状态栏时间右边一个小字「只读」，点一下在状态栏下面出一条说明（原因 + 怎么办，state.js readOnlyText），
- * 再点标记或点说明收起。只读与否在 initPhone 之前就定了（app.js 先 await initArchive 再 initPhone），之后不会在原页面里变回可写
- * （锁空出来时整页刷新接手，archive.js waitForWriterLock），所以建一次就够。不是只读 = 什么都不加。
+ * 再点标记或点说明收起。只读是因为「在别处也开着 / 被别的页面顶走」时，说明里有「在这里用」按钮（writer-takeover.js）。
+ * 启动时按当时的状态画一次；写入权被顶走时（archive.js 派发 'smalltalk:writer-lost'）重画一次——不刷新页面也会出现。
+ * 只读不会在原页面里变回可写（锁空出来时整页刷新接手），所以只有「从可写变只读」这一个方向要跟。
  */
 function addReadOnlyMark(status, screen) {
-    const why = readOnlyText();
-    if (!why) return;
-    const note = h('div', { class: 'ph-ro-note', role: 'status', hidden: true, 'data-fk': 'ph-ro-note' }, why);
-    const btn = h('button', { class: 'ph-ro', type: 'button', 'data-fk': 'ph-ro', 'aria-expanded': 'false', 'aria-label': '只读：点这里看原因', title: why }, '只读');
+    const note = h('div', { class: 'ph-ro-note', role: 'status', hidden: true, 'data-fk': 'ph-ro-note' });
+    const btn = h('button', { class: 'ph-ro', type: 'button', 'data-fk': 'ph-ro', 'aria-expanded': 'false', 'aria-label': '只读：点这里看原因', hidden: true }, '只读');
     const toggle = () => { note.hidden = !note.hidden; btn.setAttribute('aria-expanded', String(!note.hidden)); };
     btn.addEventListener('click', toggle);
-    note.addEventListener('click', toggle);
+    note.addEventListener('click', e => { if (!e.target.closest('button')) toggle(); });
+    const paint = () => {
+        const why = readOnlyText();
+        btn.hidden = !why;
+        if (!why) { note.hidden = true; return; }
+        btn.title = why;
+        note.replaceChildren(h('span', { 'data-fk': 'ph-ro-text' }, why),
+            ...(persist.readOnlyByLock && canTakeOver() ? [' ', takeOverButton({ 'data-fk': 'ph-ro-takeover' })] : []));
+    };
     status.querySelector('.ph-time')?.after(btn);
     screen.append(note);
+    paint();
+    addEventListener('smalltalk:writer-lost', () => { paint(); note.hidden = false; btn.setAttribute('aria-expanded', 'true'); });   // 被顶走：说明直接展开一次，让人看见
 }
 
 function buildLock(extra) {

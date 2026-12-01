@@ -618,6 +618,17 @@ export {};
 //   手机状态栏上有常驻的「只读」标记（phone.js addReadOnlyMark），不靠页面顶上的横幅（窄屏下被手机盖住）。
 //   只读页面等锁（archive.js waitForWriterLock，2026-12-02）：只有页面看得见时才排队（切后台 / 冻结 / 离开时撤掉，回前台再排），排到了立刻放锁再整页刷新接手；
 //   不在原页面里转可写（新页面先拿锁再从存储读，不带旧内存状态）。为什么：后台被冻结的只读页面排在队列里会拿走在写页面重载时放出的锁，前台新页面就一直只读。
+//   顶走写入权（steal，2026-12-02，用户定的；允许丢掉被顶页面正在保存 / 生成的东西）：
+//     · 只有两种情况 steal：点了「更新」的页面重新加载出来（pwa-ui.js startUpdate 打标记）、用户在只读提示里点「在这里用」并确认（writer-takeover.js）。
+//       标记在 sessionStorage 'smalltalk.stealOnBoot'（{at, why}，一分钟内有效），新页面启动时读到立刻清掉；ifAvailable 重试到时限还拿不到、页面又看得见，才用 {steal: true}。
+//       普通的打开 / 刷新不 steal；后台被重载的页面不 steal。两个页面不会自动互相顶（只有上面两种情况 steal，且每次加载最多一次）。
+//     · steal 来的、或正常拿到锁的页面，读数据之前先 store.js claimWriter：把自己的写者令牌写进键 'writer'（steal 时一定写；平时只在有旧值时换掉）。
+//     · 被顶的页面（archive.js writerLockLost；入口：持锁请求的 Promise 以 AbortError 拒绝，或存储层发现令牌对不上）同步地：
+//       store.js revokeWrites（之后任何写事务开不出来——检查和 db.transaction() 之间没有 await；进行中的写事务 abort）→ state.js loseWriteAccess
+//       （persist.readOnly / readOnlyByLock / writerLost = true，清防抖保存，abort RP 生成）→ 派发 window 事件 'smalltalk:writer-lost'（手机生成 abort、手机只读标记重画）
+//       → 横幅 + 提示条（带「在这里用」）→ 像普通只读页面一样等锁。
+//     · 存储层兜底：每个写事务第一步读 'writer'，有值且不是自己的令牌 = 中止整个事务并 revokeWrites（锁被 steal 的通知是跨进程异步的，兜住通知到之前那一小段）。
+//       写入权丢了之后 store.transact 改用 readonly 事务（只读用途照常能用，要写就以 WriterLostError 拒绝）；写失败的 WriterLostError 不当成「保存失败」报错。
 
 /**
  * @typedef {Object} StoreMeta
