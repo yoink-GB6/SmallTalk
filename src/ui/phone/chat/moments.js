@@ -31,6 +31,7 @@ import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, popupMenu, onLongP
 import { sayError } from './me-common.js';
 import { isPrivateChat } from '../../../phone-kind.js';
 import { buildCompose } from './moments-compose.js';
+import { phoneNavChanged } from '../phone.js';   // 后退键：看大图开 / 关时让手机重算层（循环依赖：只在函数体里调用）
 
 /** 一批画几条帖子（滚到底再加一批） */
 export const BATCH = 20;
@@ -278,11 +279,13 @@ function openViewer(src, { cors = true } = {}) {
     el.viewImg.src = src;
     el.viewer.hidden = false;
     el.viewer.focus({ preventScroll: true });
+    phoneNavChanged();
 }
 function closeViewer() {
     if (!el.viewer || el.viewer.hidden) return;
     el.viewer.hidden = true;
     el.viewImg.removeAttribute('src');
+    phoneNavChanged();
 }
 
 // ── 赞和评论 ──

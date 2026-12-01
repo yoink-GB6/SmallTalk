@@ -33,6 +33,7 @@ import {
 } from '../../../reading.js';
 import { getBook, getHighlights, updateHighlights, saveProgress, readingWriteBlocked } from './reading-store.js';
 import { sendToFriend } from './reading-send.js';
+import { phoneNavChanged } from '../phone.js';   // 后退键：目录开 / 关时让手机重算层（循环依赖：只在函数体里调用）
 
 const BUF_SCREENS = 1.5;      // 视口上下各留几个屏高的缓冲（缓冲里没渲染的段补上）
 const KEEP_SCREENS = 4.5;     // 离视口超过几个屏高的段摘掉
@@ -91,7 +92,7 @@ export function buildReader(c) {
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape' || !visible()) return;
         if (el.pop) { e.preventDefault(); e.stopPropagation(); closePop(); }
-        else if (!el.toc.hidden) { e.preventDefault(); e.stopPropagation(); el.toc.hidden = true; }
+        else if (!el.toc.hidden) { e.preventDefault(); e.stopPropagation(); setTocHidden(true); }
     }, true);
     // 宽度变了（宽屏 / 窄屏切换、手机从收起变成显示）：一行放几个字变了，估算和量过的高度都作废，按记着的进度重新定位
     new ResizeObserver(() => {
@@ -128,7 +129,7 @@ export async function openReader(entry, { seg, off, flash } = {}) {
     cur = { id: entry.id, entry, title: entry.title, segs: book.segs, toc: book.toc, prefix: prefixLengths(book.segs), nl, hl, okHl: [], pos };
     cur.okHl = hl.filter(x => anchorOk(x, cur.segs));
     tocBuilt = null;
-    el.toc.hidden = true;
+    setTocHidden(true);
     lastWidth = el.box.clientWidth;
     applyFontVar();
     computeRaw();
@@ -148,7 +149,7 @@ export function closeReader() {
     clearTimeout(saveTimer);
     closePop();
     hideBar();
-    el.toc.hidden = true;
+    setTocHidden(true);
     cur = null;
     els.clear();
     el.win?.replaceChildren();
@@ -377,18 +378,28 @@ function buildToc() {
     tocBuilt = cur.id;
     el.toc.replaceChildren(
         h('div', { class: 'rd-toc-head' }, h('b', null, '目录'),
-            h('button', { type: 'button', class: 'rd-toc-close', 'data-fk': 'rd-toc-close', 'aria-label': '关闭目录', onclick: () => { el.toc.hidden = true; } }, '✕')),
+            h('button', { type: 'button', class: 'rd-toc-close', 'data-fk': 'rd-toc-close', 'aria-label': '关闭目录', onclick: () => { setTocHidden(true); } }, '✕')),
         h('div', { class: 'rd-toc-list', 'data-fk': 'rd-toc-list' }, cur.toc.map((e, i) =>
-            h('button', { type: 'button', class: 'rd-toc-item', 'data-fk': 'rd-toc-item', 'data-s': e.s, 'data-i': i, onclick: () => { el.toc.hidden = true; jumpTo(e.s, 0); } }, e.t))));
+            h('button', { type: 'button', class: 'rd-toc-item', 'data-fk': 'rd-toc-item', 'data-s': e.s, 'data-i': i, onclick: () => { setTocHidden(true); jumpTo(e.s, 0); } }, e.t))));
 }
+
+/** 目录的开 / 关都走这里：顺手让手机重算后退键的层（目录开着算一层，见 reading-app.js readingLayers） */
+function setTocHidden(v) {
+    if (el.toc.hidden === v) return;
+    el.toc.hidden = v;
+    phoneNavChanged();
+}
+/** 目录开着吗 / 关掉目录（后退键用） */
+export const tocOpen = () => !!el.toc && !el.toc.hidden;
+export function closeToc() { if (el.toc) setTocHidden(true); }
 
 /** 标题栏的「目录」：开 / 关；开时把当前章标出来、滚到中间 */
 export function toggleToc() {
     if (!cur?.segs) return;
-    if (!el.toc.hidden) { el.toc.hidden = true; return; }
+    if (!el.toc.hidden) { setTocHidden(true); return; }
     closePop(); hideBar();
     buildToc();
-    el.toc.hidden = false;
+    setTocHidden(false);
     const at = tocIndexAt(cur.toc, cur.pos.seg);
     const list = el.toc.querySelector('.rd-toc-list');
     for (const b of list.children) b.classList.toggle('on', Number(b.dataset.i) === at);

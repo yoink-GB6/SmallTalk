@@ -23,7 +23,7 @@
 
 import { h, toast } from '../../dom.js';
 import { icon } from '../icons.js';
-import { isPhoneOpen, phoneView, openPhoneApp, onPhoneShown, onAppHome } from '../phone.js';
+import { isPhoneOpen, phoneView, openPhoneApp, onPhoneShown, onAppHome, onAppLayers, phoneNavChanged } from '../phone.js';
 import { buildMePage, renderMePage, openMeSub } from './me.js';
 import { buildChatList, renderChatList } from './chat-list.js';
 import { buildRoom, openRoom, roomSessionId, roomShown, roomLeft } from './chat-room.js';
@@ -103,6 +103,20 @@ function paintChrome() {
         b.classList.toggle('on', on);
         b.setAttribute('aria-current', on ? 'page' : 'false');
     }
+    phoneNavChanged();   // 后退键：标题栏的返回指向哪一级变了，手机的层跟着重算（chatLayers）
+}
+
+/**
+ * 后退键（phone.js onAppLayers）：Chat 里的下一级 = 标题栏返回键不是「回桌面」的那些情形，后退 = 点那个返回键（onBack）。
+ * 每种情形只算一层：Me 栏只有一级下一页；会话 / 发帖页 / 日历编辑页也都只有一级。
+ */
+function chatLayers() {
+    let id = null;
+    if (inRoom) id = 'room:' + (roomSessionId() ?? '');
+    else if (tab === 'moments' && momentsComposing()) id = 'compose';
+    else if (tab === 'calendar' && calendarEditing()) id = 'cal-edit';
+    else if (tab === 'me' && meHeader.onBack) id = 'me:' + meHeader.title;
+    return id ? [{ id, close: onBack }] : [];
 }
 
 function onBack() {
@@ -200,6 +214,7 @@ export function buildChatView(app, nav) {
     // 从桌面点 Chat：每次都从 Chats 栏的会话列表开始（2026-11-29 用户定的；离开会话、Me 的下一页下次切过去时也回首页）。
     // 带目标的打开（通知、收藏跳转、openChatSession）不走这里
     onAppHome('chat', () => switchTab('chats'));
+    onAppLayers('chat', chatLayers);   // 后退键：见 chatLayers
     // 每次进到 Chat 应用：卡名 / 头像重读一遍（可能刚在 Meetup 里导入 / 改了卡），再重画当前这一栏
     onPhoneShown(view => {
         if (view !== 'chat') return;

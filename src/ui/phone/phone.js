@@ -46,6 +46,14 @@
 //     顶栏手机图标和 Settings 的「有事要处理」共用一个红点，title 里两种都写；
 //   · openPhoneApp(id) / onPhoneShown(fn)：给 chat-app.js 的 openChatSession（通知、收藏页跳进来）和「每次进 Chat 重画」用。
 //
+// 后退键（2026-12-01，nav-history.js；规则见 types.js「后退键（层栈）」）：手机这一组层由状态算出来（navLayers），从下到上：
+//   'phone'（手机开着；启动时自动打开到锁屏的那一次不算——刚打开页面按后退应当离开页面，收起过一次之后再打开才算）
+//   → 'app:<应用>'（不在锁屏 / 桌面时；后退 = 回桌面，和标题栏的返回一样）
+//   → Settings 的下一页 'settings:<页>'（后退 = 回菜单）→ 各应用自己登记的下一级（onAppLayers，id 前面加应用名）
+//   → 当前应用里开着的看大图层（.ph-photo-view，后退 = 点它一下 = 关）。
+//   导航状态一变就调 phoneNavChanged() 重算（showView / setSettingsPage / 开合手机在这里调；各应用在自己画标题栏的地方调）。
+//   带目标的跳转（openSettings(选择器)、通知进会话）一次换好几层，也只是重算：之后后退照样一层层退。
+//
 // 层级：z-index 19，高于窄屏抽屉（16），低于拖放提示（20）、页内弹框（25，含恢复备份的遮罩和各种确认框）、提示条（30）。
 //
 // 本模块导入 drawer.js（只用它的 closeDrawer，在函数体里调用），drawer.js 不导入本模块，不涉及循环依赖。
@@ -59,6 +67,7 @@ import { initWallpaper } from './wallpaper.js';
 import { onPhoneChange, unreadTotal, ensurePhoneLoaded } from './phone-store.js';
 import { initPlayer } from './music/player.js';       // Music 的 <audio> 放进常驻层（initPhone 里）
 import { createNowBar } from './music/now-bar.js';    // 桌面 / 锁屏上的「正在播放」小条
+import { defineLayerGroup } from '../nav-history.js';  // 后退键（见文件头）
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -73,6 +82,32 @@ let toggleBtn = null;
 let settingsPage = null;               // Settings 当前在哪一页：null = 菜单页
 const badgePages = new Set();          // 有红点的菜单项 id
 let unread = 0;                        // Chat 里的未读总数（phone-store.js unreadTotal；桌面 Chat 图标上的数字、顶栏图标的红点）
+let bootOpen = false;                  // 这次开着是启动时自动打开的（不算一层，见文件头「后退键」）；收起一次就清掉
+let refreshNav = null;                 // nav-history.js 给的 refresh（initPhone 里登记）
+const appLayers = new Map();           // 应用 id → 它自己的下一级层（onAppLayers）
+
+/**
+ * 登记某个应用内部的下一级层（后退键用）：fn 返回 [{id, close}]，从下到上；close 应当就是那一级现有「返回」按钮的处理函数。
+ * 应用自己的导航状态变了要调 phoneNavChanged()。同一个 id 只留最后一次登记的。
+ */
+export function onAppLayers(id, fn) { appLayers.set(id, fn); }
+
+/** 手机这一组层现在应当是什么（见文件头「后退键」） */
+function navLayers() {
+    if (!open) return [];
+    const out = bootOpen ? [] : [{ id: 'phone', close: closePhone }];
+    if (view === 'lock' || view === 'home') return out;
+    out.push({ id: 'app:' + view, close: () => showView('home') });
+    if (view === 'settings' && settingsPage !== null) out.push({ id: 'settings:' + settingsPage, close: () => setSettingsPage(null) });
+    for (const l of appLayers.get(view)?.() ?? []) out.push({ id: view + ':' + l.id, close: l.close });
+    // 看大图（Chat 会话里、朋友圈里各有一个 .ph-photo-view）：开着就再算一层，后退 = 点它一下（它自己的 onclick 就是关）
+    const photo = [...root.querySelectorAll(`.ph-view[data-view="${view}"] .ph-photo-view`)].find(v => !v.closest('[hidden]'));
+    if (photo) out.push({ id: view + ':photo', close: () => photo.click() });
+    return out;
+}
+
+/** 手机的导航状态变了：重算手机这一组层（便宜，可以多调；手机还没建好时什么都不做） */
+export function phoneNavChanged() { if (root && refreshNav) refreshNav(); }
 
 /** 当前是不是窄屏（手机上铺满全屏的形态） */
 const isNarrow = () => matchMedia(NARROW).matches;
@@ -114,6 +149,7 @@ function showView(next) {
     syncChrome();
     viewListener?.(next);
     for (const fn of shownListeners) { try { fn(next); } catch (e) { console.error(e); } }
+    phoneNavChanged();
 }
 
 /**
@@ -137,6 +173,7 @@ function setSettingsPage(id) {
     back.setAttribute('aria-label', back.title);
     sv.querySelector('.ph-app-body').scrollTop = 0;
     if (id) pageListener?.(id);
+    phoneNavChanged();
 }
 
 /** Settings 标题栏的返回：在下一页里回菜单，在菜单页回桌面 */
@@ -289,13 +326,16 @@ function openPhoneImpl(focus) {
     if (!isNarrow()) { if (!pos) placeDefault(); else clampPos(); }   // display 切回来之后才量得到尺寸，所以在 showView 之后摆位置
     // 焦点移进手机（读屏 / 键盘用户）：锁屏落在指纹上，桌面落在第一个应用上
     if (focus) root.querySelector(view === 'lock' ? '.ph-finger' : '.ph-tile')?.focus({ preventScroll: true });
+    phoneNavChanged();
 }
 
 export function closePhone() {
     if (!open) return;
     open = false;
     unlocking = false;
+    bootOpen = false;     // 收起过一次：之后再打开就算一层了
     syncChrome();
+    phoneNavChanged();
     // 只有焦点还在手机里时才把它还给顶栏的图标，免得抢走用户已经点去别处的焦点
     if (root.contains(document.activeElement)) toggleBtn?.focus({ preventScroll: true });
 }
@@ -367,7 +407,8 @@ const testNoBoot = () => { try { return document.cookie.split(/;\s*/).includes(T
 /** app.js 启动画完页面后调一次：打开手机、停在锁屏（测试开关见上） */
 export function openPhoneAtBoot() {
     try {
-        if (!root || testNoBoot()) return;
+        if (!root || testNoBoot() || open) return;
+        bootOpen = true;        // 后退键：启动这一下不算一层（见文件头），不往历史里压条目
         openPhoneImpl(false);   // 启动这一下不放焦点（见 openPhoneImpl）
     } finally {
         document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）：任何分支都要撤
@@ -438,6 +479,7 @@ export function initPhone() {
     bindDrag(status);
     toggleBtn?.append(h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }));   // 顶栏图标上的红点
     syncBadges();    // 里面会调 syncChrome
+    refreshNav = defineLayerGroup('phone', navLayers);   // 后退键：手机这一组层（见文件头）
     // 未读角标：启动时把手机的数据读进来（只读，不写任何键：没用过手机的人存储不会多东西），之后每次手机的数据变了就重算一次。
     // 读不出来（存储坏了）不影响别的：角标就是 0
     const syncUnread = () => { const n = unreadTotal(); if (n !== unread) { unread = n; syncBadges(); } };

@@ -32,7 +32,7 @@ import {
 } from '../card-writer.js';
 import { parseCardScripts, flattenScripts } from '../scripts.js';
 import { onBeforeOp, openBlankCard, switchCard, newChat, refreshGreetingInPlace, chatUntouched, listCards } from './archive.js';   // 循环依赖：只在函数体里调用
-import { closePhoneIfNarrow } from './phone/phone.js';
+import { closePhoneIfNarrow, phoneNavChanged } from './phone/phone.js';
 import { renderArchiveTab } from './tab-archive.js';                     // 同上
 import { chatWriteBlocked, editMessageText } from './chat.js';           // 同上
 import { macroContext, permanentRegex } from './pipeline.js';            // 同上
@@ -50,6 +50,18 @@ function go(mode, compareId = null) {
     view.mode = mode;
     view.compareId = compareId;
     renderArchiveTab(true);
+    phoneNavChanged();   // 后退键：Meetup 里的层跟着重算（writerLayers）
+}
+
+/**
+ * 后退键（app.js 用 phone.js 的 onAppLayers 登记给 Meetup）：写卡页 = 一层（后退 = 写卡页的「返回」）；
+ * 挑对比的角色列表 / 对比视图再一层（后退 = 它们的「返回」= 回写卡页）。
+ */
+export function writerLayers() {
+    if (view.mode === null) return [];
+    const out = [{ id: 'writer', close: closeWriter }];
+    if (view.mode !== 'write') out.push({ id: 'compare', close: backToWriter });
+    return out;
 }
 
 /**
