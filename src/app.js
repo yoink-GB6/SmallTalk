@@ -15,8 +15,9 @@ import { refreshEndpoints } from './ui/tab-provider.js';
 import { initArchive, bindArchive, newChat } from './ui/archive.js';
 import { initDrawer } from './ui/drawer.js';
 import { initTheme } from './ui/theme.js';
-import { initPhone, openSettings, onSettingsPage, onPhoneView, openMeetup, onAppHome, openPhoneAtBoot } from './ui/phone/phone.js';
-import { writerOwnsTab, closeWriter } from './ui/card-writer.js';
+import { initPhone, openSettings, onSettingsPage, onPhoneView, openMeetup, onAppHome, openPhoneAtBoot, onAppLayers } from './ui/phone/phone.js';
+import { writerOwnsTab, closeWriter, writerLayers } from './ui/card-writer.js';
+import { defineLayerGroup, setBackBlocker } from './ui/nav-history.js';
 import { renderMiscTab } from './ui/tab-misc.js';
 import { renderArchiveTab } from './ui/tab-archive.js';
 import { renderExcerptsTab } from './ui/tab-excerpts.js';
@@ -111,6 +112,28 @@ function bind() {
     });
 }
 
+/**
+ * 后退键（nav-history.js；规则见 types.js「后退键（层栈）」）里归页面整体管的两件事：
+ *   · 页内弹框（.bk-overlay：确认框、备份面板、拼装、群设定……全是挂在 <body> 上的这一种）统一算一组层，不用一个个去接：
+ *     盯着 <body> 的子节点增删，有几个弹框就几层；后退 = 在遮罩上按一下（每个弹框的 onmousedown 都是「点遮罩外面 = 取消」），
+ *     所以后退永远等于取消、绝不等于确认。正在干活的（aria-busy）不响应遮罩，后退被下面的拦截挡住。
+ *   · 拦截：恢复备份的遮罩、正在干活的弹框、首次指引开着时，后退不关任何东西（把这次后退补回去）。这些都是「必须处理完」的遮盖。
+ */
+function initBackKey() {
+    setBackBlocker(() => !!document.querySelector('.restore-overlay, .bk-overlay[aria-busy="true"], .bk-overlay [aria-busy="true"]')
+        || [...document.querySelectorAll('.fr-guide')].some(g => !g.hidden));
+    const ids = new WeakMap();
+    let seq = 0;
+    const overlays = () => [...document.body.children]
+        .filter(el => el.classList.contains('bk-overlay') && !el.classList.contains('restore-overlay'))
+        .map(el => {
+            if (!ids.has(el)) ids.set(el, `overlay-${++seq}`);
+            return { id: ids.get(el), close: () => el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })) };
+        });
+    const refresh = defineLayerGroup('overlay', overlays);
+    new MutationObserver(refresh).observe(document.body, { childList: true });
+}
+
 await initArchive();
 bind();
 initDrawer();
@@ -121,6 +144,8 @@ onPhoneView(v => {   // 每次进入 Meetup / Clippings 都重画一遍（Meetup
     else if (v === 'clippings') renderExcerptsTab(true);
 });
 onAppHome('meetup', () => { if (writerOwnsTab()) closeWriter(); });   // 从桌面点 Meetup：回卡的列表，不停在写卡页（closeWriter 会先把攒着的开场白改动写下去）
+onAppLayers('meetup', writerLayers);   // 后退键：Meetup 里的写卡页 / 对比页各算一层（card-writer.js）
+initBackKey();
 initTheme();          // Settings 里的主题下拉框（<html data-theme> 的首屏设置在 index.html 的内联脚本里）
 bindArchive();
 bindChatSearch();     // 聊天区工具栏的「搜索」

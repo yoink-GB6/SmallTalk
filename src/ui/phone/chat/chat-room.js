@@ -36,6 +36,7 @@ import { openGroupSettings, openGroupMembers } from './group-dialogs.js';
 import { groupsAffectedByUnfriend } from '../phone-store.js';
 import { showPhoneNotice } from './chat-notify.js';
 import { openAssembly } from './chat-assembly.js';
+import { phoneNavChanged } from '../phone.js';   // 后退键：看大图开 / 关时让手机重算层（循环依赖：只在函数体里调用）
 import { fileToPhoneImage } from '../pick-image.js';
 import { MAX_PHOTOS_PER_SEND } from '../../../phone-photo.js';
 import { WEB_IMAGE_FAIL_TEXT } from '../../../phone-web.js';
@@ -647,11 +648,13 @@ function openViewer(src, { cors = true } = {}) {
     el.viewImg.src = src;
     el.viewer.hidden = false;
     el.viewer.focus({ preventScroll: true });
+    phoneNavChanged();
 }
 function closeViewer() {
     if (!el.viewer || el.viewer.hidden) return;
     el.viewer.hidden = true;
     el.viewImg.removeAttribute('src');
+    phoneNavChanged();
 }
 
 // ───────────────────────────── 表情面板 ─────────────────────────────

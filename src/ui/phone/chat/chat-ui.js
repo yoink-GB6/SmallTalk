@@ -11,6 +11,7 @@ import { h } from '../../dom.js';
 import { state, persist } from '../../state.js';
 import { listCards } from '../../archive.js';   // 循环依赖：只在函数体里调用
 import { icon } from '../icons.js';
+import { pushLayer } from '../../nav-history.js';   // 后退键：小菜单算一层（弹框由 app.js 统一登记）
 import { avatarImage, phoneMem, getImage } from '../phone-store.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
 import { groupDisplayName, gridAvatarSources, gridLayout } from '../../../phone-group.js';
@@ -267,12 +268,16 @@ export const openDialog = (fk, title) => {
 
 let menuEl = null;
 let menuCleanup = null;
+let menuNav = null;   // 后退键：菜单开着时在层栈里的句柄（nav-history.js；后退 = 关菜单，什么都不选）
 
 export function closeMenu() {
     menuCleanup?.();
     menuCleanup = null;
     menuEl?.remove();
     menuEl = null;
+    const n = menuNav;
+    menuNav = null;
+    n?.done();
 }
 
 /**
@@ -318,6 +323,7 @@ export function popupMenu(at, items, label = '菜单') {
         document.removeEventListener('touchmove', onScroll, true);
     };
     rows.find(b => !b.disabled)?.focus({ preventScroll: true });
+    menuNav = pushLayer(closeMenu, { id: 'menu' });
 }
 
 /** 菜单从某个按钮下面弹出来（标题栏的「+」「⋯」） */

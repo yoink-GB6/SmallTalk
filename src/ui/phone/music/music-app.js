@@ -22,7 +22,7 @@
 
 import { h, toast } from '../../dom.js';
 import { icon } from '../icons.js';
-import { onPhoneShown, onAppHome, isPhoneOpen, phoneView } from '../phone.js';
+import { onPhoneShown, onAppHome, isPhoneOpen, phoneView, onAppLayers, phoneNavChanged } from '../phone.js';
 import { askConfirm, openDialog } from '../chat/chat-ui.js';
 import * as MS from './music-store.js';
 import * as PL from './player.js';
@@ -39,6 +39,7 @@ let root = null, fileInput = null, lrcInput = null, mini = null;
 let pl = null;            // 播放画面的节点引用（renderPlayer 时建）
 let lastScreen = null;
 let adding = false;
+let subBack = null;       // 当前画面顶上那个返回键的处理函数（subHead 记下；后退键用同一个，见 musicLayers）
 
 /** 换掉整屏内容。原生 replaceChildren 遇到 null 会把它画成文字「null」，所以先滤掉（条件出现的节点直接传 null 就行） */
 const setRoot = (...kids) => root.replaceChildren(...kids.filter(Boolean));
@@ -73,6 +74,15 @@ export function buildMusicBody() {
     mini = createNowBar({ always: true, where: 'mini' });
     onPhoneShown(v => { if (v === 'music') render(); });
     onAppHome('music', () => { ui.screen = 'library'; ui.selecting = false; ui.sel.clear(); });
+    // 后退键（phone.js onAppLayers）：不在曲库首页 = 一层，后退 = 点那一屏顶上的返回键。
+    // 歌单 → 播放 → 详情这样连着进时也只算一层：后退一次回上一屏，还在下一级里的话层会被重算补回来（nav-history.js 的自愈）。
+    // 选择模式（曲库 / 歌单里的「选择」）再算一层，后退 = 「取消」退出选择
+    onAppLayers('music', () => {
+        const out = [];
+        if (ui.screen !== 'library') out.push({ id: ui.screen, close: () => { if (subBack) subBack(); else { ui.screen = 'library'; endSelect(); } } });
+        if (ui.selecting) out.push({ id: 'select', close: endSelect });
+        return out;
+    });
     MS.onMusicChange(ev => { if (shown()) onIndexChange(ev); });
     PL.onPlayerChange(what => { if (shown()) onPlayerEvent(what); });
     return h('div', { class: 'mu-wrap' }, root, fileInput, lrcInput);
@@ -96,9 +106,11 @@ function render() {
     root.dataset.screen = ui.screen;
     root.closest('.ph-view')?.toggleAttribute('data-sub', ui.screen !== 'library');
     pl = null;
+    subBack = null;
     ({ library: renderLibrary, list: renderList, detail: renderDetail, player: renderPlayer })[ui.screen]();
     const sc = root.querySelector('.mu-scroll');
     if (sc && keep) sc.scrollTop = keep;
+    phoneNavChanged();
 }
 
 function onIndexChange() {
@@ -132,6 +144,7 @@ const iconBtn = (name, label, fk, onclick, o = {}) => h('button', {
 }, icon(name));
 
 function subHead(title, onBack, ...right) {
+    subBack = onBack;
     return h('div', { class: 'mu-sub-head' },
         h('button', { type: 'button', class: 'mu-ibtn', 'data-fk': 'mu-back', 'aria-label': '返回', title: '返回', onclick: onBack }, icon('back')),
         h('span', { class: 'mu-sub-title' }, title),

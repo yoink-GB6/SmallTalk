@@ -4,7 +4,10 @@
 //     这是「这台设备的界面偏好」，记在 localStorage（读写都包 try/catch，用不了就当没记），不进我们的存储和备份。
 // 两个 class 的外观全在 style.css；检查器的 DOM 和两种屏宽是同一套，没有复制、没有重画。
 // 标题在两种屏宽下都是按钮（role / tabindex / aria-expanded，可键盘聚焦、回车或空格开合；☰ 图标和手型光标在 CSS 里）。
-// 本模块不导入任何兄弟 ui 模块，不涉及循环依赖。
+// 窄屏的抽屉打开 = 一层界面（nav-history.js）：按浏览器 / 系统的后退键 = 收起抽屉。宽屏的收起 / 展开不算层。
+// 本模块只导入 nav-history.js（它不导入任何模块），不涉及循环依赖。
+
+import { pushLayer } from './nav-history.js';
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css 里抽屉块的断点一致
 const COLLAPSE_KEY = 'smalltalk.panelCollapsed';
@@ -33,9 +36,13 @@ export function initDrawer() {
         const expanded = mq.matches ? body.classList.contains('drawer-open') : !body.classList.contains('panel-collapsed');
         toggle.setAttribute('aria-expanded', String(expanded));
     };
+    let drawerNav = null;   // 抽屉开着时在层栈里的句柄（nav-history.js）
     const setOpen = on => {
         body.classList.toggle('drawer-open', on);
         syncToggleAttrs();
+        // 后退键：打开时登记一层（后退 = 收起）；不管从哪条路收起（遮罩、Esc、开手机、宽窄切换……）都 done()，历史跟着退掉
+        if (on && mq.matches && !drawerNav) drawerNav = pushLayer(() => { drawerNav = null; setOpen(false); }, { id: 'drawer' });
+        else if (!on && drawerNav) { const n = drawerNav; drawerNav = null; n.done(); }
     };
     const setCollapsed = on => {
         body.classList.toggle('panel-collapsed', on);

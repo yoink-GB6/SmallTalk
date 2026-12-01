@@ -18,10 +18,10 @@
 
 import { h, toast } from '../../dom.js';
 import { icon } from '../icons.js';
-import { openPhoneApp, onPhoneShown, onAppHome } from '../phone.js';
+import { openPhoneApp, onPhoneShown, onAppHome, onAppLayers, phoneNavChanged } from '../phone.js';
 import { loadIndex, bookEntry } from './reading-store.js';
 import { buildShelf, renderShelf, leaveSelect } from './reading-shelf.js';
-import { buildReader, openReader, closeReader, readerShown, readerHidden, readerOpen, toggleToc } from './reading-reader.js';
+import { buildReader, openReader, closeReader, readerShown, readerHidden, readerOpen, toggleToc, tocOpen, closeToc } from './reading-reader.js';
 import { buildExcerpts, renderExcerpts, leaveExcerptSelect } from './reading-excerpts.js';
 
 let section = null;
@@ -45,6 +45,15 @@ function paintChrome() {
     el.shelf.hidden = mode !== 'shelf';
     el.reader.hidden = !reading;
     el.excerpts.hidden = mode !== 'excerpts';
+    phoneNavChanged();   // 后退键：见 readingLayers
+}
+
+/** 后退键（phone.js onAppLayers）：阅读 / 摘抄页 = 一层（后退 = 标题栏返回 = 回书架）；目录开着再一层（后退 = 关目录） */
+function readingLayers() {
+    if (mode === 'shelf') return [];
+    const out = [{ id: mode, close: onBack }];
+    if (mode === 'reader' && tocOpen()) out.push({ id: 'toc', close: closeToc });
+    return out;
 }
 
 /** 回书架（离开阅读） */
@@ -106,6 +115,7 @@ export function buildReadingView(app, nav) {
     paintChrome();
     // 从桌面点 Reading：每次都回书架
     onAppHome('reading', toShelf);
+    onAppLayers('reading', readingLayers);
     // 进到 Reading：书架重画 / 阅读画面把滚动位置补回去（手机收起时容器是 display:none，滚动位置丢了）；离开 Reading：把读到哪补写一次
     onPhoneShown(view => {
         if (view !== 'reading') { readerHidden(); return; }
