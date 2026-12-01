@@ -53,6 +53,8 @@
 //   → 当前应用里开着的看大图层（.ph-photo-view，后退 = 点它一下 = 关）。
 //   导航状态一变就调 phoneNavChanged() 重算（showView / setSettingsPage / 开合手机在这里调；各应用在自己画标题栏的地方调）。
 //   带目标的跳转（openSettings(选择器)、通知进会话）一次换好几层，也只是重算：之后后退照样一层层退。
+//   另有一层 'rp'（2026-12-02）：在 Meetup 里选了存档（closePhoneToHome）之后，RP 聊天页上后退 = 回到 Meetup；
+//   手机以别的方式重新打开时作废（见 closePhoneToHome / openPhoneImpl）。
 //
 // 层级：z-index 19，高于窄屏抽屉（16），低于拖放提示（20）、页内弹框（25，含恢复备份的遮罩和各种确认框）、提示条（30）。
 //
@@ -67,7 +69,7 @@ import { initWallpaper } from './wallpaper.js';
 import { onPhoneChange, unreadTotal, ensurePhoneLoaded } from './phone-store.js';
 import { initPlayer } from './music/player.js';       // Music 的 <audio> 放进常驻层（initPhone 里）
 import { createNowBar } from './music/now-bar.js';    // 桌面 / 锁屏上的「正在播放」小条
-import { defineLayerGroup } from '../nav-history.js';  // 后退键（见文件头）
+import { defineLayerGroup, pushLayer } from '../nav-history.js';  // 后退键（见文件头）
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -319,6 +321,9 @@ export function openPhone() { openPhoneImpl(true); }
 function openPhoneImpl(focus) {
     if (open) return;
     if (isNarrow()) closeDrawer();      // 窄屏：抽屉和手机都是铺满的，别叠着
+    // 后退键：用户自己回到了手机里（点手机图标、通知、跳转……），「从 Meetup 进了 RP」那一层作废，历史跟着退掉；
+    // 走 backToMeetup 打开时它已经出栈，这里是空操作
+    if (rpNav) { const n = rpNav; rpNav = null; n.done(); }
     open = true;
     showView(unlocked ? (view === 'lock' ? 'home' : view) : 'lock');
     // 回到 Settings 的某一页：收着的时候状态可能变了（shell.js 只在看得见时重画），进来补画一次
@@ -346,8 +351,21 @@ export function closePhone() {
  * 别的收起（Esc、Clippings 跳转、搜索）仍然是 closePhone：再打开回到原位。
  */
 export function closePhoneToHome() {
+    const fromMeetup = open && unlocked && view === 'meetup';   // 真的是从 Meetup 里进的（拖文件导入等别的路径进 RP 不算）
     if (unlocked && view !== 'lock' && view !== 'home') showView('home');
     closePhone();
+    // 后退键（2026-12-02 用户真机试过后定的）：从 Meetup 进了 RP 算一层 'rp'——在聊天页按后退 = 回到 Meetup 的卡 / 存档列表。
+    // 手机这一组层随收起退掉、这一层压上，总数通常少了，历史只退不涨；连着进不同存档也不会越堆越多（回到 Meetup 时它已出栈，再进再压）。
+    // 之后叠在 RP 页上的抽屉、弹框在它上面，后退先关它们。手机以别的方式重新打开（点手机图标……）时作废（openPhoneImpl 里 done）。
+    if (fromMeetup && !rpNav) rpNav = pushLayer(backToMeetup, { id: 'rp' });
+}
+
+let rpNav = null;   // 'rp' 这一层的句柄（见 closePhoneToHome）
+/** 'rp' 层的后退：打开手机进 Meetup（现成的带目标打开：没解锁也直接进，防御）；写卡页不停留（app.js 登记的 Meetup「回首页」只关写卡页，展开状态保留） */
+function backToMeetup() {
+    rpNav = null;
+    try { homeResets.get('meetup')?.(); } catch (e) { console.error(e); }
+    openAppView('meetup');
 }
 
 /** 顶栏图标和 home 条共用的那一下：见文件头「导航」 */
