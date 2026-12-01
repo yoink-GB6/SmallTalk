@@ -1307,32 +1307,44 @@ button.ph-notice:hover { background: var(--panel); }
 
 /* 壁纸：锁屏 / 桌面（.ph-wall）是一整幅场景，照参考图的构图——山在画面下部约三分之一，上面大片留空给时钟和图标。2026-11-30 第二轮
    · 天：.ph-wall 自己的背景层。浅色是带蓝的天色 + 山后面的巨大星体（planet.svg）；深色是夜空蓝黑 + 稀疏的星（大小 / 亮度不一，几颗带一点光晕）。
-   · 山：和右侧面板同一份图形（themes/senorita/ridge-*.svg），::before = 雪面、::after = 岩面 + 前景山坡，颜色是面板那组变量（--se-snow / --se-rock …），
+   · 山：::before，和右侧面板同一份图形（themes/senorita/ridge-*.svg，第十二轮起是上好色、带纹理的整张图，做法见 style.css señorita 段「右侧面板左下角」），
+     浅色用压暗的 ridge-day.svg（近景的暗剪影，和后面发亮的星体分开），深色用 ridge-night.svg；
      宽度按屏幕宽度的百分比定、aspect-ratio 锁住比例、贴底——宽屏的手机壳和窄屏全屏两种比例下山都不会被拉变形。
+   · ::after：浅色是星体外圈荧光的慢呼吸层（planet-glow.svg，和星体同一个位置，只动 opacity）；深色是山顶的玫红信号灯（和山同一个框，见 style.css 的 --se-beacon）。
+     .ph-wall 自己 isolation，::after 放在山的下面（呼吸的光晕不能盖到山上）。系统要求减少动态时都不动。
    · 星体按屏幕【高度】定大小（星体直径 = 屏幕高的 62%；图带着外圈辉光的留白，写成 auto 68.2% / 103.4%），顶边落在屏幕高度的 36%（时钟和日期的下面、桌面两排图标的下面），
      底下大半被山挡住、左右被屏幕边缘切掉：大到装不下。
-   · 深色山顶的玫红小点画在 ::after 里（位置是山那一层自己的百分比，跟着山走）；浅色没有。
    · 用户在 Settings 里设了锁屏 / 桌面壁纸时，壁纸段的 #phone[data-wall-xxx] 规则（优先级更高）换掉背景图、藏掉两层山，这里不用管；清掉就回到这里。
    · Settings 里两页壁纸的小预览（.wp-preview 里的 .ph-wall）也是这一幅。 */
 :root[data-theme="senorita"] .ph-wall {
   --se-ph-mtn-w: 190%;              /* 山的宽度（相对屏幕宽度）：高约屏幕的三分之一；只露出主峰和左边的山脊，右边那座小峰被切在屏幕外 */
   --se-ph-mtn-left: -22%;
+  --se-ph-ridge: url("themes/senorita/ridge-day.svg");
+  isolation: isolate;
   background:
     url("themes/senorita/planet.svg") 60% 103.4% / auto 68.2% no-repeat,   /* 星体本身高 62%、顶边在 36%：图四周各留 1/22 给外圈辉光，所以图高 62 × 660/600 = 68.2%，竖直位置跟着换算 */
     linear-gradient(180deg, #d9e5f2 0%, #e4ecf6 38%, #eef3f9 72%, #f4f7fb 100%);   /* 带蓝的天：上面蓝一点，近地平线发白 */
 }
-:root[data-theme="senorita"] .ph-wall::before,
-:root[data-theme="senorita"] .ph-wall::after {
-  content: ""; position: absolute; inset: auto; left: var(--se-ph-mtn-left); bottom: 0; width: var(--se-ph-mtn-w); height: auto; aspect-ratio: 1080 / 372;
-  border: 0; border-radius: 0; box-shadow: none; pointer-events: none;
-}
 :root[data-theme="senorita"] .ph-wall::before {
-  background: var(--se-snow); opacity: var(--se-snow-op);
-  -webkit-mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat; mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat;
+  content: ""; position: absolute; z-index: 1; inset: auto; left: var(--se-ph-mtn-left); bottom: 0; width: var(--se-ph-mtn-w); height: auto; aspect-ratio: 1080 / 372;
+  border: 0; border-radius: 0; box-shadow: none; pointer-events: none;
+  background: var(--se-ph-ridge) 0 0 / 100% 100% no-repeat;
 }
-:root[data-theme="senorita"] .ph-wall::after {
-  background: var(--se-rock); opacity: var(--se-rock-op);
-  -webkit-mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat; mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat;
+:root[data-theme="senorita"] .ph-wall::after {   /* 浅色：星体外圈荧光的慢呼吸（位置和 .ph-wall 背景里的星体一模一样） */
+  content: ""; position: absolute; z-index: 0; inset: 0; width: auto; height: auto; aspect-ratio: auto;
+  border: 0; border-radius: 0; box-shadow: none; pointer-events: none;
+  background: url("themes/senorita/planet-glow.svg") 60% 103.4% / auto 68.2% no-repeat;
+  animation: se-glow 7s ease-in-out infinite alternate;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] .ph-wall { --se-ph-ridge: url("themes/senorita/ridge-night.svg"); }
+  :root[data-theme="senorita"] .ph-wall::after {   /* 深色：山顶的玫红信号灯（和山同一个框） */
+    inset: auto; left: var(--se-ph-mtn-left); bottom: 0; width: var(--se-ph-mtn-w); aspect-ratio: 1080 / 372;
+    background: var(--se-beacon); animation: se-beacon 3.2s ease-in-out infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="senorita"] .ph-wall::after { animation: none; opacity: 1; }
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] .ph-wall {
@@ -1354,11 +1366,6 @@ button.ph-notice:hover { background: var(--panel); }
       radial-gradient(circle 3px at 64% 61%, rgb(242 245 250 / .5) 0 .8px, transparent 1.4px),
       radial-gradient(circle 3px at 96% 66%, rgb(242 245 250 / .35) 0 .6px, transparent 1.2px),
       linear-gradient(180deg, #02040b 0%, #050b1b 40%, #0a1733 74%, #11244c 100%);   /* 夜空：越往地平线越蓝 */
-  }
-  :root[data-theme="senorita"] .ph-wall::after {   /* 岩面 + 山顶的玫红小点（多一层 mask 让小点露出来） */
-    background: radial-gradient(circle at 31.6% 4.2%, var(--se-rose) 0 1.6px, rgb(209 16 95 / .38) 2.4px, transparent 6px), var(--se-rock);
-    -webkit-mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat, radial-gradient(circle at 31.6% 4.2%, #000 0 6px, transparent 6.5px);
-    mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat, radial-gradient(circle at 31.6% 4.2%, #000 0 6px, transparent 6.5px);
   }
 }
 /* 聊天背景（Chat 的聊天画面，没设聊天背景图时）：同一个场景淡化得多——上面是干净的渐变，只在底部留一条很淡的山脊剪影（只用山体那一层、单色、不要岩面的碎纹）。

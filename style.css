@@ -1089,32 +1089,29 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 :root[data-theme="senorita"] ::selection { background: rgb(209 16 95 / .2); }
 
 /* ── señorita：右侧面板左下角的装饰（和 Princesse 的装饰图同一处）：雪山 ──
-   山是用户找的照片描成的色块图（VTracer 描完再清理：只留山体和前景山坡、去掉天空 / 星星 / 星体、抽稀成折线，见 themes/senorita/），
-   深浅两色共用同一份图形，颜色全由下面的变量给（用 CSS mask 取形状）：
-     ::before = 山体的剪影（themes/senorita/ridge-body.svg），涂「雪面」色；
-     ::after  = 岩面 + 轮廓 + 前景山坡（themes/senorita/ridge-rock.svg），涂「岩面」色，叠在雪面上。
-   天上的东西画在 #inspector 自己的背景层里（在两层山的后面）：浅色是巨大的星体（themes/senorita/planet.svg：程序生成的岩石星球表面：分形的海和高地、几百个环形山、放射纹和山脉细线，2026-11-30 第三轮；第四轮叠了光影：左上来光的明暗渐变 + 交界弧、大片柔和高光、亮边、外圈一层薄辉光；大到装不下，压得很低），深色是稀疏几颗星；
-   深色（夜）山顶有一个很小的玫红色光点（像观测站亮着的灯；2026-11-30 用户定：白天不要它，所以它写在深色的 --se-sky 里）。都在面板内容后面（z-index:-1 + isolation），浅色里卡片有底色，图只在空白处露出来。
-   深色里没有星体，浅色里没有星星（用户定的）。窄屏抽屉里整体缩小。 */
+   山是用户找的照片描成的色块图（VTracer 描完再清理，见 themes/senorita/）。2026-12-02 第十二轮重做成上好色、带纹理的整张图（背景图，不再是两层 mask 上色）：
+     · 锯齿的来源：原来的剪影是描图描出来的折线，边上全是 1–2 个单位的横竖小台阶（像素台阶），缩放后就是一排锯齿；岩面那层另描了一圈轮廓，和剪影的边错开一点。
+       现在剪影取原图每一列的最高点、用 Douglas–Peucker 抽稀（台阶被拉成斜线，硬朗的岩石折线保留），岩面色块也抽稀、去碎屑，并且裁在剪影里面（不会再探出去）。
+     · 纹理全烘在 SVG 里（不用运行时滤镜）：沿坡向的细刻线（左坡往左下、右坡往右下，40×40 的贴片）、颗粒（17×17 的贴片）、雪面很淡的冷暖渐变、
+       主峰和右峰背光面的阴影层次、山脊受光一侧的细亮边、山体下部淡进雾里、前景山坡上深下淡。
+     · 三份配色：ridge-soft.svg = 面板浅色（面板里有小字，山只比星体深一档）；ridge-day.svg = 手机浅色（压暗成近景的暗剪影）；ridge-night.svg = 深色（面板和手机共用）。
+     ::before = 整座山（--se-ridge），右端淡出；
+     ::after  = 深色山顶的玫红信号灯（和山同一个框，位置是山那张图里峰顶的百分比，跟着山走），慢慢"亮一下、灭较久"地闪；浅色没有它。
+   天上的东西画在 #inspector 自己的背景层里（在山的后面）：浅色是巨大的星体（themes/senorita/planet.svg：程序生成的岩石星球表面：分形的海和高地、几百个环形山、放射纹和山脉细线，2026-11-30 第三轮；第四轮叠了光影：左上来光的明暗渐变 + 交界弧、大片柔和高光、亮边、外圈一层薄辉光；第十二轮叠了荧光：冷青 → 品红 → 橙的大气辉光 + 受光面的荧光弧；大到装不下，压得很低），深色是稀疏几颗星。
+   都在面板内容后面（z-index:-1 + isolation），浅色里卡片有底色，图只在空白处露出来。
+   深色里没有星体，浅色里没有星星、也没有信号灯（用户定的）。窄屏抽屉里整体缩小。 */
 :root[data-theme="senorita"] {
   --se-mtn-w: 440px;               /* 山的宽度（图是 1080 × 372，高度按比例） */
   --se-mtn-left: -8px;
-  --se-snow: #fbfdff;              /* 雪面：浅色里是比面板略亮的白 */
-  --se-snow-op: 1;
-  --se-rock: #b8c5d7;              /* 岩面 / 山坡：灰蓝（不透明：后面的巨大星体要被山挡住，不能透出来；颜色 ≈ 原来 #8ea1bd 半透明压在天色上的样子） */
-  --se-rock-op: 1;
-  --se-veil: linear-gradient(rgb(233 239 247 / .72), rgb(233 239 247 / .72));   /* 面板里给星体蒙一层半透明的面板底色：形状照样清楚，但 .dim 小字压在最深的"海"+ 背光渐暗最深处也有 4.5:1（第三轮星体更密更深，从 .5 提到 .68；第四轮叠了明暗渐变、背光一侧更暗，再提到 .72；手机锁屏 / 桌面不蒙） */
+  --se-ridge: url("themes/senorita/ridge-soft.svg");   /* 整座山（不透明：后面的巨大星体要被山挡住）。面板浅色用亮一点的那份：山上压着小字时 .dim 在雪面上约 4:1（原来白雪约 6:1、岩面约 3.5:1） */
+  --se-veil: linear-gradient(rgb(233 239 247 / .72), rgb(233 239 247 / .72));   /* 面板里给星体蒙一层半透明的面板底色：形状照样清楚，但 .dim 小字压在最深的"海"+ 背光渐暗最深处也有 4.5:1（第三轮星体更密更深，从 .5 提到 .68；第四轮叠了明暗渐变、背光一侧更暗，再提到 .72；手机锁屏 / 桌面不蒙。第十二轮叠的荧光辉光比星体最暗处亮：压在星体上只会让底更亮，压在天上最差是品红那一段，蒙完 .dim 约 4.6:1） */
   --se-sky: url("themes/senorita/planet.svg") left -231px bottom -211px / 902px 902px no-repeat;   /* 大到装不下：压得很低、左边和底边被裁掉，占掉山后面大半个天空。星体本身直径 820px：图四周各留了 1/22 给外圈辉光（660 里的 30），所以图是 902、位置各往外挪 41 */
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] {
-    --se-snow: #e6edf7;            /* 雪面：雪白，压暗一点免得抢字 */
-    --se-snow-op: .5;
-    --se-rock: #02040a;            /* 岩面 / 山坡：比面板更黑，挡住后面的星星 */
-    --se-rock-op: .92;
+    --se-ridge: url("themes/senorita/ridge-night.svg");   /* 月光下的冷灰蓝雪 + 近黑的岩面，不透明，挡住后面的星星 */
     --se-veil: linear-gradient(transparent, transparent);
     --se-sky:
-      radial-gradient(circle, var(--se-rose) 0 1.6px, rgb(209 16 95 / .35) 2.4px, transparent 6px) left var(--se-dot-x, 124px) bottom var(--se-dot-y, 138px) / 12px 12px no-repeat,   /* 山顶的玫红小点（只在夜里） */
       radial-gradient(circle, var(--se-star) 0 1.4px, transparent 2px) left 46px bottom 300px / 6px 6px no-repeat,
       radial-gradient(circle, var(--se-star) 0 1px, transparent 1.5px) left 170px bottom 236px / 6px 6px no-repeat,
       radial-gradient(circle, rgb(242 245 250 / .8) 0 1.8px, transparent 2.6px) left 268px bottom 340px / 8px 8px no-repeat,
@@ -1135,26 +1132,40 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   left: var(--se-mtn-left); bottom: 0; width: var(--se-mtn-w); aspect-ratio: 1080 / 372;
 }
 :root[data-theme="senorita"] #inspector::before {
-  background: var(--se-snow); opacity: var(--se-snow-op);
-  -webkit-mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat, linear-gradient(to right, #000 72%, transparent);
-  -webkit-mask-composite: source-in;
-  mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat intersect, linear-gradient(to right, #000 72%, transparent);   /* 右端淡出，不留一条硬边 */
+  background: var(--se-ridge) 0 0 / 100% 100% no-repeat;
+  -webkit-mask: linear-gradient(to right, #000 72%, transparent); mask: linear-gradient(to right, #000 72%, transparent);   /* 右端淡出，不留一条硬边 */
 }
-:root[data-theme="senorita"] #inspector::after {
-  background: var(--se-rock); opacity: var(--se-rock-op);
-  -webkit-mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat, linear-gradient(to right, #000 72%, transparent);
-  -webkit-mask-composite: source-in;
-  mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat intersect, linear-gradient(to right, #000 72%, transparent);   /* 右端淡出，不留一条硬边 */
+:root[data-theme="senorita"] #inspector::after { content: none; }   /* 浅色没有信号灯 */
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] #inspector::after { content: ""; background: var(--se-beacon); animation: se-beacon 3.2s ease-in-out infinite; }
+}
+/* 山顶的玫红信号灯（只在夜里；面板和手机共用）：像山顶的航标灯——亮一下、灭得久一点，灭的时候留一点余烬，不完全看不见；
+   一圈很小的红色辉光画在同一个渐变里。只动 opacity（那一层自己合成，不重排、不重画面板）。
+   位置是山那张图里峰顶的百分比（峰顶在 1080 × 372 里的 (341, 23)，灯心再往上一点）。系统要求减少动态时常亮不闪。 */
+:root[data-theme="senorita"] {
+  --se-beacon: radial-gradient(circle at 31.57% 3.4%, #ff5c9e 0 1.2px, #ff2e7a 1.9px, rgb(255 46 122 / .5) 2.7px, rgb(209 16 95 / .2) 5px, transparent 9.5px) no-repeat;
+}
+@keyframes se-beacon {
+  0%, 100% { opacity: .16; }
+  7% { opacity: 1; }
+  17% { opacity: 1; }
+  36% { opacity: .16; }
+}
+@keyframes se-glow {               /* 手机里星体外圈荧光的慢呼吸（phone.css 用） */
+  from { opacity: .3; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="senorita"] #inspector::after { animation: none; opacity: 1; }
 }
 @media (max-width: 900px) {
-  /* 窄屏抽屉：山缩小，星体 / 星星跟着往下挪（玫红小点照新宽度算：-6 + 339/1080×320 ≈ 94，高 110 − 6） */
-  :root[data-theme="senorita"] { --se-mtn-w: 320px; --se-mtn-left: -6px; --se-dot-x: 88px; --se-dot-y: 98px; }
+  /* 窄屏抽屉：山缩小，星体 / 星星跟着往下挪（信号灯跟着山那一层的百分比走，不用另算） */
+  :root[data-theme="senorita"] { --se-mtn-w: 320px; --se-mtn-left: -6px; }
   :root[data-theme="senorita"] { --se-sky: url("themes/senorita/planet.svg") left -169px bottom -149px / 638px 638px no-repeat; }   /* 星体直径 580px，同上加辉光的留白 */
 }
 @media (max-width: 900px) and (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] {
     --se-sky:
-      radial-gradient(circle, var(--se-rose) 0 1.6px, rgb(209 16 95 / .35) 2.4px, transparent 6px) left var(--se-dot-x) bottom var(--se-dot-y) / 12px 12px no-repeat,
       radial-gradient(circle, var(--se-star) 0 1.4px, transparent 2px) left 34px bottom 220px / 6px 6px no-repeat,
       radial-gradient(circle, var(--se-star) 0 1px, transparent 1.5px) left 124px bottom 172px / 6px 6px no-repeat,
       radial-gradient(circle, rgb(242 245 250 / .8) 0 1.8px, transparent 2.6px) left 196px bottom 248px / 8px 8px no-repeat,
