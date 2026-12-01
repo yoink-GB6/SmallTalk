@@ -47,8 +47,8 @@
 //   · openPhoneApp(id) / onPhoneShown(fn)：给 chat-app.js 的 openChatSession（通知、收藏页跳进来）和「每次进 Chat 重画」用。
 //
 // 后退键（2026-12-01，nav-history.js；规则见 types.js「后退键（层栈）」）：手机这一组层由状态算出来（navLayers），从下到上：
-//   'phone'（手机开着；启动时自动打开到锁屏的那一次不算——刚打开页面按后退应当离开页面，收起过一次之后再打开才算）
-//   → 'app:<应用>'（不在锁屏 / 桌面时；后退 = 回桌面，和标题栏的返回一样）
+//   手机「开着」本身不算一层：锁屏、桌面都是根，停在那里按后退 = 浏览器默认（离开页面）（2026-12-02 用户定的；启动锁屏也就自然不算层）。
+//   'app:<应用>'（不在锁屏 / 桌面时；后退 = 回桌面，和标题栏的返回一样）
 //   → Settings 的下一页 'settings:<页>'（后退 = 回菜单）→ 各应用自己登记的下一级（onAppLayers，id 前面加应用名）
 //   → 当前应用里开着的看大图层（.ph-photo-view，后退 = 点它一下 = 关）。
 //   导航状态一变就调 phoneNavChanged() 重算（showView / setSettingsPage / 开合手机在这里调；各应用在自己画标题栏的地方调）。
@@ -84,7 +84,6 @@ let toggleBtn = null;
 let settingsPage = null;               // Settings 当前在哪一页：null = 菜单页
 const badgePages = new Set();          // 有红点的菜单项 id
 let unread = 0;                        // Chat 里的未读总数（phone-store.js unreadTotal；桌面 Chat 图标上的数字、顶栏图标的红点）
-let bootOpen = false;                  // 这次开着是启动时自动打开的（不算一层，见文件头「后退键」）；收起一次就清掉
 let refreshNav = null;                 // nav-history.js 给的 refresh（initPhone 里登记）
 const appLayers = new Map();           // 应用 id → 它自己的下一级层（onAppLayers）
 
@@ -97,7 +96,7 @@ export function onAppLayers(id, fn) { appLayers.set(id, fn); }
 /** 手机这一组层现在应当是什么（见文件头「后退键」） */
 function navLayers() {
     if (!open) return [];
-    const out = bootOpen ? [] : [{ id: 'phone', close: closePhone }];
+    const out = [];   // 手机开着本身不算层：锁屏 / 桌面是根
     if (view === 'lock' || view === 'home') return out;
     out.push({ id: 'app:' + view, close: () => showView('home') });
     if (view === 'settings' && settingsPage !== null) out.push({ id: 'settings:' + settingsPage, close: () => setSettingsPage(null) });
@@ -338,7 +337,6 @@ export function closePhone() {
     if (!open) return;
     open = false;
     unlocking = false;
-    bootOpen = false;     // 收起过一次：之后再打开就算一层了
     syncChrome();
     phoneNavChanged();
     // 只有焦点还在手机里时才把它还给顶栏的图标，免得抢走用户已经点去别处的焦点
@@ -426,7 +424,6 @@ const testNoBoot = () => { try { return document.cookie.split(/;\s*/).includes(T
 export function openPhoneAtBoot() {
     try {
         if (!root || testNoBoot() || open) return;
-        bootOpen = true;        // 后退键：启动这一下不算一层（见文件头），不往历史里压条目
         openPhoneImpl(false);   // 启动这一下不放焦点（见 openPhoneImpl）
     } finally {
         document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）：任何分支都要撤
