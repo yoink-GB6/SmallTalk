@@ -1436,16 +1436,27 @@ export {};
 // ───────────────────────────── 手机壳（src/ui/phone/，第一版：空壳）─────────────────────────────
 
 /**
- * 手机壳只有外观和导航，**不存任何数据**（不写 IndexedDB / localStorage，不进备份）：状态全在内存里，刷新后回到锁屏（2026-11-29 起：打开 / 刷新页面时手机自动打开、停在锁屏，phone.js openPhoneAtBoot；浏览器测试用 cookie smalltalk_test_phone_closed=1 关掉这一下）。从桌面点应用 = 回到那个应用的首页（phone.js onAppHome）；收起再打开（没回桌面）= 回到原位；带目标的跳转（通知、收藏、openSettings(选择器)）照旧去目标。
+ * 手机壳只有外观和导航，**不存任何数据**（不写 IndexedDB / localStorage，不进备份；唯一例外是桌面图标的摆放，存 localStorage，见本节末尾）：状态全在内存里，刷新后回到锁屏（2026-11-29 起：打开 / 刷新页面时手机自动打开、停在锁屏，phone.js openPhoneAtBoot；浏览器测试用 cookie smalltalk_test_phone_closed=1 关掉这一下）。从桌面点应用 = 回到那个应用的首页（phone.js onAppHome）；收起再打开（没回桌面）= 回到原位；带目标的跳转（通知、收藏、openSettings(选择器)）照旧去目标。
  * （这里说的是壳本身。手机第一步起，Chat 应用、聊天预设、壁纸、表情包有了自己的数据，契约见文件末尾「手机第一步」一节；壳的导航状态仍只在内存里。）
  * Settings 里装着原来右侧面板的「杂项」页（src/ui/tab-misc.js；index.html 的 #tab-misc 节点在启动时被挪进来），所以备份、主题、手动模式等的存储行为和以前完全一样，手机壳自己仍不存任何东西。
  *
  * phone.js：initPhone()（app.js 启动时调一次；建好 #phone 挂在 body 末尾，接上顶栏 #phone-toggle）、
  *           openPhone() / closePhone() / togglePhone()（顶栏手机图标）、homebarTap()（底部 home 条：应用里 → 桌面，桌面 → 锁屏，锁屏 → 不动；不收起手机，2026-12-02）、isPhoneOpen()、phoneView()（'lock' | 'home' | 应用 id）。
  *           #phone 一直在 DOM 里，收起只是 data-open="0"；里面的 .ph-persist 是给以后的音乐播放器留的常驻层。
- * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单，顺序即桌面顺序：Settings、Reading、Music、Clippings、Meetup、Chat，2026-12-02）、buildAppView(app, goHome)（一个应用的画面）。
+ * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单，顺序即桌面的默认排列：Settings、Reading、Music、Clippings、Meetup、Chat，2026-12-02；用户可以拖动改，见下）、buildAppView(app, goHome)（一个应用的画面）。
  * statusbar.js：createStatusBar({lockTime, lockDate})（时间 / 信号 / 电量，都只读浏览器当下的状态）。
  * icons.js：icon(name) → <span class="ph-ico">（内联 SVG 线条图标）。
+ *
+ * 桌面图标的摆放（2026-12-02；纯逻辑 src/phone-desk.js，拖动 / 渲染 / 存储 src/ui/phone/desk.js）：
+ *   · 桌面是一张看不见的 DESK_COLS × DESK_ROWS = 4 × 5 的格子，每个应用占一格，格子可以空着。DeskLayout = { [应用 id]: 格子序号 }，序号行优先从 0 数（r * 4 + c）。
+ *   · 默认排列 = APPS 的顺序从左上起排。长按（450ms，期间移动不超过 8px）图标进入拖动：松手落在空格 = 移过去，落在别的图标上 = 交换，落在格子外 = 回原位；
+ *     普通点按照旧打开应用；拖动不是后退键的层。
+ *   · 存在 localStorage['smalltalk.deskLayout']（这台设备的界面偏好，见 data-inventory.js LOCAL_STORAGE_PREFS）：不进整体备份、恢复时不动；默认排列不存键。
+ *     读入一律 normalizeLayout(raw, 应用 id 列表)：不是对象 = 默认；位置必须是格子内的整数且没被前面的应用占（先到先得）；没有合法位置的（新应用、坏数据）放进第一个空格。
+ *   · DOM 顺序 = 视觉顺序（行优先）：Tab 顺序、打开手机时焦点落在"第一个应用"都按位置。Settings →「桌面」页有「恢复默认排列」。
+ *   · 连片装饰（只在对应主题下生成，纯装饰：aria-hidden、pointer-events: none）：
+ *       bubble gum：groups8 按八个方向相邻分组，每组一块全息面板 = 外接矩形（deskPanels）；矩形可以重叠，叠放次序 stackOrder：越靠右下（r2+c2，再比 r1+c1……）越在上面。
+ *       mi vida：joints4 上下左右相邻（斜角不算）的两个图标之间各一个空的小袋子 {dir: 'h' | 'v', r, c}，印批号 001；2×2 只补四条边，中间留空。
  */
 
 // ───────────────────────────── 手机第一步：单聊、聊天预设、壁纸、表情包（契约，2026-11-28；用户已回答全部 8 个问题） ─────────────────────────────

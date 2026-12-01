@@ -1587,8 +1587,8 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(214 241 253 / .8); }
   @media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(13 42 64 / .8); } }
 }
-/* 第八轮起手机桌面那一大块（.ph-home .ph-grid，所有应用图标都在里面）也是一块全息面板，同一条规则；它自己的边距 / 图标样子在 phone.css 的 bubble gum 段 */
-:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-grid):not(#gm-x) {
+/* 手机桌面上相邻图标共用的全息面板（2026-12-02 起每组一块 .ph-desk-panel，由 src/ui/phone/desk.js 按图标的摆放生成）也是同一条规则；位置 / 偏移投影 / 图标样子在 phone.css 的 bubble gum 段 */
+:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) {
   /* 渐变三层：写在面板自己身上（不是 :root），里面的 var(--gum-sheen) 才取得到这块面板正在动的值 */
   --gum-holo-layers:
     linear-gradient(115deg, transparent calc(var(--gum-sheen, -40%) - 9%), var(--gum-holo-sheen) var(--gum-sheen, -40%), transparent calc(var(--gum-sheen, -40%) + 9%)),
@@ -1677,7 +1677,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   :root[data-theme="bubblegum"] :is(button, .ph-tile):hover:not(:disabled) { animation: none; }
   :root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):not(#gm-x):not(#gm-y):focus { animation: none; }
   /* 全息面板的流光不扫（--gum-sheen 停在初始值 -40%，在面板外面） */
-  :root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-grid):not(#gm-x) { animation: none; }
+  :root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) { animation: none; }
 }
 /* ⟦/bubblegum⟧ */
 

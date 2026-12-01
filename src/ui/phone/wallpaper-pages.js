@@ -1,11 +1,12 @@
 // Settings 里「锁屏壁纸」「桌面」两页的内容（tab-misc.js 的 renderMiscTab 进这两页时调 renderWallpaperPage）。
-// 每页只有三样：预览（缩小的手机屏幕）、「选图片」、「恢复默认」，外加一句说明。
+// 每页只有三样：预览（缩小的手机屏幕）、「选图片」、「恢复默认」，外加一句说明；「桌面」页下面另有「恢复默认排列」（图标摆放，desk.js）。
 // 真正把图接到手机样式上的是 wallpaper.js（它在 #phone 上维护 --ph-wall-xxx 和 data-wall-xxx）；这里的预览直接用同一套变量，
 // 所以换完图预览和真的锁屏 / 桌面一起变。图的读取、缩放规则在 pick-image.js / phone-data.js 的 imagePlan，存储在 phone-store.js。
 
 import { $, h, toast } from '../dom.js';
 import { fileToPhoneImage } from './pick-image.js';
 import { setWallpaper, clearWallpaper, phoneWriteBlocked } from './phone-store.js';
+import { isDeskDefault, resetDeskLayout } from './desk.js';   // 「恢复默认排列」（只在函数体里调用）
 
 const PAGES = {
     lock: { id: 'misc-rest-lock', name: '锁屏壁纸' },
@@ -69,6 +70,21 @@ export function renderWallpaperPage(slot) {
         h('div', { class: 'wp-preview', 'data-slot': slot, 'data-fk': `wall-preview-${slot}` }, h('div', { class: 'ph-wall' }), ...previewContent(slot)),
         h('div', { class: 'wp-actions' }, pick, reset, file),
         why,
-        h('p', { class: 'dim wp-note' }, '可以用动图（GIF、动态 WebP），不支持视频。')));
+        h('p', { class: 'dim wp-note' }, '可以用动图（GIF、动态 WebP），不支持视频。'),
+        slot === 'home' ? deskSection() : null));
     sync();
+}
+
+/**
+ * 「桌面」页下面的「图标排列」一节：只有一个「恢复默认排列」按钮（已经是默认排列时灰掉）。
+ * 排列只是这台设备的界面偏好（desk.js 存在 localStorage），只读标签页里也能用。普通 button，不用 .ph-menu-row（phone.js syncBadges 会遍历那个 class 找红点）。
+ */
+function deskSection() {
+    const btn = h('button', { type: 'button', 'data-fk': 'desk-reset' }, '恢复默认排列');
+    btn.disabled = isDeskDefault();
+    btn.onclick = () => { resetDeskLayout(); btn.disabled = true; toast('桌面图标已恢复默认排列'); };
+    return h('div', { class: 'wp-desk' },
+        h('div', { class: 'section-title' }, '图标排列'),
+        h('p', { class: 'dim wp-note' }, '在桌面上长按图标可以拖到别的格子；只记在这台设备上。'),
+        h('div', { class: 'wp-actions' }, btn));
 }

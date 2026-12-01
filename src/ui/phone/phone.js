@@ -31,6 +31,9 @@
 // 锁屏：按一下假指纹解锁（点一下就行，不用按住——按住半秒在鼠标上不顺手，也不便于键盘 / 读屏用户）；有一段描圈 + 上滑的动效，
 //   prefers-reduced-motion 时直接切换。"解过锁"只记在这个模块的变量里，刷新页面就没了（回到锁屏）；不写 localStorage / IndexedDB。
 //
+// 桌面（2026-12-02）：图标可以长按拖到任意格子（4 列 × 5 行，可以空格），位置记在这台设备的 localStorage；
+//   bubble gum 下相邻图标共用全息面板、mi vida 下相邻图标连成"连包"。全在 desk.js（纯逻辑 src/phone-desk.js），这里只调 initDesk。
+//
 // 拖动（只在宽屏，> 900px）：抓状态栏拖，位置限制在视口里；位置只在内存里，刷新回到默认（右上角、顶栏下面）。窄屏没有拖动。
 //
 // Settings（两级菜单；原来右侧面板的「杂项」页拆成了几个下一页，见 apps.js 的 SETTINGS_PAGES 和 index.html 的 #tab-misc）：
@@ -73,6 +76,7 @@ import { initPlayer } from './music/player.js';       // Music 的 <audio> 放�
 import { createNowBar } from './music/now-bar.js';    // 桌面 / 锁屏上的「正在播放」小条
 import { defineLayerGroup, pushLayer } from '../nav-history.js';  // 后退键（见文件头）
 import { readOnlyText } from '../state.js';   // 只读标记（addReadOnlyMark）；state.js 不导入本模块，只在函数体里调用
+import { initDesk } from './desk.js';         // 桌面图标自由摆放 + 连片装饰（desk.js 不导入本模块）
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -501,6 +505,7 @@ function buildHome() {
     }, h('span', { class: 'ph-tile-plate' }, icon(app.icon), h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }),   // 红点见 setSettingsBadge
         app.id === 'chat' ? h('span', { class: 'ph-count', hidden: true, 'aria-hidden': 'true' }) : null),   // Chat 的未读数，见 syncBadges
         h('span', { class: 'ph-tile-name' }, app.name)));
+    // 图标在格子里的位置、长按拖动、bubble gum / mi vida 的连片装饰都归 desk.js（initPhone 里 initDesk）；这里只按清单建出图标
     return h('section', { class: 'ph-view ph-home', 'data-view': 'home', hidden: true }, h('div', { class: 'ph-grid' }, tiles), createNowBar({ where: 'home' }));
 }
 
@@ -522,6 +527,7 @@ export function initPhone() {
                 h('button', { class: 'ph-homebar', type: 'button', onclick: homebarTap }, h('span', { class: 'ph-homebar-line' })),
                 h('div', { class: 'ph-persist', 'aria-hidden': 'true' }))));   // ★ 常驻层：见文件头
     document.body.append(root);
+    initDesk(root.querySelector('.ph-home .ph-grid'), APPS.map(a => a.id));   // 桌面图标的摆放（desk.js）：在焦点 / 红点之前摆好，DOM 顺序 = 视觉顺序
     addReadOnlyMark(status, root.querySelector('.ph-screen'));
     initPlayer(root.querySelector('.ph-persist'));   // ★ 音乐的 <audio> 住在常驻层里，收起手机 / 切应用都不会停
     initWallpaper(root);   // 三张壁纸接到 #phone 的 CSS 变量上（wallpaper.js）

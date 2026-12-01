@@ -488,4 +488,9 @@ export const LOCAL_STORAGE_PREFS = {
             + '是这台设备上的安全决定：不进整体备份、不随卡导出；删卡时一起删；脚本代码变了（指纹对不上）自动作废',
         where: 'src/script-trust.js TRUST_KEY；读写在 src/ui/script-host.js（trustedNow / setTrusted / forgetTrust）', default: '都不开（脚本在沙箱里跑）',
     },
+    'smalltalk.deskLayout': {
+        what: '手机桌面图标的摆放：JSON 对象 { 应用 id: 格子序号 }（4 列 × 5 行，行优先从 0 数）。默认排列时不存这个键。'
+            + '读入一律过 src/phone-desk.js normalizeLayout：坏数据回默认，越界 / 重叠 / 缺的应用放进第一个空格，多出来的 id 丢掉；只读标签页里也能改',
+        where: 'src/ui/phone/desk.js DESK_KEY（Settings →「桌面」页的「恢复默认排列」删掉它）', default: '按应用清单顺序从左上起排',
+    },
 };

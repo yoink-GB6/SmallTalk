@@ -142,11 +142,38 @@
 .ph-scanning .ph-finger-ring { animation: ph-scan .45s ease-out; }
 @keyframes ph-scan { 0% { opacity: .95; transform: scale(.82); } 100% { opacity: 0; transform: scale(1.4); } }
 
-/* 桌面：按清单自动排的格子 */
-.ph-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px 6px; align-content: start; padding: 26px 18px 0; }
-.ph-tile { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; color: var(--ph-ink); }
+/* 桌面（2026-12-02）：一张看不见的 4 列 × 5 行格子（列数 / 行数要和 src/phone-desk.js 的 DESK_COLS / DESK_ROWS 一致），图标可以长按拖到任意一格，格子可以空着。
+   每个图标、装饰（bubble gum 的面板、mi vida 的连接件）、拖动时的目标格都由 desk.js 用内联 grid-row / grid-column 放进来，所以这里只定轨道：
+   · 列：等分屏幕宽（宽屏手机壳 ≈ 75px 一列、窄屏 390px 宽 ≈ 93px）；
+   · 行：最高 104px（和 iOS 桌面的行距差不多），屏幕矮时一起压缩；格子整体靠上，下面空出的地方留给「正在播放」小条（.mu-bar[data-where=home]，绝对定位在底部）。
+     margin-bottom 让出小条的位置：在宽屏 700px 高的手机壳里五行刚好都在小条上面；
+   · 行列之间没有 gap：间距都在格子里面（mi vida 的连接件按"两格的一半减图标宽"算宽高，要求 gap 为 0）；
+   · 图标贴格子顶端往下 --desk-top，宽 --desk-plate（窄屏 62px），连接件 / 面板都按这两个变量对齐。
+   touch-action: none：触屏上长按拖动时页面不滚（桌面本来就不滚动）。 */
+.ph-grid {
+  --desk-plate: 58px; --desk-top: 10px;
+  position: relative; flex: 1 1 auto; min-height: 0; margin-bottom: 72px; padding: 16px 8px 0;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(5, minmax(0, 104px)); gap: 0; align-content: start;
+  touch-action: none;
+}
+.ph-tile {
+  position: relative; z-index: 40; align-self: start;
+  display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; color: var(--ph-ink);
+  -webkit-touch-callout: none; -webkit-user-drag: none;
+}
+#phone .ph-grid > .ph-tile { margin-top: var(--desk-top); }   /* 带 #phone .ph-grid：压过上面「#phone button」抹掉按钮的 margin: 0 */
+/* 拖动中（desk.js）：拿起来的图标跟手、浮在最上面、略放大（transform 由 JS 写）；目标格一个虚线框；装饰不拦点击 */
+.ph-tile.ph-desk-lifted { z-index: 60; cursor: grabbing; filter: drop-shadow(0 8px 14px rgb(0 0 0 / .28)); }
+.ph-tile.ph-desk-lifted .ph-tile-plate { transform: none; }
+.ph-desk-target {
+  position: relative; z-index: 30; align-self: start; justify-self: center; pointer-events: none; box-sizing: border-box;
+  margin-top: calc(var(--desk-top) - 5px); width: calc(var(--desk-plate) + 10px); height: calc(var(--desk-plate) + 10px);
+  border: 2px dashed color-mix(in srgb, var(--accent) 70%, transparent); border-radius: calc(var(--ph-tile-r) + 4px);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.ph-desk-deco { position: relative; pointer-events: none; }
 .ph-tile-plate {
-  position: relative; width: 58px; height: 58px; display: grid; place-items: center; box-sizing: border-box;
+  position: relative; width: var(--desk-plate); height: var(--desk-plate); display: grid; place-items: center; box-sizing: border-box;
   border-radius: var(--ph-tile-r); background: var(--panel); border: var(--border-width) solid var(--line);
   box-shadow: var(--shadow-card), 0 3px 10px rgb(0 0 0 / .1); color: var(--accent);
   transition: transform var(--transition-fast);
@@ -222,7 +249,7 @@
   .ph-view { padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px)); }
   .ph-homebar { height: calc(28px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px); }
   .ph-lock-time { font-size: 96px; }
-  .ph-tile-plate { width: 62px; height: 62px; }
+  .ph-grid { --desk-plate: 62px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1569,14 +1596,27 @@ button.ph-notice:hover { background: var(--panel); }
 }
 @media (max-width: 900px) { :root[data-theme="bubblegum"] .ph-lock-time { font-size: 84px; } }
 
-/* 桌面（第八轮，用户要的"科幻全息"）：所有应用图标被一整块浮空的全息操作面板包着——面板本身就是 style.css 里那条全息面板的公共规则
-   （选择器里加了 .ph-home .ph-grid：半透明浅蓝底 + 内部渐变 + 慢流光、发光描边、外光晕、四角 L 形角标、扫描线），这里只管它的边距和里面的图标。
+/* 桌面（第八轮，用户要的"科幻全息"；2026-12-02 起图标可以自由摆放）：相邻的图标（八个方向，含斜角）归成一组，每组被一块浮空的全息面板包着——
+   面板 = .ph-desk-panel（desk.js 按布局生成，grid-area 跨这组格子的外接矩形），样子就是 style.css 里那条全息面板的公共规则
+   （选择器里有 .ph-home .ph-desk-panel：半透明浅蓝底 + 内部渐变 + 慢流光、发光描边、外光晕、四角 L 形角标、扫描线），这里只管它的边距、投影和里面的图标。
+   · 外接矩形可以互相重叠（用户要的纵深感）：每块面板带外光晕 + 一层往右下偏移的深蓝投影（--gum-desk-drop），看着浮在半空；
+     叠放次序由 desk.js 写在 z-index 上（越靠右下的组越高），上面那块的投影自然落在下面那块上，下面那块透过上面的半透明底 + 磨糊隐约可见；
+   · 默认排列六个图标都相邻，所以默认仍是一整块。
    · 图标：icons.js 里本来就是 stroke 画的线稿（fill:none、stroke=currentColor），所以只用 CSS：线条换成全息的青色、线细一点，
      加两层 drop-shadow 的光晕，像 HUD 上的发光线稿；原来游戏卡带的底板去掉，只剩一个很淡的细圆环当"读数框"，环外两点刻度（静态）；
    · 应用名：等宽小字、大写，正文色（压在面板底上，对比度同面板正文）；
    · 红点 / 未读数照常（还在 .ph-tile-plate 的右上角）；
    · 网格地平线的壁纸照旧在面板后面（backdrop-filter 磨糊透出来）；用户设了桌面壁纸（data-wall-home）时同样是这块面板 + 线稿图标，背后是用户的图。 */
-:root[data-theme="bubblegum"] .ph-home .ph-grid { margin: 20px 14px 0; padding: 24px 6px 20px; gap: 22px 4px; }
+:root[data-theme="bubblegum"] #phone { --gum-desk-drop: rgb(40 44 140 / .34); --gum-desk-drop-edge: rgb(40 44 140 / .2); }
+@media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #phone { --gum-desk-drop: rgb(0 4 28 / .85); --gum-desk-drop-edge: rgb(0 4 28 / .6); } }
+/* 面板四边比格子缩进 2px（格子本身已经包含图标周围的空隙：上面是 --desk-top，下面是名字下的余量） */
+/* 选择器带 #phone 和 :not(#gm-x)：两个 id 才压得过 style.css 那条公共规则（:is(#inspector…) + :not(#gm-x)）里带 !important 的 box-shadow */
+:root[data-theme="bubblegum"] #phone .ph-home .ph-desk-panel:not(#gm-x) {
+  margin: 2px; min-width: 0; min-height: 0;
+  /* 投影两层：一层边缘清楚的近影（落在下面那块面板上看得出"隔着一段距离"）+ 一层更远更软的 */
+  box-shadow: 0 0 16px var(--gum-holo-glow), 6px 7px 0 -1px var(--gum-desk-drop-edge), 12px 15px 18px -4px var(--gum-desk-drop), inset 0 0 0 1px var(--gum-holo-hi), inset 0 0 22px var(--gum-holo-inner) !important;
+}
+:root[data-theme="bubblegum"] #phone .ph-tile.ph-desk-lifted { animation: none; }   /* 拿起来的图标不播悬停的故障抖动（它会盖掉跟手的 transform） */
 :root[data-theme="bubblegum"] .ph-tile { color: var(--text); }
 :root[data-theme="bubblegum"] .ph-tile-plate {
   border: 1px solid color-mix(in srgb, var(--gum-holo-edge) 45%, transparent); border-radius: 50%; color: var(--gum-holo-corner);

@@ -4,7 +4,7 @@
 //   1. 下面 APPS 加一项 { id, name, icon }（icon 是 icons.js 里的名字，没有就在那边加一个线条图标）；
 //   2. 要有自己的画面就在 buildAppView 里给它加分支（Reading 整个画面由 reading/reading-app.js 建；Music 的内容由 music/music-app.js 建；Settings 有内容：两级菜单，见下面 SETTINGS_PAGES；
 //      Chat 整个画面交给 chat/chat-app.js 建，它要自己管标题栏，所以不走下面那个通用的外壳）；
-//   3. phone.css 里一般不用动：桌面是按清单自动排的格子。
+//   3. phone.css 里一般不用动：新应用在桌面上自动放进第一个空格（desk.js / src/phone-desk.js normalizeLayout），用户可以再拖。
 // 这个文件本身不读不写任何用户数据（Chat 的数据由 chat/ 下面的模块经 phone-store.js 读写）。
 
 import { h } from '../dom.js';
@@ -14,7 +14,7 @@ import { buildMusicBody } from './music/music-app.js';   // Music 应用的内�
 import { buildChatView } from './chat/chat-app.js';   // Chat 应用自己建整个画面（标题栏、底部三栏、会话、聊天画面），见 chat/chat-app.js
 
 /** kind: 'view' = 点了进它自己的画面；'exit' = 点了直接收起手机、露出后面的 RP 画面（现在没有应用用它，留着备用） */
-// 顺序 = 桌面上图标的顺序（2026-12-02 用户定的：Settings、Reading、Music、Clippings、Meetup、Chat）。样式和测试都按 data-app 找图标，不按位置
+// 顺序 = 桌面的默认排列（2026-12-02 用户定的：Settings、Reading、Music、Clippings、Meetup、Chat，从左上起行优先；用户可以长按拖动改，见 desk.js）。样式和测试都按 data-app 找图标，不按位置
 export const APPS = [
     { id: 'settings', name: 'Settings', icon: 'settings', kind: 'view' },
     { id: 'reading', name: 'Reading', icon: 'reading', kind: 'view' },
