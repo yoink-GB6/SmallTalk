@@ -1555,17 +1555,27 @@ button.ph-notice:hover { background: var(--panel); }
 }
 @media (max-width: 900px) { :root[data-theme="bubblegum"] .ph-lock-time { font-size: 84px; } }
 
-/* 桌面图标 = 游戏卡带：方块、2px 硬边、上沿一排防滑纹、中间一块淡紫的贴纸（图标贴在上面）、右下一格硬阴影 */
+/* 桌面（第八轮，用户要的"科幻全息"）：所有应用图标被一整块浮空的全息操作面板包着——面板本身就是 style.css 里那条全息面板的公共规则
+   （选择器里加了 .ph-home .ph-grid：半透明浅蓝底 + 内部渐变 + 慢流光、发光描边、外光晕、四角 L 形角标、扫描线），这里只管它的边距和里面的图标。
+   · 图标：icons.js 里本来就是 stroke 画的线稿（fill:none、stroke=currentColor），所以只用 CSS：线条换成全息的青色、线细一点，
+     加两层 drop-shadow 的光晕，像 HUD 上的发光线稿；原来游戏卡带的底板去掉，只剩一个很淡的细圆环当"读数框"，环外两点刻度（静态）；
+   · 应用名：等宽小字、大写，正文色（压在面板底上，对比度同面板正文）；
+   · 红点 / 未读数照常（还在 .ph-tile-plate 的右上角）；
+   · 网格地平线的壁纸照旧在面板后面（backdrop-filter 磨糊透出来）；用户设了桌面壁纸（data-wall-home）时同样是这块面板 + 线稿图标，背后是用户的图。 */
+:root[data-theme="bubblegum"] .ph-home .ph-grid { margin: 20px 14px 0; padding: 24px 6px 20px; gap: 22px 4px; }
+:root[data-theme="bubblegum"] .ph-tile { color: var(--text); }
 :root[data-theme="bubblegum"] .ph-tile-plate {
-  border: 2px solid var(--gum-btn-edge); color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--gum-holo-edge) 45%, transparent); border-radius: 50%; color: var(--gum-holo-corner);
   background:
-    repeating-linear-gradient(90deg, var(--gum-btn-edge) 0 2px, transparent 2px 5px) 50% 3px / 64% 4px no-repeat,
-    linear-gradient(color-mix(in srgb, var(--accent) 14%, var(--panel)) 0 0) 50% calc(100% - 5px) / calc(100% - 10px) calc(100% - 15px) no-repeat,
-    var(--panel);
-  box-shadow: 3px 3px 0 var(--gum-shadow);
+    linear-gradient(var(--gum-holo-edge) 0 0) 50% 0 / 1px 5px no-repeat,
+    linear-gradient(var(--gum-holo-edge) 0 0) 50% 100% / 1px 5px no-repeat,
+    radial-gradient(circle, var(--gum-holo-inner), transparent 70%);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--gum-holo-glow) 45%, transparent), inset 0 0 8px var(--gum-holo-inner);
 }
-:root[data-theme="bubblegum"] .ph-tile-plate .ph-ico { margin-top: 5px; }
-:root[data-theme="bubblegum"] .ph-tile-name { font-family: var(--gum-font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: 10.5px; }
+:root[data-theme="bubblegum"] .ph-tile-plate .ph-ico svg { width: 30px; height: 30px; stroke-width: 1.35; filter: drop-shadow(0 0 1.5px var(--gum-holo-glow)) drop-shadow(0 0 4px var(--gum-holo-glow)); }
+:root[data-theme="bubblegum"] .ph-tile:hover .ph-tile-plate { border-color: var(--gum-holo-edge); }
+:root[data-theme="bubblegum"] .ph-tile-plate .ph-dot { top: 1px; right: 1px; box-shadow: 0 0 0 2px var(--gum-holo-hi), 0 0 6px var(--bad); }
+:root[data-theme="bubblegum"] .ph-tile-name { font-family: var(--gum-font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; font-size: 10.5px; }
 :root[data-theme="bubblegum"] :is(.ph-tile-plate .ph-count, .ph-chat-tab .ph-mo-count, .ph-chat-count) { border-radius: 0; background: var(--gum-pink); color: var(--gum-on-pink); font-family: var(--gum-font-mono); }
 :root[data-theme="bubblegum"] .ph-tile-plate .ph-dot, :root[data-theme="bubblegum"] .ph-dot { border-radius: 0; }
 :root[data-theme="bubblegum"] .ph-app-head { border-bottom-color: transparent; background: linear-gradient(90deg, var(--gum-pink), var(--accent) 50%, var(--gum-cyan)) left bottom / 100% 1px no-repeat, var(--panel); }
