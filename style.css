@@ -1094,22 +1094,24 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
        现在剪影取原图每一列的最高点、用 Douglas–Peucker 抽稀（台阶被拉成斜线，硬朗的岩石折线保留），岩面色块也抽稀、去碎屑，并且裁在剪影里面（不会再探出去）。
      · 纹理全烘在 SVG 里（不用运行时滤镜）：沿坡向的细刻线（左坡往左下、右坡往右下，40×40 的贴片）、颗粒（17×17 的贴片）、雪面很淡的冷暖渐变、
        主峰和右峰背光面的阴影层次、山脊受光一侧的细亮边、山体下部淡进雾里、前景山坡上深下淡。
-     · 三份配色：ridge-soft.svg = 面板浅色（面板里有小字，山只比星体深一档）；ridge-day.svg = 手机浅色（压暗成近景的暗剪影）；ridge-night.svg = 深色（面板和手机共用）。
+     · 第十三轮（2026-12-02，用户嫌"太光明"）：手机里的场景改成深蓝的天下发亮的蓝白雪山（phone.css）；空气透视：一条从峰顶到山脚连续的雾渐变（上面实、往下越来越浅）+ 山脚一团薄雾。
+     · 四份配色：ridge-day.svg / ridge-night.svg = 手机浅色 / 深色；ridge-soft.svg / ridge-soft-night.svg = 面板浅色 / 深色。
+       面板是可读的界面，只在角落放一座很淡的山：浅色那份每个像素的相对亮度 ≥ 0.72、深色那份 ≤ 0.04，所以 .dim 小字压在山上任何位置都 ≥ 4.5:1（逐像素量过：浅 4.57、深 4.78）。
      ::before = 整座山（--se-ridge），右端淡出；
      ::after  = 深色山顶的玫红信号灯（和山同一个框，位置是山那张图里峰顶的百分比，跟着山走），慢慢"亮一下、灭较久"地闪；浅色没有它。
-   天上的东西画在 #inspector 自己的背景层里（在山的后面）：浅色是巨大的星体（themes/senorita/planet.svg：程序生成的岩石星球表面：分形的海和高地、几百个环形山、放射纹和山脉细线，2026-11-30 第三轮；第四轮叠了光影：左上来光的明暗渐变 + 交界弧、大片柔和高光、亮边、外圈一层薄辉光；第十二轮叠了荧光：冷青 → 品红 → 橙的大气辉光 + 受光面的荧光弧；大到装不下，压得很低），深色是稀疏几颗星。
+   天上的东西画在 #inspector 自己的背景层里（在山的后面）：浅色是巨大的星体（themes/senorita/planet.svg：第十三轮改成蓝色单色系的半透明圆盘，很淡的斑驳纹理（沿用第三轮程序生成的表面），细的浅蓝亮边，同色系的薄辉光；大到装不下，压得很低），深色是稀疏几颗星。
    都在面板内容后面（z-index:-1 + isolation），浅色里卡片有底色，图只在空白处露出来。
-   深色里没有星体，浅色里没有星星、也没有信号灯（用户定的）。窄屏抽屉里整体缩小。 */
+   深色里没有星体，浅色里没有星星、也没有信号灯（用户定的；面板和手机四处都是）。窄屏抽屉里整体缩小。 */
 :root[data-theme="senorita"] {
   --se-mtn-w: 440px;               /* 山的宽度（图是 1080 × 372，高度按比例） */
   --se-mtn-left: -8px;
-  --se-ridge: url("themes/senorita/ridge-soft.svg");   /* 整座山（不透明：后面的巨大星体要被山挡住）。面板浅色用亮一点的那份：山上压着小字时 .dim 在雪面上约 4:1（原来白雪约 6:1、岩面约 3.5:1） */
-  --se-veil: linear-gradient(rgb(233 239 247 / .72), rgb(233 239 247 / .72));   /* 面板里给星体蒙一层半透明的面板底色：形状照样清楚，但 .dim 小字压在最深的"海"+ 背光渐暗最深处也有 4.5:1（第三轮星体更密更深，从 .5 提到 .68；第四轮叠了明暗渐变、背光一侧更暗，再提到 .72；手机锁屏 / 桌面不蒙。第十二轮叠的荧光辉光比星体最暗处亮：压在星体上只会让底更亮，压在天上最差是品红那一段，蒙完 .dim 约 4.6:1） */
+  --se-ridge: url("themes/senorita/ridge-soft.svg");   /* 整座山（不透明：后面的星体要被山挡住）。面板浅色是很淡的蓝白那份 */
+  --se-veil: linear-gradient(rgb(233 239 247 / .82), rgb(233 239 247 / .82));   /* 面板里给星体蒙一层半透明的面板底色：形状照样看得出，.dim 小字压在星体最暗处也 ≥ 4.5:1（第十三轮蓝色星体逐像素量过：蒙 .82 后最差 4.70；手机锁屏 / 桌面不蒙） */
   --se-sky: url("themes/senorita/planet.svg") left -231px bottom -211px / 902px 902px no-repeat;   /* 大到装不下：压得很低、左边和底边被裁掉，占掉山后面大半个天空。星体本身直径 820px：图四周各留了 1/22 给外圈辉光（660 里的 30），所以图是 902、位置各往外挪 41 */
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] {
-    --se-ridge: url("themes/senorita/ridge-night.svg");   /* 月光下的冷灰蓝雪 + 近黑的岩面，不透明，挡住后面的星星 */
+    --se-ridge: url("themes/senorita/ridge-soft-night.svg");   /* 面板深色：很暗的蓝，不透明，挡住后面的星星 */
     --se-veil: linear-gradient(transparent, transparent);
     --se-sky:
       radial-gradient(circle, var(--se-star) 0 1.4px, transparent 2px) left 46px bottom 300px / 6px 6px no-repeat,
@@ -1151,8 +1153,8 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   17% { opacity: 1; }
   36% { opacity: .16; }
 }
-@keyframes se-glow {               /* 手机里星体外圈荧光的慢呼吸（phone.css 用） */
-  from { opacity: .3; }
+@keyframes se-glow {               /* 手机里星体外圈辉光的小幅慢呼吸（phone.css 用） */
+  from { opacity: .62; }
   to { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
