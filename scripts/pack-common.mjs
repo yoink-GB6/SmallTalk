@@ -17,7 +17,8 @@ export const DIST = path.join(ROOT, 'dist');
 // img/：酒馆页面自带的几张图（酒馆的样式里写死了 img/xxx 这样的相对地址，比如下拉框的 img/down-arrow.svg）。「允许直接操作页面」的美化脚本
 //   按酒馆的 DOM 写 CSS 时会引用到；图是我们自己画的，不是从酒馆拷的
 export const PAGE_FILES = ['index.html', 'style.css', 'phone.css', 'favicon.svg', 'manifest.webmanifest'];
-export const PAGE_DIRS = ['src', 'vendor', 'icons', 'themes', 'img'];
+// presets/：随页面带的预设文件（目前只有 local-model.json，预设页「添加本地模型预设」按钮 fetch 它）；不在这里，打包后的网页版和离线缓存里就没有它
+export const PAGE_DIRS = ['src', 'vendor', 'icons', 'themes', 'img', 'presets'];
 // 本地服务：只有压缩包版要（网页版没有服务端，绝不能带上 server.mjs / server/）
 export const SERVER_FILES = ['package.json', 'server.mjs'];
 export const SERVER_DIRS = ['server'];

@@ -22,6 +22,7 @@
 !/icons/
 !/themes/
 !/img/
+!/presets/
 
 # 本地版的小服务
 !/package.json

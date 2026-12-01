@@ -2489,3 +2489,11 @@ details[open] > .scr-head::before { content: '▾'; }
 :where(:root[data-theme="bubblegum"]) .mes .mes_name { color: var(--accent); }
 :where(:root[data-theme="bubblegum"]) .mes:where([data-role="user"]) .mes_name { color: var(--gum-cyan-text); }
 /* ⟦/bubblegum-tail⟧ */
+
+/* ── 预设页的「采样参数」 ── */
+.samp-box { margin-bottom: 10px; }
+.samp-box > summary { cursor: pointer; }
+.samp-row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin: 4px 0; }
+.samp-row .samp-name { flex: 0 0 11em; }
+.samp-row input[type="number"] { width: 6em; }
+.samp-row .dim { flex: 1 1 16em; font-size: var(--font-size-sm); }

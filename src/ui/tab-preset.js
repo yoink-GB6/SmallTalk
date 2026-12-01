@@ -8,6 +8,7 @@ import { refreshPreview } from './pipeline.js';
 import { renderTopbar, renderAll } from './shell.js';
 import { pickJson } from './importer.js';
 import { pickAndImportFiles } from './pick-import-files.js';
+import { importFiles } from './importer.js';
 import { sanitizePreset } from '../preset-sanitize.js';
 import { askRegexFate, moveAndFlush, undoMove, refreshRegexViews, moveSummary } from './regex-delete.js';
 import { enabledScripts } from '../regex-move.js';
@@ -33,6 +34,72 @@ export function presetChanged() { save(); renderPresetTab(); renderTopbar(); ref
 // 预设自带的正则会影响楼层的显示，所以连已渲染的楼层缓存一起清掉。
 // 这里只是赋值、不调用别的 ui 模块的函数，顶层这样写不受循环依赖影响。
 presets.onChange = () => { ui.rendered.clear(); renderAll(); };
+
+/**
+ * 取随页面带的 presets/local-model.json，伪装成用户选的「本地模型.json」交给 importFiles：
+ * 这样和「导入预设文件」是同一条路（认类型 → cleanPresetBody 去连接信息 → addPreset 新增并切过去、同名自动加序号），
+ * 这里不另写一遍清洗。预设名取自文件名，所以文件叫「本地模型.json」。取不到（离线、没缓存）只提示，不抛错。
+ */
+async function addLocalModelPreset() {
+    let text;
+    try {
+        const r = await fetch('presets/local-model.json');
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        text = await r.text();
+    } catch {
+        toast('没取到本地模型预设文件（可能没网），稍后再试', 'error');
+        return;
+    }
+    await importFiles([new File([text], '本地模型.json', { type: 'application/json' })]);
+}
+
+/**
+ * 采样参数：八项，键名就是酒馆预设的原键。留空 = 删掉这个键 = 不发，让上游用自己的默认值；
+ * 填了按数字存。范围和发送那一侧一致（openai-shared.js pickParams / llm.js samplerParamsFromPreset）：
+ * 那边范围外的值会被悄悄丢掉，所以这里宁可当场提示、不存，免得用户以为填进去了。
+ * 字段：[键, 显示名, 说明, 最小, 最大, 整数?, 自己跑的模型才用?]
+ */
+const SAMPLERS = [
+    ['temperature', '温度', '越高越爱发挥、越随机，越低越稳、越重复。', 0, 2, false, false],
+    ['top_p', 'Top P', '只在概率加起来占前 P 的那些词里挑；调小更保守，1 = 不限制。', 0, 1, false, false],
+    ['top_k', 'Top K', '只在概率最高的 K 个词里挑；越小越保守，0 = 不限制（不发）。', 0, 1000, true, true],
+    ['min_p', 'Min P', '丢掉概率低于「最高词概率 × P」的词；0.05 左右常用，调大更保守，0 = 不限制（不发）。', 0, 1, false, true],
+    ['repetition_penalty', '重复惩罚', '大于 1 压制重复用词，越大越不爱重复、太大会变怪；1 = 不惩罚（不发）。', 0.01, 3, false, true],
+    ['frequency_penalty', '频率惩罚', '词出现得越多罚得越重；正数减少复读，负数鼓励复读。', -2, 2, false, false],
+    ['presence_penalty', '存在惩罚', '词出现过就罚（不看次数）；正数鼓励换新话题。', -2, 2, false, false],
+    ['openai_max_tokens', '回复长度上限', '一次回复最多生成多少 token，越大回复可以越长。', 1, 100000, true, false],
+];
+
+function samplerBox() {
+    const p = preset();
+    const rows = SAMPLERS.map(([key, label, desc, min, max, int, local]) => {
+        const input = h('input', { type: 'number', min, max, step: int ? 1 : 'any', placeholder: '默认', title: key });
+        if (typeof p[key] === 'number') input.value = String(p[key]);
+        input.addEventListener('change', () => {
+            const raw = input.value.trim();
+            if (raw === '') {   // 留空 = 从预设里删掉，不发。已经没有这个键就不必动（也不会把内置默认预设复制成自己的）
+                if (key in preset()) { delete ownPreset()[key]; presetChanged(); }
+                return;
+            }
+            const n = Number(raw);
+            if (!Number.isFinite(n) || n < min || n > max || (int && !Number.isInteger(n))) {
+                toast(`${label}要填 ${min} 到 ${max} 之间的${int ? '整数' : '数字'}，没有保存`, 'error');
+                renderPresetTab();   // 把输入框恢复成预设里现有的值
+                return;
+            }
+            ownPreset()[key] = n;
+            presetChanged();
+        });
+        return h('div', { class: 'samp-row' },
+            h('label', { class: 'samp-name' }, label),
+            input,
+            h('span', { class: 'dim' }, desc, local ? '【自己跑的模型才用；正规接口可能不认，留空或保持默认值就不会发】' : null));
+    });
+    return h('details', { class: 'samp-box', open: ui.sampOpen === true, ontoggle: e => { ui.sampOpen = e.target.open; } },
+        h('summary', null, '采样参数'),
+        h('div', { class: 'dim', style: 'margin:4px 0' }, '留空 = 不发这一项，让接口用它自己的默认值。'),
+        ...rows);
+}
 
 const safeFileName = s => String(s).replace(/[\\/:*?"<>|\r\n]+/g, '-').trim() || 'preset';
 
@@ -84,6 +151,8 @@ function presetBar() {
         sel,
         // 可以一次选多个文件：每个都走 importFiles 里同一套预设导入（cleanPresetBody 清洗连接信息、新增并切过去、不替换已有的）
         h('button', { title: '导入酒馆预设 JSON（可多选）：作为新预设加进列表并切过去，不替换已有的', onclick: pickAndImportFiles }, '导入'),
+        // 随页面带的一份给自己跑的开源模型用的预设（presets/local-model.json），点一下就当作「导入了一个叫「本地模型」的预设文件」
+        h('button', { class: 'ghost', title: '添加一份给自己跑的开源模型（llama.cpp 等）用的预设，叫「本地模型」；之后和别的预设一样可改可删', onclick: addLocalModelPreset }, '添加本地模型预设'),
         h('button', { title: '给当前预设改名', disabled: !state.preset, onclick: rename }, '改名'),
         h('button', { title: '删除当前预设', disabled: !presets.activeId, onclick: del }, '删除'),
         // 导出前再去一遍酒馆的连接信息（反代地址 / 密码等，见 preset-sanitize.js）：读档时已经清过，这里是出口的兜底
@@ -115,6 +184,7 @@ export function renderPresetTab() {
             h('button', { onclick: addPrompt }, '＋ 条目'),
             h('button', { title: '从 JSON 追加条目：单个条目、条目数组，或另一个预设文件（取它启用的非占位条目）', onclick: () => pickJson(importPromptEntries) }, '导入条目'),
         ),
+        samplerBox(),
         h('div', { class: 'dim', style: 'margin-bottom:8px' }, '从上到下就是相对位置条目的拼装顺序；标了「@深度」的条目会被插进聊天记录里。勾选框 = 启用。'),
     ];
 
