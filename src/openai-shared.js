@@ -227,7 +227,9 @@ export function pickParams(params) {
   const n = (v) => typeof v === 'number' && Number.isFinite(v);
   if (n(params.top_k) && params.top_k > 0) out.top_k = Math.floor(params.top_k);
   if (n(params.min_p) && params.min_p > 0 && params.min_p <= 1) out.min_p = params.min_p;
-  if (n(params.repetition_penalty) && params.repetition_penalty > 0) out.repetition_penalty = params.repetition_penalty;
+  // 同一个值用两个名字各发一份：酒馆 / OpenRouter / KoboldCpp 叫 repetition_penalty，llama.cpp 的 llama-server 只认 repeat_penalty
+  // （2026-12-01 在真的 llama-server 上实测：只发 repetition_penalty 时它不报错也不生效）。不认识的那个名字，这类服务会直接忽略。
+  if (n(params.repetition_penalty) && params.repetition_penalty > 0) out.repetition_penalty = out.repeat_penalty = params.repetition_penalty;
   if (typeof params.max_tokens === 'number' && Number.isFinite(params.max_tokens) && params.max_tokens >= 1) out.max_tokens = Math.floor(params.max_tokens);
   return out;
 }
