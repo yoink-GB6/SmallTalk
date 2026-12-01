@@ -276,7 +276,10 @@ function placeDefault() {
  * 在应用里被收起——Esc、Clippings 里跳转——再打开还是那个应用、那个位置；收起前在桌面就是桌面。
  * 例外：Meetup 里选了存档走 closePhoneToHome，再打开是桌面）。
  */
-export function openPhone() {
+export function openPhone() { openPhoneImpl(true); }
+
+// focus=false 只给启动那一下用：页面刚加载、用户还没动过鼠标，这时 focus() 会让浏览器给指纹按钮画出 focus-visible 的选框
+function openPhoneImpl(focus) {
     if (open) return;
     if (isNarrow()) closeDrawer();      // 窄屏：抽屉和手机都是铺满的，别叠着
     open = true;
@@ -285,7 +288,7 @@ export function openPhone() {
     if (view === 'settings' && settingsPage) pageListener?.(settingsPage);
     if (!isNarrow()) { if (!pos) placeDefault(); else clampPos(); }   // display 切回来之后才量得到尺寸，所以在 showView 之后摆位置
     // 焦点移进手机（读屏 / 键盘用户）：锁屏落在指纹上，桌面落在第一个应用上
-    root.querySelector(view === 'lock' ? '.ph-finger' : '.ph-tile')?.focus({ preventScroll: true });
+    if (focus) root.querySelector(view === 'lock' ? '.ph-finger' : '.ph-tile')?.focus({ preventScroll: true });
 }
 
 export function closePhone() {
@@ -363,8 +366,12 @@ const testNoBoot = () => { try { return document.cookie.split(/;\s*/).includes(T
 
 /** app.js 启动画完页面后调一次：打开手机、停在锁屏（测试开关见上） */
 export function openPhoneAtBoot() {
-    if (!root || testNoBoot()) return;
-    openPhone();
+    try {
+        if (!root || testNoBoot()) return;
+        openPhoneImpl(false);   // 启动这一下不放焦点（见 openPhoneImpl）
+    } finally {
+        document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）：任何分支都要撤
+    }
 }
 
 /** 电脑上抓状态栏拖动 */

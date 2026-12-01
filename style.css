@@ -1,3 +1,6 @@
+/* 启动遮盖（index.html 的内联脚本打属性，phone.js openPhoneAtBoot 去掉）：手机自动打开之前不让人先看到没有手机的 RP 界面。
+   用 body::before 铺一层页面底色（各主题的 --bg 自己会变）；pointer-events 不拦，就算兜底超时前被点到也不会卡死 */
+html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-index: 2147483000; background: var(--bg); pointer-events: none; }
 /* ═══════════════════════════════════════════════════════════════════════════
    主题与变量
    一套主题 = 覆盖下面这些变量；布局规则（网格、flex、宽度、间距、排版用的 gap / margin）不随主题变。
