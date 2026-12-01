@@ -85,6 +85,6 @@ function deskSection() {
     btn.onclick = () => { resetDeskLayout(); btn.disabled = true; toast('桌面图标已恢复默认排列'); };
     return h('div', { class: 'wp-desk' },
         h('div', { class: 'section-title' }, '图标排列'),
-        h('p', { class: 'dim wp-note' }, '在桌面上长按图标可以拖到别的格子；只记在这台设备上。'),
+        h('p', { class: 'dim wp-note' }, '在桌面上长按图标可以拖到别的格子；只记在这台设备上，屏幕宽窄不同（列数不同）时各记各的。恢复默认会清掉所有宽度下的排列。'),
         h('div', { class: 'wp-actions' }, btn));
 }
