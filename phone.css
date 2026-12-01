@@ -1315,17 +1315,17 @@ button.ph-notice:hover { background: var(--panel); }
      宽度按屏幕宽度的百分比定、aspect-ratio 锁住比例、贴底——宽屏的手机壳和窄屏全屏两种比例下山都不会被拉变形。
    · ::after：浅色是星体外圈同色系辉光的小幅慢呼吸（planet-glow.svg，和星体同一个位置，只动 opacity）；深色是山顶的玫红信号灯（和山同一个框，见 style.css 的 --se-beacon）。
      .ph-wall 自己 isolation，::after 放在山的下面（光晕不能盖到山上）。系统要求减少动态时都不动。
-   · 星体按屏幕【高度】定大小（第十四轮：星体直径 = 屏幕高的 70%；图带着外圈辉光的留白，写成 auto 77% / 158.7%），顶边落在屏幕高度的 40%，底下大半被山挡住。
+   · 星体按屏幕【高度】定大小（第十五轮：星体直径 = 屏幕高的 130%；图带着外圈辉光的留白，写成 auto 143% / −75.6%），弧顶落在屏幕高度的 39%，底下大半被山挡住。
    · 场景是深色的，所以浅色模式下压在场景上的字和图标（状态栏、锁屏时间日期、指纹、桌面应用名、底部横条）换成浅色（下面「场景上的字」）。
    · 用户在 Settings 里设了锁屏 / 桌面壁纸时，壁纸段的 #phone[data-wall-xxx] 规则（优先级更高）换掉背景图、藏掉山和 ::after，字也回到主题原来的颜色；清掉就回到这里。
    · Settings 里两页壁纸的小预览（.wp-preview 里的 .ph-wall）也是这一幅。 */
 :root[data-theme="senorita"] .ph-wall {
-  --se-ph-mtn-w: 190%;              /* 山的宽度（相对屏幕宽度）：高约屏幕的三分之一；只露出主峰和左边的山脊，右边那座小峰被切在屏幕外 */
-  --se-ph-mtn-left: -22%;
+  --se-ph-mtn-w: 172%;              /* 山的宽度（相对屏幕宽度）：高约屏幕的三分之一；只露出主峰和左边的山脊，右边那座小峰被切在屏幕外 */
+  --se-ph-mtn-left: -16%;   /* 第十五轮白天的山略缩小（190% → 172%），衬出星体之大；峰顶的横向位置基本不变。深色仍是 190% / -22%（见下） */
   --se-ph-ridge: url("themes/senorita/ridge-day.svg");
   isolation: isolate;
   background:
-    url("themes/senorita/planet.svg") 58% 158.7% / auto 77% no-repeat,   /* 星体本身高 70%（第十四轮从 62% 放大，更"罩"在山上）、顶边在 40%（宽屏手机壳里第二排应用名不压在星体的亮边上）：图四周各留 1/22 给外圈辉光，所以图高 70 × 660/600 = 77%，图顶 36.5%，位置 = 36.5 / (100 − 77) = 158.7% */
+    url("themes/senorita/planet.svg") 50% -75.6% / auto 143% no-repeat,   /* 星体直径 = 屏幕高的 130%（第十五轮再放大：左右两边都出画，只看到一段大弧，衬得山更小），弧顶在屏幕高度的 39%（用户要往上抬，多露盘面；仍在锁屏日期和桌面第二排应用名的下面）：图四周各留 1/22 给外圈辉光，所以图高 130 × 660/600 = 143%，图顶 32.5%，位置 = 32.5 / (100 − 143) = −75.6% */
     linear-gradient(180deg, #050b2e 0%, #0a1a78 36%, #1233b8 72%, #2552da 100%);   /* 白天的深蓝天：比夜晚亮半档 */
 }
 :root[data-theme="senorita"] .ph-wall::before {
@@ -1336,12 +1336,13 @@ button.ph-notice:hover { background: var(--panel); }
 :root[data-theme="senorita"] .ph-wall::after {   /* 浅色：星体外圈辉光的小幅慢呼吸（位置和 .ph-wall 背景里的星体一模一样） */
   content: ""; position: absolute; z-index: 0; inset: 0; width: auto; height: auto; aspect-ratio: auto;
   border: 0; border-radius: 0; box-shadow: none; pointer-events: none;
-  background: url("themes/senorita/planet-glow.svg") 58% 158.7% / auto 77% no-repeat;
+  background: url("themes/senorita/planet-glow.svg") 50% -75.6% / auto 143% no-repeat;
   animation: se-glow 7s ease-in-out infinite alternate;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] .ph-wall {
     --se-ph-ridge: url("themes/senorita/ridge-night.svg");
+    --se-ph-mtn-w: 190%; --se-ph-mtn-left: -22%;   /* 夜晚的山不变 */
     /* 星：26 颗，稀疏、不均匀，大小 0.5–1.7px、亮度 .35–1，5 颗带很小的蓝白光晕；山顶以上才有。没有星体 */
     background:
       radial-gradient(circle 7px at 69.4% 15.0%, #f4f7ff 0 1.4px, rgb(170 200 255 / .32) 2.2px, transparent 7px),
@@ -1393,7 +1394,7 @@ button.ph-notice:hover { background: var(--panel); }
 :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room {
   background:
     linear-gradient(rgb(4 9 32 / .38), rgb(4 9 32 / .38)),   /* 压暗星体，免得和气泡抢 */
-    url("themes/senorita/planet.svg") 60% 92% / auto 62% no-repeat,
+    url("themes/senorita/planet.svg") 50% -172.8% / auto 120% no-repeat,
     linear-gradient(180deg, #050b2e 0%, #0a1a78 36%, #1233b8 72%, #2552da 100%);
 }
 :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room::before {
