@@ -37,7 +37,7 @@ let dirty = true;           // 存储里的东西变了，下次画之前要重�
 let loadSeq = 0;            // 防止慢的读取把新的结果盖掉
 const fetching = new Set(); // 正在读目录的卡 id
 
-const RO_TIP = '存储处于只读状态（另一个标签页正在写，见页面顶上的说明），不能操作';
+const RO_TIP = '这里是只读的（这个网站在别处也开着，或存储出了问题），不能操作';
 const timeText = iso => (iso ? new Date(iso).toLocaleString() : '—');
 /** 年-月-日（本地时间）；没有或不是合法时间返回 '' */
 function dayText(iso) {

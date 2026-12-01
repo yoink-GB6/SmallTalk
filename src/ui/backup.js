@@ -47,7 +47,7 @@ import { buildBackup, backupFileName, parseBackup, planBackupImport, mergeIndex,
 import { encryptBackup, decryptBackup, cryptoAvailable, BackupCryptoError } from '../backup-crypto.js';
 import { listEndpoints, createEndpoint, updateEndpoint, exportEndpointsForBackup, backendKind } from '../llm.js';
 import { h, toast, uid, download } from './dom.js';
-import { ui, persist, presets, flushNow, presetBlocked, reloadGlobalFromStore, reloadCardVars, stopSaving, STOPPED_TEXT, adoptRestoredHighlights } from './state.js';
+import { ui, persist, presets, flushNow, presetBlocked, reloadGlobalFromStore, reloadCardVars, stopSaving, STOPPED_TEXT, adoptRestoredHighlights, readOnlyText } from './state.js';
 import { runArchiveOp, openChat, showStoreError } from './archive.js';
 import { renderAll } from './shell.js';
 import { stopScripts, reconcileScripts } from './script-host.js';   // 循环依赖：只在函数体里调用
@@ -420,7 +420,7 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
 /** 现在能不能恢复：和存档操作、预设操作的拒绝条件一致 */
 function importBlocked() {
     if (persist.stopped) return STOPPED_TEXT;
-    if (persist.readOnly) return '存储处于只读状态（见页面顶上的说明），不能恢复';
+    if (persist.readOnly) return readOnlyText();
     if (ui.busy) return '正在生成回复，等它结束（或点「停止」）再恢复';
     // 手机里正在回复：它结束时要写回会话，不能和恢复的写入事务交错（RP 和手机的生成是分开的两个标记）
     if (isPhoneBusy()) return '手机里正在回复，等它结束再恢复';
@@ -996,7 +996,7 @@ function backupPicker() {
 /** 手机 Settings 的「整体备份」一节（tab-misc.js 每次重画时调用） */
 export function backupSection() {
     const ro = persist.readOnly;
-    const roTip = '存储处于只读状态（另一个标签页正在写，见页面顶上的说明），不能恢复';
+    const roTip = readOnlyText() ?? '这个标签页是只读的，不能恢复';
     return h('div', { class: 'bkx-section', 'data-fk': 'backup-section' },
         h('div', { class: 'section-title' }, '整体备份'),
         h('div', { class: 'dim bkx-desc' },

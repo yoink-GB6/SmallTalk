@@ -8,7 +8,7 @@
 
 import { store } from '../store.js';
 import { $, h, toast } from './dom.js';
-import { state, ui, save, stopSaving, persist } from './state.js';
+import { state, ui, save, stopSaving, persist, readOnlyText } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { backendKind } from '../llm.js';
 import { backupSection, exportAll } from './backup.js';   // 「整体备份」一节（备份全部数据 / 从备份恢复；逻辑都在 backup.js）；exportAll 给「先备份再清空」用（只在函数体里调用）
@@ -84,7 +84,7 @@ function renderResetPage() {
  * 只读标签页里一开始就拒绝（同 resetAll），免得白白备份一次之后才告诉用户清不了。
  */
 async function resetAfterBackup() {
-    if (persist.readOnly) return toast('这个标签页是只读的（见页面顶上的说明），不能清空数据', 'error');
+    if (persist.readOnly) return toast(readOnlyText(), 'error');
     const r = await exportAll();
     if (r !== 'done') return toast(r === 'cancelled' ? '备份取消了，没有清空' : '没能备份，没有清空', 'error');
     await resetAll({ backedUp: true });
@@ -119,7 +119,7 @@ export function renderMiscLog() {
 /** @param {{backedUp?: boolean}} [o] backedUp：「先备份再清空」里备份刚做完，确认框开头说一句（别的不变） */
 export async function resetAll({ backedUp = false } = {}) {
     // 只读（比如另一个标签页正在写）时不能删：删了那边马上又会写回去一部分，留下残缺的数据
-    if (persist.readOnly) return toast('这个标签页是只读的（见页面顶上的说明），不能清空数据', 'error');
+    if (persist.readOnly) return toast(readOnlyText(), 'error');
     // 网页版（direct）的接口列表和 API key 存在同一个浏览器库的 'endpoints' 键里，下面「一次删光」会连它们一起删；
     // 本地服务版的接口配置在服务端文件里，不受影响。所以只有网页版要把这点写进确认框。
     const direct = await backendKind() === 'direct';

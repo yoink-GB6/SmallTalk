@@ -105,6 +105,18 @@
   #phone.ph-dragging .ph-statusbar { cursor: grabbing; }
 }
 
+/* ── 只读标记（2026-12-02）：只读标签页里状态栏时间旁边一个小字「只读」，点了在状态栏下面出一条说明；再点 / 点说明收起。
+   页面顶上的只读横幅在窄屏下被铺满的手机盖住，手机里要有自己看得见的标记（phone.js addReadOnlyMark） ── */
+#phone .ph-statusbar button.ph-ro {
+  font-size: 10px; font-weight: 700; line-height: 1; padding: 3px 6px; border-radius: 999px;
+  background: var(--bad); color: #fff; cursor: pointer; letter-spacing: .04em;
+}
+.ph-ro-note {
+  position: absolute; z-index: 6; left: 10px; right: 10px; top: calc(var(--ph-status-h) + 4px); padding: 10px 12px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--bad); border-radius: var(--radius-card);
+  font-size: 13px; line-height: 1.5; box-shadow: var(--shadow-dropdown); cursor: pointer;
+}
+
 /* ── 子视图 ── */
 .ph-views { position: absolute; inset: 0; z-index: 1; }
 .ph-view {

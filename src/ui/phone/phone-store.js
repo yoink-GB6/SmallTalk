@@ -26,7 +26,7 @@
 
 import { store } from '../../store.js';
 import { uid } from '../dom.js';
-import { persist, state, patchPhone, STOPPED_TEXT } from '../state.js';
+import { persist, state, patchPhone, STOPPED_TEXT, readOnlyText } from '../state.js';
 import { cardKey } from '../../migrate.js';
 import { isGroupChat, isPrivateChat, groupTarget, sessionTarget } from '../../phone-kind.js';
 import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel } from '../../phone-group.js';
@@ -75,7 +75,7 @@ export const notifyPhoneChange = what => emit(what);
 
 /** 现在能不能改手机里的东西：能 = null，否则是给人看的原因 */
 export function phoneWriteBlocked() {
-    if (persist.readOnly) return '这个标签页是只读的（见页面顶上的说明），不能改手机里的东西';
+    if (persist.readOnly) return readOnlyText();   // 手机铺满全屏时看不见页面顶上的横幅：原因和办法写在这句里（state.js）
     if (persist.stopped) return STOPPED_TEXT;
     if (restoreActive()) return '正在恢复备份，请稍等';
     return null;

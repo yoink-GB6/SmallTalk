@@ -72,6 +72,7 @@ import { onPhoneChange, unreadTotal, ensurePhoneLoaded } from './phone-store.js'
 import { initPlayer } from './music/player.js';       // Music 的 <audio> 放进常驻层（initPhone 里）
 import { createNowBar } from './music/now-bar.js';    // 桌面 / 锁屏上的「正在播放」小条
 import { defineLayerGroup, pushLayer } from '../nav-history.js';  // 后退键（见文件头）
+import { readOnlyText } from '../state.js';   // 只读标记（addReadOnlyMark）；state.js 不导入本模块，只在函数体里调用
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -449,7 +450,7 @@ export function openPhoneAtBoot() {
 function bindDrag(handle) {
     let start = null;
     handle.addEventListener('pointerdown', e => {
-        if (e.button !== 0 || isNarrow()) return;
+        if (e.button !== 0 || isNarrow() || e.target.closest?.('button')) return;   // 状态栏上的按钮（只读标记）照常点，不当拖动
         start = { dx: e.clientX - root.offsetLeft, dy: e.clientY - root.offsetTop };
         handle.setPointerCapture(e.pointerId);
         root.classList.add('ph-dragging');
@@ -463,6 +464,23 @@ function bindDrag(handle) {
     const end = () => { start = null; root.classList.remove('ph-dragging'); };
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
+}
+
+/**
+ * 只读标签页的常驻标记（2026-12-02）：状态栏时间右边一个小字「只读」，点一下在状态栏下面出一条说明（原因 + 怎么办，state.js readOnlyText），
+ * 再点标记或点说明收起。只读与否在 initPhone 之前就定了（app.js 先 await initArchive 再 initPhone），之后不会在原页面里变回可写
+ * （锁空出来时整页刷新接手，archive.js waitForWriterLock），所以建一次就够。不是只读 = 什么都不加。
+ */
+function addReadOnlyMark(status, screen) {
+    const why = readOnlyText();
+    if (!why) return;
+    const note = h('div', { class: 'ph-ro-note', role: 'status', hidden: true, 'data-fk': 'ph-ro-note' }, why);
+    const btn = h('button', { class: 'ph-ro', type: 'button', 'data-fk': 'ph-ro', 'aria-expanded': 'false', 'aria-label': '只读：点这里看原因', title: why }, '只读');
+    const toggle = () => { note.hidden = !note.hidden; btn.setAttribute('aria-expanded', String(!note.hidden)); };
+    btn.addEventListener('click', toggle);
+    note.addEventListener('click', toggle);
+    status.querySelector('.ph-time')?.after(btn);
+    screen.append(note);
 }
 
 function buildLock(extra) {
@@ -504,6 +522,7 @@ export function initPhone() {
                 h('button', { class: 'ph-homebar', type: 'button', onclick: homebarTap }, h('span', { class: 'ph-homebar-line' })),
                 h('div', { class: 'ph-persist', 'aria-hidden': 'true' }))));   // ★ 常驻层：见文件头
     document.body.append(root);
+    addReadOnlyMark(status, root.querySelector('.ph-screen'));
     initPlayer(root.querySelector('.ph-persist'));   // ★ 音乐的 <audio> 住在常驻层里，收起手机 / 切应用都不会停
     initWallpaper(root);   // 三张壁纸接到 #phone 的 CSS 变量上（wallpaper.js）
     bindDrag(status);

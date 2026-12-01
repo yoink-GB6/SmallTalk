@@ -111,6 +111,7 @@ export const persist = {
     meta: { version: SCHEMA_VERSION, activeCardId: null },
     epoch: 0,           // 每换一次「state 指向的存档」就 +1。异步回来的操作拿它判断「还是不是当初那个存档」
     readOnly: false,    // 迁移失败 / 另一个标签页在写：只在内存里用，不往存储写任何东西
+    readOnlyByLock: false,   // readOnly 的原因是「同一个网站在别处（另一个标签页 / 主屏幕应用）开着、写入锁在它手里」（archive.js initArchive 设）；别的只读原因（迁移失败、版本不对）为 false
     stopped: false,     // 「清空所有数据」之后：再也不写
     paused: false,      // 备份导入正在写它的事务（ui/backup.js）：这期间 flushNow 什么都不做，导入完成后它会补一次保存。
                         // 不然这期间排出去的保存可能带着旧的 global / 目录，排在导入的事务后面把刚导入的盖掉
@@ -698,6 +699,17 @@ let firstPending = 0;
  */
 export const STOPPED_TEXT = '已停止保存，请刷新页面';
 
+/**
+ * 只读时给手机里看的一句原因（2026-12-02）：窄屏上手机铺满全屏，页面顶上的只读横幅（#store-error）被盖住了，
+ * 所以手机里的提示不能再说「见页面顶上的说明」，要自己说清原因和怎么办。不是只读 = null。
+ */
+export function readOnlyText() {
+    if (!persist.readOnly) return null;
+    return persist.readOnlyByLock
+        ? '这里是只读的：这个网站在另一个标签页或主屏幕应用里也开着，这里只能看、不能改。关掉另一个就行（这里会自动刷新接手），或者到那边去用'
+        : '存储现在是只读的（升级存储失败或版本不对，详细原因见收起手机后页面顶上的红色说明），这里的改动不会保存';
+}
+
 /** 「清空所有数据」用：之后不再写任何东西（包括关页面时的那次保存） */
 export function stopSaving() {
     clearTimeout(timer); timer = null;
@@ -801,7 +813,7 @@ export function writeStoredHighlights(edits) {
  * @returns {Promise<boolean>} 是否写了东西
  */
 export function patchPhone(keys, fn) {
-    const why = () => (persist.readOnly ? '这个标签页是只读的（见页面顶上的说明），手机里的改动不能保存'
+    const why = () => (persist.readOnly ? readOnlyText()
         : persist.stopped ? STOPPED_TEXT : persist.paused ? '正在恢复备份，请稍等' : null);
     if (why()) return Promise.reject(new Error(why()));
     const prev = writing;

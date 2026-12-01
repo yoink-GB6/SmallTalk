@@ -19,7 +19,7 @@ import { setHidden } from '../memory-fold.js';
 import { $, toast, uid, download } from './dom.js';
 import {
     state, ui, card, persist, save, flushNow, applyGlobal, applyCardChat, applyIndex, markMetaSaved, ensureCardRecord,
-    newChatRecord, queueDelete, STOPPED_TEXT, globalWriteOp, editChatHighlights, restoreChatHighlights, writeStoredHighlights,
+    newChatRecord, queueDelete, STOPPED_TEXT, globalWriteOp, editChatHighlights, restoreChatHighlights, writeStoredHighlights, readOnlyText,
 } from './state.js';
 import { unbindCardFromBooks } from '../books.js';
 import { startChat, scrollChatToEnd } from './chat.js';
@@ -260,6 +260,7 @@ export async function initArchive() {
     const lock = await acquireWriterLock();
     if (lock === 'busy') {
         persist.readOnly = true;
+        persist.readOnlyByLock = true;   // 手机里的只读标记和提示据此说「在别处也开着」（state.js readOnlyText）
         showStoreError('另一个 SmallTalk 标签页正开着，这个标签页只能看：这里的任何改动都不会保存。'
             + '关掉另一个标签页（或者在那边刷新）后，这里会自动刷新并接手。');
         waitForWriterLock();
@@ -320,7 +321,7 @@ let working = false;
 function canSwitch() {
     if (persist.stopped) { toast(STOPPED_TEXT, 'error'); return false; }
     if (ui.busy) { toast('正在生成回复，等它结束（或点「停止」）再切换', 'error'); return false; }
-    if (persist.readOnly) { toast('存储处于只读状态（见页面顶上的说明），不能切换或新建', 'error'); return false; }
+    if (persist.readOnly) { toast(readOnlyText(), 'error'); return false; }
     if (working) { toast('上一个操作还没做完', 'error'); return false; }
     return true;
 }
@@ -561,7 +562,7 @@ export async function renameChat(cardId = persist.cardId, chatId = persist.chatI
  *     里面有【当前存档】的划线就整批拒绝（当前存档的划线生成中本来就不能改，同 chat.js chatWriteBlocked），不悄悄只做一半。
  */
 export function highlightEditBlocked(edits) {
-    if (persist.readOnly) return '这个标签页是只读的（见页面顶上的说明），不能改划线';
+    if (persist.readOnly) return readOnlyText();
     if (persist.stopped) return STOPPED_TEXT;
     if (restoreActive()) return '正在恢复，请稍等';
     if (ui.switching || working) return '上一个操作还没做完';

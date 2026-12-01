@@ -614,6 +614,8 @@ export {};
 //   ChatRecord.greeting       {index, text, vars}：这个存档是用哪条开场白建的，用来判断它是否「没动过」
 //   MigrateV1 的返回值多一个 discarded: string[]（被丢弃内容的说明；非空时调用方要留备份）
 // 写入约束：同一个浏览器配置下同时只允许一个标签页写（Web Lock 'smalltalk-writer'），其余标签页只读。
+//   只读时手机里要自己说清楚（2026-12-02）：persist.readOnlyByLock = 只读的原因是「在别处也开着」；state.js readOnlyText() 给一句原因 + 办法，
+//   手机状态栏上有常驻的「只读」标记（phone.js addReadOnlyMark），不靠页面顶上的横幅（窄屏下被手机盖住）。
 
 /**
  * @typedef {Object} StoreMeta

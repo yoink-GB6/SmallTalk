@@ -4,7 +4,7 @@
 import { readCardFromPng } from '../png.js';
 import { parseCard, parseWorldbook, detectJsonKind } from '../card.js';
 import { h, toast, uid } from './dom.js';
-import { state, ui, save, addPreset, persist, STOPPED_TEXT } from './state.js';
+import { state, ui, save, addPreset, persist, STOPPED_TEXT, readOnlyText } from './state.js';
 import { cleanPresetBody, cleanRegexList, uniquePresetName } from '../migrate.js';
 import { sanitizeNotice } from '../preset-sanitize.js';
 import { replaceBookEntries, cardBookNameOf } from '../books.js';
@@ -28,7 +28,7 @@ import { restoreActive } from './backup.js';            // 同上：只在函数
 export function importBlockedReason() {
     if (restoreActive()) return '正在恢复，请稍等';
     if (persist.stopped) return STOPPED_TEXT;
-    if (persist.readOnly) return '存储处于只读状态（见页面顶上的说明），不能导入';
+    if (persist.readOnly) return readOnlyText();
     return null;
 }
 

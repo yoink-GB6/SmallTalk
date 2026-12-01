@@ -5,14 +5,14 @@ import { checkHealth, setWriteGuard } from '../llm.js';
 import { renderProviderPanel } from './provider-panel.js';
 import { $ } from './dom.js';
 import { setSettingsBadge } from './phone/phone.js';
-import { state, persist, save, STOPPED_TEXT } from './state.js';
+import { state, persist, save, STOPPED_TEXT, readOnlyText } from './state.js';
 import { renderInspector, renderTopbar } from './shell.js';   // 与 shell.js 循环依赖：只在函数体里用，顶层不调用
 import { loadEndpoints, setEndpoints, endpointById, endpointsUnavailable, refProblem, refUnpicked } from './model-picker.js';
 
 // 网页版（direct 后端）的接口列表存在浏览器里，和存档一样受「同一时间只有一个标签页写」的约束：
 // 只读标签页、清空数据之后都不许增删改接口。setWriteGuard 是 llm.js 的函数（不是兄弟 ui 模块的），顶层调用是安全的；
 // persist 只在回调被调用时才读（那时 state.js 早已加载完），不违反「顶层不调用兄弟 ui 模块的函数」。
-setWriteGuard(() => persist.readOnly ? '这个标签页是只读的（见页面顶上的说明），不能修改接口。请到正在写数据的那个标签页里改'
+setWriteGuard(() => persist.readOnly ? readOnlyText()
     : persist.stopped ? STOPPED_TEXT : null);
 
 /** 聊天模型所在接口的类型：'claude-code' | 'codex-cli' | 'openai' | null（接口已被删 / 未知 / 网页版里还没选） */
