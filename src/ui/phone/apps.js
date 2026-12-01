@@ -14,13 +14,14 @@ import { buildMusicBody } from './music/music-app.js';   // Music 应用的内�
 import { buildChatView } from './chat/chat-app.js';   // Chat 应用自己建整个画面（标题栏、底部三栏、会话、聊天画面），见 chat/chat-app.js
 
 /** kind: 'view' = 点了进它自己的画面；'exit' = 点了直接收起手机、露出后面的 RP 画面（现在没有应用用它，留着备用） */
+// 顺序 = 桌面上图标的顺序（2026-12-02 用户定的：Settings、Reading、Music、Clippings、Meetup、Chat）。样式和测试都按 data-app 找图标，不按位置
 export const APPS = [
     { id: 'settings', name: 'Settings', icon: 'settings', kind: 'view' },
-    { id: 'chat', name: 'Chat', icon: 'chat', kind: 'view' },
-    { id: 'music', name: 'Music', icon: 'music', kind: 'view' },
     { id: 'reading', name: 'Reading', icon: 'reading', kind: 'view' },
-    { id: 'meetup', name: 'Meetup', icon: 'meetup', kind: 'view' },        // 原来的「存档」页：在这里选角色 / 存档，再进入 RP
+    { id: 'music', name: 'Music', icon: 'music', kind: 'view' },
     { id: 'clippings', name: 'Clippings', icon: 'clippings', kind: 'view' },   // 原来的「摘抄」页
+    { id: 'meetup', name: 'Meetup', icon: 'meetup', kind: 'view' },        // 原来的「存档」页：在这里选角色 / 存档，再进入 RP
+    { id: 'chat', name: 'Chat', icon: 'chat', kind: 'view' },
 ];
 
 /**

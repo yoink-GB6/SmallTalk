@@ -1437,9 +1437,9 @@ export {};
  * Settings 里装着原来右侧面板的「杂项」页（src/ui/tab-misc.js；index.html 的 #tab-misc 节点在启动时被挪进来），所以备份、主题、手动模式等的存储行为和以前完全一样，手机壳自己仍不存任何东西。
  *
  * phone.js：initPhone()（app.js 启动时调一次；建好 #phone 挂在 body 末尾，接上顶栏 #phone-toggle）、
- *           openPhone() / closePhone() / togglePhone()、isPhoneOpen()、phoneView()（'lock' | 'home' | 应用 id）。
+ *           openPhone() / closePhone() / togglePhone()（顶栏手机图标）、homebarTap()（底部 home 条：应用里 → 桌面，桌面 → 锁屏，锁屏 → 不动；不收起手机，2026-12-02）、isPhoneOpen()、phoneView()（'lock' | 'home' | 应用 id）。
  *           #phone 一直在 DOM 里，收起只是 data-open="0"；里面的 .ph-persist 是给以后的音乐播放器留的常驻层。
- * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单）、buildAppView(app, goHome)（一个应用的画面）。
+ * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单，顺序即桌面顺序：Settings、Reading、Music、Clippings、Meetup、Chat，2026-12-02）、buildAppView(app, goHome)（一个应用的画面）。
  * statusbar.js：createStatusBar({lockTime, lockDate})（时间 / 信号 / 电量，都只读浏览器当下的状态）。
  * icons.js：icon(name) → <span class="ph-ico">（内联 SVG 线条图标）。
  */

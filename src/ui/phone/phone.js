@@ -21,7 +21,9 @@
 //   打开页面时手机自动打开、停在锁屏（openPhoneAtBoot，2026-11-29；测试开关见那个函数上面）。
 //   从桌面点应用 = 回到那个应用的首页（openFromHome）；带目标的跳转不受影响。
 //   顶栏的手机图标 = togglePhone()：收起时 → 打开（没解过锁看锁屏，解过锁回到收起前的画面）；开着且在某个应用里 → 回桌面；开着且在桌面 / 锁屏 → 收起。
-//   底部的 home 指示条做同一件事（窄屏上手机铺满全屏、盖住了顶栏，所以手机里要有个等价的出口）。
+//   底部的 home 指示条 = homebarTap()（2026-12-02 用户定的，和顶栏图标分开了）：在应用里 → 回桌面；在桌面 → 回到锁屏（要再按指纹解锁）；
+//   在锁屏 → 什么都不做。所以 home 条不再收起手机：窄屏上（手机铺满全屏）进 RP 聊天页只走 Meetup 里点存档（用户要的「RP 从 Meetup 进」）。
+//   锁屏、桌面都是后退键的根，回锁屏不加层：停在锁屏按后退 = 离开页面。
 //   Esc = 收起（不抢输入框和别的弹框的 Esc）。
 //   Meetup 现在是个应用（原来「存档」页整页搬进来）：点了进它的页；在里面选卡 / 存档才收起手机进 RP（规则见 tab-archive.js enterRp）。
 //   Clippings 是原来的「摘抄」页，同样整页搬进来；单击跳转后收起手机（tab-excerpts.js jump）。
@@ -280,7 +282,7 @@ export function closePhoneIfNarrow() { if (isNarrow()) closePhone(); }
 function syncChrome() {
     root.dataset.open = open ? '1' : '0';
     const atTop = view === 'lock' || view === 'home';
-    const homeLabel = atTop ? '收起手机' : '回到桌面';
+    const homeLabel = view === 'lock' ? '已在锁屏' : view === 'home' ? '回到锁屏' : '回到桌面';   // home 条的动作见 homebarTap
     const bar = root.querySelector('.ph-homebar');
     bar.setAttribute('aria-label', homeLabel);
     bar.title = homeLabel;
@@ -366,7 +368,20 @@ function backToMeetup() {
     openAppView('meetup');
 }
 
-/** 顶栏图标和 home 条共用的那一下：见文件头「导航」 */
+/**
+ * 底部 home 条（见文件头「导航」）：应用里 → 回桌面；桌面 → 回锁屏（unlocked 清掉，再打开 / 解锁都照锁屏的老规矩）；锁屏 → 什么都不做。
+ * 不收起手机（顶栏图标 togglePhone 才收起）。
+ */
+export function homebarTap() {
+    if (!open || view === 'lock') return;
+    if (view !== 'home') { showView('home'); return; }
+    unlocked = false;
+    unlocking = false;
+    showView('lock');
+    root.querySelector('.ph-finger')?.focus({ preventScroll: true });   // 焦点照打开手机时的老规矩：锁屏落在指纹上
+}
+
+/** 顶栏的手机图标：见文件头「导航」 */
 export function togglePhone() {
     if (!open) openPhone();
     else if (view === 'lock' || view === 'home') closePhone();
@@ -486,7 +501,7 @@ export function initPhone() {
                 h('div', { class: 'ph-wall' }),
                 status,
                 h('div', { class: 'ph-views' }, lock, buildHome(), appViews),
-                h('button', { class: 'ph-homebar', type: 'button', onclick: togglePhone }, h('span', { class: 'ph-homebar-line' })),
+                h('button', { class: 'ph-homebar', type: 'button', onclick: homebarTap }, h('span', { class: 'ph-homebar-line' })),
                 h('div', { class: 'ph-persist', 'aria-hidden': 'true' }))));   // ★ 常驻层：见文件头
     document.body.append(root);
     initPlayer(root.querySelector('.ph-persist'));   // ★ 音乐的 <audio> 住在常驻层里，收起手机 / 切应用都不会停
