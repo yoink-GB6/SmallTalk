@@ -1378,76 +1378,123 @@ button.ph-notice:hover { background: var(--panel); }
 }
 :root[data-theme="senorita"] .ph-statusbar { font-family: var(--se-font-mono); font-weight: 500; letter-spacing: .08em; }
 
-/* 壁纸：锁屏 / 桌面（.ph-wall）是一整幅场景，照参考图的构图——山在画面下部约三分之一，上面大片留空给时钟和图标。2026-11-30 第二轮
-   · 天：.ph-wall 自己的背景层。浅色是带蓝的天色 + 山后面的巨大星体（planet.svg）；深色是夜空蓝黑 + 稀疏的星（大小 / 亮度不一，几颗带一点光晕）。
-   · 山：和右侧面板同一份图形（themes/senorita/ridge-*.svg），::before = 雪面、::after = 岩面 + 前景山坡，颜色是面板那组变量（--se-snow / --se-rock …），
+/* 壁纸：锁屏 / 桌面（.ph-wall）是一整幅场景——山在画面下部约三分之一，上面大片留空给时钟和图标。
+   第十三轮（2026-12-02，用户嫌"太光明"）：深浅两种都是深蓝的天（顶上近黑的深海军蓝 → 地平线附近饱和的钴蓝，最亮），雪山是深蓝天下发亮的蓝白，前景近黑。
+   白天和夜晚的区别只在：白天有巨大的星体、没有星星和信号灯；夜晚有稀疏的星星和山顶的玫红信号灯、没有星体；白天整体亮半档。
+   · 天：.ph-wall 自己的背景层。浅色 = 白天的天（星体第十六轮起在 ::after 上，见下）；
+   · 第十四轮（用户嫌白天"平平的，没有巨大星体的压迫感"）：白天的山在星体的阴影里——ridge-day.svg 压成暗的灰蓝剪影 + 山脊一条细的冷色轮廓光，山脚更暗地融进前景；
+     层次 = 天（深）— 星体（中等偏深、边缘亮）— 山（更暗的近景、带轮廓光）— 前景山坡（近黑）。夜晚的山不变；深色 = 26 颗星 + 夜晚的天。
+   · 山：::before（themes/senorita/ridge-day.svg / ridge-night.svg，上好色、带纹理的整张图，做法见 style.css señorita 段「右侧面板左下角」）；
      宽度按屏幕宽度的百分比定、aspect-ratio 锁住比例、贴底——宽屏的手机壳和窄屏全屏两种比例下山都不会被拉变形。
-   · 星体按屏幕【高度】定大小（星体直径 = 屏幕高的 62%；图带着外圈辉光的留白，写成 auto 68.2% / 103.4%），顶边落在屏幕高度的 36%（时钟和日期的下面、桌面两排图标的下面），
-     底下大半被山挡住、左右被屏幕边缘切掉：大到装不下。
-   · 深色山顶的玫红小点画在 ::after 里（位置是山那一层自己的百分比，跟着山走）；浅色没有。
-   · 用户在 Settings 里设了锁屏 / 桌面壁纸时，壁纸段的 #phone[data-wall-xxx] 规则（优先级更高）换掉背景图、藏掉两层山，这里不用管；清掉就回到这里。
+   · ::after：浅色是星体（planet.svg：压深压实的蓝色大圆盘，左上受光、右下暗，细亮边）+ 外圈同色系辉光（planet-glow.svg），整体小幅慢呼吸（只动 opacity）；深色是山顶的玫红信号灯（和山同一个框，见 style.css 的 --se-beacon）。
+     .ph-wall 自己 isolation，::after 放在山的下面（光晕不能盖到山上）。系统要求减少动态时都不动。
+   · 星体按屏幕【高度】定大小（第十五轮：星体直径 = 屏幕高的 130%；图带着外圈辉光的留白，写成 auto 143% / −75.6%），弧顶落在屏幕高度的 39%，底下大半被山挡住。
+   · 场景是深色的，所以浅色模式下压在场景上的字和图标（状态栏、锁屏时间日期、指纹、桌面应用名、底部横条）换成浅色（下面「场景上的字」）。
+   · 用户在 Settings 里设了锁屏 / 桌面壁纸时，壁纸段的 #phone[data-wall-xxx] 规则（优先级更高）换掉背景图、藏掉山和 ::after，字也回到主题原来的颜色；清掉就回到这里。
    · Settings 里两页壁纸的小预览（.wp-preview 里的 .ph-wall）也是这一幅。 */
 :root[data-theme="senorita"] .ph-wall {
-  --se-ph-mtn-w: 190%;              /* 山的宽度（相对屏幕宽度）：高约屏幕的三分之一；只露出主峰和左边的山脊，右边那座小峰被切在屏幕外 */
-  --se-ph-mtn-left: -22%;
+  --se-ph-mtn-w: 172%;              /* 山的宽度（相对屏幕宽度）：高约屏幕的三分之一；只露出主峰和左边的山脊，右边那座小峰被切在屏幕外 */
+  --se-ph-mtn-left: -16%;   /* 第十五轮白天的山略缩小（190% → 172%），衬出星体之大；峰顶的横向位置基本不变。深色仍是 190% / -22%（见下） */
+  --se-ph-ridge: url("themes/senorita/ridge-day.svg");
+  isolation: isolate;
+  overflow: hidden;
   background:
-    url("themes/senorita/planet.svg") 60% 103.4% / auto 68.2% no-repeat,   /* 星体本身高 62%、顶边在 36%：图四周各留 1/22 给外圈辉光，所以图高 62 × 660/600 = 68.2%，竖直位置跟着换算 */
-    linear-gradient(180deg, #d9e5f2 0%, #e4ecf6 38%, #eef3f9 72%, #f4f7fb 100%);   /* 带蓝的天：上面蓝一点，近地平线发白 */
-}
-:root[data-theme="senorita"] .ph-wall::before,
-:root[data-theme="senorita"] .ph-wall::after {
-  content: ""; position: absolute; inset: auto; left: var(--se-ph-mtn-left); bottom: 0; width: var(--se-ph-mtn-w); height: auto; aspect-ratio: 1080 / 372;
-  border: 0; border-radius: 0; box-shadow: none; pointer-events: none;
+    linear-gradient(180deg, #050b2e 0%, #0a1a78 36%, #1233b8 72%, #2552da 100%);   /* 白天的深蓝天：比夜晚亮半档 */
 }
 :root[data-theme="senorita"] .ph-wall::before {
-  background: var(--se-snow); opacity: var(--se-snow-op);
-  -webkit-mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat; mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat;
+  content: ""; position: absolute; z-index: 1; inset: auto; left: var(--se-ph-mtn-left); bottom: 0; width: var(--se-ph-mtn-w); height: auto; aspect-ratio: 1080 / 372;
+  border: 0; border-radius: 0; box-shadow: none; pointer-events: none;
+  background: var(--se-ph-ridge) 0 0 / 100% 100% no-repeat;
 }
+/* 浅色：星体（planet.svg + 外圈辉光 planet-glow.svg）画在 ::after 上（第十六轮从 .ph-wall 的背景挪过来），整体做很小幅度的慢呼吸。
+   直径 = 屏幕高的 130%（height: 143% 含四周 1/22 的辉光留白，aspect-ratio 1:1，水平居中，左右出画）。
+   弧顶的竖直位置用和锁屏时间【同一套定位基准】：.ph-view 上边留了 --ph-status-h，.ph-lock-clock 的 margin-top 是 14%（百分比按宽度算），时间字号 84px、行高 1。
+   这里 margin-top 的百分比也按 .ph-wall 的宽度（= 屏幕宽）算，所以 calc(--ph-status-h + 14% + 34px) 就是时间数字的半腰——宽屏手机壳、窄屏铺满都对得上；
+   再用 translateY(-4.545%)（= 30/660，按自身高度）把辉光留白提上去，让圆盘的边正好落在那条线上。用户定的：锁屏上星体的亮边从时间数字的半腰横穿过去。
+   桌面没有时间：弧顶放在屏幕高度的 39%（两排图标和名字都在盘面上方，亮边不切名字）；设置页里的壁纸小预览也走桌面这一档。 */
 :root[data-theme="senorita"] .ph-wall::after {
-  background: var(--se-rock); opacity: var(--se-rock-op);
-  -webkit-mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat; mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat;
+  content: ""; position: absolute; z-index: 0; inset: auto; left: 50%; top: 39%; margin: 0; height: 143%; width: auto; aspect-ratio: 1;
+  transform: translate(-50%, -4.545%);
+  border: 0; border-radius: 0; box-shadow: none; pointer-events: none;
+  background: url("themes/senorita/planet-glow.svg") 0 0 / 100% 100% no-repeat, url("themes/senorita/planet.svg") 0 0 / 100% 100% no-repeat;
+  animation: se-glow 7s ease-in-out infinite alternate;
+}
+:root[data-theme="senorita"] #phone[data-view="lock"] .ph-wall::after { top: 0; margin-top: calc(var(--ph-status-h) + 14% + 34px); }   /* 34 而不是 42：时间行高 84px 的正中比数字笔画的视觉半腰低一点（截图量的），往上提 8px */
+@media (prefers-color-scheme: light) {   /* 锁屏时间被星体的亮边从半腰穿过：给数字一圈很淡的深色描边 + 投影，亮边那一线也不吃笔画（只在没设锁屏壁纸时） */
+  :root[data-theme="senorita"] #phone[data-view="lock"]:not([data-wall-lock]) .ph-lock-time { text-shadow: 0 0 1px rgb(4 10 36 / .7), 0 0 3px rgb(4 10 36 / .45), 0 2px 10px rgb(4 10 36 / .4); }
+  :root[data-theme="senorita"] #phone[data-view="lock"]:not([data-wall-lock]) .ph-lock-date { color: var(--ph-ink); text-shadow: 0 1px 3px rgb(4 10 36 / .5); }   /* 日期整行落在盘面上：用满色的浅字（原来是 78%） */
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] .ph-wall {
-    /* 星：稀疏、不均匀，一条斜着的松散星链 + 零星几颗；大小 0.6–1.6px、亮度 .4–1，三颗亮的带一点蓝白的光晕。山的上沿以下不放 */
+    --se-ph-ridge: url("themes/senorita/ridge-night.svg");
+    --se-ph-mtn-w: 190%; --se-ph-mtn-left: -22%;   /* 夜晚的山不变 */
+    /* 星：26 颗，稀疏、不均匀，大小 0.5–1.7px、亮度 .35–1，5 颗带很小的蓝白光晕；山顶以上才有。没有星体 */
     background:
-      radial-gradient(circle 8px at 58% 6%, #f2f5fa 0 1.5px, rgb(190 210 255 / .3) 2.3px, transparent 8px),
-      radial-gradient(circle 7px at 21% 45%, #f2f5fa 0 1.4px, rgb(190 210 255 / .26) 2.1px, transparent 7px),
-      radial-gradient(circle 6px at 70% 28%, rgb(242 245 250 / .95) 0 1.2px, rgb(190 210 255 / .22) 1.9px, transparent 6px),
-      radial-gradient(circle 3px at 12% 9%, rgb(242 245 250 / .85) 0 1px, transparent 1.6px),
-      radial-gradient(circle 3px at 29% 15%, rgb(242 245 250 / .55) 0 .7px, transparent 1.3px),
-      radial-gradient(circle 3px at 84% 11%, rgb(242 245 250 / .8) 0 .9px, transparent 1.5px),
-      radial-gradient(circle 3px at 93% 23%, rgb(242 245 250 / .45) 0 .6px, transparent 1.2px),
-      radial-gradient(circle 3px at 45% 20%, rgb(242 245 250 / .6) 0 .8px, transparent 1.4px),
-      radial-gradient(circle 3px at 56% 31%, rgb(242 245 250 / .7) 0 .8px, transparent 1.4px),
-      radial-gradient(circle 3px at 77% 38%, rgb(242 245 250 / .75) 0 .9px, transparent 1.5px),
-      radial-gradient(circle 3px at 6% 33%, rgb(242 245 250 / .6) 0 .8px, transparent 1.4px),
-      radial-gradient(circle 3px at 89% 50%, rgb(242 245 250 / .45) 0 .7px, transparent 1.3px),
-      radial-gradient(circle 3px at 37% 57%, rgb(242 245 250 / .4) 0 .6px, transparent 1.2px),
-      radial-gradient(circle 3px at 64% 61%, rgb(242 245 250 / .5) 0 .8px, transparent 1.4px),
-      radial-gradient(circle 3px at 96% 66%, rgb(242 245 250 / .35) 0 .6px, transparent 1.2px),
-      linear-gradient(180deg, #02040b 0%, #050b1b 40%, #0a1733 74%, #11244c 100%);   /* 夜空：越往地平线越蓝 */
+      radial-gradient(circle 7px at 69.4% 15.0%, #f4f7ff 0 1.4px, rgb(170 200 255 / .32) 2.2px, transparent 7px),
+      radial-gradient(circle 7px at 56.5% 46.4%, #f4f7ff 0 1.5px, rgb(170 200 255 / .32) 2.3px, transparent 7px),
+      radial-gradient(circle 7px at 21.0% 55.2%, #f4f7ff 0 1.5px, rgb(170 200 255 / .32) 2.3px, transparent 7px),
+      radial-gradient(circle 7px at 28.1% 8.1%, #f4f7ff 0 1.4px, rgb(170 200 255 / .32) 2.2px, transparent 7px),
+      radial-gradient(circle 7px at 54.4% 22.8%, #f4f7ff 0 1.7px, rgb(170 200 255 / .32) 2.5px, transparent 7px),
+      radial-gradient(circle 3px at 86.5% 25.4%, rgb(236 242 255 / 0.69) 0 0.9px, transparent 1.5px),
+      radial-gradient(circle 3px at 32.1% 46.8%, rgb(236 242 255 / 0.59) 0 0.7px, transparent 1.3px),
+      radial-gradient(circle 3px at 24.7% 21.4%, rgb(236 242 255 / 0.93) 0 0.6px, transparent 1.2px),
+      radial-gradient(circle 3px at 10.0% 46.2%, rgb(236 242 255 / 0.41) 0 1.1px, transparent 1.7px),
+      radial-gradient(circle 3px at 20.4% 50.6%, rgb(236 242 255 / 0.35) 0 1.1px, transparent 1.7px),
+      radial-gradient(circle 3px at 89.5% 34.8%, rgb(236 242 255 / 0.83) 0 0.7px, transparent 1.3px),
+      radial-gradient(circle 3px at 30.3% 42.4%, rgb(236 242 255 / 0.57) 0 0.6px, transparent 1.2px),
+      radial-gradient(circle 3px at 90.8% 36.0%, rgb(236 242 255 / 0.74) 0 0.5px, transparent 1.1px),
+      radial-gradient(circle 3px at 41.9% 33.0%, rgb(236 242 255 / 0.60) 0 0.5px, transparent 1.1px),
+      radial-gradient(circle 3px at 15.1% 4.6%, rgb(236 242 255 / 0.73) 0 0.8px, transparent 1.4px),
+      radial-gradient(circle 3px at 34.4% 8.4%, rgb(236 242 255 / 0.72) 0 0.7px, transparent 1.3px),
+      radial-gradient(circle 3px at 8.1% 58.2%, rgb(236 242 255 / 0.72) 0 0.8px, transparent 1.4px),
+      radial-gradient(circle 3px at 86.1% 10.4%, rgb(236 242 255 / 0.81) 0 0.9px, transparent 1.5px),
+      radial-gradient(circle 3px at 94.2% 23.5%, rgb(236 242 255 / 0.47) 0 1.0px, transparent 1.6px),
+      radial-gradient(circle 3px at 64.6% 39.1%, rgb(236 242 255 / 0.39) 0 0.7px, transparent 1.3px),
+      radial-gradient(circle 3px at 57.9% 14.4%, rgb(236 242 255 / 0.66) 0 0.9px, transparent 1.5px),
+      radial-gradient(circle 3px at 27.7% 14.1%, rgb(236 242 255 / 0.36) 0 0.7px, transparent 1.3px),
+      radial-gradient(circle 3px at 35.7% 46.7%, rgb(236 242 255 / 0.74) 0 0.7px, transparent 1.3px),
+      radial-gradient(circle 3px at 19.9% 4.9%, rgb(236 242 255 / 0.37) 0 0.8px, transparent 1.4px),
+      radial-gradient(circle 3px at 33.2% 3.8%, rgb(236 242 255 / 0.41) 0 0.8px, transparent 1.4px),
+      radial-gradient(circle 3px at 15.0% 47.2%, rgb(236 242 255 / 0.95) 0 0.9px, transparent 1.5px),
+      linear-gradient(180deg, #02040f 0%, #06104a 36%, #0c2496 72%, #1a3bc6 100%);   /* 夜空：顶上近黑，越往地平线越蓝 */
   }
-  :root[data-theme="senorita"] .ph-wall::after {   /* 岩面 + 山顶的玫红小点（多一层 mask 让小点露出来） */
-    background: radial-gradient(circle at 31.6% 4.2%, var(--se-rose) 0 1.6px, rgb(209 16 95 / .38) 2.4px, transparent 6px), var(--se-rock);
-    -webkit-mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat, radial-gradient(circle at 31.6% 4.2%, #000 0 6px, transparent 6.5px);
-    mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat, radial-gradient(circle at 31.6% 4.2%, #000 0 6px, transparent 6.5px);
+  :root[data-theme="senorita"] #phone[data-view="lock"] .ph-wall::after { margin-top: 0; }
+  :root[data-theme="senorita"] .ph-wall::after {   /* 深色：山顶的玫红信号灯（和山同一个框），不是星体的光晕 */
+    inset: auto; left: var(--se-ph-mtn-left); bottom: 0; top: auto; margin: 0; transform: none; height: auto; width: var(--se-ph-mtn-w); aspect-ratio: 1080 / 372;
+    background: var(--se-beacon); animation: se-beacon 3.2s ease-in-out infinite;
   }
 }
-/* 聊天背景（Chat 的聊天画面，没设聊天背景图时）：同一个场景淡化得多——上面是干净的渐变，只在底部留一条很淡的山脊剪影（只用山体那一层、单色、不要岩面的碎纹）。
-   画在 .ph-chat-room 自己的背景和 ::before 上（它不滚动；滚动的是里面的 .ph-chat-msgs），不随气泡重绘。山脊的下半截在输入栏后面。
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="senorita"] .ph-wall::after { animation: none; opacity: 1; }
+}
+/* 场景上的字：场景是深蓝的，浅色模式下锁屏 / 桌面（没设用户壁纸时）的字和图标换成浅色（深色模式本来就是浅字）。
+   --ph-ink 管状态栏、锁屏时间日期、桌面应用名、底部横条；图标底板（贴纸）仍是白底深字；指纹的圆底换成深色的玻璃 */
+:root[data-theme="senorita"] #phone[data-view="lock"]:not([data-wall-lock]),
+:root[data-theme="senorita"] #phone[data-view="home"]:not([data-wall-home]) { --ph-ink: #eef3ff; }
+:root[data-theme="senorita"] #phone[data-view="lock"]:not([data-wall-lock]) .ph-finger { background: rgb(4 10 36 / .45); border-radius: 50%; }
+:root[data-theme="senorita"] #phone[data-view="home"]:not([data-wall-home]) .ph-tile-name { text-shadow: 0 1px 3px rgb(4 10 36 / .55); }   /* 第二排的名字可能压在星体的亮边上，加一点暗影保底 */
+/* 聊天背景（Chat 的聊天画面，没设聊天背景图时）：同一个场景压暗一点、安静一点——深蓝的天（浅色多一个压暗的星体），底部是同一座山（输入栏挡住下半截）。
+   不放星星、不放信号灯，免得和气泡抢。画在 .ph-chat-room 自己的背景和 ::before 上（它不滚动；滚动的是里面的 .ph-chat-msgs），不随气泡重绘。
+   气泡、日期 / 系统提示的小胶囊都有自己的底色；直接压在背景上的只有「重新生成」按钮，浅色下换成浅色。
    设了聊天背景图（data-wall-chat）就整段不生效，用 Chat 段里的规则。 */
-:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room { background: linear-gradient(180deg, #f6f9fc 0%, #edf2f8 100%); }
+:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room {
+  background:
+    linear-gradient(rgb(4 9 32 / .38), rgb(4 9 32 / .38)),   /* 压暗星体，免得和气泡抢 */
+    url("themes/senorita/planet.svg") 50% -172.8% / auto 120% no-repeat,
+    linear-gradient(180deg, #050b2e 0%, #0a1a78 36%, #1233b8 72%, #2552da 100%);
+}
 :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room::before {
   content: ""; position: absolute; z-index: 0; left: -14%; bottom: 0; width: 160%; aspect-ratio: 1080 / 372; pointer-events: none;
-  background: #d5dfeb; opacity: .55;
-  -webkit-mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat; mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat;
+  background: url("themes/senorita/ridge-day.svg") 0 0 / 100% 100% no-repeat; opacity: .85;
 }
-:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-me-bgprev { background-image: linear-gradient(180deg, #f6f9fc 0%, #edf2f8 100%); }   /* Me →「聊天设置」里的预览 */
+:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-me-bgprev { background-image: linear-gradient(180deg, #050b2e 0%, #0a1a78 36%, #1233b8 72%, #2552da 100%); }   /* Me →「聊天设置」里的预览 */
+:root[data-theme="senorita"] #phone:not([data-wall-chat]) button.ph-bub-regen { color: #c9d8ff; }
+:root[data-theme="senorita"] #phone:not([data-wall-chat]) :is(.ph-chat-day span, .ph-bub-sys) { background: #f4f8ff; }   /* 小胶囊直接压在深蓝的场景上：给实色（手机里的 --panel 第十八轮起是半透明玻璃，不能用） */
+@media (prefers-color-scheme: dark) { :root[data-theme="senorita"] #phone:not([data-wall-chat]) :is(.ph-chat-day span, .ph-bub-sys) { background: #0b111f; } }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room { background: linear-gradient(180deg, #060a14 0%, #0a1226 100%); }
-  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room::before { background: #15213b; opacity: .8; }
-  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-me-bgprev { background-image: linear-gradient(180deg, #060a14 0%, #0a1226 100%); }
+  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room { background: linear-gradient(180deg, #02040f 0%, #06104a 36%, #0c2496 72%, #1a3bc6 100%); }   /* 夜晚没有星体 */
+  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room::before { background-image: url("themes/senorita/ridge-night.svg"); }
+  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-me-bgprev { background-image: linear-gradient(180deg, #02040f 0%, #06104a 36%, #0c2496 72%, #1a3bc6 100%); }
 }
 
 /* 锁屏：时间是粗斜窄体，日期是仪表读数 */
@@ -1508,6 +1555,83 @@ button.ph-notice:hover { background: var(--panel); }
 @media (prefers-color-scheme: dark) {
   /* 深色的 --bad 是浅红：未读数、停止按钮上用深色字（白字不够对比度） */
   :root[data-theme="senorita"] :is(.ph-chat-tab .ph-mo-count, #phone button.ph-chat-stop) { color: #180510; }   /* 桌面 Chat 图标上的未读数是玫红底，白字够，不改 */
+}
+/* ── señorita：手机里的亚克力（磨砂玻璃），第十八轮（2026-12-02）──
+   场景（深蓝的天）两种模式都是深色，所以手机里的界面不再用白色 / 深色实底，改成半透明的磨砂玻璃：
+     · 白天 = 冷白磨砂（半透明白偏蓝，够实：深色字压上去，后面就算正好是最深的天也 ≥ 4.5:1）；
+     · 夜晚 = 烟色玻璃（半透明深蓝黑，浅色字）。两套文字颜色变量都不用反转。
+   做法：在 #phone 里把底色变量换成半透明（--bg 页面底一层、--panel 卡片 / 标题栏 / 菜单高一层、--panel-2 再高一层），手机里所有用这几个变量的东西自动变成玻璃；
+   模糊只开在少数几层上（应用页的整页底、浮出来的菜单 / 弹层、桌面图标底板），长列表的每一行不单独开模糊，只用半透明色和分隔线。
+   不支持 backdrop-filter 的浏览器退成更实的底色（@supports 段）。
+   应用页（不是锁屏 / 桌面）背后同样是 .ph-wall 的天，但不放山和信号灯，只有天空渐变 +（白天）星体的大弧，透过玻璃隐约看得见。
+   用户设了聊天背景图时聊天画面照旧用用户的图；锁屏 / 桌面的用户壁纸只在锁屏 / 桌面生效，应用页仍是这片天。
+   聊天气泡（--bot-bg / --user-bg）保持实色：气泡里字多，夜晚背后是发亮的雪山，玻璃会把对比度拖下来。 */
+:root[data-theme="senorita"] #phone {
+  --bg: rgb(226 235 252 / .8);       /* 页面底：冷白偏蓝的磨砂，透出后面两成的天 */
+  --panel: rgb(248 251 255 / .58);   /* 卡片 / 标题栏 / 列表块：叠在页面底上再亮一层（合起来约 .92） */
+  --panel-2: rgb(236 242 253 / .62);
+  --line: rgb(96 120 168 / .32);
+  --control-line: rgb(96 120 168 / .42);
+  --se-glass-edge: inset 1px 1px 0 rgb(255 255 255 / .75), inset -1px -1px 0 rgb(20 40 90 / .1);
+  --se-glass-blur: blur(18px) saturate(1.5);
+}
+@media (prefers-color-scheme: light) {
+  /* 白天的玻璃比实底暗一些，次要小字和强调色跟着压深一档，保证压在最不利的位置（后面正好是最深的天）也 ≥ 4.5:1 */
+  :root[data-theme="senorita"] #phone { --dim: #3a465b; --se-label: #3a465b; --accent: #940b46; --hl-line: #940b46; }
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] #phone {
+    --bg: rgb(6 11 30 / .72);
+    --panel: rgb(11 18 40 / .66);
+    --panel-2: rgb(22 33 64 / .66);
+    --line: rgb(150 178 235 / .2);
+    --control-line: rgb(150 178 235 / .3);
+    --se-glass-edge: inset 1px 1px 0 rgb(190 210 255 / .16), inset -1px -1px 0 rgb(0 0 0 / .35);
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-theme="senorita"] #phone { --bg: rgb(242 247 255 / .97); --panel: rgb(248 251 255 / .97); --panel-2: rgb(231 239 252 / .97); }
+  @media (prefers-color-scheme: dark) {
+    :root[data-theme="senorita"] #phone { --bg: rgb(6 11 30 / .94); --panel: rgb(14 22 46 / .94); --panel-2: rgb(22 33 64 / .94); }
+  }
+}
+:root[data-theme="senorita"] #phone .ph-me-avatar-cam { background: rgb(0 0 0 / .62); }   /* 头像上「换」的小条：底下是玻璃，原来 .45 的黑纱不够 */
+:root[data-theme="senorita"] #phone ::placeholder { color: var(--dim); opacity: 1; }   /* 浏览器默认的占位符灰色压在玻璃上不到 4.5:1 */
+/* 应用页背后的天：.ph-wall 在所有画面后面一直都在；不是锁屏 / 桌面时藏掉山和信号灯（只认画面里那一张，Settings 里壁纸小预览里的不动） */
+:root[data-theme="senorita"] #phone:not([data-view="lock"]):not([data-view="home"]) .ph-screen > .ph-wall::before { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] #phone:not([data-view="lock"]):not([data-view="home"]) .ph-screen > .ph-wall::after { display: none; }
+}
+/* 整页的玻璃底：一层模糊（应用页、阅读的目录） */
+:root[data-theme="senorita"] #phone :is(.ph-app, .rd-toc) { -webkit-backdrop-filter: var(--se-glass-blur); backdrop-filter: var(--se-glass-blur); }
+/* 卡片 / 分组块 / 标题栏 / 页签栏：细亮边（上 / 左亮、下 / 右暗）；不单独开模糊 */
+:root[data-theme="senorita"] #phone :is(.ph-menu, .ph-me-menu, .ph-me-fav-item, .ph-me-stk, .ph-me-imgs-form, .rd-book, .rdx-item, .mu-pick-row, .ph-cal-block) { box-shadow: var(--se-glass-edge); }
+:root[data-theme="senorita"] #phone :is(.ph-app-head, .mu-head) { box-shadow: inset 0 1px 0 rgb(255 255 255 / .35), 0 1px 0 rgb(20 40 90 / .06); }
+:root[data-theme="senorita"] #phone .ph-chat-tabs { box-shadow: inset 0 1px 0 rgb(255 255 255 / .5); }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] #phone :is(.ph-app-head, .mu-head) { box-shadow: inset 0 -1px 0 rgb(0 0 0 / .3); }
+  :root[data-theme="senorita"] #phone .ph-chat-tabs { box-shadow: inset 0 1px 0 rgb(190 210 255 / .12); }
+}
+/* 浮出来的菜单 / 弹层：自己再开一层模糊（数量少），更实一点（它们不一定压在页面玻璃上，可能直接压在聊天背景的场景上，所以单独给够实的底） */
+:root[data-theme="senorita"] #phone :is(.ph-chat-menu, .rd-pop, .rd-selbar, button.ph-notice) {
+  background: rgb(244 248 255 / .92); -webkit-backdrop-filter: var(--se-glass-blur); backdrop-filter: var(--se-glass-blur);
+  box-shadow: var(--se-glass-edge), 0 0 0 2px var(--se-sticker-edge), var(--shadow-dropdown);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] #phone :is(.ph-chat-menu, .rd-pop, .rd-selbar, button.ph-notice) { background: rgb(10 16 36 / .86); }
+}
+/* 聊天画面的输入栏直接压在聊天背景的场景上（不在页面玻璃上），也给够实的底 */
+:root[data-theme="senorita"] #phone .ph-chat-compose { background-color: rgb(244 248 255 / .88); -webkit-backdrop-filter: var(--se-glass-blur); backdrop-filter: var(--se-glass-blur); }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] #phone .ph-chat-compose { background-color: rgb(10 16 36 / .82); }
+}
+/* 桌面图标底板：磨砂玻璃（白天冷白、夜晚烟色），保留贴纸的白边 + 偏移投影；名字仍是场景上的浅字 */
+:root[data-theme="senorita"] #phone .ph-tile-plate {
+  background: rgb(244 248 255 / .82); -webkit-backdrop-filter: blur(10px) saturate(1.5); backdrop-filter: blur(10px) saturate(1.5);
+  box-shadow: var(--se-glass-edge), 0 0 0 2px rgb(255 255 255 / .7), 2px 3px 0 2px rgb(2 6 24 / .35);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] #phone .ph-tile-plate { background: rgb(14 22 46 / .55); box-shadow: var(--se-glass-edge), 0 0 0 2px rgb(190 210 255 / .35), 2px 3px 0 2px rgb(0 0 0 / .5); }
 }
 /* ═══ 默认主题的深色：给新加的手机界面补的一处（2026-11-30）。默认浅色一个像素都不动（这一段只在深色、且没有 data-theme 时生效） ═══ */
 @media (prefers-color-scheme: dark) {
