@@ -186,6 +186,8 @@ export function buildChatView(app, nav) {
         isCalendarShowing: () => isPhoneOpen() && phoneView() === 'chat' && tab === 'calendar' && !inRoom,
         /** 表情面板的「管理」：切到 Me 栏、进表情包那一页 */
         openStickerManager() { switchTab('me'); openMeSub('stickers'); },
+        /** 会话里「手机用的模型没配好」那行提示的按钮：切到 Me 栏、进「接口」那一页（给手机另选模型，2026-12-02） */
+        openMeModel() { switchTab('me'); openMeSub('model'); },
         openSession: (id, i) => openChatSession(id, i),
     };
     el.back = h('button', { class: 'ph-back', type: 'button', onclick: onBack }, icon('back'));

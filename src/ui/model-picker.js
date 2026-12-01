@@ -208,8 +208,10 @@ const memoOf = (c) => { let m = lastModels.get(c); if (!m) lastModels.set(c, m =
  * 把选择器画进 container。value 是 ModelRef；onChange(ref) 在用户改了接口或模型后调用。
  * 重复调用是廉价的：value 和接口缓存都没变就什么也不做（所以可以放心在 renderTopbar 里每次都调，不会打断浮层）。
  */
-export function renderModelPicker(container, { value, onChange, compact = false }) {
-    const opts = { value, onChange, compact };
+export function renderModelPicker(container, { value, onChange, compact = false, fixAt = '#chat-model-section' }) {
+    // fixAt：告警按钮跳去 Settings「接口」页的哪个位置。默认是页顶的「聊天用的模型」（RP 的选择器）；
+    // 手机 Me 页的选择器传 '#tab-provider'（2026-12-02：它的问题和 RP 的选择器无关，跳去 RP 那一行会让人以为得先配 RP）
+    const opts = { value, onChange, compact, fixAt };
     pickers.set(container, opts);
     const sig = `${version}|${value.endpoint}|${value.model}|${compact}`;
     if (container.__sig === sig && container.childNodes.length) return;
@@ -262,7 +264,7 @@ export function renderModelPicker(container, { value, onChange, compact = false 
     }
 
     const warn = problem && h('button', { type: 'button', class: 'mp-warn', title: `${problem}：点这里去手机 Settings 的「接口」页处理`,
-        onclick: () => openSettings('#chat-model-section') },   // 「接口」页已经搬进手机的 Settings：打开手机、进那一页
+        onclick: () => openSettings(fixAt) },   // 「接口」页已经搬进手机的 Settings：打开手机、进那一页
         compact ? `⚠ ${problem}` : `⚠ ${problem}，请到手机 Settings 的「接口」页处理`);
     container.classList.toggle('compact', compact);
     container.classList.toggle('bad', !!problem);

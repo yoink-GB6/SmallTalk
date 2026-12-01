@@ -6,7 +6,8 @@
 
 import { h } from '../../dom.js';
 import { state } from '../../state.js';
-import { renderModelPicker, endpointById, endpointsLoading, refProblem } from '../../model-picker.js';
+import { renderModelPicker, endpointById, endpointsLoading, refProblem, endpointList } from '../../model-picker.js';
+import { isBuiltinId } from '../../../openai-shared.js';
 import { openSettings } from '../phone.js';   // 循环依赖（phone → apps → chat-app → me → 本文件）：只在点击时调用
 import { phoneMem, setPhoneModelRef, phoneWriteBlocked } from '../phone-store.js';
 import { applyBlocked, attempt, blockNote } from './me-common.js';
@@ -25,11 +26,20 @@ export function makeModel() {
         h('div', { class: 'ph-me-seggroup', role: 'group', 'aria-label': '手机聊天用的模型' }, followBtn, ownBtn),
         info, box, link, imgs.el);
 
-    /** 切到「另选」：先拿 RP 现在的选择当起点，再让用户改（存下来之后选择器才出现） */
+    /**
+     * 切到「另选」：RP 现在的选择能用就拿它当起点，再让用户改（存下来之后选择器才出现）。
+     * RP 那边没选好（2026-12-02，用户：RP 没配好时不该逼人先去配 RP）：不照抄那个坏掉的引用，改从第一个就绪的、用户自己加的接口起步
+     * （模型留空 → 选择器上是「还没选模型」，点一下就能选）；一个用户接口都没有就还是照抄（选择器会说「还没添加接口」，下面有去 Settings 的链接）。
+     */
     function pickOwn() {
         if (phoneMem.record?.modelRef) return;
         const rp = state.chatModel ?? { endpoint: '', model: '' };
-        attempt(() => setPhoneModelRef({ endpoint: rp.endpoint ?? '', model: rp.model ?? '' })).then(sync);
+        let start = { endpoint: rp.endpoint ?? '', model: rp.model ?? '' };
+        if (refProblem(rp) || !endpointById(rp.endpoint)) {
+            const ep = endpointList().find(e => !isBuiltinId(e.id) && e.ready);
+            if (ep) start = { endpoint: ep.id, model: '' };
+        }
+        attempt(() => setPhoneModelRef(start)).then(sync);
     }
 
     let pickerBlocked = false;   // 上一次画选择器时是不是灰着的（灰过的，能写了要强制重画才会恢复）
@@ -45,14 +55,14 @@ export function makeModel() {
         } else if (!ref) {
             const rp = state.chatModel;
             const ep = endpointById(rp?.endpoint);
-            info.textContent = refProblem(rp) || !ep ? 'RP 那边还没选好模型，手机聊天现在也用不了。先去 Settings 的「接口」页选一个。'
+            info.textContent = refProblem(rp) || !ep ? 'RP 那边还没选好模型，手机跟着它现在也用不了。点上面的「另选一个」，直接给手机选一个接口和模型就能用（不用先去配 RP）。'
                 : `现在跟随 RP：${ep.name}${rp.model ? ' · ' + rp.model : ''}`;
             box.replaceChildren();
             box.__sig = undefined;
         } else {
             info.textContent = '手机聊天单独用下面这个：';
             if (pickerBlocked && !phoneWriteBlocked()) box.__sig = undefined;
-            renderModelPicker(box, { value: ref, onChange: r => attempt(() => setPhoneModelRef(r)).then(v => { if (v === undefined) sync(); }) });
+            renderModelPicker(box, { value: ref, fixAt: '#tab-provider', onChange: r => attempt(() => setPhoneModelRef(r)).then(v => { if (v === undefined) sync(); }) });
         }
         const why = applyBlocked(el);
         pickerBlocked = !!why;

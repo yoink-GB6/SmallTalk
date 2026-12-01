@@ -28,7 +28,8 @@ import {
     phoneMem, getSession, getImage, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites,
 } from '../phone-store.js';
-import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen } from '../phone-gen.js';
+import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem } from '../phone-gen.js';
+import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX } from '../../../phone-data.js';
 import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat } from '../../../phone-kind.js';
@@ -146,6 +147,8 @@ export function buildRoom(c) {
     el.ta.addEventListener('keydown', e => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isNarrow()) { e.preventDefault(); doSend(); }
     });
+    // 接口列表读回来 / 变了：「模型没配好」那行提示跟着变（打开会话时列表可能还在读）
+    onEndpointsChange(() => { if (sid) paintCompose(); });
     // 手机的数据变了：只管和这个会话有关的
     onPhoneChange(({ what, id }) => {
         if (!sid) return;
@@ -433,6 +436,19 @@ function paintLive() {
     if (stick) toBottom();
 }
 
+/**
+ * 手机用的模型现在发不出去时给人看的一句（2026-12-02）；能发 / 还不知道 = null。
+ * 接口列表还在读、读不出来时不下结论（同 model-picker.js refProblem 的「读早了」规矩），照常让发，发不出去由请求报错。
+ * 跟着 RP（没另选）时明说「RP 那边没选好」，并告诉用户手机可以单独选一个——不只是叫人去配 RP。
+ */
+function modelBlock() {
+    if (endpointsLoading() || endpointsUnavailable()) return null;
+    if (!phoneModelProblem()) return null;
+    return phoneMem.record?.modelRef
+        ? '手机用的模型还没配好，现在发不出去。'
+        : 'RP 那边还没选好模型，手机现在跟着 RP，所以也发不出去。手机可以单独用一个模型，不用先去配 RP：';
+}
+
 /** 输入区：卡删了 → 一句说明；写不了 → 灰掉并写原因；生成中 → 发送键换成停止 */
 function paintCompose() {
     const blocked = phoneWriteBlocked();
@@ -447,15 +463,24 @@ function paintCompose() {
             : '这张角色卡已经删了：聊天记录留着，能看、能删、能收藏，但不能再发消息。';
     } else {
         el.row.hidden = false;
-        el.why.dataset.fk = 'chat-blocked';
-        el.why.hidden = !blocked && !otherBusy;
-        el.why.textContent = blocked || (otherBusy ? '手机里正在给别的好友回复，等那边结束再发。' : '');
         el.stickers.hidden = !stickerOpen;
+        const noModel = !blocked && !mineBusy ? modelBlock() : null;
+        if (noModel) {
+            // 手机用的模型没配好（2026-12-02）：说清楚，并给一个直接去「给手机选模型」的按钮——RP 没配好时不逼用户先去配 RP
+            el.why.dataset.fk = 'chat-nomodel';
+            el.why.hidden = false;
+            el.why.replaceChildren(h('span', { 'data-fk': 'chat-nomodel-text' }, noModel),
+                h('button', { type: 'button', class: 'ph-chat-nomodel-btn', 'data-fk': 'chat-nomodel-pick', onclick: () => ctx.openMeModel() }, '给手机选模型'));
+        } else {
+            el.why.dataset.fk = 'chat-blocked';
+            el.why.hidden = !blocked && !otherBusy;
+            el.why.textContent = blocked || (otherBusy ? '手机里正在给别的好友回复，等那边结束再发。' : '');
+        }
     }
     for (const b of [el.ta, el.smile, el.photo]) b.disabled = !!blocked;
     el.send.hidden = mineBusy;
     el.stop.hidden = !mineBusy;
-    el.send.disabled = !!blocked || otherBusy;
+    el.send.disabled = !!blocked || otherBusy || (!locked && !!modelBlock());
     // 发送时的提示（不是错误：比如「这个接口不能看图」）
     const hint = sid ? hints.get(sid) : null;
     el.hint.hidden = !hint;
@@ -495,6 +520,7 @@ async function doSend() {
     const why = phoneWriteBlocked();
     if (why) { toast(why); return; }
     if (isPhoneBusy()) return;                 // 发送键这时是「停止」或灰的；Enter 也一样不发，文字留在框里
+    if (modelBlock()) { paintCompose(); return; }   // 手机用的模型没配好：Enter 也不发（文字留在框里），提示行上有去选模型的按钮
     sending = true;
     try { await sendAndReply(); } finally { sending = false; }
 }

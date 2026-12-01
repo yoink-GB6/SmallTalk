@@ -509,6 +509,8 @@
 /* 每张缩略图右上角一个小 ×：命中区 22px，压在图的角上 */
 #phone button.ph-chat-attach-x { position: absolute; top: -7px; right: -7px; width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border-radius: 50%; font-size: 15px; line-height: 1; color: var(--text); background: var(--panel); border: var(--border-width) solid var(--line); }
 .ph-chat-blocked { margin: 0 2px 6px; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+/* 「手机用的模型没配好」那行里的按钮（chat-room.js modelBlock，2026-12-02）：像一个小链接按钮，点了去 Me →「接口」给手机选模型 */
+#phone .ph-chat-blocked button.ph-chat-nomodel-btn { margin-left: 4px; color: var(--accent); text-decoration: underline; font-size: 12px; }
 .ph-chat-notice {
   display: flex; align-items: center; gap: 6px; margin: 0 0 6px; padding: 6px 8px; font-size: 12px; overflow-wrap: anywhere;
   border-radius: var(--radius-card); background: color-mix(in srgb, var(--bad) 12%, var(--panel)); border: var(--border-width) solid color-mix(in srgb, var(--bad) 35%, var(--line));
