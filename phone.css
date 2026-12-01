@@ -1261,6 +1261,45 @@ button.ph-notice:hover { background: var(--panel); }
   -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
 }
 :root[data-theme="mivida"] .ph-tile-name { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .08em; font-size: 12px; }
+/* 连包（2026-12-02，用户的比喻：成排买的小包装连在一起，中间有撕口）：上下左右相邻的两个图标之间，desk.js 补一个空的小袋子 .ph-desk-joint 把它们接起来
+   （data-dir="h" = 左右之间，grid-area 跨两列；"v" = 上下之间，跨两行）。和图标同一种包装（封边压纹、箔的拉丝、斜高光、底色），没有圆形压痕、不是按钮，
+   上面印一行批号 001（横向的袋子窄，字竖着印）。接缝是撕口：横向接缝在袋子两端画一列虚线；纵向接缝靠图标上下沿本来的锯齿（袋子垫在图标下面 2px，锯齿缺口里露出袋子），
+   再加一行虚线。2×2 的四个图标只有四条边上的四个袋子，中间的十字空隙留空。
+   尺寸只用格子的变量算（grid 的 gap 为 0）：横向宽 = 两格宽的一半 − 图标宽（= 两个图标之间的空隙）+ 两边各垫 1px；纵向高 = 两行高的一半 − 图标高 + 上下各垫 2px。
+   Firefox 不认 -webkit-mask-box-image：袋子和图标一样没有外缘锯齿，可以接受。 */
+:root[data-theme="mivida"] .ph-desk-joint {
+  --mv-perf: color-mix(in srgb, var(--control-line) 80%, transparent);
+  z-index: 1; align-self: start; justify-self: center; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+  border: 0 solid var(--control-line); box-shadow: 0 2px 6px rgb(0 0 0 / .06);
+  color: color-mix(in srgb, var(--dim) 75%, transparent);
+}
+:root[data-theme="mivida"] .ph-desk-joint[data-dir="h"] {
+  margin-top: var(--desk-top); width: calc(50% - var(--desk-plate) + 2px); height: var(--desk-plate); border-width: var(--border-width) 0;
+  background:
+    repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) top / 100% 5px no-repeat,
+    repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) bottom / 100% 5px no-repeat,
+    repeating-linear-gradient(180deg, var(--mv-perf) 0 3px, transparent 3px 6px) 2px 6px / 1px calc(100% - 12px) no-repeat,
+    repeating-linear-gradient(180deg, var(--mv-perf) 0 3px, transparent 3px 6px) calc(100% - 2px) 6px / 1px calc(100% - 12px) no-repeat,
+    linear-gradient(118deg, transparent 0 30%, var(--mv-sheen-btn) 42%, transparent 54%) no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-foil) 0 1px, transparent 1px 2px),
+    var(--panel);
+  -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
+}
+:root[data-theme="mivida"] .ph-desk-joint[data-dir="v"] {
+  margin-top: calc(var(--desk-top) + var(--desk-plate) - 2px); width: var(--desk-plate); height: calc(50% - var(--desk-plate) + 4px); border-width: 0 var(--border-width);
+  align-items: flex-end; padding-bottom: 5px;
+  background:
+    repeating-linear-gradient(90deg, var(--mv-perf) 0 3px, transparent 3px 6px) 6px 3px / calc(100% - 12px) 1px no-repeat,
+    repeating-linear-gradient(90deg, var(--mv-perf) 0 3px, transparent 3px 6px) 6px calc(100% - 3px) / calc(100% - 12px) 1px no-repeat,
+    linear-gradient(var(--mv-crimp) 0 0) 3px 0 / 1px 100% no-repeat,
+    linear-gradient(var(--mv-crimp) 0 0) calc(100% - 3px) 0 / 1px 100% no-repeat,
+    linear-gradient(118deg, transparent 0 30%, var(--mv-sheen-btn) 42%, transparent 54%) no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-foil) 0 1px, transparent 1px 2px),
+    var(--panel);
+}
+:root[data-theme="mivida"] .ph-desk-lot { font: 500 8px/1 var(--mv-font-mono); letter-spacing: .14em; }
+:root[data-theme="mivida"] .ph-desk-joint[data-dir="h"] .ph-desk-lot { writing-mode: vertical-rl; margin-bottom: -.14em; }
+:root[data-theme="mivida"] .ph-desk-joint[data-dir="v"] .ph-desk-lot { margin-right: -.14em; }
 :root[data-theme="mivida"] .ph-app-title { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .1em; font-weight: 600; }
 :root[data-theme="mivida"] .ph-app-head { border-bottom-color: var(--mv-film); }
 :root[data-theme="mivida"] .ph-menu, :root[data-theme="mivida"] .ph-me-menu { border-color: var(--control-line); }
