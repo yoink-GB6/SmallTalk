@@ -616,6 +616,8 @@ export {};
 // 写入约束：同一个浏览器配置下同时只允许一个标签页写（Web Lock 'smalltalk-writer'），其余标签页只读。
 //   只读时手机里要自己说清楚（2026-12-02）：persist.readOnlyByLock = 只读的原因是「在别处也开着」；state.js readOnlyText() 给一句原因 + 办法，
 //   手机状态栏上有常驻的「只读」标记（phone.js addReadOnlyMark），不靠页面顶上的横幅（窄屏下被手机盖住）。
+//   只读页面等锁（archive.js waitForWriterLock，2026-12-02）：只有页面看得见时才排队（切后台 / 冻结 / 离开时撤掉，回前台再排），排到了立刻放锁再整页刷新接手；
+//   不在原页面里转可写（新页面先拿锁再从存储读，不带旧内存状态）。为什么：后台被冻结的只读页面排在队列里会拿走在写页面重载时放出的锁，前台新页面就一直只读。
 
 /**
  * @typedef {Object} StoreMeta

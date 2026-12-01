@@ -134,10 +134,40 @@ function acquireWriterLock() {
     return Promise.resolve('none');
 }
 
-/** 只读的标签页：等锁空出来就刷新（见上面的说明） */
+/**
+ * 只读的标签页：等锁空出来就刷新（见上面的说明）。
+ *
+ * 2026-12-02 查出的 bug（用户：网页版每次点「有新版本 → 更新」后，新页面都说「另一个标签页开着」、一直只读，关掉重开才好）：
+ *   以前这里一直挂着一个排队的 locks.request，排到了就 reload、并且【拿着锁直到页面卸载】。锁是先来先得的队列，
+ *   而写入的那个标签页重载（点更新 / 刷新）后，新页面用的是 ifAvailable（不排队）：旧页面一放锁，锁先给了队列里排着的那个后台只读标签页。
+ *   手机上后台标签页 / 另一个主屏幕应用实例常被系统冻结，回调根本跑不起来，锁就一直攥在它手里——前台这个刚重载的页面重试 2.5 秒后判成只读，
+ *   一直等到那个后台页面被解冻或被杀掉（用户「关掉重开」正好把它杀掉了）。实测：无头 Edge 里让后台只读页面的主线程卡住来模拟冻结，必现。
+ * 现在：
+ *   1. 只有页面【看得见】时才排队；切到后台 / 被冻结前（visibilitychange hidden、freeze、pagehide）撤掉排队，回到前台再排。
+ *      看不见的页面不需要接手，接手也没人看；轮到它时它很可能正被冻结着。
+ *   2. 排到了立刻放锁（回调不返回挂起的 Promise）再刷新：锁不在这个马上要卸载的旧页面手里多攥一刻，
+ *      刷新出来的新页面（或别的正在重试的页面）用 ifAvailable 就能拿到。
+ * 仍是「整页刷新接手」，不在原页面里转正（理由见上面这一节的开头）。
+ */
 function waitForWriterLock() {
     if (globalThis.navigator?.locks?.request) {
-        navigator.locks.request(LOCK_NAME, () => { location.reload(); return new Promise(() => {}); });
+        let ac = null, done = false;
+        const arm = () => {
+            if (done || ac || document.visibilityState !== 'visible') return;
+            const mine = ac = new AbortController();
+            navigator.locks.request(LOCK_NAME, { signal: mine.signal }, () => {
+                done = true;
+                location.reload();
+                // 不返回 Promise：回调一结束锁就放了（见上面第 2 条）
+            }).catch(() => { if (ac === mine) ac = null; });   // 被撤（AbortError）：下次看得见时再排
+        };
+        const disarm = () => { if (ac) { const a = ac; ac = null; a.abort(); } };
+        document.addEventListener('visibilitychange', () => (document.visibilityState === 'visible' ? arm() : disarm()));
+        document.addEventListener('freeze', disarm);   // Page Lifecycle：freeze / resume 派发在 document 上
+        document.addEventListener('resume', arm);
+        addEventListener('pagehide', disarm);
+        addEventListener('pageshow', arm);
+        arm();
     } else if (typeof BroadcastChannel === 'function') {
         const bc = new BroadcastChannel(LOCK_NAME);
         bc.onmessage = e => { if (e.data === 'bye') setTimeout(() => location.reload(), 200); };
