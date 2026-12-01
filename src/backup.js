@@ -88,16 +88,26 @@ export const presetSig = rec => JSON.stringify(rec?.preset);
  * 文件名（本地时间）：
  *   含 API key（一定是加密的）：smalltalk-备份-含APIkey-谨慎传播-20261122-1530.json
  *   不含 key、设了密码：        smalltalk-备份-已加密-20261122-1530.json
- *   不含 key、没设密码（明文）：smalltalk-备份-20261122-1530.json
+ *   不含 key、没设密码（明文）：smalltalk-备份-20261122-1530.json.gz   （2026-12-02 起压缩：gzip，见下）
+ *                             smalltalk-备份-20261122-1530.json      （浏览器不支持压缩时退回；以及 zip 里那一份，见下）
  * 警示词放在文件名里，是因为文件名是用户转发、上传网盘时唯一一定会看到的东西。
+ *
+ * 压缩（2026-12-02，types.js「备份文件的压缩」）：
+ *   · 明文备份 = 备份 JSON 整个 gzip，扩展名 .json.gz（压完不再是可读文本；用任何解压工具解开就是原来那份 .json）。gzip 选项只对明文生效。
+ *   · 加密备份 = 先 gzip 再加密（backup-crypto.js version 2）。外面仍是那个 JSON 容器（头部 + base64 密文），扩展名照旧 .json、警示词照旧。
+ *   · zip 形态（带音乐 / 书）里那份普通备份：名字照旧 .json（media-backup.js okInnerName 只认 .json），明文不再单独 gzip——
+ *     zip 自己对它用 deflate（zip.js buildZip 对文字条目先试 deflate），不双重压缩；加密的照样是 version 2 的容器。
+ * 恢复时认格式只看文件头（1F 8B = gzip、PK = zip、否则当 JSON 文字），不看扩展名。
  * @param {Date} date
- * @param {{hasKeys?: boolean, encrypted?: boolean}} [opts]
+ * @param {{hasKeys?: boolean, encrypted?: boolean, gzip?: boolean}} [opts]   gzip：明文备份压缩了（.json.gz）
  */
-export function backupFileName(date, { hasKeys = false, encrypted = false } = {}) {
+export function backupFileName(date, { hasKeys = false, encrypted = false, gzip = false } = {}) {
     const p = n => String(n).padStart(2, '0');
     const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}`;
     const tag = hasKeys ? '-含APIkey-谨慎传播' : encrypted ? '-已加密' : '';
-    return `smalltalk-备份${tag}-${stamp}.json`;
+    // 加密的外面是 JSON 容器（可读的头部 + base64），不叫 .gz；hasKeys 一定是加密的，同理
+    const ext = gzip && !hasKeys && !encrypted ? '.json.gz' : '.json';
+    return `smalltalk-备份${tag}-${stamp}${ext}`;
 }
 
 /**
