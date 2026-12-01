@@ -64,7 +64,7 @@ export const THEMES = [
         { src: 'themes/mivida/birds.svg', fit: 'corner', mode: 'dark' },       // 两只鸟拉弓（一只拉弦，一只长脖子弯成弓、叼着第三只当箭）
     ] } },
     // 雪山 / 夜空 / 一点墨西哥的热色：深色是夜空蓝黑 + 雪白的字，浅色是白里带蓝的雪原，玫红为主、万寿菊橙为辅。设想见 docs/theme-altitude-plan.md
-    // 素材在 themes/senorita/：雪山（用户的照片描成色块再清理，深浅共用，CSS 上色）和白天的大星体；做法见 style.css 里 señorita 段末尾
+    // 素材在 themes/senorita/：雪山（用户的照片描成色块再清理；第十二轮起是上好色、带纹理的整张图，面板浅色 / 手机浅色 / 深色三份）和白天的大星体；做法见 style.css 里 señorita 段末尾
     { id: 'senorita', name: 'señorita' },
     // 骇客 + 游戏宅：复古游戏机、像素、故障、霓虹、口香糖泡泡。深色是近黑的深紫蓝底 + 霓虹紫（主）/ 电光蓝 / 泡泡糖粉，浅色是白天的游戏机外壳（淡灰紫）。
     // 只用通用的视觉语言，不出现任何具体游戏 / 角色的名字、形象、标志。手机锁屏 / 桌面是网格地平线（themes/bubblegum/grid.svg + CSS）。
