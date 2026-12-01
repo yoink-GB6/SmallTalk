@@ -1106,7 +1106,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   --se-mtn-w: 440px;               /* 山的宽度（图是 1080 × 372，高度按比例） */
   --se-mtn-left: -8px;
   --se-ridge: url("themes/senorita/ridge-soft.svg");   /* 整座山（不透明：后面的星体要被山挡住）。面板浅色是很淡的蓝白那份 */
-  --se-veil: linear-gradient(rgb(233 239 247 / .82), rgb(233 239 247 / .82));   /* 面板里给星体蒙一层半透明的面板底色：形状照样看得出，.dim 小字压在星体最暗处也 ≥ 4.5:1（第十三轮蓝色星体逐像素量过：蒙 .82 后最差 4.70；手机锁屏 / 桌面不蒙） */
+  --se-veil: linear-gradient(rgb(233 239 247 / .9), rgb(233 239 247 / .9));   /* 面板里给星体蒙一层半透明的面板底色：形状照样看得出，.dim 小字压在星体最暗处也 ≥ 4.5:1（第十三轮蓝色星体蒙 .82；第十四轮星体压深压实，逐像素量过要蒙 .9，最差 4.65；手机锁屏 / 桌面不蒙） */
   --se-sky: url("themes/senorita/planet.svg") left -231px bottom -211px / 902px 902px no-repeat;   /* 大到装不下：压得很低、左边和底边被裁掉，占掉山后面大半个天空。星体本身直径 820px：图四周各留了 1/22 给外圈辉光（660 里的 30），所以图是 902、位置各往外挪 41 */
 }
 @media (prefers-color-scheme: dark) {
