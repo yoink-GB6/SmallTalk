@@ -52,6 +52,13 @@
             "identifier": "jailbreak"
         },
         {
+            "name": "用户占位（Mistral 类模板要求用户先说话）",
+            "system_prompt": false,
+            "role": "user",
+            "content": "Let's get started.",
+            "identifier": "userPlaceholder"
+        },
+        {
             "identifier": "chatHistory",
             "name": "Chat History",
             "system_prompt": true,
@@ -115,6 +122,7 @@
                 { "identifier": "nsfw", "enabled": false },
                 { "identifier": "worldInfoAfter", "enabled": true },
                 { "identifier": "dialogueExamples", "enabled": false },
+                { "identifier": "userPlaceholder", "enabled": true },
                 { "identifier": "chatHistory", "enabled": true },
                 { "identifier": "jailbreak", "enabled": false }
             ]
@@ -132,6 +140,7 @@
                 { "identifier": "nsfw", "enabled": false },
                 { "identifier": "worldInfoAfter", "enabled": true },
                 { "identifier": "dialogueExamples", "enabled": false },
+                { "identifier": "userPlaceholder", "enabled": true },
                 { "identifier": "chatHistory", "enabled": true },
                 { "identifier": "jailbreak", "enabled": false }
             ]
