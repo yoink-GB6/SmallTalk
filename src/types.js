@@ -1079,7 +1079,7 @@ export {};
  * 加密的备份文件（src/backup-crypto.js）。解密后得到的是 BackupFile 的 JSON 文本（UTF-8）。
  * @typedef {Object} EncryptedBackupFile
  * @property {'smalltalk-backup-encrypted'} format
- * @property {1} version
+ * @property {1|2} version              1 = 加密的是 JSON 的 UTF-8；2（2026-12-02）= 加密的是 JSON 的 UTF-8 再 gzip（见「备份文件的压缩」）
  * @property {string} exportedAt          ISO 时间
  * @property {boolean} hasKeys            明文标记：里面有没有 API key。只用于提示（恢复时的密码框上说一句），不泄露内容
  * @property {{name: 'PBKDF2', hash: 'SHA-256', iterations: number, salt: string}} kdf
@@ -1154,6 +1154,55 @@ export {};
 //   书 = 书名 + 段的 SHA-256（切法也算：切法不同坐标就不同）。重复的不再存；划线取并集（highlight.js mergeHighlights：位置相同 = 同一条，本机那条不动，只给没备注的补上备注）；
 //        读到哪：本机读过就保留本机的，本机没读过才用备份里的。
 // 空浏览器判定（backup.js isEmptyForRestore 的 media）：有 music:* 或 book:* 的键就不是空浏览器（只有歌 / 书也是用户的内容）。
+//
+// ───────────────────────────── 备份文件的压缩（2026-12-02；src/backup-gzip.js，加密在 src/backup-crypto.js，流程 src/ui/backup.js） ─────────────────────────────
+//
+// 用浏览器自带的 CompressionStream / DecompressionStream('gzip')；不支持的浏览器（很旧的）导出时退回不压缩（和以前逐字节一样）。
+// 三种样子（导出）：
+//   · 明文单文件：备份 JSON 整个 gzip，文件名 smalltalk-备份-YYYYMMDD-HHMM.json.gz（压完不再是可读文本；任何解压工具解开就是原来的 .json）。
+//     下载前：自检（exportSelfCheck）对压缩前的原文做；压好的字节当场再解一遍，必须和原文一字不差才下载（backup-gzip.js gzipVerified）。
+//   · 加密单文件：先 gzip 再加密（密文不可压）。外面仍是 EncryptedBackupFile 那个 JSON 容器，区别只在 version：
+//       version 1 = 加密的是 JSON 的 UTF-8（以前的文件 / 不支持压缩的浏览器），version 2 = 加密的是 JSON 的 UTF-8 再 gzip。
+//       version 在 AAD 里（改了就解不开）；头部字段一个没加。文件名、警示词照旧（.json，含 key 时「含APIkey-谨慎传播」）。旧版本页面读到 version 2 = 「更新版本导出的」，不会乱解。
+//   · zip 形态（带音乐 / 书）：里面那份普通备份照旧叫 .json——明文的【不另外 gzip】，zip 自己对它用 deflate（zip.js buildZip 对文字条目先试 deflate），不双重压缩；
+//       加密的就是 version 2 的容器。音频照旧 stored、不加密。
+// 恢复（入口只看文件头，不看扩展名）：PK\3\4 = zip；1F 8B 08 = gzip（流式解压成文字）；否则当 JSON 文字。之后一律 parseBackup → （加密的）问密码 → 解密
+//   （version 2 在 decryptBackup 里解压）→ 再 parseBackup → 原来的恢复事务，一步都不绕。
+// 兼容矩阵（恢复）：旧的明文 .json、旧的加密 .json（version 1）、旧的 zip、新的 .json.gz、新的加密 .json（version 2）、新的 zip、用户自己解开的 .json.gz（= 明文 .json）全部能恢复。
+//   反过来，旧版本的页面：.json.gz 读不了（说「不是 JSON」），version 2 的加密文件说「更新版本导出的」，zip 里明文那份照样能读。
+// 防解压炸弹：解压是流式的，边解边数字节，超过 MAX_UNPACKED_BYTES（500 MiB）立刻取消并拒绝（不会先整个解出来再判断）；
+//   被截断 / 改坏的 gzip（尾部有 CRC32 和长度）、解出来不是 UTF-8 → 明白的中文错误（GzipError），什么都不写、本机内容不动。
+//   上限取 500 MiB：正常备份远到不了；再大 JS 字符串本身就装不下（V8 约 5.36 亿字符），JSON.parse 也会把手机撑爆。
+// 酒馆互通的 zip 导入导出（src/tavern-*.js）不受影响。
+//
+// ───────────────────────────── 一键备份、提醒备份（2026-12-02；纯逻辑 src/backup-remind.js，读写 / 横幅 src/ui/backup-remind.js，流程 src/ui/backup.js） ─────────────────────────────
+//
+// 一键备份（手机 Settings →「备份」页最上面「一键备份」「完整备份…」两个按钮并排；提醒条上的「现在备份」也是它）：
+//   · 记住上次【完整备份】时的选择：localStorage 'smalltalk.backupPrefs' = {v: 1, keys, encrypt, music, books, stickers}（这台设备的偏好，
+//     不进备份，data-inventory.js LOCAL_STORAGE_PREFS 登记）。【绝不记密码】，任何形式都不存；encrypt 只记「上次设了密码」。
+//     完整对话框里没出现的勾（没有 key / 音乐 / 书 / 表情图时不显示）沿用上一次的记录（prefsAfterFull）。
+//     完整对话框新加一个勾「带上 API key（必须设密码加密）」：有 key 才出现、默认勾着（和以前一样）；取消 = 这次不带 key，密码可以留空。
+//   · 按记录走（quickPlan）：上次不带 key、没设密码 → 不弹框，直接生成并下载，只出一条完成提示（文件名、大小）。
+//     上次带 key（这次也有 key）或设过密码 → 弹一个只有两个密码框的小对话框（两遍一致；带 key 时至少 8 位），其它选项沿用上次；
+//     次要按钮「这次不带 key，直接备份」（带 key 时）/「这次不加密，直接备份」（只是设过密码时）= 去掉 key、不加密、直接下载，只管这一次、不改记录。
+//   · 第一次用（没有记录）：按「不带 key、不带音乐和书、带图片表情、不设密码」，提示里说「带 key / 音乐 / 书请用完整备份」；成功后把这个默认记下来。
+//   · 这次不带 key 时：接口和图片搜索接口里的 apiKey 去掉（名字、地址、模型名单照带），但下载前照样拿所有 key 在要下载的文本里搜一遍。
+//   · 安全规则一条不变：导出的文件里永远没有明文 key；带 key 必须加密；预设清洗和导出自检照旧；文件名规则照旧。
+//
+// 提醒备份：
+//   · localStorage 'smalltalk.backupState' = {v: 1, at?, sig?, firstAt?, snoozeUntil?}（毫秒时间戳；sig 是数据指纹，一串摘要，不是数据）。
+//     一键和完整备份成功下载后都更新 at（读快照之前那一刻）和 sig，并清掉 snoozeUntil。
+//   · 数据指纹（ui/backup-remind.js dataFingerprint → backup-remind.js fingerprintOf）：全部键名 + 每张卡的存档目录 index:*（条数 / 修改时间 / 划线数）
+//     + global 去掉当前选择（globalForBackup）+ 预设 + 'phone' / 'phoneindex' / 'phonemoments' / 'phonecal' / 'musicindex' / 'bookindex'。
+//     不读卡记录（带头像可能很大）：只改了卡、没聊天的那一下看不出来，下次聊天时目录会变。
+//   · 页面启动就绪后判断一次（app.js），全部满足才出（shouldRemind，「现在」由调用方传入；浏览器测试可设 globalThis.__smalltalkTestNow）：
+//       有卡或存档；浏览器没答应长期保留本站数据（navigator.storage.persisted() 不是 true，用户定的；不支持 / 被拒照常提醒）；
+//       不在「过几天再说」期限内；距上次备份超过 REMIND_DAYS = 7 天（从没备份过 = 从第一次看到有内容那天 firstAt 起算；第一次看到时只记下 firstAt、不提醒）；
+//       这期间数据有变化（备份过：指纹和记下的不同；从没备份过：有内容就算）。
+//     只读标签页、停止保存时不出；正在恢复 / 正在生成（RP 或手机）时过 1 分钟再看（最多 10 次）。
+//   · 样子：手机锁屏（时间 / 日期下面）和桌面（图标格子上面）各一条小横幅，在文档流里，挡不到时间和指纹；颜色用主题变量。
+//     「已经 N 天没备份了」+「现在备份」（= 一键备份；成功后横幅消失）+「过几天再说」（SNOOZE_DAYS = 3 天内不再提醒）。不用原生弹框、不挡操作。
+//     首次指引弹窗（first-run-guide.js 的 .fr-guide）开着时横幅藏着，关了再露出来。
 //
 // ───────────────────────────── 和酒馆整体互通（手机 Settings；src/tavern-convert.js、src/ui/tavern-ui.js） ─────────────────────────────
 //

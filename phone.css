@@ -133,6 +133,26 @@
 .ph-lock-time { font-size: 84px; line-height: 1; font-weight: 300; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .ph-lock-date { margin-top: 12px; font-size: 15px; color: color-mix(in srgb, var(--ph-ink) 78%, transparent); }
 .ph-lock-foot { margin-top: auto; padding-bottom: 10%; display: flex; flex-direction: column; align-items: center; }
+/* 提醒备份的小横幅（2026-12-02，ui/backup-remind.js）：锁屏上排在时间 / 日期下面，桌面上排在图标格子上面，都在文档流里，挤不到时间和指纹。
+   颜色全用主题变量（面板底色、强调色、圆角），所以五套主题自动跟着变；半透明底 + 细边，压在壁纸上也看得清 */
+.ph-bk-remind {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; justify-content: space-between;
+  margin: 14px 12px 0; padding: 8px 10px 8px 12px; box-sizing: border-box; align-self: stretch; text-align: left;
+  background: color-mix(in srgb, var(--panel) 86%, transparent); color: var(--text);
+  border: var(--border-width, 1px) solid color-mix(in srgb, var(--accent) 55%, var(--line, transparent)); border-radius: var(--radius-card, 10px);
+  box-shadow: 0 4px 14px rgb(0 0 0 / .14); font-size: 13px; line-height: 1.4;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.ph-bk-remind[hidden] { display: none; }
+.ph-bk-remind[data-where="home"] { margin: 6px 10px 0; flex: none; }
+.ph-bk-remind-text { font-weight: 600; }
+.ph-bk-remind-btns { display: inline-flex; gap: 6px; margin-left: auto; }
+#phone .ph-bk-remind button { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+#phone .ph-bk-remind button.ph-bk-remind-go { background: var(--accent); color: var(--accent-text, #fff); }
+#phone .ph-bk-remind button.ph-bk-remind-later { border: 1px solid color-mix(in srgb, var(--text) 30%, transparent); }
+#phone .ph-bk-remind button:disabled { opacity: .55; cursor: default; }
+/* 「备份」页两个按钮下面那行小字：一键备份会按什么选择来（ui/backup.js quickDesc） */
+.bkx-quick-desc { font-size: .92em; margin: 4px 0 8px; overflow-wrap: anywhere; }
 .ph-finger {
   position: relative; width: 68px; height: 68px; display: grid; place-items: center; border-radius: 50%;
   background: color-mix(in srgb, var(--panel) 62%, transparent); color: var(--ph-ink);

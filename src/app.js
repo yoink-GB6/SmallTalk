@@ -156,3 +156,4 @@ openPhoneAtBoot();    // 打开页面先是手机锁屏（2026-11-29 用户定�
 initPwaUi();          // 网页版：注册离线缓存、盯着有没有新版本（不 await，不挡启动；本地版什么都不做）
 refreshEndpoints();   // 读接口列表 → 「接口」页顶部 / 记忆页的模型选择器、手机图标上的红点和健康灯
 import('./ui/phone/phone-auto.js').then(m => m.initPhoneAuto());   // 手机的主动消息 / 约定：就绪后检查一次、回到页面时再查（规则见 types.js「主动消息、约定」）
+import('./ui/backup-remind.js').then(m => m.initBackupRemind());   // 提醒备份：就绪后判断一次，该提醒就在手机锁屏 / 桌面上放一条小横幅（规则见 types.js「一键备份、提醒备份」）

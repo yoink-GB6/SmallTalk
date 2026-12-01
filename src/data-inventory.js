@@ -498,4 +498,14 @@ export const LOCAL_STORAGE_PREFS = {
             + '读入一律过 src/phone-desk.js parseStore / layoutFor：第一版的旧格式 { 应用 id: 格子序号 } 按 4 列转换；坏数据回默认，越界 / 重叠 / 缺的应用放进第一个空格，多出来的 id 丢掉；只读标签页里也能改',
         where: 'src/ui/phone/desk.js DESK_KEY（Settings →「桌面」页的「恢复默认排列」删掉它）', default: '按应用清单顺序从左上起排',
     },
+    'smalltalk.backupPrefs': {
+        what: '一键备份用的「上次完整备份时的选择」（2026-12-02）：JSON {v: 1, keys, encrypt, music, books, stickers}，五个布尔值。'
+            + '【绝不记密码】（任何形式都不存；encrypt 只记「上次设了密码」）。读入过 src/backup-remind.js parsePrefs：坏了 = 没有记录，只认这五个字段',
+        where: 'src/backup-remind.js PREFS_KEY；读写在 src/ui/backup-remind.js loadPrefs / savePrefs（完整备份成功后记；第一次一键备份成功后记下默认）', default: '没有记录：一键备份按「不带 key、不带音乐和书、带表情图片、不加密」',
+    },
+    'smalltalk.backupState': {
+        what: '提醒备份用（2026-12-02）：JSON {v: 1, at?, sig?, firstAt?, snoozeUntil?}——上次成功备份的时间、当时的数据指纹（不是数据本身，只是一串摘要）、'
+            + '从没备份过时第一次看到有内容的时间、「过几天再说」的期限（毫秒时间戳）。读入过 src/backup-remind.js parseState：坏了 = 当作从没备份过',
+        where: 'src/backup-remind.js STATE_KEY；读写在 src/ui/backup-remind.js（noteBackupDone / 启动时的判断 / 「过几天再说」）', default: '没有记录：从第一次看到有卡或存档那天起算 7 天',
+    },
 };
