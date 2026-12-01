@@ -177,7 +177,7 @@
 .ph-dot[hidden] { display: none; }
 .ph-tile-plate .ph-dot { position: absolute; z-index: 2; top: -3px; right: -3px; box-shadow: 0 0 0 2px var(--bg); }
 #top-bar #phone-toggle { position: relative; }
-#top-bar #phone-toggle .ph-dot { position: absolute; top: 3px; right: 6px; box-shadow: 0 0 0 2px var(--panel); }
+#top-bar #phone-toggle .ph-dot { position: absolute; top: 3px; right: 6px; box-shadow: 0 0 0 2px var(--topbar-bg, var(--bg-page)); }   /* 描边圈 = 顶栏底色（跟着聊天区走，见 style.css「── 顶栏 ──」） */
 
 /* 下一页里的占位说明（锁屏 / 桌面 / 手机设置，以后换成真内容时整段删掉） */
 .ph-set-todo { padding: 24px 8px; text-align: center; font-size: var(--font-size-md); }

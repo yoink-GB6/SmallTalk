@@ -7,9 +7,11 @@
 // 页面一打开就是对的主题、不闪一下，靠 index.html <head> 里样式表之前的一小段内联脚本（它只读 localStorage 设 data-theme，不依赖任何模块）。
 // 本模块在页面启动时做三件事：用主题清单（src/themes.js）填下拉框；存的值不在清单里（比如以后某个主题被删了）就当默认——去掉 data-theme、选中「默认」；
 // 给清单里带 decoPick 的主题随机抽一张装饰图（见 pickThemeDecos）。
-// 本模块不导入任何兄弟 ui 模块，不涉及循环依赖。
+// 另外启动"RP 顶栏底色跟着聊天区走"（topbar-tint.js，所有主题都生效；切主题、深浅变化时它自己重算）。
+// 本模块只导入 topbar-tint.js 这一个兄弟 ui 模块（它不导入任何东西），不涉及循环依赖。
 
 import { THEMES, DEFAULT_THEME, THEME_STORAGE_KEY, themeOrDefault } from '../themes.js';
+import { watchTopbarTint } from './topbar-tint.js';
 
 const readStored = () => { try { return localStorage.getItem(THEME_STORAGE_KEY); } catch { return null; } };
 const writeStored = id => { try { if (id === DEFAULT_THEME) localStorage.removeItem(THEME_STORAGE_KEY); else localStorage.setItem(THEME_STORAGE_KEY, id); } catch { /* 记不住就算了 */ } };
@@ -111,6 +113,7 @@ export function initTheme() {
     fillThemeSelect();
     const sel = document.querySelector('#theme-select');
     sel?.addEventListener('change', () => chooseTheme(sel.value));
+    watchTopbarTint();
 }
 
 /** 用户选了一个主题：生效、记住、让别的下拉框跟着变 */

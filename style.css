@@ -1424,12 +1424,10 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 :root[data-theme="bubblegum"] input:is([type="checkbox"], [type="radio"]):hover:not(:disabled):not(:checked) { border-color: var(--accent); }
 
 /* ── bubble gum：顶栏、页签、当前项 ── */
-/* 顶栏 = 一整条像素紫（2026-11-30 第七轮，用户说"整条顶栏都是像素风的紫色、不要细而精致的线"；原来是面板底色 + 一条 1px 的霓虹渐变线）：
-   · 实心的紫底，下沿一条 4px 的深紫（厚的像素边），再往上两排 4px 的深紫方块逐行变稀（50% → 25%），像老游戏里的抖动过渡；
-   · 顶栏外面再往下挂两排同样的方块（::after，50% → 25%），紫色"溶"进下面的聊天区 / 面板，没有一条细线；
-   · 顶栏里的字和图标：在顶栏上把 --text / --dim / --accent / --panel 这几个变量换成白和浅紫，「手动」标记、手机图标、红点的描边都跟着走；
-     白字在紫底上：浅色 #7c3aed 上 5.7:1，深色 #6d28d9 上 7.1:1。
-   ::after 挂在顶栏下面 8px、不拦点击（pointer-events:none）；聊天区自己有 14px 的内边距，盖不到字。 */
+/* 顶栏（第九轮，用户说"顶栏的颜色跟着下面页面走，色调统一"；第七、八轮是整条实心紫）：
+   · 底色和字色：和所有主题一样跟着聊天区走（--topbar-bg / data-topbar-tone，见下面「── 顶栏 ──」那段和 src/ui/topbar-tint.js）；
+   · 下沿：仍是粗像素的台阶边，用主题紫——最底下一条 3px 的 --gum-bar-deep，往上一排 50% 的 --gum-bar 方块、再一排 25% 的，像一块像素地面，
+     小猫踩在上面走（见下面「走来走去的像素小猫」）。没有细线，也不再往聊天区里挂抖动方块（第七轮的 ::after 去掉了：顶栏和聊天区同色，不用"溶"过去）。 */
 :root[data-theme="bubblegum"] {
   --gum-bar: #7c3aed;
   --gum-bar-deep: #5b21b6;
@@ -1439,61 +1437,76 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 }
 :root[data-theme="bubblegum"] #top-bar {
   position: relative; z-index: 4;
-  --text: #ffffff; --dim: #efe8ff; --accent: #ffffff; --panel: var(--gum-bar); --warn: #ffe066; --line: rgb(255 255 255 / .6);
+  --panel: var(--topbar-bg, var(--bg-page));   /* 手机图标红点的描边圈用 --panel：和顶栏底一色 */
+  --warn: #ffe066;                               /* 「手动」标记：深紫底上的黄字（标记自己有底色，不随顶栏变） */
   color: var(--text); border-bottom-color: var(--gum-bar-deep);
   background:
-    linear-gradient(90deg, var(--gum-bar-deep) 0 4px, transparent 4px) 0 calc(100% - 3px) / 8px 4px repeat-x,
-    linear-gradient(90deg, var(--gum-bar-deep) 0 4px, transparent 4px) 4px calc(100% - 7px) / 16px 4px repeat-x,
+    linear-gradient(90deg, var(--gum-bar) 0 4px, transparent 4px) 0 calc(100% - 3px) / 8px 4px repeat-x,
+    linear-gradient(90deg, var(--gum-bar) 0 4px, transparent 4px) 4px calc(100% - 7px) / 16px 4px repeat-x,
     linear-gradient(var(--gum-bar-deep) 0 0) left bottom / 100% 3px no-repeat,
-    var(--gum-bar);
+    var(--topbar-bg, var(--bg-page));
 }
-:root[data-theme="bubblegum"] #top-bar::after {
-  content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 8px; pointer-events: none;
-  margin-top: var(--border-width, 1px);
-  background:
-    linear-gradient(90deg, var(--gum-bar-deep) 0 4px, transparent 4px) 4px 0 / 8px 4px repeat-x,
-    linear-gradient(90deg, var(--gum-bar-deep) 0 4px, transparent 4px) 0 4px / 16px 4px repeat-x;
+
+/* ── bubble gum：走来走去的像素小猫（第九轮重画，用户要的"带点捣乱"）──
+   素材 themes/bubblegum/walkcat.svg：自己画的 Q 版小猫，26×19 格（含一圈 1 格的深紫描边，浅底深底都看得清）：大圆头、两只尖耳朵（粉的内侧）、短吻 + 粉鼻子、
+   小墨镜（和抽屉里那只手绘小猫呼应）、长尾巴竖起来顶上弯一下；身子淡紫白、远侧的腿浅紫。两帧竖着叠在一张图里：腿一帧近侧岔开、一帧远侧岔开，尾尖也甩一下。
+   画法（顶栏和手机各应用的标题栏共用这一套，各处只换变量）：
+   · 一个伪元素铺满整条栏的宽（left:0; right:0），高 = 一只猫；猫是它的背景图（no-repeat）。所以猫走出栏的两头时被伪元素自己的边裁掉，不用给栏加 overflow；
+   · 换帧：background-position-y 在两帧之间跳（steps(2)）；走：background-position-x 从 -猫宽（左边外面）到 100% + 猫宽（右边外面）；
+   · 回来的那一趟：整条伪元素 scaleX(-1) 镜像——猫朝左、从右边进来往左走。翻面发生在猫在栏外的时候（step-end 那两段：走出去 → 在外面停一会儿 → 翻面 → 再进来），
+     画面里看不到转身；路上各小跳一下；
+   · pointer-events:none，不挡任何点击；绝对定位，不撑高任何栏；画在标题 / 按钮上面（z-index 高一档），走过时会短暂挡住标题——用户要的效果；
+   · 各处不同步：每条栏自己的 --gum-walk-dur（一个来回多久）、--gum-walk-delay（负数 = 一开始就在半路上）、--gum-walk-px（一格像素多大）；
+   · prefers-reduced-motion：顶栏上的猫不动，站在正中；手机标题栏上的不显示（静止的猫一直挡着标题不合适）。 */
+/* 默认值用 :where 包着（优先级只剩 :root[data-theme]），下面各条栏自己的覆盖才压得过 */
+:root[data-theme="bubblegum"] :where(#top-bar, #phone .ph-app-head, #phone .mu-sub-head) {
+  --gum-walk-px: 1.5px;
+  --gum-walk-w: calc(var(--gum-walk-px) * 26);
+  --gum-walk-h: calc(var(--gum-walk-px) * 19);
+  --gum-walk-bottom: 2px;
+  --gum-walk-dur: 56s;
+  --gum-walk-step: .6s;
+  --gum-walk-delay: 0s;
 }
-/* 顶栏上的像素小猫（第八轮，用户要的）：themes/bubblegum/topcat.svg，自己画的：侧身朝右、戴一副小墨镜（和抽屉里那只手绘小猫呼应）、尾巴竖着，
-   浅紫白的身子 + 淡紫的条纹和远侧的腿，粉的耳朵内侧和鼻子；22×13 格的两帧（腿交替 + 尾巴摆一下）横排在一张图里。
-   · 画在 #top-bar::before 上：绝对定位、不占布局（顶栏高度不变）、pointer-events:none；z-index:-1（顶栏自己是层叠上下文）→ 在顶栏底色之上、
-     顶栏里的按钮 / 字之下，走到「手动」标记或手机图标后面时被它们盖住，不挡点击；
-   · 脚踩在顶栏下沿的像素地面上：底下 3px 深紫实线之上那排 50% 的方块顶上（bottom: 7px；3px 时腿陷进方块里）；
-   · 走：腿和尾巴是 steps(2) 的两帧换图（.5 秒一步）；位置在 ☰ 右边到手机图标左边之间来回（left 动画，60 秒一个来回），到头转身（scaleX 翻过去），
-     路上各跳一下；prefers-reduced-motion 下不动，站在正中；
-   · 窄屏（≤900px）缩到 1.5 倍像素、来回的范围也跟着顶栏变窄。 */
-:root[data-theme="bubblegum"] #top-bar {
-  --gum-cat-px: 2px;             /* 一格像素多大 */
-  --gum-cat-from: 64px;          /* 走动的范围（左端 / 右端，右端留出「手动」和手机图标） */
-  --gum-cat-to: calc(100% - 150px);
-}
-:root[data-theme="bubblegum"] #top-bar::before {
-  content: ""; position: absolute; z-index: -1; pointer-events: none;
-  bottom: 7px; left: var(--gum-cat-from);
-  width: calc(var(--gum-cat-px) * 22); height: calc(var(--gum-cat-px) * 13);
-  background: url("themes/bubblegum/topcat.svg") 0 0 / calc(var(--gum-cat-px) * 44) 100% no-repeat;
+/* （伪元素不能写进 :is()，所以三个选择器分开列） */
+:root[data-theme="bubblegum"] #top-bar::before, :root[data-theme="bubblegum"] #phone .ph-app-head::after, :root[data-theme="bubblegum"] #phone .mu-sub-head::after {
+  content: ""; position: absolute; z-index: 5; pointer-events: none;
+  left: 0; right: 0; bottom: var(--gum-walk-bottom); height: var(--gum-walk-h);
+  background: url("themes/bubblegum/walkcat.svg") calc(var(--gum-walk-w) * -1) 0 / var(--gum-walk-w) calc(var(--gum-walk-h) * 2) no-repeat;
   image-rendering: pixelated;
-  animation: gum-cat-step .5s steps(2) infinite, gum-cat-roam 60s linear infinite;
+  animation: gum-walk-step var(--gum-walk-step) steps(2) infinite, gum-walk-roam var(--gum-walk-dur) linear var(--gum-walk-delay) infinite;
 }
-@keyframes gum-cat-step { to { background-position-x: calc(var(--gum-cat-px) * -44); } }
-@keyframes gum-cat-roam {
-  0% { left: var(--gum-cat-from); transform: none; }
-  20% { transform: none; }
-  21.5% { transform: translateY(-9px); }
-  23% { transform: none; }
-  46% { left: var(--gum-cat-to); transform: none; }
-  50% { left: var(--gum-cat-to); transform: scaleX(-1); }
-  72% { transform: scaleX(-1); }
-  73.5% { transform: scaleX(-1) translateY(-9px); }
-  75% { transform: scaleX(-1); }
-  96% { left: var(--gum-cat-from); transform: scaleX(-1); }
-  100% { left: var(--gum-cat-from); transform: none; }
+@keyframes gum-walk-step { from { background-position-y: 0; } to { background-position-y: calc(var(--gum-walk-h) * -2); } }
+@keyframes gum-walk-roam {
+  0% { background-position-x: calc(var(--gum-walk-w) * -1); transform: none; }
+  18% { transform: none; }
+  19.5% { transform: translateY(-5px); }
+  21% { transform: none; }
+  42% { background-position-x: calc(100% + var(--gum-walk-w)); transform: none; animation-timing-function: step-end; }
+  50% { background-position-x: calc(var(--gum-walk-w) * -1); transform: scaleX(-1); }
+  70% { transform: scaleX(-1); }
+  71.5% { transform: scaleX(-1) translateY(-5px); }
+  73% { transform: scaleX(-1); }
+  92% { background-position-x: calc(100% + var(--gum-walk-w)); transform: scaleX(-1); animation-timing-function: step-end; }
+  100% { background-position-x: calc(var(--gum-walk-w) * -1); transform: none; }
 }
+/* RP 顶栏：大一号（2px 一格，52×38），脚踩在台阶边那排 50% 的方块顶上（bottom 7px），72 秒一个来回、.5 秒一步 */
+:root[data-theme="bubblegum"] #top-bar { --gum-walk-px: 2px; --gum-walk-bottom: 7px; --gum-walk-dur: 72s; --gum-walk-step: .5s; --gum-walk-delay: -6s; }
 @media (max-width: 900px) {
-  :root[data-theme="bubblegum"] #top-bar { --gum-cat-px: 1.5px; --gum-cat-from: 58px; --gum-cat-to: calc(100% - 140px); }
+  :root[data-theme="bubblegum"] #top-bar { --gum-walk-px: 1.5px; --gum-walk-dur: 48s; }
 }
+/* 手机各应用的标题栏：46px 高，1.5px 一格（39×28.5），踩在下沿那条 1px 的渐变线上；走得慢一点，各应用错开 */
+:root[data-theme="bubblegum"] #phone :is(.ph-app-head, .mu-sub-head) { position: relative; }
+:root[data-theme="bubblegum"] #phone .ph-view[data-view="settings"] .ph-app-head { --gum-walk-dur: 50s; --gum-walk-delay: -4s; }
+:root[data-theme="bubblegum"] #phone .ph-view[data-view="chat"] .ph-app-head { --gum-walk-dur: 62s; --gum-walk-delay: -20s; }
+:root[data-theme="bubblegum"] #phone .ph-view[data-view="music"] .ph-app-head { --gum-walk-dur: 54s; --gum-walk-delay: -33s; }
+:root[data-theme="bubblegum"] #phone .mu-sub-head { --gum-walk-dur: 58s; --gum-walk-delay: -12s; }
+:root[data-theme="bubblegum"] #phone .ph-view[data-view="reading"] .ph-app-head { --gum-walk-dur: 66s; --gum-walk-delay: -41s; }
+:root[data-theme="bubblegum"] #phone .ph-view[data-view="meetup"] .ph-app-head { --gum-walk-dur: 52s; --gum-walk-delay: -27s; }
+:root[data-theme="bubblegum"] #phone .ph-view[data-view="clippings"] .ph-app-head { --gum-walk-dur: 60s; --gum-walk-delay: -9s; }
 @media (prefers-reduced-motion: reduce) {
-  :root[data-theme="bubblegum"] #top-bar::before { animation: none; left: calc(50% - var(--gum-cat-px) * 11); }
+  :root[data-theme="bubblegum"] #top-bar::before { animation: none; background-position: 50% 0; }
+  :root[data-theme="bubblegum"] #phone .ph-app-head::after, :root[data-theme="bubblegum"] #phone .mu-sub-head::after { content: none; }
 }
 :root[data-theme="bubblegum"] #top-bar .brand { font-family: var(--gum-font-mono); }
 /* 「手动」：像素按钮的画法会给它铺控件底色（浅色里是白，黄字看不清），在顶栏上改成深紫底 + 黄字（约 9:1） */
@@ -1700,10 +1713,16 @@ textarea { width: 100%; resize: vertical; }
 .mono { font-family: var(--font-mono); font-size: var(--font-size-sm); }
 
 /* ── 顶栏 ── */
+/* 底色跟着下面聊天区走（2026-12-01，所有主题）：src/ui/topbar-tint.js 读 #chat / #sheld / <body> 的计算背景色（第一个不透明的）写成 --topbar-bg；
+   没写（还没算、或只有背景图拿不到颜色）时用页面底色——没有美化时聊天区透出来的就是它，顶栏和聊天区一个色调。
+   字色：聊天区自己的字色在这个底上够 4.5:1 就不动；不够时 topbar-tint.js 设 data-topbar-tone，下面两条换成黑字 / 白字（两者取高的，最差 4.6:1）（color 加 !important，
+   压过直通模式颜色联动内联写的 color——那是美化给它自己的聊天区配的字色，在顶栏这个底上已经不够看了）。 */
 #top-bar {
   display: flex; align-items: center; gap: 10px;
-  padding: 8px 14px; background: var(--panel); border-bottom: var(--border-width) solid var(--line);
+  padding: 8px 14px; background: var(--topbar-bg, var(--bg-page)); border-bottom: var(--border-width) solid var(--line);
 }
+#top-bar[data-topbar-tone="light"] { --text: #000000; --dim: #2a2a2a; --accent: #000000; --warn: #000000; --line: rgb(0 0 0 / .35); color: var(--text) !important; }
+#top-bar[data-topbar-tone="dark"] { --text: #ffffff; --dim: #f0eef8; --accent: #ffffff; --warn: #ffffff; --line: rgb(255 255 255 / .45); color: var(--text) !important; }
 .brand { font-weight: 700; letter-spacing: .02em; }
 label.inline { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); }
 .health { color: var(--dim); }
