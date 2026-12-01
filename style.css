@@ -1153,8 +1153,8 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   17% { opacity: 1; }
   36% { opacity: .16; }
 }
-@keyframes se-glow {               /* 手机里星体外圈辉光的小幅慢呼吸（phone.css 用） */
-  from { opacity: .62; }
+@keyframes se-glow {               /* 手机里星体（连同外圈辉光）的小幅慢呼吸（phone.css 用） */
+  from { opacity: .9; }
   to { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
