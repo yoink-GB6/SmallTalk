@@ -14,25 +14,39 @@ import { h } from './dom.js';
 
 const STEAL_KEY = 'smalltalk.stealOnBoot';
 const STEAL_TTL_MS = 60000;
+const LOCAL_TTL_MS = 20000;   // localStorage 那份退路的有效期（别的标签页也读得到，所以短）
 
 /** 打标记：下一次加载这个页面时，拿不到写入锁就 steal。why：'update' | 'button'（只用于日志 / 测试） */
 export function markStealOnNextBoot(why) {
-    try { sessionStorage.setItem(STEAL_KEY, JSON.stringify({ at: Date.now(), why })); } catch { /* 存不进去就不 steal：照旧只读 */ }
+    const v = JSON.stringify({ at: Date.now(), why });
+    try { sessionStorage.setItem(STEAL_KEY, v); } catch { /* 存不进去就不 steal：照旧只读 */ }
+    // 2026-12-03（用户：Via 里点「更新」/「在这里用」之后还是只读，关掉标签页重开才好）：没能在真机上确认，推断是
+    // 这类用系统 WebView 的浏览器重新加载时换了一个新的 WebView（旧的那个留在后台还活着、还拿着锁），sessionStorage 不跟过去，
+    // 新页面读不到标记就不 steal。所以同一份标记在 localStorage 里也放一份当退路：它所有标签页都读得到，
+    // 因此有效期短得多（LOCAL_TTL_MS），而且仍然只有看得见的页面才 steal（acquireWriterLock）。
+    try { localStorage.setItem(STEAL_KEY, v); } catch { /* 同上 */ }
 }
 /** 撤掉标记（更新没切成时） */
-export function clearStealMark() { try { sessionStorage.removeItem(STEAL_KEY); } catch { /* 没有就算了 */ } }
+export function clearStealMark() {
+    try { sessionStorage.removeItem(STEAL_KEY); } catch { /* 没有就算了 */ }
+    try { localStorage.removeItem(STEAL_KEY); } catch { /* 没有就算了 */ }
+}
+const fresh = (raw, ttl) => {
+    try {
+        const m = JSON.parse(raw);
+        if (m && typeof m.at === 'number' && Date.now() - m.at >= 0 && Date.now() - m.at < ttl) return String(m.why || 'update');
+    } catch { /* 坏了就当没有 */ }
+    return null;
+};
 /**
  * 启动时读标记并立刻清掉。返回 why（'update' | 'button'），没有 / 过期 / 坏了 = null。
  * @returns {string|null}
  */
 export function takeStealMark() {
-    let raw = null;
-    try { raw = sessionStorage.getItem(STEAL_KEY); sessionStorage.removeItem(STEAL_KEY); } catch { return null; }
-    try {
-        const m = JSON.parse(raw);
-        if (m && typeof m.at === 'number' && Date.now() - m.at >= 0 && Date.now() - m.at < STEAL_TTL_MS) return String(m.why || 'update');
-    } catch { /* 坏了就当没有 */ }
-    return null;
+    let raw = null, rawLocal = null;
+    try { raw = sessionStorage.getItem(STEAL_KEY); sessionStorage.removeItem(STEAL_KEY); } catch { /* 用不了就看 localStorage 那份 */ }
+    try { rawLocal = localStorage.getItem(STEAL_KEY); localStorage.removeItem(STEAL_KEY); } catch { /* 用不了就算了 */ }
+    return fresh(raw, STEAL_TTL_MS) ?? fresh(rawLocal, LOCAL_TTL_MS);
 }
 
 /** 浏览器能不能 steal（有 Web Locks 才行；退路模式下不给按钮） */

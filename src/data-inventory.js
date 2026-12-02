@@ -482,7 +482,7 @@ export const STORE_KEYS = {
  */
 export const LOCAL_STORAGE_PREFS = {
     'smalltalk.stealOnBoot': {
-        what: '【sessionStorage，不是 localStorage】一次性标记 {at, why}：点了「更新」或「在这里用」之后，下一次加载这个标签页时拿不到写入锁就 steal（一分钟内有效，启动时读到立刻删掉）。只属于这个标签页，不进备份',
+        what: '【主要在 sessionStorage；2026-12-03 起 localStorage 里也放一份当退路（20 秒内有效）】一次性标记 {at, why}：点了「更新」或「在这里用」之后，下一次加载页面时拿不到写入锁就 steal（sessionStorage 那份一分钟内有效；启动时读到两份都立刻删掉）。不进备份',
         where: 'src/ui/writer-takeover.js；pwa-ui.js startUpdate 和「在这里用」打标记，archive.js initArchive 读', default: '没有（不 steal）',
     },
     'smalltalk.panelCollapsed': {
