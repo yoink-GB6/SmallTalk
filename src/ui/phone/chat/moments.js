@@ -10,7 +10,7 @@
 //                                   好友的回应在这一批全部结束后一次出现，压着的逻辑在 moments-store.js「回应一次出现」）
 //     div.ph-mo-bar                 评论输入条（点「评论」或点某条评论后出现，平时藏着）
 //     div.ph-mo-compose             发帖页（盖在时间线上面，moments-compose.js 建）
-//     div.ph-photo-view             看大图的层（点一下关）
+//     div.ph-photo-view             看大图的层（点一下关；双指 / 滚轮缩放、拖动平移、双击放大，见 image-zoom.js）
 //
 // 几个规矩：
 //   - 时间线很长时不一次画完：先画 BATCH 条，滚到底（或点「加载更多」）再加 BATCH 条；图片用 IntersectionObserver 懒加载（滚到附近才去读存储）。
@@ -31,6 +31,7 @@ import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, popupMenu, onLongP
 import { sayError } from './me-common.js';
 import { isPrivateChat } from '../../../phone-kind.js';
 import { buildCompose } from './moments-compose.js';
+import { attachImageZoom } from './image-zoom.js';
 import { phoneNavChanged } from '../phone.js';   // 后退键：看大图开 / 关时让手机重算层（循环依赖：只在函数体里调用）
 
 /** 一批画几条帖子（滚到底再加一批） */
@@ -50,6 +51,7 @@ let drawing = 0;           // 防止旧的一次重画在新的一次之后才�
 let comment = null;        // 评论输入条正对着谁：{postId, replyTo?: 评论 id, replyName?: 名字}
 let compose = null;        // moments-compose.js 的 {el, open, close, isOpen, refresh}
 let io = null;             // 图片懒加载
+let zoom = null;           // 看大图层的手势（image-zoom.js 的 {reset}）
 
 /** 用户的网名（没起 = 占位 nickname，和 Me 页一致） */
 const myName = () => phoneMem.record?.profile?.name || 'nickname';
@@ -83,8 +85,10 @@ export function buildMoments(c) {
 
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';
-    el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'mo-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true, onclick: closeViewer,
+    el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'mo-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true,
         onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg);
+    // 缩放 / 平移 / 单击关闭 / 双击放大都在 image-zoom.js（点击不再直接绑 onclick：单击要等一下看是不是双击）
+    zoom = attachImageZoom(el.viewer, el.viewImg, { onClose: closeViewer });
 
     pane = h('div', { class: 'ph-chat-pane ph-mo-pane', 'data-pane': 'moments' }, el.scroll, el.bar, compose.el, el.viewer);
 
@@ -276,6 +280,7 @@ function webImg(wi) {
 
 function openViewer(src, { cors = true } = {}) {
     if (cors) el.viewImg.crossOrigin = 'anonymous'; else el.viewImg.removeAttribute('crossorigin');
+    zoom?.reset();
     el.viewImg.src = src;
     el.viewer.hidden = false;
     el.viewer.focus({ preventScroll: true });
@@ -283,6 +288,7 @@ function openViewer(src, { cors = true } = {}) {
 }
 function closeViewer() {
     if (!el.viewer || el.viewer.hidden) return;
+    zoom?.reset();
     el.viewer.hidden = true;
     el.viewImg.removeAttribute('src');
     phoneNavChanged();
@@ -319,7 +325,7 @@ async function attemptDo(fn) {
 }
 
 async function delPost(p) {
-    const ok = await askConfirm({ title: '删除这条朋友圈？', text: '连同下面的赞和评论一起删掉，配的图也会从这台设备上删掉。', ok: '删除' });
+    const ok = await askConfirm({ title: '确定删除这条朋友圈？', ok: '删除' });
     if (ok) await attemptDo(() => deleteMyPost(p.id));
 }
 

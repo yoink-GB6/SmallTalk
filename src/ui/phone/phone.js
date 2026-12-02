@@ -9,7 +9,6 @@
 //         .ph-statusbar           假状态栏（statusbar.js）；电脑上也是拖动手机的把手
 //         .ph-views               可切换的子视图，同一时间只有一个没有 hidden：
 //           lock / home / settings / chat / music / reading（应用画面见 apps.js）
-//         button.ph-homebar       底部的 home 指示条
 //         .ph-persist             ★ 常驻层（见下）
 //
 // ★ 给音乐留的约定：.ph-persist 是"不随应用切换、也不随手机收起而销毁"的一层。以后的音乐播放器（<audio> 和它的控制逻辑）
@@ -21,9 +20,8 @@
 //   打开页面时手机自动打开、停在锁屏（openPhoneAtBoot，2026-11-29；测试开关见那个函数上面）。
 //   从桌面点应用 = 回到那个应用的首页（openFromHome）；带目标的跳转不受影响。
 //   顶栏的手机图标 = togglePhone()：收起时 → 打开（没解过锁看锁屏，解过锁回到收起前的画面）；开着且在某个应用里 → 回桌面；开着且在桌面 / 锁屏 → 收起。
-//   底部的 home 指示条 = homebarTap()（2026-12-02 用户定的，和顶栏图标分开了）：在应用里 → 回桌面；在桌面 → 回到锁屏（要再按指纹解锁）；
-//   在锁屏 → 什么都不做。所以 home 条不再收起手机：窄屏上（手机铺满全屏）进 RP 聊天页只走 Meetup 里点存档（用户要的「RP 从 Meetup 进」）。
-//   锁屏、桌面都是后退键的根，回锁屏不加层：停在锁屏按后退 = 离开页面。
+//   没有底部 home 条（2026-12-03 去掉：手机上太容易误触）：回桌面靠各应用标题栏的返回按钮、后退键、顶栏图标；窄屏上（手机铺满全屏）进 RP 聊天页只走 Meetup 里点存档（用户要的「RP 从 Meetup 进」）。
+//   锁屏、桌面都是后退键的根：停在锁屏 / 桌面按后退 = 离开页面。
 //   Esc = 收起（不抢输入框和别的弹框的 Esc）。
 //   Meetup 现在是个应用（原来「存档」页整页搬进来）：点了进它的页；在里面选卡 / 存档才收起手机进 RP（规则见 tab-archive.js enterRp）。
 //   Clippings 是原来的「摘抄」页，同样整页搬进来；单击跳转后收起手机（tab-excerpts.js jump）。
@@ -38,7 +36,7 @@
 //
 // Settings（两级菜单；原来右侧面板的「杂项」页拆成了几个下一页，见 apps.js 的 SETTINGS_PAGES 和 index.html 的 #tab-misc）：
 //   · settingsPage 是当前在哪一页：null = 菜单页，否则是页的 id（'rp'、'data'……）。菜单点一项 → setSettingsPage(id)；标题栏返回在下一页里回菜单，在菜单页回桌面。
-//   · 顶栏图标 / home 条在下一页里点：直接回桌面；离开 Settings 时 settingsPage 清回 null，所以下次进来永远是菜单页（简单可预期）。
+//   · 顶栏图标在下一页里点：直接回桌面；离开 Settings 时 settingsPage 清回 null，所以下次进来永远是菜单页（简单可预期）。
 //   · 进入某一页时通过 onSettingsPage 通知 app.js 重画那一页的内容（renderMiscTab(页)），所以菜单 → 下一页 → 返回 → 再进，看到的都是最新的；
 //   · Settings 开着时状态变了（切存档、恢复备份……）由 shell.js 的 renderInspector 用 isSettingsShown() 判断要不要重画（只画当前那一页，菜单页没有动态内容），不可见时不白画；
 //   · openSettings(选择器?)：给「点顶栏的"手动"徽标」这类跳转用——手机收着就打开，没解过锁直接当作解锁（不为一个跳转再点一次指纹），
@@ -284,14 +282,10 @@ export const openClippings = () => openAppView('clippings');
 /** 窄屏上手机是铺满全屏的：从手机里跳去右侧面板的某一页（抽屉）之前要先收起它，不然抽屉开在手机后面看不到。宽屏手机是浮着的，不用收 */
 export function closePhoneIfNarrow() { if (isNarrow()) closePhone(); }
 
-/** 顶栏图标 / home 条的提示文字、aria 状态跟着当前情形走 */
+/** 顶栏图标的提示文字、aria 状态跟着当前情形走 */
 function syncChrome() {
     root.dataset.open = open ? '1' : '0';
     const atTop = view === 'lock' || view === 'home';
-    const homeLabel = view === 'lock' ? '已在锁屏' : view === 'home' ? '回到锁屏' : '回到桌面';   // home 条的动作见 homebarTap
-    const bar = root.querySelector('.ph-homebar');
-    bar.setAttribute('aria-label', homeLabel);
-    bar.title = homeLabel;
     if (toggleBtn) {
         toggleBtn.setAttribute('aria-expanded', String(open));
         const why = [unread ? `Chat 里有 ${unread} 条未读` : '', badgePages.size ? 'Settings 里有需要处理的事' : ''].filter(Boolean).join('；');
@@ -344,6 +338,7 @@ function openPhoneImpl(focus) {
 export function closePhone() {
     if (!open) return;
     open = false;
+    root.removeAttribute('data-boot');   // 启动那一下的「不播打开动画」只管第一次（openPhoneAtBoot）；收起后再打开照常有动画
     unlocking = false;
     syncChrome();
     phoneNavChanged();
@@ -372,19 +367,6 @@ function backToMeetup() {
     rpNav = null;
     try { homeResets.get('meetup')?.(); } catch (e) { console.error(e); }
     openAppView('meetup');
-}
-
-/**
- * 底部 home 条（见文件头「导航」）：应用里 → 回桌面；桌面 → 回锁屏（unlocked 清掉，再打开 / 解锁都照锁屏的老规矩）；锁屏 → 什么都不做。
- * 不收起手机（顶栏图标 togglePhone 才收起）。
- */
-export function homebarTap() {
-    if (!open || view === 'lock') return;
-    if (view !== 'home') { showView('home'); return; }
-    unlocked = false;
-    unlocking = false;
-    showView('lock');
-    root.querySelector('.ph-finger')?.focus({ preventScroll: true });   // 焦点照打开手机时的老规矩：锁屏落在指纹上
 }
 
 /** 顶栏的手机图标：见文件头「导航」 */
@@ -443,12 +425,24 @@ const testNoBoot = () => { try { return document.cookie.split(/;\s*/).includes(T
 
 /** app.js 启动画完页面后调一次：打开手机、停在锁屏（测试开关见上） */
 export function openPhoneAtBoot() {
+    const lift = () => document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）
+    let opened = false;
     try {
         if (!root || testNoBoot() || open) return;
+        // 启动这一下手机直接「在那里」：关掉 .ph-frame 的打开动画（ph-in 从 opacity 0 淡入，遮盖一撤那一两帧手机壳是透明的，RP 页就透出来了）；
+        // 之后用户手动开合手机的动画照旧（遮盖撤掉后把标记去掉）
+        root.setAttribute('data-boot', '');
         openPhoneImpl(false);   // 启动这一下不放焦点（见 openPhoneImpl）
+        opened = true;
     } finally {
-        document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）：任何分支都要撤
+        if (!opened) { lift(); root?.removeAttribute('data-boot'); }   // 没打开手机的分支：遮盖马上撤
     }
+    // 打开了：等手机壳真的画出来（两次 rAF = 至少一帧已经以不透明的状态上屏）再撤遮盖。
+    // 页面不可见时 rAF 不跑，所以另有 500ms 的定时器兜底；index.html 里还有 8 秒的总兜底
+    let done = false;
+    const finish = () => { if (done) return; done = true; lift(); };   // data-boot 不能在这里去：去掉 = animation 从 none 变回 ph-in，动画会从头播一遍；留到收起手机时去（closePhone）
+    requestAnimationFrame(() => requestAnimationFrame(finish));
+    setTimeout(finish, 500);
 }
 
 /** 电脑上抓状态栏拖动 */
@@ -534,7 +528,6 @@ export function initPhone() {
                 h('div', { class: 'ph-wall' }),
                 status,
                 h('div', { class: 'ph-views' }, lock, buildHome(), appViews),
-                h('button', { class: 'ph-homebar', type: 'button', onclick: homebarTap }, h('span', { class: 'ph-homebar-line' })),
                 h('div', { class: 'ph-persist', 'aria-hidden': 'true' }))));   // ★ 常驻层：见文件头
     document.body.append(root);
     initDesk(root.querySelector('.ph-home .ph-grid'), APPS.map(a => a.id));   // 桌面图标的摆放（desk.js）：在焦点 / 红点之前摆好，DOM 顺序 = 视觉顺序

@@ -2038,7 +2038,7 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
   body.drawer-open #drawer-mask { opacity: 1; visibility: visible; }
   /* 页签一行放不下就横向滚动，不换行 */
   #tabs { overflow-x: auto; flex: none; scrollbar-width: none; }
-  #tabs button { flex: none; white-space: nowrap; min-height: 36px; }
+  #tabs button { flex: none; white-space: nowrap; min-height: 36px; padding: 6px 8px; }   /* 六个页签：收紧左右内边距，约 360px 宽的抽屉里正好一行放下 */
 }
 
 /* ── 导入弹窗 ── */

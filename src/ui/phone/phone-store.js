@@ -29,7 +29,7 @@ import { uid } from '../dom.js';
 import { persist, state, patchPhone, STOPPED_TEXT, readOnlyText } from '../state.js';
 import { cardKey } from '../../migrate.js';
 import { isGroupChat, isPrivateChat, groupTarget, sessionTarget } from '../../phone-kind.js';
-import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel } from '../../phone-group.js';
+import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel, groupCandidateList } from '../../phone-group.js';
 import { restoreActive } from '../backup.js';   // 循环依赖：只在函数体里调用
 import {
     normalizePhoneRecord, normalizeSession, normalizeImage, normalizeChatPreset, normalizeWallpaper, normalizeProfile, newSession, sessionIndexEntry, buildPhoneIndex,
@@ -442,23 +442,24 @@ export async function groupsAffectedByUnfriend(cardId) {
 
 // ───────────────────────────── 群聊（2026-11-30，types.js「群聊」） ─────────────────────────────
 
-/** 现在的好友（私聊、卡还在；同一张卡只算一次）：建群 / 加人只能从这里选。{cardId, sessionId}[] */
+/**
+ * 建群 / 加人的候选：现在存储里有的全部卡（2026-12-03：没加好友的也能拉进群）。好友（有私聊、卡还在）在前、没加好友的在后（phone-group.js groupCandidateList）。
+ * 「是不是好友」不存，按目录里有没有它的私聊现算。{cardId, sessionId: string|null, friend: boolean}[]
+ */
 export async function groupCandidates() {
     await ensurePhoneLoaded();
-    const cards = await existingCardIds();
-    const out = new Map();
-    for (const [id, e] of Object.entries(phoneMem.index.sessions ?? {})) if (isPrivateChat(e) && cards.has(e.cards[0]) && !out.has(e.cards[0])) out.set(e.cards[0], id);
-    return [...out].map(([cardId, sessionId]) => ({ cardId, sessionId }));
+    return groupCandidateList(phoneMem.index, await existingCardIds());
 }
 
-/** 这些卡里有哪个不是现在的好友：有 = 抛错（建群、加人都只能选好友） */
-async function requireFriends(cardIds) {
-    const ok = new Set((await groupCandidates()).map(f => f.cardId));
-    if (cardIds.some(id => !ok.has(id))) throw new Error('只能从已经加过的好友里选（有一个已经不是好友了）');
+/** 这些卡里有哪个已经不在了：有 = 抛错（建群、加人能选任何还在的卡，好友不好友都行） */
+async function requireCards(cardIds) {
+    const ok = await existingCardIds();
+    if (cardIds.some(id => !ok.has(id))) throw new Error('有一张角色卡已经不在了');
 }
 
 /**
- * 建群：成员 = 选的好友（2–9 个，都要是现在的好友）；name、intro（我的介绍：非空时作为第一个用户气泡）、勾选（noDesc / noWi，默认全勾 = 不写）。
+ * 建群：成员 = 选的卡（2–9 个，卡都要还在；好友和没加好友的都行，2026-12-03）；name、intro（我的介绍：非空时作为第一个用户气泡）、勾选（noDesc / noWi，默认全勾 = 不写）。
+ * 没加好友的成员只存在于群里：不建私聊；之后在「添加朋友」里加它才有私聊（它在群期间的群消息照 group.spans 并进私聊）。
  * 一个事务：会话 + 目录。之后要不要请求一次回复由界面决定（同加好友）。
  * @param {{cardIds: string[], name?: string, intro?: string, noDesc?: string[], noWi?: string[]}} spec
  * @returns {Promise<Object>} 新会话
@@ -467,7 +468,7 @@ export async function createGroup(spec) {
     guard();
     await ensurePhoneLoaded();
     const cardIds = [...new Set(spec?.cardIds ?? [])];
-    await requireFriends(cardIds);
+    await requireCards(cardIds);
     const s = newGroupSession({ id: uid(), cardIds, name: spec.name, intro: spec.intro, noDesc: spec.noDesc, noWi: spec.noWi, now: new Date(), newId: uid });
     let index = null;
     await patchPhone([PHONE_INDEX_KEY], ([idx]) => {
@@ -485,9 +486,9 @@ export function setGroupOptions(id, patch) {
     return updateSession(id, s => (isGroupChat(s) ? setGroupSettings(s, patch) : s));
 }
 
-/** 往群里加人（只能是现在的好友、还不在群里；最多 9 个成员） */
+/** 往群里加人（卡还在、还不在群里；好友不好友都行，2026-12-03；最多 9 个成员）。新成员照常记在群区间 group.spans（不管是不是好友） */
 export async function addGroupMembersTo(id, cardIds) {
-    await requireFriends(cardIds);
+    await requireCards(cardIds);
     let err = null;
     const r = await updateSession(id, s => {
         if (!isGroupChat(s)) return s;

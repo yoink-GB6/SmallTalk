@@ -7,7 +7,7 @@
 // 只 import books.js（世界书条目怎么取，和 RP / 私聊同一个函数）和 phone-kind.js：phone-data / phone-reply / phone-prompt 都要 import 这里，反过来会成环。
 
 import { entriesForCard } from './books.js';
-import { isGroupChat } from './phone-kind.js';
+import { isGroupChat, isPrivateChat } from './phone-kind.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -15,7 +15,7 @@ const isNonEmptyStr = v => typeof v === 'string' && v !== '';
 
 // ═══════════════════════════ 常量 ═══════════════════════════
 
-/** 建群时至少选几个好友 */
+/** 建群时至少选几个成员（好友或没加好友的卡都算，2026-12-03） */
 export const GROUP_MIN_MEMBERS = 2;
 /** 一个群最多几个成员（不算用户自己）：九宫格头像正好放满 */
 export const GROUP_MAX_MEMBERS = 9;
@@ -387,6 +387,29 @@ export function gridLayout(n) {
         out.push({ x: left + (i % cols) * (size + gap), y: top + r * (size + gap), size });
     }
     return out;
+}
+
+// ═══════════════════════════ 建群 / 加人的候选名单 ═══════════════════════════
+
+/**
+ * 建群勾选页、群成员页「加人」的候选（2026-12-03 用户定的：【有卡但没加好友的也能拉进群】）。
+ * 「是不是好友」不另存，永远现算：有它的私聊会话（目录里 isPrivateChat、cards[0] 是它）= 好友。群对象上不记好友标记——记了会过期（之后加好友 / 删好友都得回头改群）。
+ * 没加好友的成员只存在于群里：没有私聊、不进朋友圈 / 私聊主动消息 / 日历「所有好友」——这些地方本来就只认私聊会话，所以不用改它们（见 docs/NOTES.md「群聊」）。
+ * 顺序：好友在前（按目录顺序，同一张卡只算一次，sessionId 是第一个私聊）；没加好友的在后（按 cardIds 的顺序）。卡已经不在的不列。
+ * @param {{sessions?: Record<string, Object>}} index   'phoneindex'
+ * @param {Iterable<string>} cardIds   现在存储里有的卡 id
+ * @returns {{cardId: string, sessionId: string|null, friend: boolean}[]}
+ */
+export function groupCandidateList(index, cardIds) {
+    const cards = cardIds instanceof Set ? cardIds : new Set(cardIds ?? []);
+    const friends = new Map();
+    for (const [id, e] of Object.entries(isObj(index?.sessions) ? index.sessions : {})) {
+        if (isPrivateChat(e) && cards.has(e.cards[0]) && !friends.has(e.cards[0])) friends.set(e.cards[0], id);
+    }
+    return [
+        ...[...friends].map(([cardId, sessionId]) => ({ cardId, sessionId, friend: true })),
+        ...[...cards].filter(id => isNonEmptyStr(id) && !friends.has(id)).map(cardId => ({ cardId, sessionId: null, friend: false })),
+    ];
 }
 
 // ═══════════════════════════ 改成员 / 设定（纯函数，phone-store.js 在事务里调） ═══════════════════════════

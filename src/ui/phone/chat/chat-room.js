@@ -12,7 +12,7 @@
 //     为什么不直接给 phoneReply 传 markAsRead：它只在开始时看一次，而用户可能在回复到来之前就离开了；到了再看「现在是不是正看着」才准。
 //   - phoneReply 不抛错：error（含「回复是空的」）在输入框上面留一条带「重试」的提示，没在看时 toast；notes（比如原来的聊天预设删了）toast。
 //
-// 输入框：一行高、跟着内容变高（CSS 有上限）。电脑上 Enter 发送、Shift+Enter 换行；窄屏（手机）上回车就是换行，点按钮才发——手机键盘的回车键本来就是换行。
+// 输入框：一行高、跟着内容变高（CSS 有上限）。回车一律是换行（电脑和手机一样，和 RP 的输入框一致），点发送按钮才发。
 //   空着点发送 = 不加气泡、直接让 TA 接着说（契约）。表情面板点一个 = 往输入框里插入单独一行「[表情:名字]」，和文字一起按行发（数据层认成表情气泡）。
 //
 // 气泡里的文字一律 textContent，不渲染 markdown、不跑正则、不跑前端卡（手机是短消息，美化正则是照 RP 的输出写的）。
@@ -23,6 +23,7 @@
 // UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
 import { h, toast } from '../../dom.js';
+import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩放 / 拖动 / 单击关 / 双击放大），和朋友圈共用
 import { icon } from '../icons.js';
 import {
     phoneMem, getSession, getImage, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, editBubble, deleteBubble, truncateBubbles,
@@ -139,14 +140,13 @@ export function buildRoom(c) {
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';   // 搜来的图是网上的地址：同样不带来源页、不带 cookie（本机的 data URL 不受影响）
     el.viewImg.crossOrigin = 'anonymous';   // 用户自己加的图片搜索接口的图不加（openViewer 的 cors 参数，2026-11-29）
-    el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'chat-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true, onclick: closeViewer,
+    el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'chat-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true,
         onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg);
+    el.zoom = attachImageZoom(el.viewer, el.viewImg, { onClose: closeViewer });   // 点击不直接绑 onclick：单击要等一下看是不是双击（见 image-zoom.js）
     el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose, el.viewer);
 
     el.ta.addEventListener('input', () => { fitInput(); if (sid) drafts.set(sid, el.ta.value); });
-    el.ta.addEventListener('keydown', e => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isNarrow()) { e.preventDefault(); doSend(); }
-    });
+    // 回车一律是换行（电脑和手机一样，和 RP 的输入框一致），发送只靠发送按钮，没有快捷键
     // 接口列表读回来 / 变了：「模型没配好」那行提示跟着变（打开会话时列表可能还在读）
     onEndpointsChange(() => { if (sid) paintCompose(); });
     // 手机的数据变了：只管和这个会话有关的
@@ -326,6 +326,15 @@ function groupPos(msgs, i, contLast) {
     return { first: !who || !same(msgs[i - 1]), last: !who || (!same(msgs[i + 1]) && !(contLast && i === msgs.length - 1 && who.startsWith('them'))) };
 }
 /** 没有头像的位置：占着同样的宽度，让气泡对齐不变 */
+/** 群聊头像不写名字了（2026-12-03 用户定）：谁说的靠 title / aria-label（长按、悬停能看到） */
+function namedAvatar(src, name) {
+    const a = avatarEl(src, name);
+    a.title = name;
+    if (a.tagName === 'IMG') a.alt = name;
+    else { a.removeAttribute('aria-hidden'); a.setAttribute('role', 'img'); }
+    a.setAttribute('aria-label', name);
+    return a;
+}
 const avatarGap = () => h('span', { class: 'ph-chat-av ph-chat-av-gap', 'aria-hidden': 'true' });
 
 function bubbleRow(m, i, s, mine, pos) {
@@ -341,13 +350,17 @@ function bubbleRow(m, i, s, mine, pos) {
         'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
         ...(groupOn && !me ? { 'data-from': fromOf(s, m) } : {}),
     }, node, meta);
+    // 文字气泡：真正的时间 meta 绝对定位在右下角；同时在文字后面放一个看不见的「占位」（宽度和 meta 一样，靠 data-t 里的字撑开）。
+    // 为什么不用 float：时间原来是 float:right 放在文字后面，气泡宽度（shrink-to-fit）取决于浏览器怎么算「文字后面跟着一个浮动」的最大宽度；
+    // 有的 WebView 不把它算进去，结果一个字的气泡只有一个字宽，时间被挤成 00: / 15 两行。占位是普通行内元素，任何引擎都老老实实算进宽度，
+    // 短气泡 = 一行（字 + 时间），长气泡 = 占位跟在最后一个字后面，放不下就整个落到下一行，真时间始终贴着右下角
+    if (!sticker && !photo) bub.append(h('span', { class: `ph-bub-meta ph-bub-meta-sp${fav ? ' has-star' : ''}`, 'aria-hidden': 'true', 'data-t': clockText(m.at) }));
     onLongPress(bub, at => bubbleMenu(m.id, at));
     if (groupOn && !me) {
-        // 群聊：头像用这个成员的（私聊里的聊天头像 > 卡头像），一组里第一个气泡上面写名字
+        // 群聊：头像用这个成员的（私聊里的聊天头像 > 卡头像），一组里只有第一个气泡左边带头像（和私聊一样），不写名字
         const who = fromOf(s, m), nm = speakerName(s, m.from);
-        const av = !pos.first ? avatarGap() : avatarEl(memberAv.get(who) ?? '', nm);
-        const col = h('div', { class: 'ph-bub-col' }, pos.first ? h('span', { class: 'ph-bub-name', 'data-fk': 'bub-name' }, nm) : null, bub);
-        return h('div', { class: `ph-bub-row them${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, col);
+        const av = !pos.first ? avatarGap() : namedAvatar(memberAv.get(who) ?? '', nm);
+        return h('div', { class: `ph-bub-row them${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
     }
     const av = !pos.first ? avatarGap() : me ? mine() : avatarEl(locked ? '' : themAv, nameNow(s));
     return h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
@@ -423,15 +436,14 @@ function paintLive() {
         if (!first(k)) return avatarGap();
         if (!groupOn) return avatarEl(locked ? '' : themAv, nameNow(s));
         const id = who(k).slice(5);
-        return avatarEl(memberAv.get(id) ?? '', speakerName(s, id));
+        return namedAvatar(memberAv.get(id) ?? '', speakerName(s, id));
     };
     const cls = k => `ph-bub-row them live${first(k) ? ' grp-first' : ' cont'}`;
-    const wrap = (k, bub) => (groupOn ? h('div', { class: 'ph-bub-col' }, first(k) ? h('span', { class: 'ph-bub-name' }, speakerName(s, who(k).slice(5))) : null, bub) : bub);
     const rows = shown.map((b, k) => h('div', { class: cls(k) }, av(k),
-        wrap(k, h('div', { class: 'ph-bub', ...(groupOn ? { 'data-from': b.from ?? '' } : {}) }, b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content)))));
+        h('div', { class: 'ph-bub', ...(groupOn ? { 'data-from': b.from ?? '' } : {}) }, b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content))));
     // 没写完的那一行：只画三个点（不逐字蹦，用户定的）。一个字都还没来时也画，告诉用户 TA 在打字
     rows.push(h('div', { class: cls(shown.length) + ' grp-last' }, av(shown.length),
-        wrap(shown.length, h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i')))));
+        h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i'))));
     el.live.replaceChildren(...rows);
     if (stick) toBottom();
 }
@@ -514,7 +526,7 @@ function flashBubble(i) {
 
 // ───────────────────────────── 发送和生成 ─────────────────────────────
 
-/** 点发送 / 电脑上按 Enter */
+/** 点发送按钮 */
 async function doSend() {
     if (!sid || locked || sending) return;
     const why = phoneWriteBlocked();
@@ -672,6 +684,7 @@ function paintAttach() {
 function openViewer(src, { cors = true } = {}) {
     if (cors) el.viewImg.crossOrigin = 'anonymous'; else el.viewImg.removeAttribute('crossorigin');
     el.viewImg.src = src;
+    el.zoom?.reset();
     el.viewer.hidden = false;
     el.viewer.focus({ preventScroll: true });
     phoneNavChanged();
@@ -679,6 +692,7 @@ function openViewer(src, { cors = true } = {}) {
 function closeViewer() {
     if (!el.viewer || el.viewer.hidden) return;
     el.viewer.hidden = true;
+    el.zoom?.reset();
     el.viewImg.removeAttribute('src');
     phoneNavChanged();
 }

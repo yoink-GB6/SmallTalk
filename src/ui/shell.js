@@ -14,6 +14,7 @@ import { renderExcerptsTab } from './tab-excerpts.js';
 import { renderMiscTab } from './tab-misc.js';
 import { isSettingsShown, currentSettingsPage, isMeetupShown, isClippingsShown } from './phone/phone.js';
 import { renderPersonaTab } from './tab-persona.js';
+import { renderPresetTab } from './tab-preset.js';
 import { refreshHealth, paintChatWarn } from './tab-provider.js';
 import { renderModelPicker } from './model-picker.js';
 import { reconcileScripts } from './script-host.js';
@@ -52,9 +53,9 @@ export function paintManualBadge() {
 
 /** @param {boolean} [force]  只对手机 Settings 的「接口」页有意义：它平时不跟着后台重画走（见 tab-provider.js），force 才重建 */
 export function renderInspector(force = false) {
-    // 手机里的 Settings（原来的「杂项」「预设」「接口」页）：开着才重画，而且只画当前开着的那一页（菜单页没有动态内容；
+    // 手机里的 Settings（原来的「杂项」「接口」页）：开着才重画，而且只画当前开着的那一页（菜单页没有动态内容；
     // 不可见时白画没意义，进某一页时 phone.js 的 onSettingsPage 会补一次，不会读到旧内容）。
-    // 正在这一页的文本框里打字时不重画（「预设」页的条目编辑框、「接口」页的输入框：重画会换掉文本框、光标就丢了），
+    // 正在这一页的文本框里打字时不重画（「接口」页的输入框：重画会换掉文本框、光标就丢了），
     // 焦点离开后 app.js 的 #tab-misc focusout 会补一次
     const focused = document.activeElement;
     const typing = !!focused?.matches?.('textarea, input:not([type]), input[type="text"]');
@@ -72,7 +73,7 @@ export function renderInspector(force = false) {
         if (vars) vars.textContent = JSON.stringify(ui.preview?.variables ?? state.variables, null, 2);
         return;
     }
-    ({ prompt: renderPromptTab, world: renderWorldTab, persona: renderPersonaTab, regex: f => { renderRegexTab(f); renderScriptsTab(f); },   // 脚本区并在「正则」页下面（各画各的容器）
+    ({ prompt: renderPromptTab, world: renderWorldTab, persona: renderPersonaTab, preset: renderPresetTab, regex: f => { renderRegexTab(f); renderScriptsTab(f); },   // 脚本区并在「正则」页下面（各画各的容器）
          memory: renderMemoryTab })[active]?.(force === true);
 }
 

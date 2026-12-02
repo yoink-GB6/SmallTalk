@@ -688,13 +688,13 @@ export function newSession({ id, cardId, intro, presetId, now, newId }) {
 }
 
 /**
- * 建群（2026-11-30，types.js「群聊」）：成员 = 选的好友（卡 id，按选的顺序，去重；GROUP_MIN_MEMBERS–GROUP_MAX_MEMBERS 个，不对 = 抛错）；
+ * 建群（2026-11-30，types.js「群聊」）：成员 = 选的卡（好友或没加好友的都行，2026-12-03；卡 id，按选的顺序，去重；GROUP_MIN_MEMBERS–GROUP_MAX_MEMBERS 个，不对 = 抛错）；
  * group = {name?, noDesc?, noWi?}（勾选页的结果，默认值不写）；intro（我的介绍，和私聊的好友验证消息同一个字段）非空时同样作为第一个用户气泡。
  * @param {{id: string, cardIds: string[], name?: string, intro?: string, noDesc?: string[], noWi?: string[], presetId?: string, now: Date, newId?: () => string}} spec
  */
 export function newGroupSession({ id, cardIds, name, intro, noDesc, noWi, presetId, now, newId }) {
     const cards = [...new Set((Array.isArray(cardIds) ? cardIds : []).filter(isNonEmptyStr))];
-    if (cards.length < GROUP_MIN_MEMBERS) throw new Error(`建群至少要选 ${GROUP_MIN_MEMBERS} 个好友`);
+    if (cards.length < GROUP_MIN_MEMBERS) throw new Error(`建群至少要选 ${GROUP_MIN_MEMBERS} 个成员`);
     if (cards.length > GROUP_MAX_MEMBERS) throw new Error(`一个群最多 ${GROUP_MAX_MEMBERS} 个成员`);
     const s = newSession({ id, cardId: cards[0], intro, presetId, now, newId });
     s.cards = cards;

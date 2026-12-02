@@ -35,7 +35,6 @@ export const SETTINGS_PAGES = [
     { id: 'style', name: '风格' },
     { id: 'install', name: '安装到主屏幕', only: 'web' },
     { id: 'provider', name: '接口' },      // 原来右侧面板的「接口」页（index.html 的 #tab-provider）
-    { id: 'preset', name: '预设' },        // 原来右侧面板的「预设」页（#tab-preset）
     { id: 'backup', name: '备份' },        // 整体备份 + 和酒馆整体互通
     { id: 'misc', name: '杂项' },          // 手动模式、变量、前端卡日志
     { id: 'reset', name: '清空所有数据' },

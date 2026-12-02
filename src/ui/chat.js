@@ -403,7 +403,7 @@ export function showGenError(message) {
             : /HTTP 404/.test(text) && /model/i.test(text)
                 ? '这个模型在该接口上不可用，到手机 Settings 的「接口」页顶部换一个模型。'
         : /safeguards flagged|usage policy|legal\/aup/i.test(text)
-        ? '这是模型一侧拒绝了这次请求的内容，不是程序出错。常见原因是预设里的条目；可以在手机 Settings 的「预设」页关掉部分条目后重试，或换一个预设。'
+        ? '这是模型一侧拒绝了这次请求的内容，不是程序出错。常见原因是预设里的条目；可以在右侧面板的「预设」页关掉部分条目后重试，或换一个预设。'
         : /找不到 claude|SMALLTALK_CLAUDE/.test(text)
             ? '模型桥没找到 claude 可执行文件。可以先开手机 Settings 里的「手动模式」。'
             : /找不到这个接口|还没配置好|没有选择模型/.test(text)

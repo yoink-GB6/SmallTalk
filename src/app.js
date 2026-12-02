@@ -47,9 +47,7 @@ function bind() {
     });
 
     $('#send_form').addEventListener('submit', e => { e.preventDefault(); send(); });
-    $('#send_textarea').addEventListener('keydown', e => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
-    });
+    // 回车一律是换行（和手机 Chat 的输入框一致），发送只靠「发送」按钮（#send_form 的 submit）
     $('#send_textarea').addEventListener('input', () => { fitInput(); ui.previewIsSent = false; refreshPreview(); });
     window.addEventListener('resize', fitInput);   // 窗口变窄变宽后折行变了，高度要重算
     fitInput();
@@ -96,7 +94,7 @@ function bind() {
     $('#inspector').addEventListener('focusout', e => {
         if (e.target.matches?.('textarea, input:not([type]), input[type="text"]')) setTimeout(renderInspector, 0);
     });
-    // 手机 Settings 里的「预设」「接口」页也有文本框：同样，打字期间 renderInspector 跳过了它的重画，焦点离开后补上
+    // 手机 Settings 里的「接口」页也有文本框：同样，打字期间 renderInspector 跳过了它的重画，焦点离开后补上
     $('#tab-misc').addEventListener('focusout', e => {
         if (e.target.matches?.('textarea, input:not([type]), input[type="text"]')) setTimeout(renderInspector, 0);
     });

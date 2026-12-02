@@ -816,6 +816,13 @@ function upgradePre(pre, code, { messageId, host, frameIndex }) {
                 if (Number.isFinite(h) && h > 0) iframe.style.height = Math.min(Math.ceil(h), options.maxFrameHeight) + 'px';
                 break;
             }
+            case 'bg': {
+                // iframe 报上来的 body / html 底色，给宿主顶栏跟色用（src/ui/topbar-tint.js）。它在 iframe 里说什么都行，所以只认
+                // rgb(r, g, b) 三个 0–255 的整数 / 小数，重新拼成 rgb(r g b) 再记到 iframe 元素的 data 属性上；认不出就丢。不进别的任何地方。
+                const m = typeof d.color === 'string' ? /^rgb\(\s*(\d{1,3}(?:\.\d+)?)[\s,]+(\d{1,3}(?:\.\d+)?)[\s,]+(\d{1,3}(?:\.\d+)?)\s*\)$/.exec(d.color.trim()) : null;
+                if (m && [m[1], m[2], m[3]].every(v => +v <= 255)) iframe.setAttribute('data-frame-bg', `rgb(${Math.round(+m[1])} ${Math.round(+m[2])} ${Math.round(+m[3])})`);
+                break;
+            }
             case 'log':
                 if (LOG_LEVELS.has(d.level)) log(d.level, String(d.text));
                 break;
