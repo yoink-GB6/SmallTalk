@@ -263,9 +263,12 @@ export function renderModelPicker(container, { value, onChange, compact = false,
         modelCtl = btn;
     }
 
-    const warn = problem && h('button', { type: 'button', class: 'mp-warn', title: `${problem}：点这里去手机 Settings 的「接口」页处理`,
+    const inPlace = problem === '还没选接口' || problem === '还没选模型';
+    const warn = problem && h('button', { type: 'button', class: 'mp-warn', title: inPlace ? `${problem}：在左边选` : `${problem}：点这里去手机 Settings 的「接口」页处理`,
         onclick: () => openSettings(fixAt) },   // 「接口」页已经搬进手机的 Settings：打开手机、进那一页
-        compact ? `⚠ ${problem}` : `⚠ ${problem}，请到手机 Settings 的「接口」页处理`);
+        // 「还没选接口 / 还没选模型」就在这个选择器上选，不用去别处，所以不带后半句；
+        // 一个接口都没有、接口没配全、接口被删了，才要去「接口」页（加接口、填地址和 key 只有那里能做）
+        compact || inPlace ? `⚠ ${problem}` : `⚠ ${problem}，请到手机 Settings 的「接口」页处理`);
     container.classList.toggle('compact', compact);
     container.classList.toggle('bad', !!problem);
     // 「接口」页顶上那个（#chat-model，带 data-sentence）嵌在一句话里：「使用 [接口] 的 [模型]」，所以两个控件之间补一个「的」
