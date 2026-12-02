@@ -219,6 +219,9 @@ function ensureBtn() {
     // 点按钮不能让选区塌掉：鼠标 / 触摸的「按下」默认会清选区，拦掉；真正的动作在 click 里，用存下的选区副本
     btn.addEventListener('mousedown', e => e.preventDefault());
     btn.addEventListener('touchstart', e => { pressing = true; e.preventDefault(); }, { passive: false });
+    // 触屏：上面把 touchstart 拦掉以后，浏览器就不再补发 click（安卓 Chrome / Via 都是），所以动作要在 touchend 里自己做。
+    // 做完 current 被清空，万一哪个环境还是补了 click，第二次也是空操作
+    btn.addEventListener('touchend', e => { e.preventDefault(); pressing = false; commitSelection(); });
     btn.addEventListener('pointerdown', () => { pressing = true; });
     btn.addEventListener('click', () => { pressing = false; commitSelection(); });
     document.body.append(btn);
