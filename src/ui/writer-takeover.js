@@ -45,7 +45,11 @@ const fresh = (raw, ttl) => {
 export function takeStealMark() {
     let raw = null, rawLocal = null;
     try { raw = sessionStorage.getItem(STEAL_KEY); sessionStorage.removeItem(STEAL_KEY); } catch { /* 用不了就看 localStorage 那份 */ }
-    try { rawLocal = localStorage.getItem(STEAL_KEY); localStorage.removeItem(STEAL_KEY); } catch { /* 用不了就算了 */ }
+    // localStorage 那份所有页面都读得到：看不见的页面不碰它（它反正不 steal，见 acquireWriterLock）。
+    // 不然点「更新」时所有页面一起重载，后台那个旧页面可能先启动、把标记读走删掉，前台的新页面就读不到了
+    if (globalThis.document?.visibilityState === 'visible') {
+        try { rawLocal = localStorage.getItem(STEAL_KEY); localStorage.removeItem(STEAL_KEY); } catch { /* 用不了就算了 */ }
+    }
     return fresh(raw, STEAL_TTL_MS) ?? fresh(rawLocal, LOCAL_TTL_MS);
 }
 
