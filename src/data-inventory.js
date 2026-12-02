@@ -452,6 +452,15 @@ export const STORE_KEYS = {
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '跟着歌进整体备份的 zip（music/lrc/NNNN.lrc，UTF-8，不加密）；跟着歌走。播放时才解析（music.js parseLrc）',
     },
+    // ── 备份文件夹（2026-12-02；契约 types.js「备份的去处：固定文件夹、系统分享」，读写 src/ui/backup-dest.js）──
+    // 不在 smalltalk/kv 里：单独的小库 'smalltalk-backupdest'（对象仓库 kv，键 'dir'），键名照 'server:config.json' 的写法记成 'idb:<库>/<键>'
+    backupDir: {
+        key: 'idb:smalltalk-backupdest/dir', what: '「备份文件夹」的目录句柄（FileSystemDirectoryHandle，结构化克隆存进 IndexedDB；只有支持 showDirectoryPicker 的浏览器才会有）。只是一个指向本机文件夹的引用，没有文件内容',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '这台设备的当前选择（往哪个文件夹存）：不进备份、恢复时不动、空浏览器 = 没连（照常下载）。'
+            + '不放主库的原因：主库的写入闸门会挡住只读标签页（而只读标签页也能备份、也该能连文件夹），提醒备份的数据指纹又包含主库的全部键名（连一下文件夹不该算数据变了）。'
+            + '断开 / 「清空所有数据」时删掉这个键（文件夹里的备份文件不动）。读写权限不存（浏览器自己管，每次写之前查、不够就在那次点击里问）。不发给模型，前端卡和脚本碰不到',
+    },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',
         kind: 'legacy', backup: 'no', restore: 'none', fresh: 'none', export: null,

@@ -1204,6 +1204,37 @@ export {};
 //     「已经 N 天没备份了」+「现在备份」（= 一键备份；成功后横幅消失）+「过几天再说」（SNOOZE_DAYS = 3 天内不再提醒）。不用原生弹框、不挡操作。
 //     首次指引弹窗（first-run-guide.js 的 .fr-guide）开着时横幅藏着，关了再露出来。
 //
+// ───────────────────────────── 备份的去处：固定文件夹、系统分享（2026-12-02；纯逻辑 src/backup-dest.js，读写 / 界面 src/ui/backup-dest.js，流程 src/ui/backup.js） ─────────────────────────────
+//
+// 为什么：手机上找下载的文件很难。只做本机的两条路，文件不经过任何我们的服务器；备份的内容、加密、压缩、zip、自检一点不变，只改「放到哪」。
+// 固定文件名（两条路都用）：下载时的名字去掉日期那一段（undatedName），警示词和扩展名不变——
+//   smalltalk-备份.json.gz / smalltalk-备份-已加密.json / smalltalk-备份-含APIkey-谨慎传播.json / 同样三种 .zip。普通下载照旧带日期。
+//
+// A. 备份文件夹（File System Access API；有 showDirectoryPicker 才出现这一节，否则整节不显示——iPhone、Firefox、Via 这类系统 WebView 都没有）：
+//   · 「备份」页里「备份文件夹」一节：没连 → 「选择备份文件夹」；连了 → 「备份存到：「名字」」+「从备份文件夹恢复」「换一个」「断开」（断开只忘掉句柄，文件不动）。
+//   · 句柄（FileSystemDirectoryHandle）结构化克隆存在单独的小库 IndexedDB 'smalltalk-backupdest' / kv / 'dir'（不放主库：主库有写入闸门、
+//     提醒备份的指纹含主库全部键名）。属于当前选择：不进备份、恢复时不动；「清空所有数据」时删掉（data-inventory.js STORE_KEYS.backupDir）。
+//   · 连着时：一键备份（含提醒条上的「现在备份」）写进文件夹；完整备份的对话框里多一个默认勾着的「存到备份文件夹「名字」」，取消 = 这次照常下载。「发送到…」不写文件夹。
+//   · 权限：每次写之前 queryPermission({mode: 'readwrite'})，不是 granted 就 requestPermission——要在用户点击的激活有效期里，
+//     所以一键备份在点击一开始先要、对话框流程在确认那一下先要（之后才加密 / 压缩），写的时候再查一次。
+//   · 写（writeToDir）：同名文件在 → 先 handle.move() 改名成「<名字>-上一份<扩展名>」（更早的上一份先删掉；move 不可用就跳过，不整份复制）→
+//     getFileHandle(create) + createWritable()，Blob 用 stream().pipeTo() 流式写。createWritable 写的是临时文件，close 时才原子替换：写到一半失败不会弄坏目标文件。
+//     （改名在写之前：写失败时固定名字那份暂时没有，但它就在「上一份」里，下次成功备份照常补上。）
+//   · 被拒 / 文件夹没了 / 写失败 → 提示原因（destErrorText，不带 key / 密码）并【退回普通下载】（带日期的名字），算备份成功（更新 backupState）。
+//   · 成功：提示「已存到 <文件夹名>/<文件名>（大小）」，照旧更新 smalltalk.backupState、smalltalk.backupPrefs（完整备份才记选择，规则不变）。
+//   · 从备份文件夹恢复：要读权限（没有就问）→ 列出名字以 smalltalk-备份 开头的 .json / .json.gz / .zip（带日期的下载文件、上一份都算；recognizeBackupName），
+//     新的在前，每行名字、修改时间、大小 → 选一个 → getFile() 得到的 File 交给 importBackupFile（现有恢复流程一步不改）。只读标签页按钮是灰的（恢复照旧不行），备份照常可以。
+//
+// B. 系统分享面板（「发送到…」）：navigator.share 存在且 canShare({files: [一个小的 smalltalk-备份.json]}) 为真才在一键备份 / 完整备份旁边出现。
+//   · 选项和密码流程同一键备份（runExport('share')），生成好后不下载，弹「备份准备好了」框：点「发送」时（这次点击里）navigator.share({files: [固定文件名的 File]})。
+//     生成（加密、压缩）是异步的，等做完原来那次点击的激活多半过期了，所以要再点一下。
+//   · 发送前对【实际那个文件】再 canShare 一次：为假 → 不弹框，直接下载（带日期的名字）并说明。
+//   · share 成功 → 'done'，记备份时间；分享面板里取消（AbortError）→ 框还在、说「没有发送」，再点或取消；框里取消 / Esc → 'cancelled'，不记备份时间、不下载；
+//     别的错误 → 框里说原因，「改为下载」= 下载并记备份时间。
+//
+// 测试钩子：globalThis.__smalltalkTestDest = {pick?, permission?, failWrite?}（见 ui/backup-dest.js 文件头）；浏览器测试用 OPFS 的子目录当文件夹，
+//   用假的 navigator.share / canShare 测分享（browser-tests/backup-dest-ui.mjs）。
+//
 // ───────────────────────────── 和酒馆整体互通（手机 Settings；src/tavern-convert.js、src/ui/tavern-ui.js） ─────────────────────────────
 //
 // 导入酒馆的整体备份 zip（酒馆「备份」打出的整个用户目录）：

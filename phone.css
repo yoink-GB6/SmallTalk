@@ -153,6 +153,15 @@
 #phone .ph-bk-remind button:disabled { opacity: .55; cursor: default; }
 /* 「备份」页两个按钮下面那行小字：一键备份会按什么选择来（ui/backup.js quickDesc） */
 .bkx-quick-desc { font-size: .92em; margin: 4px 0 8px; overflow-wrap: anywhere; }
+/* 「备份文件夹」一节（ui/backup-dest.js destSection）和「从备份文件夹恢复」的文件列表（这个列表在 body 上的页内弹框里，不加 #phone 前缀） */
+.bkd-section { margin: 6px 0 10px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--text) 18%, transparent); border-radius: 8px; }
+.bkd-title { font-weight: 600; margin-bottom: 4px; }
+.bkd-name { overflow-wrap: anywhere; margin-bottom: 2px; }
+.bkd-desc { font-size: .92em; margin-bottom: 6px; overflow-wrap: anywhere; }
+.bkd-files { display: grid; gap: 6px; max-height: 50vh; overflow: auto; }
+.bkd-file { display: grid; gap: 2px; text-align: left; padding: 6px 10px; }
+.bkd-file-name { overflow-wrap: anywhere; }
+.bkd-file-meta { font-size: .88em; }
 .ph-finger {
   position: relative; width: 68px; height: 68px; display: grid; place-items: center; border-radius: 50%;
   background: color-mix(in srgb, var(--panel) 62%, transparent); color: var(--ph-ink);

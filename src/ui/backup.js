@@ -16,6 +16,9 @@
 //      加密的 = 先 gzip 再加密（容器 version 2，外面照旧 .json）；zip 里那份明文不另外 gzip（zip 自己 deflate）。浏览器不支持压缩就和以前一样
 //   「一键备份」（quickBackup，2026-12-02）和「完整备份…」（exportAll）走同一个 runExport：一键按上次完整备份记下的选择（ui/backup-remind.js loadPrefs，
 //      【不记密码】），上次不带 key、没设密码就不弹框直接下载；否则只弹一个密码框。两种成功后都记下备份时间和数据指纹（提醒备份用，noteBackupDone）
+//   去处（2026-12-02，ui/backup-dest.js）：最后一步「下载」换成 deliver——连着备份文件夹时写进文件夹（固定文件名、覆盖写、上一份改名留着；
+//      完整备份的对话框里有个可取消的勾），写不进去就提示原因并照常下载；「发送到…」（shareBackup）按一键备份的选项生成，生成好了弹「准备好了」框，
+//      在用户那次点击里调 navigator.share。备份的内容、加密、压缩、自检一点不变
 //
 // ── 恢复（importBackupFile）── 任何一步取消都是什么都不写；所有弹框都在拿锁、暂停保存之前问完
 //   1. 读文件、校验整体形状（parseBackup）。加密的：弹密码框（可重试），解密后再 parseBackup 一次
@@ -77,6 +80,9 @@ import { hasMediaData, zipNameFor, mediaSummaryText } from '../media-backup.js';
 import { compressionAvailable, gzipVerified, gunzipText, isGzipHead, GzipError } from '../backup-gzip.js';
 import { quickPlan, prefsAfterFull } from '../backup-remind.js';
 import { loadPrefs, savePrefs, noteBackupDone, dataFingerprint } from './backup-remind.js';   // 循环依赖：只在函数体里调用
+// 备份的去处（2026-12-02，types.js「备份的去处：固定文件夹、系统分享」）：备份文件夹、「发送到…」。只管放到哪，备份内容一点不变
+import { dirAvailable, getDir, dirPermission, writeToDir, destSection, shareAvailable, canShareFile, askShare } from './backup-dest.js';   // 循环依赖：只在函数体里调用
+import { undatedName, mimeOf } from '../backup-dest.js';
 
 let exporting = false;
 let importing = false;
@@ -222,6 +228,13 @@ export function exportAll() { return runExport('full'); }
  */
 export function quickBackup() { return runExport('quick'); }
 
+/**
+ * 「发送到…」（2026-12-02，ui/backup-dest.js）：选项和密码流程同一键备份，只是最后不下载，而是弹「准备好了」框、
+ * 用户点「发送」时 navigator.share({files})。文件名固定不带日期。分享面板里取消 = 'cancelled'（不记备份时间）。
+ * @returns {Promise<'done'|'cancelled'|'failed'|'busy'>}
+ */
+export function shareBackup() { return runExport('share'); }
+
 /** 字节数 → 给人看的大小 */
 function sizeText(bytes) {
     if (bytes < 1024) return `${bytes} B`;
@@ -231,7 +244,7 @@ function sizeText(bytes) {
 
 /**
  * 导出的整个流程（完整 / 一键共用）：读快照 → 拼备份对象 → （完整：弹对话框；一键：按上次的选择，必要时只问密码）→ run 生成并下载 → 提示 → 记下时间和指纹。
- * @param {'full'|'quick'} mode
+ * @param {'full'|'quick'|'share'} mode   share = 「发送到…」：选项同 quick，最后交给系统分享面板
  */
 async function runExport(mode) {
     if (exporting) return 'busy';
@@ -239,6 +252,11 @@ async function runExport(mode) {
     // 这几个变量里会有明文的备份和 key：只在这个函数里、只活到下载完成
     let full = null, secrets = [];
     try {
+        // 备份文件夹（ui/backup-dest.js）：连着就往里写（「发送到…」除外）。一键备份不一定弹框：写文件夹要的权限必须趁这次点击的激活还在时要
+        // （后面读快照、加密、压缩都是异步的，等做完激活可能已经过期）。结果这里不用：写之前 writeToDir 会再查一次，没有就退回下载
+        const dir = mode !== 'share' && dirAvailable() ? await getDir() : null;
+        if (dir && mode === 'quick') await dirPermission(dir, 'readwrite');
+        const quickLike = mode === 'quick' || mode === 'share';
         const ro = persist.readOnly || persist.stopped;
         if (!ro && !await flushNow()) { toast('当前内容没能保存，已取消备份（不然备份的不是最新的）', 'error'); return 'failed'; }
         const keys = await store.keys('');
@@ -294,9 +312,31 @@ async function runExport(mode) {
         /**
          * 生成并下载。不改 full（对话框里出错可以改了选项再试，每次都从 full 重新拼）。
          * withKeys：带不带 key（没有 key 时无所谓）。不带 = 接口和图片搜索接口里的 apiKey 去掉，文件照样可以加密或不加密。
-         * 返回 {error} = 没下载（留在对话框里 / 提示出来）；{value} = 已交给浏览器下载
+         * toDir：写进备份文件夹（dir）而不是下载。
+         * 返回 {error} = 没下载（留在对话框里 / 提示出来）；{value} = 已交给浏览器下载 / 已写进文件夹 / （share）已生成、等着发送
          */
-        const run = async (password, { withStickers = true, withMusic = false, withBooks = false, withKeys = true, setBusyText } = {}) => {
+        const run = async (password, { withStickers = true, withMusic = false, withBooks = false, withKeys = true, toDir = false, setBusyText } = {}) => {
+            /**
+             * 最后一步：把生成好的文件放到该去的地方（2026-12-02 之前这里就是 download）。返回 value 里和去处有关的几项：
+             *   name / bytes：最终的文件名和大小；dir：写进了哪个文件夹（名字）；kept：上一份改名留着了；dirFailed：没写进文件夹的原因（已改为下载）；
+             *   share：等着发送的 File（固定文件名）、dlName：要改为下载时用的带日期的名字
+             */
+            const deliver = async (name, blob) => {
+                if (mode === 'share') {
+                    const fixed = undatedName(name);
+                    return { name: fixed, bytes: blob.size, dlName: name, share: new File([blob], fixed, { type: mimeOf(fixed) }) };
+                }
+                if (toDir && dir) {
+                    const w = await writeToDir(dir, undatedName(name), blob);
+                    if (w.ok) return { name: w.name, bytes: w.bytes, dir: w.dir, kept: w.kept };
+                    download(name, blob);
+                    return { name, bytes: blob.size, dirFailed: w.why };
+                }
+                download(name, blob);
+                return { name, bytes: blob.size };
+            };
+            // 写文件夹要的权限趁这次点击（对话框的确认 / 次要按钮）的激活还在时先要：下面加密、压缩完再要可能已经过期
+            if (toDir && dir) await dirPermission(dir, 'readwrite');
             const keysIn = hasKeys && withKeys;
             const b = { ...full };
             if (!withStickers && stickerInfo.count) {
@@ -349,30 +389,30 @@ async function runExport(mode) {
                     throw e;
                 }
                 out = null;
-                const name = zipNameFor(innerName);
-                download(name, z.blob);
-                return { value: { encrypted: !!password, keysIn, np, name, bytes: z.blob.size, zip: true, tracks: z.tracks, books: z.books, missing: z.missing } };
+                const d = await deliver(zipNameFor(innerName), z.blob);
+                return { value: { encrypted: !!password, keysIn, np, ...d, zip: true, tracks: z.tracks, books: z.books, missing: z.missing } };
             }
             // 明文单文件：gzip（.json.gz）。加密的已经在里面压过了，外面照旧是 JSON 容器（.json）
             if (!password && canGzip) {
                 const bytes = await gzipVerified(out);
                 out = null;
                 const name = backupFileName(now, { hasKeys: false, encrypted: false, gzip: true });
-                download(name, new Blob([bytes], { type: 'application/gzip' }));
-                return { value: { encrypted: false, keysIn, np, name, bytes: bytes.length } };
+                const d = await deliver(name, new Blob([bytes], { type: 'application/gzip' }));
+                return { value: { encrypted: false, keysIn, np, ...d } };
             }
-            const bytes = new Blob([out]).size;
-            download(innerName, out);
-            return { value: { encrypted: !!password, keysIn, np, name: innerName, bytes } };
+            const blob = new Blob([out], { type: 'application/json' });
+            out = null;
+            const d = await deliver(innerName, blob);
+            return { value: { encrypted: !!password, keysIn, np, ...d } };
         };
 
         let result;
         const prev = loadPrefs();
         let plan = null;
         if (mode === 'full') {
-            result = await askExport({ n, hasKeys, server: kind === 'server', epError, canEncrypt, readOnly: persist.readOnly, stickers: stickerInfo, media,
+            result = await askExport({ n, hasKeys, server: kind === 'server', epError, canEncrypt, readOnly: persist.readOnly, stickers: stickerInfo, media, dirName: dir?.name ?? '',
                 run: async (password, o) => {
-                    const r = await run(password, o);
+                    const r = await run(password, { ...o, toDir: !!dir && o.toDir });
                     // 记下这次的选择（一键备份按它走）：只记勾选项和「设没设密码」，【不记密码】；对话框里没出现的勾沿用上一次
                     if (r?.value) savePrefs(prefsAfterFull({ encrypt: !!password, keys: hasKeys ? r.value.keysIn : undefined,
                         music: media.tracks ? o.withMusic : undefined, books: media.books ? o.withBooks : undefined, stickers: stickerInfo.count ? o.withStickers : undefined }, prev));
@@ -381,31 +421,57 @@ async function runExport(mode) {
             if (!result) return 'cancelled';   // 取消：什么都不下载（对话框里导出出错时用户只能改了再试或取消，所以出错没下载也落到这里）
         } else {
             plan = quickPlan(prev, { hasKeys, tracks: media.tracks, books: media.books, stickers: stickerInfo.count });
-            const opts = { withStickers: plan.withStickers, withMusic: plan.withMusic, withBooks: plan.withBooks };
+            const opts = { withStickers: plan.withStickers, withMusic: plan.withMusic, withBooks: plan.withBooks, toDir: !!dir };
             if (plan.password && !canEncrypt) {
                 toast('这个浏览器现在不能加密（需要用 https:// 或 localhost / 127.0.0.1 打开页面），按上次的选择这次要加密，所以没有备份。可以用「完整备份…」选不加密。', 'error');
                 return 'failed';
             }
             if (!plan.password) {
-                if (opts.withMusic || opts.withBooks) toast('正在一键备份…（带着音乐 / 书，要一会儿）');
+                if (opts.withMusic || opts.withBooks) toast(`正在${mode === 'share' ? '准备备份' : '一键备份'}…（带着音乐 / 书，要一会儿）`);
                 const r = await run('', { ...opts, withKeys: false });
                 if (r?.error) { toast(r.error, 'error'); return 'failed'; }
                 result = r.value;
                 // 第一次用：把默认的选择记下来（之后就不再说「带 key / 音乐 / 书请用完整备份」）
                 if (plan.first) savePrefs(prefsAfterFull({ encrypt: false }, null));
             } else {
-                result = await askQuickPassword({ withKeys: plan.withKeys, n, busyText: opts.withMusic || opts.withBooks ? '正在加密、打包…（音乐多时要一会儿）' : '正在加密…（手机上可能要一两秒）',
+                result = await askQuickPassword({ withKeys: plan.withKeys, n, where: mode === 'share' ? 'share' : dir ? 'dir' : 'download', busyText: opts.withMusic || opts.withBooks ? '正在加密、打包…（音乐多时要一会儿）' : '正在加密…（手机上可能要一两秒）',
                     run: (password, { setBusyText } = {}) => run(password, { ...opts, withKeys: plan.withKeys, setBusyText }),
                     runPlain: ({ setBusyText } = {}) => run('', { ...opts, withKeys: false, setBusyText }) });
                 if (!result) return 'cancelled';
             }
         }
+        // 「发送到…」：文件已经生成好了（result.share）。先对【实际这个文件】问 canShare（.json.gz / .zip 在有的平台不让分享）——不行就直接下载并说明；
+        // 行就弹「准备好了」框，在用户那次点击里调 navigator.share（生成是异步的，原来那次点击的激活多半已经过期）。
+        // 分享面板里取消 / 框里点取消 = 'cancelled'，不记备份时间；「改为下载」= 下载（带日期的名字），算备份过
+        let shareHow = '';
+        if (mode === 'share') {
+            const file = result.share;
+            result.share = null;
+            if (!canShareFile(file)) {
+                download(result.dlName, file);
+                shareHow = 'unsupported';
+            } else {
+                const a = await askShare(file);
+                if (a === 'cancelled') return 'cancelled';
+                if (a === 'download') download(result.dlName, file);
+                shareHow = a;
+            }
+            if (shareHow !== 'shared') result.name = result.dlName;
+        }
         noteBackupDone({ at: startedAt, sig });
 
         const np = result.np;
-        const fileBit = `文件：${result.name}（${sizeText(result.bytes)}）`;
-        if (mode === 'quick') {
-            const bits = [`一键备份完成。${fileBit}${result.encrypted ? '，已用你的密码加密' : ''}`];
+        const size = sizeText(result.bytes);
+        // 去处那一句（2026-12-02）：写进了文件夹 / 没写进去改为下载 / 发送了 / 普通下载
+        const fileBit = result.dir ? `已存到 ${result.dir}/${result.name}（${size}）${result.kept ? '，上一次的那份改名留着（…-上一份）' : ''}`
+            : shareHow === 'shared' ? `已交给「发送到…」：${result.name}（${size}），请确认它存好了`
+            : `文件：${result.name}（${size}）`;
+        const whereBits = [];
+        if (result.dirFailed) whereBits.push(`没能存进备份文件夹（${result.dirFailed}），已改为普通下载`);
+        if (shareHow === 'unsupported') whereBits.push('这个浏览器不让「发送到…」这种文件，已改为普通下载');
+        if (quickLike) {
+            const head = mode === 'share' ? '备份完成。' : '一键备份完成。';
+            const bits = [`${head}${fileBit}${result.encrypted ? '，已用你的密码加密' : ''}`, ...whereBits];
             if (hasKeys && !result.keysIn) bits.push('没有带 API key');
             if (result.zip) bits.push(`${[result.tracks ? `${result.tracks} 首歌` : '', result.books ? `${result.books} 本书` : ''].filter(Boolean).join('、') || '音乐和书'}在 .zip 里，不加密`);
             else if (media.tracks || media.books) bits.push('没有带音乐和书');
@@ -435,7 +501,7 @@ async function runExport(mode) {
         if (built.orphanChats) bits.push(`${built.orphanChats} 个存档找不到所属的角色卡（界面上也看不到），没有备份`);
         if (epError) bits.push(epError);
         if (persist.readOnly) bits.push('这个标签页是只读的：备份的是存储里已经保存的内容，这个页面上没保存的改动不在里面');
-        bits.push(fileBit);
+        bits.push(...whereBits, fileBit);
         toast(bits.join('；'), 'ok');
         return 'done';
     } catch (e) {
@@ -453,7 +519,7 @@ async function runExport(mode) {
  * 次要按钮：带 key 时「这次不带 key，直接备份」，否则「这次不加密，直接备份」——都是去掉 key、不加密、直接下载。
  * 返回 run 的 value，取消返回 null。密码只在输入框里，关框时清空（workDialog）。
  */
-function askQuickPassword({ withKeys, n, busyText, run, runPlain }) {
+function askQuickPassword({ withKeys, n, busyText, run, runPlain, where = 'download' }) {
     const { inputs: [pw1, pw2], toggle } = passwordInputs([
         { fk: 'bkq-pw1', label: '密码', autocomplete: 'new-password' },
         { fk: 'bkq-pw2', label: '再输一遍密码', autocomplete: 'new-password' },
@@ -461,7 +527,8 @@ function askQuickPassword({ withKeys, n, busyText, run, runPlain }) {
     const what = withKeys ? `上次的备份带着 API key（${[n.keys ? `${n.keys} 个接口` : '', n.searchKeys ? `${n.searchKeys} 个图片搜索接口` : ''].filter(Boolean).join('、')}），所以要设密码加密，密码至少 ${MIN_PW_WITH_KEYS} 位。`
         : '上次的备份设了密码，这次也加密。';
     return workDialog({
-        label: '一键备份', fk: 'bkq-dialog', okText: '加密并下载', okFk: 'bkq-confirm', cancelFk: 'bkq-cancel',
+        label: where === 'share' ? '发送到…' : '一键备份', fk: 'bkq-dialog', okFk: 'bkq-confirm', cancelFk: 'bkq-cancel',
+        okText: where === 'share' ? '加密' : where === 'dir' ? '加密并存到文件夹' : '加密并下载',
         body: [
             h('p', { class: 'imp-lead', 'data-fk': 'bkq-lead' }, `${what}其它选项和上次一样（要改请用「完整备份…」）。`),
             h('div', { class: 'bkx-pwrow' }, h('label', null, h('span', null, '密码'), pw1), h('label', null, h('span', null, '再输一遍'), pw2), toggle),
@@ -487,7 +554,7 @@ function askQuickPassword({ withKeys, n, busyText, run, runPlain }) {
  *          run: (password: string, opts: {withStickers: boolean, withMusic: boolean, withBooks: boolean, withKeys: boolean}) => Promise<{error?: string, value?: any}>}} o
  * 「带上 API key」的勾（2026-12-02）：有 key 时才出现，默认勾着（和以前一样：带 key、必须设密码）；取消 = 这次不带 key，密码可以留空。
  */
-function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers, media = { tracks: 0, trackBytes: 0, books: 0, bookBytes: 0 }, run }) {
+function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers, media = { tracks: 0, trackBytes: 0, books: 0, bookBytes: 0 }, dirName = '', run }) {
     const { inputs: [pw1, pw2], toggle } = passwordInputs([
         { fk: 'bkx-pw1', label: '密码', autocomplete: 'new-password' },
         { fk: 'bkx-pw2', label: '再输一遍密码', autocomplete: 'new-password' },
@@ -527,6 +594,10 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
         media.tracks || media.books ? zipNote : null,
         h('p', { class: 'dim imp-note' }, '用来换设备（电脑 ↔ 手机、换浏览器、从本地版搬到网页版）。文件只保存在你自己的设备上，SmallTalk 不会上传到任何地方。'),
     ];
+    // 连着备份文件夹（2026-12-02，ui/backup-dest.js）：一个勾，默认勾着 = 存进文件夹（固定文件名、覆盖写）；取消 = 这次照常下载
+    const dirBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-to-dir', checked: true });
+    dirBox.checked = true;
+    if (dirName) body.splice(1, 0, h('label', { class: 'bkx-show', 'data-fk': 'bkx-to-dir-row' }, dirBox, h('span', null, `存到备份文件夹「${dirName}」（覆盖上次的，上次的改名留着）`)));
     if (readOnly) body.push(h('p', { class: 'dim imp-note' }, '这个标签页是只读的：备份的是存储里已经保存的内容。'));
     if (epError) body.push(h('p', { class: 'bkx-warn' }, epError));
     // 有 key 时的两句：勾着「带上 API key」= 必须设密码的警告；取消勾 = 说明这次不带
@@ -561,7 +632,7 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
         body.push(h('p', { class: 'bkx-note' }, '这个浏览器现在不能加密（页面不是用 https:// 或 localhost / 127.0.0.1 打开的），只能导出不加密的普通备份文件。'));
     }
     return workDialog({
-        label: '完整备份', fk: 'bkx-export-dialog', body, okText: '备份并下载', okFk: 'bkx-confirm', cancelFk: 'bkx-cancel',
+        label: '完整备份', fk: 'bkx-export-dialog', body, okText: dirName ? '备份' : '备份并下载', okFk: 'bkx-confirm', cancelFk: 'bkx-cancel',
         busyText: media.tracks || media.books ? '正在加密、打包…（音乐多时要一会儿）' : '正在加密…（手机上可能要一两秒）',
         focusEl: canEncrypt ? pw1 : null,
         validate: () => {
@@ -573,7 +644,7 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
             return null;
         },
         run: ({ setBusyText } = {}) => run(canEncrypt ? pw1.value : '', { withStickers: !stickers.count || stickerBox.checked,
-            withMusic: !!media.tracks && musicBox.checked, withBooks: !!media.books && booksBox.checked, withKeys: keysOn(), setBusyText }),
+            withMusic: !!media.tracks && musicBox.checked, withBooks: !!media.books && booksBox.checked, withKeys: keysOn(), toDir: !!dirName && dirBox.checked, setBusyText }),
     });
 }
 
@@ -1184,8 +1255,13 @@ export function backupSection() {
             h('button', { class: 'primary', 'data-fk': 'backup-quick', title: '按上次完整备份的选择直接备份（上次设过密码 / 带了 key 时只问密码）' + roBit,
                 onclick: async () => { await quickBackup(); renderQuickDesc(); } }, '一键备份'),
             h('button', { 'data-fk': 'backup-export', title: '打开完整的备份对话框：选带不带 key、音乐、书、表情图片，设密码' + roBit,
-                onclick: async () => { await exportAll(); renderQuickDesc(); } }, '完整备份…')),
+                onclick: async () => { await exportAll(); renderQuickDesc(); } }, '完整备份…'),
+            // 「发送到…」（2026-12-02）：浏览器能分享备份文件才出现（多半只有 iPhone；ui/backup-dest.js shareAvailable）
+            shareAvailable() ? h('button', { 'data-fk': 'backup-share', title: '按一键备份的选项生成备份，再交给系统的分享面板（iPhone「存储到文件」、安卓的网盘 / 文件管理器）' + roBit,
+                onclick: async () => { await shareBackup(); renderQuickDesc(); } }, '发送到…') : null),
         h('div', { class: 'dim bkx-quick-desc', 'data-fk': 'backup-quick-desc' }, quickDesc()),
+        // 备份文件夹（2026-12-02）：浏览器不支持时整节不显示
+        destSection(),
         h('div', { class: 'dim bkx-desc' },
             // 说明只留一句「包含什么」（2026-11-23 用户定）；恢复的规矩在恢复时的确认框和结果里说，README 有全文
             h('div', null, '打包内容包含：角色卡和存档、预设、人设、额外世界书、全局正则、便签、全局变量、接口列表（网页版可以连 API key 一起，须设密码加密），'
