@@ -1278,42 +1278,46 @@ button.ph-notice:hover { background: var(--panel); }
   --mv-pk-r: linear-gradient(var(--mv-crimp) 0 0) calc(100% - 3px) 0 / 1px 100% no-repeat;
   --mv-perf: var(--control-line);
 }
+/* 2026-12-03 第三版（用户：外框得是正方形，里面是圆，被名字压到一点没关系）：每个方包 = 整格宽的正方形（不再只是图标那么大、连包时才横向拉长），
+   在这一行里上下居中；所以左右挨着的天然边对边相接，data-join-l / -r 只管接缝怎么画。名字不再排在方包下面，而是压在方包下沿。
+   圆不再是画在背景里的一圈细线，而是 ::before 一个鼓起来的圆环（粗边 + 里外两组高光 / 阴影），整体比正中略高一点给名字让位。 */
+:root[data-theme="mivida"] #phone .ph-grid > .ph-tile { margin-top: calc((var(--desk-row-h, 104px) - var(--desk-cell-w, 75px)) / 2); align-self: start; justify-self: stretch; }
 :root[data-theme="mivida"] .ph-tile-plate {
+  width: 100%; height: auto; aspect-ratio: 1; padding-bottom: 12px;
   border-color: var(--control-line); color: var(--text); box-shadow: 0 2px 6px rgb(0 0 0 / .08);
   background:
     repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) top / 100% 5px no-repeat,
     repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) bottom / 100% 5px no-repeat,
     var(--mv-pk-l),
     var(--mv-pk-r),
-    radial-gradient(circle closest-side, var(--mv-ring-dome) 0 calc(80% - 2px), var(--mv-ring-hi) calc(80% - 2px) 80%, var(--mv-ring-lo) 80% calc(80% + 2px), transparent calc(80% + 2px)) content-box no-repeat,
     linear-gradient(118deg, transparent 0 30%, var(--mv-sheen-btn) 42%, transparent 54%) no-repeat,
     repeating-linear-gradient(0deg, var(--mv-foil) 0 1px, transparent 1px 2px),
     var(--panel);
   -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
 }
-:root[data-theme="mivida"] .ph-tile-name { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .08em; font-size: 12px; }
-/* 连包（2026-12-02 第二版，用户的比喻：成排买的小包装连在一起，中间有撕口）：同一行左右紧挨着的图标，方包边对边直接相接——
-   desk.js 给图标标 data-join-l / data-join-r（那一侧紧挨着有图标），这里让方包向那一侧延伸 --desk-ext（= 格宽和图标宽之差的一半）正好到格子边，
-   两个方包在格子边界碰上，没有缝（各多垫 0.5px 防亚像素露缝）。延伸出去的部分用 padding 撑，图标和圆形压痕（content-box）仍在原来那个方块正中，名字仍在各自方包下方。
-   接缝：相接那一侧去掉边框和细折线；右侧相接的那个在右边缘画一列撕口虚线（两个包共用这一条，只画一次）；外缘锯齿（mask-box-image）上下连成一条。
-   上下挨着不相连（只看左右）。Firefox 不认 -webkit-mask-box-image：没有锯齿，可以接受。 */
-/* 相接那一侧：每个包自己的封边压纹竖着一条（真的连包也是四边都封口），右边那个包的封边外缘再画撕口虚线 + 一道细高光（两个包共用这一条，只画一次） */
+:root[data-theme="mivida"] .ph-tile-plate::before {
+  content: ''; position: absolute; left: 17%; right: 17%; top: calc(17% - 6px); aspect-ratio: 1; box-sizing: border-box; border-radius: 50%; pointer-events: none;
+  border: 5px solid color-mix(in srgb, var(--panel) 82%, var(--mv-ring-hi));
+  background: radial-gradient(circle closest-side, var(--mv-ring-dome) 0 60%, transparent 100%);
+  box-shadow:
+    -1px -1px 1.5px var(--mv-ring-hi), 1.5px 2px 3px var(--mv-ring-lo), 0 0 0 1px var(--mv-ring-lo),
+    inset 1.5px 2px 3px var(--mv-ring-lo), inset -1px -1px 1.5px var(--mv-ring-hi);
+}
+:root[data-theme="mivida"] .ph-tile-name {
+  position: absolute; left: 4px; right: 4px; bottom: 7px; z-index: 2; max-width: none; text-align: center; color: var(--text); pointer-events: none;
+  font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .08em; font-size: 11px;
+}
+/* 连包（用户的比喻：成排买的小包装连在一起，中间有撕口）：同一行左右紧挨着的图标（desk.js 标 data-join-l / data-join-r）。
+   接缝：相接那一侧去掉边框，换成各自一条竖的封边压纹（真的连包也是四边都封口）；右侧相接的那个在右边缘再画撕口虚线 + 一道细高光（两个包共用这一条，只画一次）；
+   外缘锯齿（mask-box-image）上下连成一条。上下挨着不相连（只看左右）。Firefox 不认 -webkit-mask-box-image：没有锯齿，可以接受。 */
 :root[data-theme="mivida"] .ph-tile[data-join-l] { --mv-pk-l: repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) left 0 top 0 / 5px 100% no-repeat; }
 :root[data-theme="mivida"] .ph-tile[data-join-r] {
   --mv-pk-r: repeating-linear-gradient(180deg, var(--mv-perf) 0 3px, transparent 3px 5px) right 0 top 4px / 1px calc(100% - 8px) no-repeat,
              linear-gradient(var(--mv-ring-hi) 0 0) right 1px top 4px / 1px calc(100% - 8px) no-repeat,
              repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) right 2px top 0 / 5px 100% no-repeat;
 }
-:root[data-theme="mivida"] .ph-tile[data-join-l] .ph-tile-plate {
-  width: calc(var(--desk-plate) + var(--desk-ext) + .5px); margin-left: calc(-1 * var(--desk-ext) - .5px); padding-left: calc(var(--desk-ext) + .5px); border-left-width: 0;
-}
-:root[data-theme="mivida"] .ph-tile[data-join-r] .ph-tile-plate {
-  width: calc(var(--desk-plate) + var(--desk-ext) + .5px); margin-right: calc(-1 * var(--desk-ext) - .5px); padding-right: calc(var(--desk-ext) + .5px); border-right-width: 0;
-}
-:root[data-theme="mivida"] .ph-tile[data-join-l][data-join-r] .ph-tile-plate { width: calc(var(--desk-plate) + 2 * var(--desk-ext) + 1px); }
-/* 右边延伸了的方包：红点 / 未读数还挂在原来那个方块的右上角 */
-:root[data-theme="mivida"] .ph-tile[data-join-r] .ph-tile-plate .ph-dot { right: calc(var(--desk-ext) - 3px); }
-:root[data-theme="mivida"] .ph-tile[data-join-r] .ph-tile-plate .ph-count { right: calc(var(--desk-ext) - 9px); }
+:root[data-theme="mivida"] .ph-tile[data-join-l] .ph-tile-plate { border-left-width: 0; }
+:root[data-theme="mivida"] .ph-tile[data-join-r] .ph-tile-plate { border-right-width: 0; }
 :root[data-theme="mivida"] .ph-app-title { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .1em; font-weight: 600; }
 :root[data-theme="mivida"] .ph-app-head { border-bottom-color: var(--mv-film); }
 :root[data-theme="mivida"] .ph-menu, :root[data-theme="mivida"] .ph-me-menu { border-color: var(--control-line); }
