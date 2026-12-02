@@ -28,7 +28,7 @@ exe：解压后双击/`node server.mjs`+`http://127.0.0.1:5178/` or `node server
 
 - [x] 记忆压缩
 - [x] 风格
-- [x] 接口：api、Subscription（exe only）
+- [ ] 接口：api、Subscription（exe only）、(local model)
 - [x] 安装到主屏幕（web only）
 - [x] 酒馆助手脚本（兼容酒馆美化/正则）
 - [x] 手机聊天/朋友圈/拉群
