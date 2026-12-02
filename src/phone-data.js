@@ -17,7 +17,7 @@ import { normalizeAutoSettings, normalizeAutoUsage } from './phone-auto.js';
 import { normalizeLegacyAppointments, normalizeHandledUntil } from './phone-calendar.js';
 import { cleanAvatarDesc, normalizeChatAvatar, normalizeAvatarSeen, userAvatarLine } from './phone-avatar.js';
 import { isGroupChat, isPrivateChat } from './phone-kind.js';
-import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS } from './phone-group.js';
+import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, normalizeNotice } from './phone-group.js';
 export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -562,7 +562,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -596,6 +596,8 @@ export function normalizeMessages(list) {
         if (m.role === 'assistant') { const wi = cleanWebImg(m.webimg); if (wi) e.webimg = wi; }
         // 主动发来的气泡（2026-11-29）：只认 assistant 上的 true（数「连着主动发了几批没回」用）
         if (m.role === 'assistant' && m.auto === true) e.auto = true;
+        // 群通知（2026-12-03，phone-group.js「群通知条」）：只认 system 行上的 {kind, cards}；坏了 = 丢掉这个字段（这一行退回普通灰字）
+        if (m.role === 'system') { const nt = normalizeNotice(m.notice); if (nt) e.notice = nt; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -785,7 +787,8 @@ export function previewOf(m) {
  */
 export function sessionIndexEntry(s) {
     const msgs = Array.isArray(s.messages) ? s.messages : [];
-    const last = [...msgs].reverse().find(m => m.role !== 'system');
+    // 群通知（2026-12-03）算「最后一条」：列表上显示「阿明加入了群聊」、会话排到前面（像微信）。预览用写入时拼好的 content（目录里没有卡名可现拼）
+    const last = [...msgs].reverse().find(m => m.role !== 'system' || normalizeNotice(m.notice));
     const e = { cards: [...(s.cards ?? [])] };
     // 群聊（2026-11-30）：目录条目上记 group: true（「一张卡一个私聊」、朋友圈的好友列表都按目录认）和群名 gname（列表显示用）。私聊的条目一个字不变
     if (isGroupChat(s)) { e.group = true; if (s.group.name) e.gname = s.group.name; }

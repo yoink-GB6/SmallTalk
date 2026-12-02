@@ -2,7 +2,8 @@
 //   openNewGroup()          「+」→「新建群聊」：第一步从全部角色卡里勾（2–9 个；好友在前，没加好友的在后带「未加好友」，2026-12-03），第二步是一页设定（群名、我的介绍、每个成员的描述、世界书条目）
 //   openGroupSettings(id)   群聊右上角菜单「群设定」：同一页设定（不含我的介绍——那个和私聊一样走「我的介绍」菜单）
 //   openGroupMembers(id)    群聊右上角菜单「成员」：移除成员 / 加人（候选同建群）
-// 这里不发任何请求：建群后要不要让大家先说一句（我的介绍不空时）是 chat-room.js startReply 的事，和加好友一样。
+// 这里不发任何请求：建群后要不要让大家先说一句（我的介绍不空时）是 chat-room.js startReply 的事，和加好友一样；
+// 加人 / 移人成功后让成员接话的那一次请求是 chat-room.js startMemberReply 的事（2026-12-03，群通知条在数据层写）。
 // 名字、条目标题都是不可信内容：一律经 h() 当文字放。UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
 import { h, toast } from '../../dom.js';
@@ -13,7 +14,7 @@ import { INTRO_MAX } from '../../../phone-data.js';
 import { GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, GROUP_NAME_MAX, mergeOffKeys } from '../../../phone-group.js';
 import { avatarEl, cardInfo, openDialog, askConfirm, memberAvatarUrl } from './chat-ui.js';
 import { openChatSession } from './chat-app.js';
-import { startReply, roomSessionId, roomLeftAndBack } from './chat-room.js';
+import { startReply, startMemberReply, roomSessionId, roomLeftAndBack } from './chat-room.js';
 
 /**
  * 一页群设定（建群的第二步、「群设定」共用）。返回 {node, read}：read() = {name, noDesc, noWi}（没勾的成员描述 / 世界书条目）。
@@ -128,8 +129,8 @@ export async function openNewGroup() {
     let s;
     try { s = await createGroup(spec); } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
     await openChatSession(s.id);
-    // 我的介绍不空：它已经作为第一条消息发进群了，紧接着让大家回一次（同加好友）
-    if (s.messages.length) startReply(s.id);
+    // 我的介绍不空：它已经作为第一条消息发进群了，紧接着让大家回一次（同加好友）。开头那条「A、B加入了群聊」的通知不算（建群只写通知、不发请求）
+    if (s.messages.some(m => m.role === 'user')) startReply(s.id);
 }
 
 /** 群聊右上角「群设定」：群名、每个成员的描述、世界书条目。改完之后的请求就按新的来 */
@@ -172,7 +173,10 @@ export async function openGroupMembers(id) {
             return h('label', { class: 'ph-grp-check', 'data-friend': f.friend ? '1' : '0' }, cb, cards.get(f.cardId)?.name ?? '角色', notFriendTag(f));
         });
         addBtn.addEventListener('click', async () => {
-            try { await addGroupMembersTo(id, [...addPicked]); toast('已加进群'); } catch (e) { toast(e?.message ?? String(e), 'error'); }
+            let ok = false;
+            try { await addGroupMembersTo(id, [...addPicked]); toast('已加进群'); ok = true; } catch (e) { toast(e?.message ?? String(e), 'error'); }
+            // 群通知已经写进聊天了；再发【一次】请求让成员接话（不能发就不发，见 chat-room.js startMemberReply）
+            if (ok) startMemberReply(id).catch(e => console.warn(e));
             paint();
         });
         body.replaceChildren(
@@ -193,7 +197,9 @@ export async function openGroupMembers(id) {
             return;
         }
         if (!await askConfirm({ title: `把「${name}」移出群？`, text: 'TA 以前在群里说过的话会留着。', ok: '移除' })) return;
-        try { await removeGroupMemberFrom(id, cid); } catch (e) { toast(e?.message ?? String(e), 'error'); }
+        let ok = false;
+        try { await removeGroupMemberFrom(id, cid); ok = true; } catch (e) { toast(e?.message ?? String(e), 'error'); }
+        if (ok) startMemberReply(id).catch(e => console.warn(e));
         paint();
     };
     paint();

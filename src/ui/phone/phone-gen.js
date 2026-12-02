@@ -42,11 +42,12 @@ import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt, fixedRules } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
 import { isGroupChat } from '../../phone-kind.js';
-import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName } from '../../phone-group.js';
+import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName, normalizeNotice, noticeText, memberChangeNote, formerMembers } from '../../phone-group.js';
+import { phoneTimeText } from '../../phone-auto.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds } from '../../phone-data.js';
 import { freshPhotoIds, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, freshUserTexts, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
-import { appointOn, isSkipBubble } from '../../phone-auto.js';
+import { appointOn, isSkipBubble, autoSettings } from '../../phone-auto.js';
 import { parseCalendarMark, calendarPromptNote } from '../../phone-calendar.js';
 import { calMem, ensureCalendarLoaded } from './calendar-store.js';   // 循环依赖：只在函数体里调用
 import { searchWebImage, webSourcesNow } from './web-image.js';
@@ -55,7 +56,7 @@ import { dataUrlToAvatarImage, webHitToAvatarImage } from './avatar-image.js';
 import { endpointById, endpointsLoading, endpointsUnavailable, refProblem } from '../model-picker.js';
 import { fetchWebPages } from './web-page.js';
 import { state, persist, ui } from '../state.js';
-import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc } from './phone-store.js';
+import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc, existingCardIds } from './phone-store.js';
 import { momentEventsFor } from './moments-store.js';   // 循环依赖（moments-store → moments-gen → 这里）：只在函数体里调用
 
 /**
@@ -134,7 +135,8 @@ async function groupPromptParts(session) {
     const members = [];
     for (const id of session.cards) { const card = await readCard(id); if (card) members.push({ id, card }); }
     if (!members.length) throw new Error('这个群里的角色卡都删了');
-    const exIds = [...new Set(session.messages.map(m => m.from).filter(id => id && !session.cards.includes(id)))];
+    // 退了群的人：说过话的（from）和群通知里提到的（2026-12-03：被移出、没说过话的人在「[群通知] X被移出群聊」那行里也要有名字）
+    const exIds = [...new Set([...Object.keys(session.group?.spans ?? {}), ...session.messages.flatMap(m => [m.from, ...(normalizeNotice(m.notice)?.cards ?? [])])].filter(id => id && !session.cards.includes(id)))];
     const ex = [];
     for (const id of exIds) { const card = await readCard(id); if (card) ex.push({ id, name: card.name }); }
     const labels = memberLabels([...members.map(m => ({ id: m.id, name: m.card.name })), ...ex]);
@@ -165,7 +167,7 @@ async function groupEventsFor(cardId, userName) {
         const groups = (await Promise.all(ids.map(id => getSession(id).catch(() => null)))).filter(g => g && isGroupChat(g));
         const mine = groups.filter(g => memberSpans(g, cardId).length);
         if (!mine.length) return [];
-        const all = [...new Set(mine.flatMap(g => [...g.cards, ...g.messages.map(m => m.from).filter(Boolean)]))];
+        const all = [...new Set(mine.flatMap(g => [...g.cards, ...g.messages.flatMap(m => [m.from, ...(normalizeNotice(m.notice)?.cards ?? [])]).filter(Boolean)]))];
         const names = new Map();
         for (const id of all) { const c = await readCard(id); if (c?.name) names.set(id, c.name); }
         const suffix = unnamedGroupLabels(groups);
@@ -216,6 +218,11 @@ export async function phonePromptFor(session, { auto = null } = {}) {
         if (note) args.calendarNote = note;
     }
     if (auto?.note) args.autoNote = auto.note;
+    // 群里加人 / 移人之后让成员接话（2026-12-03，auto.kind 'member'，auto.notice = 那条通知 {kind, cards}）：说明里的名字用提示里的称呼现拼
+    if (auto?.kind === 'member' && gp && auto.notice) {
+        const nt = normalizeNotice(auto.notice);
+        if (nt) args.autoNote = memberChangeNote(noticeText(nt.kind, nt.cards.map(id => gp.group.labels.get(id) || '一位成员')), phoneTimeText(args.now), nt.kind === 'join');
+    }
     // 头像：角色聊天头像的描述（有才带）；平时的请求拼换头像的规则（自动请求不拼）；用户刚换了头像、这个好友还没被告知过 → 末尾带一句（只这一次）
     // 群的头像描述在 args.group.avatarDesc 里（进开头那段「现在的群头像」），不当「你现在的聊天头像」
     if (!isGroup && session.chatAvatar?.desc) args.charAvatarDesc = session.chatAvatar.desc;
@@ -318,7 +325,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const prompt = buildPhonePrompt(ctx.args);
         // 群聊：切气泡时按「名字：」认说话人（members），认不出的规则见 phone-reply.js splitReply
         const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage, ...(ctx.args.webSources ? { webSources: ctx.args.webSources } : {}),
-            ...(g ? { members: g.members.map(m => ({ id: m.id, label: m.label })), lastSpeaker: ctx.lastSpeaker, userName: ctx.args.persona.name } : {}) };
+            // 群：认说话人时也认【以前在过这个群】的人（2026-12-03：演绎里刚被拉回来的人这批里就会说话；没被拉回来的，它的行在下面丢掉）。现成员在前（兜底归属只落在现成员上）
+            ...(g ? { members: [...g.members.map(m => ({ id: m.id, label: m.label })), ...formerMembers(session).filter(id => g.labels.has(id)).map(id => ({ id, label: g.labels.get(id) }))],
+                lastSpeaker: ctx.lastSpeaker, userName: ctx.args.persona.name } : {}) };
         let error = null, aborted = false;
         try {
             text = await generate(prompt.messages, {
@@ -342,8 +351,16 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const split = splitReply(text, opts);
         // 模型回的 [不发] 行（含全角括号）去掉：自动请求里只剩它 = 不想发，下面按「什么都不写」走，但不算出错；
         // 平时的请求里（2026-11-30）也去掉——以前会显示成一个写着「[不发]」的气泡；去掉后一个都不剩 = 按「回复是空的」处理
+        // 群里不是现成员的人（以前在过、这批没被拉回来）说的行：丢掉（不然会以「前成员」的名义冒出来）。有成员变动标记要执行时交给 planMemberMarks 按顺序判断
+        const willPlan = g && !auto && !replaceIds.length && split.memberMarks?.length;
+        if (g && !willPlan) split.bubbles = split.bubbles.filter(b => !b.from || session.cards.includes(b.from));
         const skipLines = split.bubbles.filter(isSkipBubble).length;
         const bubbles = skipLines ? split.bubbles.filter(b => !isSkipBubble(b)) : split.bubbles;
+        // 群里演绎的成员变动标记（2026-12-03，phone-group.js「演绎里的成员变动」）：只在用户亲手发消息的那次回复里执行——自动请求（含成员变动后的接话）、
+        // 重新生成都不执行（标记行 splitReply 已经去掉了，这里直接丢）。位置换算成去掉 [不发] 行之后的下标
+        const memberMarks = g && !auto && !replaceIds.length && split.memberMarks?.length
+            ? split.memberMarks.map(m => ({ ...m, index: split.bubbles.slice(0, m.index).filter(b => !isSkipBubble(b)).length }))
+            : [];
         // 日历的标记：功能开着才认、才存（关着时 / 自动请求里 splitReply 已经把标记行去掉了，这里直接丢）。认不出的整条丢掉
         const calendarMarks = ctx.appoint ? split.appointments.map(b => parseCalendarMark(b, ctx.args.now)).filter(Boolean) : [];
         await resolveWebImages(bubbles, phoneGen.abort.signal);   // [图片:关键词] 的行：搜图，把结果记进气泡（没有这种行 = 什么都不做）
@@ -351,13 +368,22 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const avatar = !auto && bubbles.length ? await resolveAvatar(pickAvatarAction(split.avatar, { webImage: ctx.args.webImage, ...(ctx.args.webSources ? { sources: ctx.args.webSources } : {}) }), session, phoneGen.abort.signal) : null;
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
         if (!bubbles.length && skipLines && auto && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
-        if (!bubbles.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
+        if (!bubbles.length && !memberMarks.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
         // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
         const replaced = replaceIds.filter(id => still.has(id)).length;
-        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && !auto, replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt,
-            ...(auto ? { auto: true, at: auto.at } : {}) });
+        // 成员变动后的接话（auto.kind 'member'，2026-12-03）：是用户亲手操作引起的——气泡【不标 auto】（不算「连着主动发了几批没回」）、时间照平时的回复错开（不给 at）、
+        // 正看着这个群就算已读；其余（不执行标记、总超时、[不发] = 不写）照自动请求的规矩
+        const member = auto?.kind === 'member';
+        const members = memberMarks.length ? {
+            marks: memberMarks,
+            idOf: Object.fromEntries([...g.labels].map(([cid, label]) => [label, cid])),
+            names: Object.fromEntries(g.labels),
+            cardIds: await existingCardIds(),
+        } : null;
+        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members,
+            ...(auto && !member ? { auto: true, at: auto.at } : {}) });
         return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {
         return { ok: false, added: 0, replaced: 0, error: timer?.timedOut() ? AUTO_TIMEOUT_ERROR : scrubImageData(e?.message ?? String(e)), notes };
@@ -373,6 +399,23 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
 
 /** 手机用的模型现在能不能用：能 = null，否则是原因（朋友圈的回应请求发之前问它） */
 export const phoneModelProblem = () => modelProblem(phoneModelRef(phoneMem.record, state.chatModel));
+
+/**
+ * 群里加人 / 移人之后，那一次「让成员接话」的请求现在能不能发（2026-12-03）：能 = null，否则是原因（只记日志，不打扰用户）。
+ * 通知条不管这里，照写；这里不行 = 这次不发、不排队、不补发。条件同自动请求的「不发」：只读 / 停止保存 / 正在恢复、手机或 RP 正在生成 / 切换存档、
+ * 主动消息的总开关或这个群的「主动消息」开关关着（用户关了 = 不想它们自己说话）、手机用的模型没配好。不算每日主动消息次数。
+ * @param {Object} session   规范化过的群会话
+ */
+export function memberChangeBlocked(session) {
+    return phoneWriteBlocked()
+        ?? (phoneGen.busy ? '手机正在回复' : null)
+        ?? (ui.busy ? 'RP 正在生成' : null)
+        ?? (ui.switching ? 'RP 正在切换存档' : null)
+        ?? (!isGroupChat(session) ? '不是群聊' : null)
+        ?? (!autoSettings(phoneMem.record).on ? '主动消息的总开关关着' : null)
+        ?? (session.autoMsg === false ? '这个群的主动消息关着' : null)
+        ?? phoneModelProblem();
+}
 
 /** 手机用的模型能不能用：能 = null（同 phone-auto.js 的判断） */
 function modelProblem(ref) {

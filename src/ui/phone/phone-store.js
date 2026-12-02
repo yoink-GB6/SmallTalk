@@ -29,7 +29,8 @@ import { uid } from '../dom.js';
 import { persist, state, patchPhone, STOPPED_TEXT, readOnlyText } from '../state.js';
 import { cardKey } from '../../migrate.js';
 import { isGroupChat, isPrivateChat, groupTarget, sessionTarget } from '../../phone-kind.js';
-import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel, groupCandidateList } from '../../phone-group.js';
+import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel, groupCandidateList, makeNotice, planMemberMarks } from '../../phone-group.js';
+import { paceFloor, replyTimes, sessionLastAt } from '../../phone-pace.js';
 import { restoreActive } from '../backup.js';   // 循环依赖：只在函数体里调用
 import {
     normalizePhoneRecord, normalizeSession, normalizeImage, normalizeChatPreset, normalizeWallpaper, normalizeProfile, newSession, sessionIndexEntry, buildPhoneIndex,
@@ -469,7 +470,11 @@ export async function createGroup(spec) {
     await ensurePhoneLoaded();
     const cardIds = [...new Set(spec?.cardIds ?? [])];
     await requireCards(cardIds);
-    const s = newGroupSession({ id: uid(), cardIds, name: spec.name, intro: spec.intro, noDesc: spec.noDesc, noWi: spec.noWi, now: new Date(), newId: uid });
+    const now = new Date();
+    const s0 = newGroupSession({ id: uid(), cardIds, name: spec.name, intro: spec.intro, noDesc: spec.noDesc, noWi: spec.noWi, now, newId: uid });
+    // 群通知（2026-12-03）：开头一条「A、B、C加入了群聊」（时间 = 建群那一刻），我的介绍（有的话）排在它后面 +1 毫秒。建群【不发】请求（这条只是记录）
+    const notice = makeNotice({ id: uid(), kind: 'join', cards: s0.cards, names: await cardNames(s0.cards), at: now.getTime() });
+    const s = { ...s0, messages: [notice, ...s0.messages.map(m => ({ ...m, at: m.at + 1 }))] };
     let index = null;
     await patchPhone([PHONE_INDEX_KEY], ([idx]) => {
         index = indexWith(idx, s.id, sessionIndexEntry(s));
@@ -489,12 +494,20 @@ export function setGroupOptions(id, patch) {
 /** 往群里加人（卡还在、还不在群里；好友不好友都行，2026-12-03；最多 9 个成员）。新成员照常记在群区间 group.spans（不管是不是好友） */
 export async function addGroupMembersTo(id, cardIds) {
     await requireCards(cardIds);
+    const names = new Map((await cardNames(cardIds)).map((n, i) => [cardIds[i], n]));
     let err = null;
     const r = await updateSession(id, s => {
+        err = null;
         if (!isGroupChat(s)) return s;
-        const x = addGroupMembers(s, cardIds);
+        // 群通知（2026-12-03）：进群时刻和通知的时间都用「不早于会话最后一条 + 1 秒」（phone-pace.js paceFloor）——
+        // 最后一批回复的时间可能比真实时间超前几分钟，新成员不该因此「看见」进群之前那批气泡（group.spans 按时间比）
+        const t = paceFloor(s, Date.now());
+        const x = addGroupMembers(s, cardIds, t);
         if (x.error) { err = x.error; return s; }
-        return x.session;
+        const added = x.session.cards.filter(c => !s.cards.includes(c));
+        if (!added.length) return x.session;
+        const notice = makeNotice({ id: uid(), kind: 'join', cards: added, names: added.map(c => names.get(c) ?? ''), at: t });
+        return appendMessages(x.session, [notice], { now: new Date(), newId: uid });
     });
     if (err) throw new Error(err);
     return r;
@@ -506,10 +519,25 @@ export async function addGroupMembersTo(id, cardIds) {
 export async function removeGroupMemberFrom(id, cardId) {
     const cur = await getSession(id);
     if (isGroupChat(cur) && cur.cards.length === 1 && cur.cards[0] === cardId) throw new Error('群里只剩这一个成员了：要移除就删除群聊');
+    const [name] = await cardNames([cardId]);
     return updateSession(id, s => {
-        if (!isGroupChat(s) || (s.cards.length === 1 && s.cards[0] === cardId)) return s;
-        return removeGroupMember(s, cardId);
+        if (!isGroupChat(s) || !s.cards.includes(cardId) || (s.cards.length === 1 && s.cards[0] === cardId)) return s;
+        // 群通知（2026-12-03）：通知时间 t = 不早于会话最后一条 + 1 秒；它的离开时刻 = t + 1（在群区间是「加入（含）到离开（不含）」）——
+        //   它之前那批可能超前于真实时间的气泡仍在它的区间里（不会突然「看不见」自己说过的话），它也看得到自己被移出这一条，之后的消息（≥ t + 1 秒）看不到
+        const t = paceFloor(s, Date.now());
+        const next = removeGroupMember(s, cardId, t + 1);
+        return appendMessages(next, [makeNotice({ id: uid(), kind: 'removed', cards: [cardId], names: [name], at: t })], { now: new Date(), newId: uid });
     });
+}
+
+/** 这些卡现在的名字（群通知写入时的兜底文字用；读不到 = ''）。当前 RP 卡用内存里的 */
+async function cardNames(ids) {
+    const out = [];
+    for (const id of ids) {
+        const card = id === persist.cardId && state.card ? state.card : (await store.get(cardKey(id)).catch(() => null))?.card ?? null;
+        out.push(typeof card?.name === 'string' ? card.name : '');
+    }
+    return out;
 }
 
 /**
@@ -568,8 +596,8 @@ export async function sendUserText(id, text, { photos, photo } = {}) {
     parts.unshift(...imgs.map(x => photoPart(x.id)));
     if (!parts.length) return getSession(id);
     const now = new Date();
-    const msgs = makeBubbles('user', parts, { newId: uid, now: now.getTime() });
-    return updateSession(id, s => markRead(appendMessages(s, msgs, { now, newId: uid })), { newImages: imgs });
+    // 时间单调（2026-12-03，phone-pace.js）：不早于会话最后一条 + 1 秒——上一批回复的时间可能比真实时间超前，用户马上回话时他的气泡照样排在后面
+    return updateSession(id, s => markRead(appendMessages(s, makeBubbles('user', parts, { newId: uid, now: paceFloor(s, now.getTime()) }), { now, newId: uid })), { newImages: imgs });
 }
 
 /** 一个会话里图片气泡的图（PhoneImage）；不在这台设备上（备份时没带、被删了）= null */
@@ -585,8 +613,7 @@ export async function sendUserSticker(id, stickerId) {
     const st = (phoneMem.record?.stickers ?? []).find(s => s.id === stickerId);
     if (!st) throw new Error('这个表情已经不在了');
     const now = new Date();
-    const msgs = makeBubbles('user', [stickerPart(st)], { newId: uid, now: now.getTime() });
-    return updateSession(id, s => markRead(appendMessages(s, msgs, { now, newId: uid })));
+    return updateSession(id, s => markRead(appendMessages(s, makeBubbles('user', [stickerPart(st)], { newId: uid, now: paceFloor(s, now.getTime()) }), { now, newId: uid })));
 }
 
 /**
@@ -604,19 +631,52 @@ export async function sendUserSticker(id, stickerId) {
  *     和气泡在同一次写里；旧头像图（不再被这个会话引用）由 updateSession 在同一个事务里删掉。parts 为空时同样不换。
  *   avatarSeen：这次请求带了「对方刚换了头像」的提醒（值 = 那次换头像的时间）：记到会话上，下一次就不再带。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0 } = {}) {
-    if (!parts.length) return getSession(id);
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null } = {}) {
+    // members（2026-12-03，phone-group.js「演绎里的成员变动」）：{marks, idOf: {称呼: 卡 id}, names: {卡 id: 称呼}, cardIds: Set} —— 只有用户亲手发消息的那次群聊回复（不是重新生成）才给。
+    //   在【这个事务里】按现读的会话排（planMemberMarks）：变动和气泡一起写，通知条在它出现的位置；被踢 / 退群的人这批里后面的话丢掉。只有标记没有气泡也写。
+    const marks = members?.marks?.length && at == null ? members.marks : [];
+    if (!parts.length && !marks.length) return getSession(id);
     const now = new Date();
     const newImages = avatar?.img ? [avatar.img] : [];
     return updateSession(id, s => {
-        const base = at == null ? now.getTime() : autoBaseAt(at, s);
-        const msgs = makeBubbles('assistant', parts, { newId: uid, now: base, gen, auto });
-        let n = replaceBatch(s, replaceIds, msgs, { now, newId: uid });
+        // 时间（2026-12-03，phone-pace.js）：
+        //   给了 at（主动消息 / 日历：模拟的 / 到点的时间）：照旧 autoBaseAt 夹一次，再保证不早于会话最后一条 + 1 秒；同一批每条 +1 毫秒（和以前一样）；
+        //   没给（平时的回复、成员变动后的接话、重新生成）：按「读消息 + 打字」的节奏错开（replyTimes），基准 = max(现在, 被换掉那批的第一条)，
+        //   「会话最后一条」不算要被换掉的那批；一批总跨度 ≤ 3 分钟，会话已经超前 ≥ 5 分钟时不错开。
+        const skip = replaceIds.length ? new Set(replaceIds) : null;
+        let msgs;
+        let base = s;
+        if (at == null) {
+            const oldFirst = skip ? s.messages.find(m => skip.has(m.id))?.at : undefined;
+            // 演绎里的成员变动：排成「气泡 / 变动」的序列，变动也占一个时间位（通知条的时间夹在前后气泡之间、严格递增）
+            const plan = marks.length && isGroupChat(s)
+                ? planMemberMarks(s, parts, marks, { idOf: name => members.idOf?.[name] ?? null, cardExists: cid => !!members.cardIds?.has(cid) })
+                : { items: parts.map(b => ({ bubble: b })), ops: 0 };
+            if (!plan.items.length) return s;
+            const times = replyTimes(plan.items.map(x => x.bubble ?? { notice: true }), { now: now.getTime(), lastAt: sessionLastAt(s, { skipIds: skip }), start: oldFirst, rand: paceRand });
+            msgs = [];
+            plan.items.forEach((x, i) => {
+                const t = times[i];
+                if (x.bubble) { msgs.push({ ...makeBubbles('assistant', [x.bubble], { newId: uid, now: t, gen, auto })[0], at: t }); return; }
+                const { kind, cardId } = x.op;
+                // 进群时刻 = 通知时间（含）；离开时刻 = 通知时间 + 1（看得到自己被移出 / 退群那条），同手动加人 / 移人
+                if (kind === 'join') base = addGroupMembers(base, [cardId], t).session ?? base;
+                else if (kind === 'removed' || kind === 'left') base = removeGroupMember(base, cardId, t + 1);
+                msgs.push(makeNotice({ id: uid(), kind, cards: [cardId], names: [members.names?.[cardId] ?? ''], at: t }));
+            });
+        } else {
+            msgs = makeBubbles('assistant', parts, { newId: uid, now: Math.max(autoBaseAt(at, s), paceFloor(s, -Infinity, { skipIds: skip })), gen, auto });
+        }
+        let n = replaceBatch(base, replaceIds, msgs, { now, newId: uid });
         n = withChatAvatar(n, avatar);
         if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
         return markAsRead ? markRead(n) : n;
     }, { newImages, ...(calendarMarks.length ? { calendar: (rec, s) => (sessionTarget(s) ? addCharEvents(rec, calendarMarks, { cardId: sessionTarget(s), now: now.getTime(), newId: uid }) : rec) } : {}) });   // 群里订的事 = 和这个群约的（对象 'g:<会话 id>'，2026-11-30）
 }
+
+/** 错开气泡时间用的随机数（测试可以换掉，见 phone-pace.js） */
+export const paceClock = { rand: () => Math.random() };
+const paceRand = () => paceClock.rand();
 
 /** 会话换上 / 去掉聊天头像（avatar 见 appendReply）；不用变 = 原对象 */
 function withChatAvatar(s, avatar) {

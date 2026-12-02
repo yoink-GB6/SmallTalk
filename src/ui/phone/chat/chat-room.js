@@ -29,11 +29,12 @@ import {
     phoneMem, getSession, getImage, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites,
 } from '../phone-store.js';
-import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem } from '../phone-gen.js';
+import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX } from '../../../phone-data.js';
 import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat } from '../../../phone-kind.js';
+import { normalizeNotice, noticeText } from '../../../phone-group.js';
 import { openGroupSettings, openGroupMembers } from './group-dialogs.js';
 import { groupsAffectedByUnfriend } from '../phone-store.js';
 import { showPhoneNotice } from './chat-notify.js';
@@ -338,7 +339,12 @@ function namedAvatar(src, name) {
 const avatarGap = () => h('span', { class: 'ph-chat-av ph-chat-av-gap', 'aria-hidden': 'true' });
 
 function bubbleRow(m, i, s, mine, pos) {
-    if (m.role === 'system') return h('div', { class: 'ph-bub-sys', 'data-i': i }, m.content);
+    if (m.role === 'system') {
+        // 群通知（2026-12-03）：文字按种类 + 现在的卡名现拼（改名后跟着变）；没有菜单（不能收藏、不能编辑），不算「最后一批」（lastBatch 只认 assistant）
+        const nt = normalizeNotice(m.notice);
+        if (nt) return h('div', { class: 'ph-bub-sys ph-bub-notice', 'data-i': i, 'data-fk': `bub-notice:${i}`, 'data-kind': nt.kind }, noticeText(nt.kind, nt.cards.map(c => cardInfoCached().get(c)?.name || '已删除的角色')));
+        return h('div', { class: 'ph-bub-sys', 'data-i': i }, m.content);
+    }
     const me = m.role === 'user';
     const fav = favoriteAt(s, i);
     const { node, sticker, photo } = bubbleContent(m);
@@ -564,9 +570,9 @@ async function sendAndReply() {
  * @param {string} id
  * @param {{regenerate?: boolean}} [o]
  */
-export async function startReply(id, { regenerate = false, auto = false } = {}) {
-    if (isPhoneBusy()) { toast('手机里正在回复，等这次结束再发'); return; }
-    if (!auto) cancelWaitOnline();             // 用户自己点了重试 / 发了新消息：不再等断网恢复
+export async function startReply(id, { regenerate = false, auto = false, member = null } = {}) {
+    if (isPhoneBusy()) { if (!member) toast('手机里正在回复，等这次结束再发'); return; }
+    if (!auto && !member) cancelWaitOnline();             // 用户自己点了重试 / 发了新消息：不再等断网恢复
     notices.delete(id);
     hints.delete(id);
     regens.set(id, regenerate);                // 重试 / 断网后的自动重发沿用同一个选项（重新生成失败了，重试仍是替换，不是再接一批）
@@ -577,6 +583,8 @@ export async function startReply(id, { regenerate = false, auto = false } = {}) 
     // phoneReply 一开始（第一个 await 之前）就同步地立起忙碌标记，所以下面马上重画输入区时，发送键已经能换成「停止」
     const p = phoneReply(id, {
         regenerate,
+        // 成员变动后的接话（2026-12-03）：按自动请求走（不执行标记、总超时、[不发] = 不写），见 phone-gen.js
+        ...(member ? { auto: { kind: 'member', notice: member } } : {}),
         // 提示（这个接口不能看图之类）请求发出去之前就给：手机壳里输入框上面留一条（点 × 才关）+ toast 一下
         onNotes: ns => { hints.set(id, ns.join('；')); if (sid === id) paintCompose(); },
         onProgress: pr => {
@@ -592,7 +600,10 @@ export async function startReply(id, { regenerate = false, auto = false } = {}) 
     try { r = await p; } catch (e) { r = { ok: false, added: 0, error: e?.message ?? String(e), notes: [] }; }
     live = null;
     if (r.notes?.length && !hints.has(id)) hints.set(id, r.notes.join('；'));   // 兜底：onNotes 没来得及调到
-    if (r.error) {
+    if (r.error && member) {
+        // 成员变动后的接话失败：不重试、不留「重试」提示（那个按钮会发一次平时的请求），只记日志
+        console.warn('[群聊] 成员变动后的接话请求没成（不重试）：', r.error);
+    } else if (r.error) {
         // 浏览器认为断网：提示改成「连上后自动重发」，并等一次 online。只有断网才自动重试——接口报错、key 不对这类在线时的失败自动重试只会白花额度，照旧留手动的「重试」
         const offline = !auto && navigator.onLine === false;
         const text = offline ? '网络断开了，连上后自动重发。' : r.error === '回复是空的' ? 'TA 的回复是空的（什么都没收到）。' : `没回成：${r.error}`;
@@ -627,6 +638,22 @@ async function armWaitOnline(id) {
     };
     waitOnline = { id, sig, fn };
     addEventListener('online', fn);
+}
+
+/**
+ * 群里加人 / 移人成功之后（group-dialogs.js 调；建群不调）：按会话最后一条通知发【一次】让成员接话的请求。
+ * 不能发（phone-gen.js memberChangeBlocked：只读、手机 / RP 正忙、前一次还在跑、开关关着、模型没配好……）= 什么都不做，不排队、不补发；返回不发的原因（null = 发了）。
+ * 界面和平时一样：「对方正在输入」、发送键变停止，可以停掉。
+ */
+export async function startMemberReply(id) {
+    const s = await getSession(id).catch(() => null);
+    const last = s?.messages?.[s.messages.length - 1];
+    const nt = last?.role === 'system' ? normalizeNotice(last.notice) : null;
+    if (!s || !nt) return '最后一条不是群通知';
+    const why = memberChangeBlocked(s) ?? (await sessionLocked(s));
+    if (why) { console.info('[群聊] 成员变动后不发接话请求：', why); return why; }
+    startReply(id, { member: nt });
+    return null;
 }
 
 /** 回复到了、但用户没在看这个会话：顶上滑下一条通知 */

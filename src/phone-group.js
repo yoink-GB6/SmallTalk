@@ -332,6 +332,14 @@ export function groupEvents(groups, viewer, { userName, names = new Map(), group
         if (!spans.length) continue;
         const gname = groupName(g);
         for (const m of g.messages ?? []) {
+            // 群通知（2026-12-03）：和普通群消息一样按在群区间筛（被移出的人看得到自己被移出那条，之后的看不到——phone-store.js 让离开时刻 = 通知时间 + 1）。
+            // 名字：它自己 =「我」，别的 = 卡名（没有 = 「一位群成员」）
+            const nt = m.role === 'system' ? normalizeNotice(m.notice) : null;
+            if (nt) {
+                if (!inSpans(spans, m.at)) continue;
+                out.push({ at: Number.isFinite(m.at) ? m.at : 0, k: k++, text: `${GROUP_EVENT_PREFIX}${gname ? ` ${gname}` : ''}] ${noticePromptLine(nt, id => (id === viewer ? '我' : names.get(id) || '一位群成员'))}` });
+                continue;
+            }
             if (m.role !== 'user' && m.role !== 'assistant') continue;
             if (!inSpans(spans, m.at)) continue;
             const from = m.from || g.cards[0];
@@ -410,6 +418,149 @@ export function groupCandidateList(index, cardIds) {
         ...[...friends].map(([cardId, sessionId]) => ({ cardId, sessionId, friend: true })),
         ...[...cards].filter(id => isNonEmptyStr(id) && !friends.has(id)).map(cardId => ({ cardId, sessionId: null, friend: false })),
     ];
+}
+
+// ═══════════════════════════ 群通知条（2026-12-03） ═══════════════════════════
+//
+// 群里成员变动在聊天里留一条居中的小灰条（像微信）。存成一条 role 'system' 的消息，另带 notice = {kind, cards}：
+//   kind  'join'（X 加入了群聊）| 'removed'（X 被移出群聊）| 'apply'（X 申请加入群聊）| 'left'（X 退出了群聊）；
+//   cards 涉及的成员卡 id（一次操作加多个人合成一条）。
+// 【显示文字和提示里那一行都由 kind + 现在的名字现拼】（noticeText），成员卡改名后跟着变；content 只是写入那一刻拼好的文字，
+//   给不认识 notice 的旧版本页面显示用（旧页面把 system 行画成灰条、不发给模型——正好是这条该有的样子）。
+// 这一版只有用户亲手做的两种会产生：加人 / 建群 → 'join'，移人 → 'removed'。'apply' / 'left' 是给以后「角色自己申请进群 / 退群」留的：
+//   规范化、显示、拼提示都认，但现在没有任何代码写它们。
+// 没有 notice 的 system 行（以后的「撤回」之类）照旧：显示、不发给模型。
+
+/** 认识的通知种类和它们的文字（「X」后面那半句） */
+export const NOTICE_KINDS = Object.freeze({ apply: '申请加入群聊', join: '加入了群聊', removed: '被移出群聊', left: '退出了群聊' });
+/** 提示里通知那一行的开头（「[群通知] 阿明加入了群聊」） */
+export const NOTICE_PREFIX = '[群通知]';
+
+/**
+ * PhoneMessage.notice 的规范化（phone-data.js normalizeMessages 调；只在 role 'system' 的消息上认）：
+ *   不是对象 / kind 不认识 / cards 一个有效 id 都没有 → null（字段丢掉，这一行退回普通的灰字 system 行）。cards 去重、最多 GROUP_MAX_MEMBERS × 2 个。
+ * @returns {{kind: string, cards: string[]}|null}
+ */
+export function normalizeNotice(n) {
+    if (!isObj(n) || !Object.hasOwn(NOTICE_KINDS, n.kind)) return null;
+    const cards = uniqStrs(n.cards, GROUP_MAX_MEMBERS * 2);
+    return cards.length ? { kind: n.kind, cards } : null;
+}
+
+/** 这条消息是不是（认得出的）群通知 */
+export const isNoticeMessage = m => m?.role === 'system' && !!normalizeNotice(m.notice);
+
+/** 通知的文字：名字用顿号连起来 + 种类的半句（「阿明、阿花加入了群聊」）。名字空的换成「一位成员」 */
+export function noticeText(kind, names) {
+    const who = (Array.isArray(names) ? names : []).map(x => oneLine(x, 60) || '一位成员').join('、') || '一位成员';
+    return `${who}${NOTICE_KINDS[kind] ?? ''}`;
+}
+
+/**
+ * 造一条通知消息（phone-store.js 在事务里写）。content = 现在拼好的文字（旧版本页面的兜底）。
+ * @param {{id: string, kind: string, cards: string[], names: string[], at: number}} o
+ */
+export function makeNotice({ id, kind, cards, names, at }) {
+    return { id, role: 'system', content: noticeText(kind, names), at, notice: { kind, cards: uniqStrs(cards, GROUP_MAX_MEMBERS * 2) } };
+}
+
+/** 提示里的那一行（群聊请求的历史、成员私聊里的群消息都用）：「[群通知] 阿明加入了群聊」 */
+export const noticePromptLine = (notice, nameOf) => `${NOTICE_PREFIX} ${noticeText(notice.kind, notice.cards.map(id => nameOf(id)))}`;
+
+/**
+ * 加人 / 移人之后那一次「让成员接话」的请求末尾的说明（phone-gen.js 拼进 args.autoNote）。只在最末尾，前缀不动（提示缓存）。
+ * @param {string} text   这次通知的文字（noticeText，名字用提示里的称呼）
+ * @param {string} timeText   phoneTimeText(now)
+ * @param {boolean} joined   这次是不是有人加进来（加进来的人可以打招呼）
+ */
+export function memberChangeNote(text, timeText, joined) {
+    return `（这不是对方发来的消息。）群里刚刚发生了一件事：${text}。现在是 ${timeText}。`
+        + `群成员里谁想说话就说${joined ? '（新加入的可以打个招呼）' : ''}，不用每个人都说；如果大家都不想说，就只回一行 [不发]，别的什么都不写。`;
+}
+
+// ═══════════════════════════ 演绎里的成员变动（2026-12-03） ═══════════════════════════
+//
+// 群里的角色在回复里单独一行写这四种标记，剧情里的出入群就真的发生（不是「申请—批准」流程，是演绎触发的）：
+//   [踢出:名字]      某位成员把另一位踢出群     → 「X被移出群聊」，X 真的移出（和手动移人同一个纯函数 removeGroupMember，spans 照记）
+//   [退群]           说这行的成员自己退群       → 「X退出了群聊」，同样真的移出（也认 [退群:名字]）
+//   [拉进群:名字]    把以前在过这个群的人拉回来 → 「X加入了群聊」，真的加回（addGroupMembers，spans 照记）
+//   [申请进群:名字]  以前在过这个群的人想回来   → 「X申请加入群聊」，只是一条通知（不改成员、没有同意 / 拒绝按钮）
+// 名字用群里的称呼（提示里的成员名，含退了群的人）。全角括号、全角冒号也认。
+// 规矩（phone-gen.js 执行）：只在用户亲手发消息的那次回复里执行（重新生成那次【不执行】——被换掉的那批里已经执行过的变动和它的通知条留着，
+//   不撤回；这样反复 ↻ 不会把人越踢越少）；自动请求（主动消息、日历、朋友圈、成员变动后的接话）里标记行直接丢掉。演绎触发的变动不另发请求。
+// 保底：移出后至少还剩 1 个成员（同手动移人：最后一个人不能移，要删群得用户自己来）；最多 GROUP_MAX_MEMBERS 个成员；
+//   拉回 / 申请只认【以前在过这个群】、卡还在、现在不在群里的人；一批最多执行 MEMBER_MARKS_MAX 个；名字对不上 / 不满足的标记直接忽略。
+
+/** 群聊第一条 system 里的固定规则（phone-prompt.js fixedRules：群聊平时 / 自动请求都拼，前缀一致；执不执行另说） */
+export const MEMBER_RULE = '群成员变动（只在剧情里真的发生时才用，平时不用）：某位成员把另一位成员踢出群，就单独一行写 [踢出:名字]；某位成员自己退出群聊，就由他单独一行写 [退群]；'
+    + '某位成员把以前在过这个群的人拉回来，就单独一行写 [拉进群:名字]；以前在过这个群的人想回来，就单独一行写 [申请进群:名字]。名字用群里的称呼。'
+    + '这些行不会显示成消息，会变成群里的一条通知；被踢出或退群的人之后就不在群里了，不能再说话。';
+
+/** 一批回复里最多执行几个成员变动标记 */
+export const MEMBER_MARKS_MAX = 3;
+const MEMBER_MARK = /[[［【]\s*(踢出|退群|拉进群|申请进群)\s*(?:[:：]\s*([^\]］】\n]*?))?\s*[\]］】]/g;
+const MEMBER_KIND = { 踢出: 'removed', 退群: 'left', 拉进群: 'join', 申请进群: 'apply' };
+
+/**
+ * 一行里的成员变动标记：去掉（不管执不执行都不显示），返回 {line: 去掉后的文字, marks: [{kind, name}]}（name 可能是 ''：[退群] 不写名字 = 说话的人自己）。
+ * 写到一半没有右括号的整段也去掉（同约定 / 换头像标记）。
+ */
+export function stripMemberTokens(line) {
+    const marks = [];
+    let out = String(line ?? '').replace(MEMBER_MARK, (_m, k, name) => { marks.push({ kind: MEMBER_KIND[k], name: oneLine(name, 60) }); return ''; });
+    out = out.replace(/[[［【]\s*(踢出|退群|拉进群|申请进群)[^\]］】]*$/, '');
+    return { line: out, marks };
+}
+
+/** 没写完的那行像是成员变动标记写到一半（「[踢」「[拉进」「[申请进群:阿」）：流式时先不交出去 */
+export const isMemberTokenPrefix = s => /^[[［【]\s*(踢出?|退群?|拉进?群?|申请?进?群?)(\s*[:：][^\]］】]*)?$/.test(String(s ?? '').trim());
+
+/** 以前在过这个群的人（不含现在的成员）：在群区间里有记录的、群通知里出现过的、说过话的 */
+export function formerMembers(s) {
+    const now = new Set(s?.cards ?? []);
+    const ever = new Set([...Object.keys(s?.group?.spans ?? {}), ...(s?.messages ?? []).flatMap(m => [m.from, ...(normalizeNotice(m.notice)?.cards ?? [])])]);
+    return [...ever].filter(id => isNonEmptyStr(id) && !now.has(id));
+}
+
+/**
+ * 把这一批回复里的成员变动标记排进气泡序列（phone-store.js 在写回的事务里按【现读的】会话调；纯函数）。
+ * @param {Object} s   现读的群会话
+ * @param {{content: string, from?: string}[]} bubbles   切好的气泡（带 from）
+ * @param {{kind: string, name: string, from?: string|null, index: number}[]} marks   splitReply 认出的标记；index = 它出现时前面已经有几个气泡
+ * @param {{idOf: (name: string) => string|null, cardExists: (id: string) => boolean, max?: number}} o   idOf：群里的称呼 → 卡 id
+ * @returns {{items: ({bubble: Object}|{op: {kind: string, cardId: string}})[], ops: number}}
+ *   items：按顺序的气泡和变动；被踢 / 退群的成员在它之后、被拉回之前的发言丢掉
+ */
+export function planMemberMarks(s, bubbles, marks, { idOf, cardExists, max = MEMBER_MARKS_MAX }) {
+    const cur = new Set(s?.cards ?? []);
+    const former = new Set(formerMembers(s));
+    const gone = new Set();
+    const items = [];
+    let ops = 0, k = 0;
+    const list = Array.isArray(marks) ? [...marks].sort((a, b) => a.index - b.index) : [];
+    const take = mark => {
+        if (ops >= max) return;
+        const id = mark.name ? idOf(mark.name) : (mark.kind === 'left' ? mark.from : null);
+        if (!isNonEmptyStr(id)) return;
+        if (mark.kind === 'removed' || mark.kind === 'left') {
+            if (!cur.has(id) || cur.size <= 1) return;   // 不在群里 / 只剩它一个（最后一个人不能移，同手动移人）
+            cur.delete(id); former.add(id); gone.add(id);
+        } else if (mark.kind === 'join') {
+            if (cur.has(id) || !former.has(id) || !cardExists(id) || cur.size >= GROUP_MAX_MEMBERS) return;
+            cur.add(id); former.delete(id); gone.delete(id);
+        } else if (mark.kind === 'apply') {
+            if (cur.has(id) || !former.has(id) || !cardExists(id)) return;
+        } else return;
+        ops++;
+        items.push({ op: { kind: mark.kind, cardId: id } });
+    };
+    (Array.isArray(bubbles) ? bubbles : []).forEach((b, i) => {
+        while (k < list.length && list[k].index <= i) take(list[k++]);
+        if (b?.from && !cur.has(b.from)) return;   // 已经不在群里了（这批里被踢 / 退群，或者本来就是前成员、还没被拉回来）：它的话不要
+        items.push({ bubble: b });
+    });
+    while (k < list.length) take(list[k++]);
+    return { items, ops };
 }
 
 // ═══════════════════════════ 改成员 / 设定（纯函数，phone-store.js 在事务里调） ═══════════════════════════

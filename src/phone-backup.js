@@ -492,6 +492,8 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
             messages: s.messages.map(m => {
                 const n = { ...m };
                 if (n.from) n.from = mapCard(n.from);
+                // 群通知（2026-12-03）：里面的成员卡 id 同样换算
+                if (n.notice && Array.isArray(n.notice.cards)) n.notice = { ...n.notice, cards: n.notice.cards.map(c => (isNonEmptyStr(c) ? mapCard(c) : c)) };
                 if (n.sticker && st.idMap.has(n.sticker)) n.sticker = st.idMap.get(n.sticker);
                 if (n.image) {
                     const img = photoData.get(n.image);
