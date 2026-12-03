@@ -30,6 +30,7 @@ async function settingsForm({ cardIds, cards, name = '', noDesc = [], noWi = [],
     const nameIn = h('input', { type: 'text', class: 'ph-me-input ph-grp-name', 'data-fk': 'grp-name', maxLength: GROUP_NAME_MAX, value: name,
         placeholder: cardIds.map(id => cards.get(id)?.name ?? '').filter(Boolean).join('、') });
     const intro = withIntro ? h('textarea', { class: 'ph-chat-dlg-text', 'data-fk': 'grp-intro', rows: 3, maxLength: INTRO_MAX, placeholder: '你在这个群里是谁、和大家什么关系，再打个招呼（可以空着）' }) : null;
+    const myName = withIntro ? h('input', { type: 'text', class: 'ph-me-input', 'data-fk': 'group-myname', maxLength: 30, placeholder: '对方知道的你的名字，留空就只用网名' }) : null;
     const descBoxes = cardIds.map(id => {
         const cb = h('input', { type: 'checkbox', 'data-fk': `grp-desc:${id}`, value: id });
         cb.checked = !noD.has(id);
@@ -43,6 +44,7 @@ async function settingsForm({ cardIds, cards, name = '', noDesc = [], noWi = [],
     });
     const node = h('div', { class: 'ph-grp-form' },
         h('label', { class: 'ph-chat-add-label' }, '群名（可以空着：显示成员的名字）', nameIn),
+        myName ? h('label', { class: 'ph-chat-add-label' }, '姓名', myName) : null,
         intro ? h('label', { class: 'ph-chat-add-label' }, '我的介绍（会作为第一条消息发进群里，之后每次聊天大家都记得）', intro) : null,
         h('p', { class: 'imp-lead' }, '每个成员的角色描述（取消 = 只告诉模型名字）：'),
         h('div', { class: 'ph-grp-list', 'data-fk': 'grp-desc-list' }, descBoxes),
@@ -53,6 +55,7 @@ async function settingsForm({ cardIds, cards, name = '', noDesc = [], noWi = [],
     const read = () => ({
         name: nameIn.value,
         ...(intro ? { intro: intro.value } : {}),
+        ...(myName ? { myName: myName.value } : {}),
         noDesc: mergeOffKeys(noDesc, cardIds, descBoxes.map(l => l.querySelector('input')).filter(cb => !cb.checked).map(cb => cb.value)),
         ...(wiFailed ? {} : { noWi: mergeOffKeys(noWi, choices.flatMap(it => it.keys), wiBoxes.map(l => l.querySelector('input')).filter(cb => !cb.checked).flatMap(cb => cb.dataset.keys.split('\n'))) }),
     });

@@ -105,7 +105,7 @@ export async function momentsRequest(job, { clock, rand }) {
         const session = await getSession(sessionId);
         if (!session) return { ...out, error: '这个会话已经不在了' };
         await ensureMomentsLoaded();
-        const persona = phonePersona(phoneMem.record?.profile, session.intro);
+        const persona = phonePersona(phoneMem.record?.profile, session.intro, { myName: session.myName });
         const preset = resolvePreset(phoneMem.record, session.presetId).preset;
         const webImage = preset.webImage !== false;
         const now = clock();

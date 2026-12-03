@@ -84,14 +84,6 @@ export function makePreset() {
             h('span', { class: 'ph-me-hint' }, '发给对方的最近聊天条数，越多越费额度；不会删除聊天记录。'));
     }
 
-    // ── 默认开的开关（2026-11-29：角色搜图、发链接看网页）：没写这个字段 = 开；关掉才写 false（数据层 normalizeChatPreset），所以这里按「不是 false」读 ──
-    function onByDefault(key, label, hint) {
-        const cb = h('input', { type: 'checkbox', 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
-        cb.addEventListener('change', () => save({ [key]: cb.checked }, [key]));
-        fields[key] = { sync: p => { cb.checked = p[key] !== false; } };
-        return h('label', { class: 'ph-me-field check' }, cb, h('span', { class: 'ph-me-label' }, label), h('span', { class: 'ph-me-hint' }, hint));
-    }
-
     // ── 采样参数（params 是整个对象一起换，所以先拷现在的、改一项、整个交过去；留空 = 去掉这一项） ──
     function paramField([key, label, hint, min, max, step]) {
         const input = h('input', { type: 'number', class: 'ph-me-input', min, max, step, placeholder: '默认', 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-p-${key}` });
@@ -118,14 +110,10 @@ export function makePreset() {
         textField('system', '系统提示', '给模型的开场设定：它是谁、对方是谁。可用占位符：{{char}}（角色名）、{{user}}（你的名字）、{{description}}、{{personality}}、{{scenario}}、{{persona}}；其他酒馆宏也照常替换。'),
         textField('traits', '性子和习惯', '私聊和群聊都会带上，紧跟在上面那段后面：角色懂多少、有没有脾气、留不留意时间之类。群里是好几个角色，所以这里写「你」和「对方」，不要用 {{char}}、{{user}}。留空 = 不带。'),
         textField('format', '怎么回', '告诉模型怎么回：发短消息、一行一条。只认一个占位符：{{maxBubbles}}（换成下面「一次最多几条」的数字）。'),
-        boolField('stickers', '让对方发表情', '打开且表情库里有表情时，才会附上下面那段表情提示。'),
-        textField('stickerHint', '表情提示', '告诉模型有哪些表情可以发。只认一个占位符：{{stickers}}（换成表情名字的列表；只发名字，不发描述）。'),
         // 总长度上限（contextTokens）没有输入框了（2026-11-29 用户定的）：它只是个很大的保险丝，和上面的「气泡数」不该一起管
         h('div', { class: 'ph-me-group' },
             intField('maxBubbles', '一次最多几条', '对方一次最多回几条短消息')),
         boolField('timeHint', '带上现在的时间', '在最后加一句现在是几月几日几点（放在最后，不会让接口的缓存失效）。'),
-        onByDefault('webImage', '让对方可以发网上的图片', '开着时，对方想分享图片会单独写一行 [图片:关键词]，你的浏览器会拿关键词去搜一张图来显示（不会存到本机）：先让第三方的网页转文字服务（r.jina.ai，它会知道关键词）去读必应图片搜索页、挑一张必应的缩略图；搜不到再向维基共享资源（commons.wikimedia.org）搜。这条规则每次发送时自动加进提示，不在上面的文字里。关掉就不加规则，也不会去搜。'),
-        onByDefault('webPage', '发链接时让对方看网页内容', '开着时，你发的网址（一次最多前 2 个）会发给第三方的网页转文字服务（r.jina.ai，它会知道这个网址），抓到的正文只在这一次请求里给对方看。关掉后网址只是普通文字。'),
         h('div', { class: 'ph-me-group' }, historyField()),
         h('div', { class: 'ph-me-group' }, PARAMS_MAIN.map(paramField)),
         h('details', { class: 'ph-me-more' }, h('summary', null, '更多'), h('div', { class: 'ph-me-group' }, PARAMS_MORE.map(paramField))),

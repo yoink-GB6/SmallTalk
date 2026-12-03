@@ -513,6 +513,10 @@ export const LOCAL_STORAGE_PREFS = {
             + '是这台设备上的安全决定：不进整体备份、不随卡导出；删卡时一起删；脚本代码变了（指纹对不上）自动作废',
         where: 'src/script-trust.js TRUST_KEY；读写在 src/ui/script-host.js（trustedNow / setTrusted / forgetTrust）', default: '都不开（脚本在沙箱里跑）',
     },
+    'smalltalk.noBubblePace': {
+        what: '手机聊天里回复气泡「逐条冒出来」的开关："1" = 不排队、一批直接全出（默认不存；浏览器测试里默认设上）。界面偏好，不进备份',
+        where: 'src/ui/phone/chat/chat-room.js paceOff', default: '逐条冒出来',
+    },
     'smalltalk.deskLayout': {
         what: '手机桌面图标的摆放，按列数分别记：JSON { "<列数>": { 应用 id: [行, 列] } }（列数按屏幕算，至少 4）。从没拖过 / 恢复默认后不存这个键。'
             + '读入一律过 src/phone-desk.js parseStore / layoutFor：第一版的旧格式 { 应用 id: 格子序号 } 按 4 列转换；坏数据回默认，越界 / 重叠 / 缺的应用放进第一个空格，多出来的 id 丢掉；只读标签页里也能改',

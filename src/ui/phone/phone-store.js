@@ -31,16 +31,18 @@ import { cardKey } from '../../migrate.js';
 import { isGroupChat, isPrivateChat, groupTarget, sessionTarget } from '../../phone-kind.js';
 import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel, groupCandidateList, makeNotice, planMemberMarks } from '../../phone-group.js';
 import { paceFloor, replyTimes, sessionLastAt } from '../../phone-pace.js';
+import { unseenUserIds } from '../../phone-queue.js';
 import { restoreActive } from '../backup.js';   // 循环依赖：只在函数体里调用
 import {
     normalizePhoneRecord, normalizeSession, normalizeImage, normalizeChatPreset, normalizeWallpaper, normalizeProfile, newSession, sessionIndexEntry, buildPhoneIndex,
     phoneIndexValid, sortIndex, sessionCardsMissing, makeBubbles, appendMessages, editMessage, deleteMessages, truncateFrom, clearMessages,
     replaceBatch, toggleFavorite, editFavorites, favoriteItems, markRead, addSticker, addStickerLinks, renameSticker, setStickersFolder, removeStickers, usedImageIds,
-    cardsWithSession as cardsWithSessionIn, cleanIntro, newGroupSession, cleanProfileName, cleanSignature,
+    cardsWithSession as cardsWithSessionIn, cleanIntro, cleanMyName, newGroupSession, cleanProfileName, cleanSignature,
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
 import { parseTransfer, markLatestReceived, cleanReceived } from '../../phone-transfer.js';
+import { parseTakeout, takeoutDelivered, markEarliestTakeoutReceived } from '../../phone-takeout.js';
 import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
 import { adoptCalendar, reloadCalendarFromStore } from './calendar-store.js';   // 循环依赖（calendar-store 也 import 这里）：只在函数体里调用
@@ -344,13 +346,13 @@ export async function cardsWithSession() {
  * @param {{cardId: string, intro?: string, presetId?: string}} spec
  * @returns {Promise<Object>} 新会话
  */
-export async function addFriend({ cardId, intro, presetId }) {
+export async function addFriend({ cardId, intro, presetId, myName }) {
     guard();
     await ensurePhoneLoaded();
     if (!(await existingCardIds()).has(cardId)) throw new Error('这张角色卡已经不在了');
     const ALREADY = '已经加过这个好友了（一张角色卡只有一个会话）';
     if (cardsWithSessionIn(phoneMem.index).has(cardId)) throw new Error(ALREADY);
-    const s = newSession({ id: uid(), cardId, intro, presetId, now: new Date(), newId: uid });
+    const s = newSession({ id: uid(), cardId, intro, presetId, myName, now: new Date(), newId: uid });
     let index = null, record = null;
     const want = presetId && presetId !== DEFAULT_PRESET_ID ? presetId : null;
     await patchPhone([PHONE_INDEX_KEY, PHONE_KEY], ([idx, rec]) => {
@@ -491,7 +493,7 @@ export async function createGroup(spec) {
     const cardIds = [...new Set(spec?.cardIds ?? [])];
     await requireCards(cardIds);
     const now = new Date();
-    const s0 = newGroupSession({ id: uid(), cardIds, name: spec.name, intro: spec.intro, noDesc: spec.noDesc, noWi: spec.noWi, now, newId: uid });
+    const s0 = newGroupSession({ id: uid(), cardIds, name: spec.name, intro: spec.intro, myName: spec.myName, noDesc: spec.noDesc, noWi: spec.noWi, now, newId: uid });
     // 群通知（2026-12-03）：开头一条「A、B、C加入了群聊」（时间 = 建群那一刻），我的介绍（有的话）排在它后面 +1 毫秒。建群【不发】请求（这条只是记录）
     const notice = makeNotice({ id: uid(), kind: 'join', cards: s0.cards, names: await cardNames(s0.cards), at: now.getTime() });
     const s = { ...s0, messages: [notice, ...s0.messages.map(m => ({ ...m, at: m.at + 1 }))] };
@@ -581,12 +583,13 @@ export async function groupWorldChoices(cardIds) {
  * 改 intro 只改「每次发送都带上的那段」，不动加好友时写进去的那个气泡。
  * 不动 updatedAt（不算「消息变了」）。卡被删了的会话也能改。
  * @param {string} id
- * @param {{intro?: string, presetId?: string|null, title?: string, pinned?: boolean, autoMsg?: boolean}} patch
+ * @param {{intro?: string, myName?: string, presetId?: string|null, title?: string, pinned?: boolean, autoMsg?: boolean}} patch
  */
 export function setSessionOptions(id, patch) {
     return updateSession(id, s => {
         const next = { ...s };
         if ('intro' in patch) { const t = cleanIntro(patch.intro); if (t) next.intro = t; else delete next.intro; }
+        if ('myName' in patch) { const t = cleanMyName(patch.myName); if (t) next.myName = t; else delete next.myName; }
         if ('presetId' in patch) { if (patch.presetId && patch.presetId !== DEFAULT_PRESET_ID) next.presetId = patch.presetId; else delete next.presetId; }
         if ('title' in patch) { const t = String(patch.title ?? '').trim(); if (t) next.title = t; else delete next.title; }
         if ('pinned' in patch) { if (patch.pinned) next.pinned = true; else delete next.pinned; }
@@ -651,12 +654,14 @@ export async function sendUserSticker(id, stickerId) {
  *     和气泡在同一次写里；旧头像图（不再被这个会话引用）由 updateSession 在同一个事务里删掉。parts 为空时同样不换。
  *   avatarSeen：这次请求带了「对方刚换了头像」的提醒（值 = 那次换头像的时间）：记到会话上，下一次就不再带。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false, takeoutReceipt = false, seen = null } = {}) {
+    // seen（2026-12-03）：这次请求拼提示时会话里的消息 id（Set）。写回时现读的会话里不在其中的用户消息 = 请求没看到的，记到新气泡的 unseen 上
     // receipt（2026-12-03，phone-transfer.js）：回复里有 [收款] 标记 → 在同一次写里把「最近一条还没领取的、我发的转账」标成已领取（没有就忽略）；只有标记没有气泡也写
     // members（2026-12-03，phone-group.js「演绎里的成员变动」）：{marks, idOf: {称呼: 卡 id}, names: {卡 id: 称呼}, cardIds: Set} —— 只有用户亲手发消息的那次群聊回复（不是重新生成）才给。
     //   在【这个事务里】按现读的会话排（planMemberMarks）：变动和气泡一起写，通知条在它出现的位置；被踢 / 退群的人这批里后面的话丢掉。只有标记没有气泡也写。
     const marks = members?.marks?.length && at == null ? members.marks : [];
-    if (!parts.length && !marks.length && !receipt) return getSession(id);
+    // takeoutReceipt（2026-12-03，phone-takeout.js）：回复里有 [收到外卖] → 同一次写里把「这次请求看到了的、已到送达时间的、还没确认的最早一单」标成已确认；没有就忽略
+    if (!parts.length && !marks.length && !receipt && !takeoutReceipt) return getSession(id);
     const now = new Date();
     const newImages = avatar?.img ? [avatar.img] : [];
     return updateSession(id, s => {
@@ -673,7 +678,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
             const plan = marks.length && isGroupChat(s)
                 ? planMemberMarks(s, parts, marks, { idOf: name => members.idOf?.[name] ?? null, cardExists: cid => !!members.cardIds?.has(cid) })
                 : { items: parts.map(b => ({ bubble: b })), ops: 0 };
-            if (!plan.items.length) return receipt ? withReceipt(s, now.getTime()) : s;
+            if (!plan.items.length) return withReceipts(s, { receipt, takeoutReceipt }, now.getTime(), seen);
             const times = replyTimes(plan.items.map(x => x.bubble ?? { notice: true }), { now: now.getTime(), lastAt: sessionLastAt(s, { skipIds: skip }), start: oldFirst, rand: paceRand });
             msgs = [];
             plan.items.forEach((x, i) => {
@@ -688,18 +693,67 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         } else {
             msgs = makeBubbles('assistant', parts, { newId: uid, now: Math.max(autoBaseAt(at, s), paceFloor(s, -Infinity, { skipIds: skip })), gen, auto });
         }
+        // 请求发出去之后才写进来的用户消息（2026-12-03，本会话回复中也能发）：新气泡记下 unseen，这些消息仍算「还没被回过」（phone-queue.js freshUserMessages），
+        // 排着的下一次请求里图和网页照样给模型。没有 = 不写字段（平时的回复存储形状不变）
+        const unseen = unseenUserIds(base.messages, seen);
+        if (unseen.length) msgs = msgs.map(m => (m.role === 'assistant' ? { ...m, unseen } : m));
         let n = replaceBatch(base, replaceIds, msgs, { now, newId: uid });
         n = withChatAvatar(n, avatar);
-        if (receipt) n = withReceipt(n, now.getTime());
+        n = withReceipts(n, { receipt, takeoutReceipt }, now.getTime(), seen);
         if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
         return markAsRead ? markRead(n) : n;
     }, { newImages, ...(calendarMarks.length ? { calendar: (rec, s) => (sessionTarget(s) ? addCharEvents(rec, calendarMarks, { cardId: sessionTarget(s), now: now.getTime(), newId: uid }) : rec) } : {}) });   // 群里订的事 = 和这个群约的（对象 'g:<会话 id>'，2026-11-30）
 }
 
-/** 最近一条还没领的、我发的转账标成已领取；没有 = 原对象 */
-function withReceipt(s, at) {
-    const msgs = markLatestReceived(s.messages, at);
-    return msgs ? { ...s, messages: msgs } : s;
+/**
+ * 最近一条还没领的、我发的转账标成已领取；没有 = 原对象。
+ * seen（2026-12-03，回复中也能发）：只在这次请求【看到了】的用户消息里找——在途时用户又发的转账模型没看到，[收款] 不能领到它头上（留给排着的下一次）
+ */
+function withReceipt(s, at, seen = null) {
+    if (!(seen instanceof Set)) {
+        const msgs = markLatestReceived(s.messages, at);
+        return msgs ? { ...s, messages: msgs } : s;
+    }
+    const marked = markLatestReceived(s.messages.filter(m => m.role !== 'user' || seen.has(m.id)), at);
+    if (!marked) return s;
+    const byId = new Map(marked.map(m => [m.id, m]));
+    return { ...s, messages: s.messages.map(m => byId.get(m.id) ?? m) };
+}
+
+/** [收款] 和 [收到外卖] 各管各的：哪个标记写了就执行哪个（都没写 = 原对象） */
+function withReceipts(s, { receipt, takeoutReceipt }, at, seen) {
+    let n = s;
+    if (receipt) n = withReceipt(n, at, seen);
+    if (takeoutReceipt) n = withTakeoutReceipt(n, at, seen);
+    return n;
+}
+
+/**
+ * 最早的一单「我发的、还没确认的、已到送达时间的」外卖标成已确认；没有 = 原对象。「已到点」按写入这一刻（at）算。
+ * seen 的规矩同 withReceipt：只在这次请求看到了的用户消息里找
+ */
+function withTakeoutReceipt(s, at, seen = null) {
+    if (!(seen instanceof Set)) {
+        const msgs = markEarliestTakeoutReceived(s.messages, at, at);
+        return msgs ? { ...s, messages: msgs } : s;
+    }
+    const marked = markEarliestTakeoutReceived(s.messages.filter(m => m.role !== 'user' || seen.has(m.id)), at, at);
+    if (!marked) return s;
+    const byId = new Map(marked.map(m => [m.id, m]));
+    return { ...s, messages: s.messages.map(m => byId.get(m.id) ?? m) };
+}
+
+/** 确认收到对方发的外卖（用户点卡片）：第 i 个气泡必须是对方发的、合法的、已到送达时间的、还没确认的外卖；不发任何请求。返回 true = 这次真的确认了 */
+export async function receiveTakeout(id, i) {
+    await requireUnlocked(id);
+    let done = false;
+    await updateSession(id, s => {
+        const m = s.messages[i];
+        if (!m || m.role !== 'assistant' || !parseTakeout(m.content) || cleanReceived(m.received) || !takeoutDelivered(m.content, m.at, Date.now())) return s;
+        done = true;
+        return { ...s, messages: s.messages.map((x, k) => (k === i ? { ...x, received: Date.now() } : x)) };
+    });
+    return done;
 }
 
 /** 领取对方发的转账（用户点卡片）：第 i 个气泡必须是对方发的、合法的、还没领的转账；不发任何请求。返回 true = 这次真的领了 */

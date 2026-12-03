@@ -1,4 +1,4 @@
-// Chat 应用的聊天画面：一个会话（好友）的气泡、输入框、表情面板、长按 / 右键菜单、生成中的「正在输入」和停止。
+// Chat 应用的聊天画面：一个会话（好友）的气泡、输入框、表情面板、长按 / 右键菜单、生成中的「正在输入」。（没有「停止」按钮了，2026-12-03）
 //
 // 数据全走数据层（phone-store.js 的读写、phone-gen.js 的 phoneReply），这里不碰存储，也不改它们：
 //   - 画面跟着 onPhoneChange 重画：自己发的、模型回的、别处（Me 栏的收藏页、恢复备份）改的，都在写成功之后经它通知过来，所以界面永远是「存储里的样子」。
@@ -22,23 +22,28 @@
 //
 // 发送排队（2026-12-03，docs/NOTES.md「手机：发送排队」）：手机里别处正在请求（别的会话的回复、主动消息、日历、朋友圈、成员变动后的接话）时点发送，
 //   气泡照常立刻写进会话，回复请求排进 phone-gen.js replyQueue（每个会话最多一项、先进先出、只在内存里），等手机空下来由 pumpQueue 一个一个发；
-//   排着的那次就是一次平时的 startReply（执行隐藏标记、带「正在听歌」……，不算每日次数）。本会话自己正在回复时发送键仍是「停止」（不排队，原因见 doSend）。
+//   排着的那次就是一次平时的 startReply（执行隐藏标记、带「正在听歌」……，不算每日次数）。
+//   本会话自己正在回复时也一样（2026-12-03 第二版，用户定的）：发送键永远是发送、没有「停止」；回复中发的几条合成排着的一项，这次回复结束后用一次请求一起回。
+//   在途那次的回复写在这些消息后面；它没看到的消息记在回复的 unseen 上，仍算「还没被回过」（phone-queue.js freshUserMessages），所以排着那次里图和网页照样给模型。
+//   跑偏了用户自己删气泡；「清空聊天记录」「删除好友 / 群聊」会作废正在进行的回复（phone-gen.js cancelPhoneReply，收到的不写）。
 //
 // UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
 import { h, toast } from '../../dom.js';
 import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩放 / 拖动 / 单击关 / 双击放大），和朋友圈共用
-import { icon } from '../icons.js';
+import { icon, iconSvg } from '../icons.js';
 import {
-    phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, editBubble, deleteBubble, truncateBubbles,
+    phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites,
 } from '../phone-store.js';
-import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle } from '../phone-gen.js';
+import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
-import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
+import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, resolvePreset, INTRO_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat } from '../../../phone-kind.js';
 import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX } from '../../../phone-transfer.js';
+import { parseTakeout, takeoutToken, takeoutDueAt, parseTakeoutMinutesInput, buildTakeoutOrder, TAKEOUT_ITEMS_MAX, TAKEOUT_NOTE_MAX, TAKEOUT_DEFAULT_MINUTES, TAKEOUT_MINUTES_MAX, TAKEOUT_ROWS_MAX, TAKEOUT_QTY_MAX } from '../../../phone-takeout.js';
+import { searchWebImage } from '../web-image.js';
 import { normalizeNotice, noticeText } from '../../../phone-group.js';
 import { openGroupSettings, openGroupMembers } from './group-dialogs.js';
 import { groupsAffectedByUnfriend } from '../phone-store.js';
@@ -73,7 +78,8 @@ const pendingPhotos = new Map();
 /** 每个会话最近一次发送时的提示（比如「这个接口不能看图」）：画在输入框上面、手机壳里，点 × 关；下一次发送 / 重试时换掉。和失败提示（notices）分开：这不是错误 */
 const hints = new Map();
 /** 点了发送、到 startReply 把请求发出去之前的这一小段（要等用户消息落盘）：再点一次 / 再按 Enter 都不处理。
- *  为什么：doSend 先清空输入框再 await 写入，这时发送键还没变「停止」，第二下点击读到空文本、会跳过写入直接请求回复，请求抢在用户消息落盘前发出，模型回的就是没看到这句话的旧内容 */
+ *  为什么：doSend 先清空输入框再 await 写入，第二下点击读到空文本、会跳过写入直接请求回复，请求抢在用户消息落盘前发出，模型回的就是没看到这句话的旧内容 */
+let takeoutTimer = 0;   // 外卖卡片「到点了要变样」用的定时器（只有一个：排最近的一单；scheduleTakeoutTick；离开会话清掉）
 let sending = false;
 /** 正在写用户消息的那个会话（sending 期间）：pumpQueue 不在这时发它排着的那一项——等这条写进去再一起发，免得请求拼在这条落盘之前（模型看不到它，之后还得再发一次） */
 let sendingId = null;
@@ -147,8 +153,8 @@ export function buildRoom(c) {
     el.photoInput = h('input', { type: 'file', multiple: true, accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, 'data-fk': 'chat-photo-file', onchange: pickPhoto });
     el.attach = h('div', { class: 'ph-chat-attach', 'data-fk': 'chat-photo-preview', hidden: true });
     el.send = h('button', { type: 'button', class: 'ph-chat-send', 'data-fk': 'chat-send', 'aria-label': '发送', title: '发送（空着点 = 让 TA 接着说）', onclick: doSend }, icon('chat-send'));
-    el.stop = h('button', { type: 'button', class: 'ph-chat-send ph-chat-stop', 'data-fk': 'chat-stop', 'aria-label': '停止', title: '停止（已经收到的会留下）', hidden: true, onclick: () => stopPhoneReply() }, icon('chat-stop'));
-    el.row = h('div', { class: 'ph-chat-inputrow' }, el.plus, el.photoInput, el.ta, el.send, el.stop);
+    // 没有「停止」按钮（2026-12-03 用户定的）：回复中也照常发，见文件头「发送排队」
+    el.row = h('div', { class: 'ph-chat-inputrow' }, el.plus, el.photoInput, el.ta, el.send);
     el.stickers = h('div', { class: 'ph-chat-stickers', 'data-fk': 'chat-stickers', hidden: true });
     el.hint = h('div', { class: 'ph-chat-notice ph-chat-hintbar', 'data-fk': 'chat-hint', role: 'status', hidden: true });
     el.why = h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-blocked', hidden: true });
@@ -236,7 +242,9 @@ function header(s) {
 
 /** 离开聊天画面（回列表、切栏、换会话）。生成照常在后台进行 */
 export function roomLeft() {
+    paceCancel({ redraw: false }); paceSeen = null;
     sid = null;
+    clearTimeout(takeoutTimer); takeoutTimer = 0;   // 外卖到点重画的定时器（scheduleTakeoutTick）：离开会话就清掉
     focusNext = null;
     closeMore();
     closeViewer();
@@ -254,6 +262,7 @@ export async function roomShown() {
     locked = why;
     card = cardInfoCached().get(s.cards[0]) ?? null;
     ctx.setRoomHeader(header(s));
+    paceCancel({ redraw: false }); paceSeen = null;   // 收起期间到的回复：直接显示，不排队
     await render();
     readIfShowing();
 }
@@ -263,6 +272,85 @@ function readIfShowing() {
     if (!sid || !ctx.isShowing(sid)) return;
     if (!(phoneMem.index.sessions[sid]?.unread > 0) || phoneWriteBlocked()) return;
     markSessionRead(sid).catch(() => {});
+}
+
+// ───────────────────────────── 回复气泡逐条冒出来（2026-12-03，纯显示动效） ─────────────────────────────
+// 数据照旧一次写入；这里只决定「画不画」：用户正开着这个会话时新到的一批回复，除第一条外先藏起来，隔一会儿冒一条，等的时候末尾画「正在输入」。
+// 现状是流式（onProgress）期间已经一行一行画 live 气泡：那些保持实时显示、不排队（streamed 记下它们有几条，写回后前这几条直接显示）；
+// 只有「写回后才一起出现」的（不流式的接口、流式时没来得及画的、自动消息）才排队。
+// 立刻全显 / 取消排队：用户发了新消息、开了新一次请求（含 ↻）、离开会话、手机收起（定时器醒来时发现没在看）、这一批被换掉 / 清空（藏着的消息不在会话里了）。
+// 开关：localStorage 'smalltalk.noBubblePace' = '1' 时完全不排队（测试用；不进备份）。
+const PACE_BASE = 400, PACE_PER_CHAR = 40, PACE_ONE_MAX = 1500, PACE_TOTAL_MAX = 8000;
+/** 正在排队的一批：{id: 会话 id, hidden: 还没显现的消息 id（按顺序）, spent: 已经等了多久, timer}；没有 = null */
+let pace = null;
+/** 上一次画完时这个会话里有哪些消息：{id, ids: Set}。新出现的 = 这次有、上次没有的 */
+let paceSeen = null;
+/** 每个会话这次回复流式时画过几条 live 气泡（写回后前几条不再排队） */
+const streamed = new Map();
+/** 刚显现、正在淡入的消息 id */
+const fading = new Set();
+const paceOff = () => { try { return localStorage.getItem('smalltalk.noBubblePace') === '1'; } catch { return false; } };
+
+function paceCancel({ redraw = true } = {}) {
+    if (!pace) return;
+    clearTimeout(pace.timer);
+    pace = null;
+    if (redraw && sid) render();
+}
+/** 排下一条：按这一条的字数算等多久；总共超过上限就把剩下的一起放出来 */
+function paceSchedule() {
+    if (!pace) return;
+    const s = sessionNow();
+    const m = s?.messages.find(x => x.id === pace.hidden[0]);
+    const d = Math.min(PACE_ONE_MAX, PACE_BASE + PACE_PER_CHAR * [...(m?.content ?? '')].length);
+    if (pace.spent + d > PACE_TOTAL_MAX) { paceCancel(); return; }
+    pace.spent += d;
+    pace.timer = setTimeout(paceStep, d);
+}
+function paceStep() {
+    if (!pace) return;
+    if (sid !== pace.id || !ctx.isShowing(pace.id)) { paceSeen = null; paceCancel({ redraw: false }); if (sid) render(); return; }
+    const mid = pace.hidden.shift();
+    fading.add(mid); setTimeout(() => fading.delete(mid), 600);
+    if (!pace.hidden.length) { pace = null; render(); return; }
+    render();
+    paceSchedule();
+}
+/** render 里调（拿到最新的会话之后、画之前）：算出这次该藏哪些消息。返回藏着的 id 集合 */
+function paceUpdate(s, id) {
+    const prev = paceSeen?.id === id ? paceSeen.ids : null;
+    paceSeen = { id, ids: new Set(s.messages.map(m => m.id)) };
+    if (pace && pace.id !== id) paceCancel({ redraw: false });
+    if (prev) {
+        const fresh = s.messages.filter(m => !prev.has(m.id));
+        if (fresh.length && fresh.some(m => m.role !== 'assistant')) paceCancel({ redraw: false });   // 用户发了消息 / 别的写入：全部显示
+        else if (fresh.length && !pace && !paceOff() && ctx.isShowing(id)) {
+            const skip = streamed.get(id) ?? 0;
+            streamed.set(id, 0);
+            const hidden = fresh.slice(skip > 0 ? skip : 1).map(m => m.id);
+            if (skip === 0) { fading.add(fresh[0].id); setTimeout(() => fading.delete(fresh[0].id), 600); }
+            if (hidden.length) { pace = { id, hidden, spent: 0, timer: 0 }; paceSchedule(); }
+        }
+    }
+    if (pace) {
+        const have = new Set(s.messages.map(m => m.id));
+        pace.hidden = pace.hidden.filter(x => have.has(x));   // 被重新生成换掉 / 清空了：不再藏
+        if (!pace.hidden.length) { clearTimeout(pace.timer); pace = null; }
+    }
+    return new Set(pace?.id === id ? pace.hidden : []);
+}
+/** 等下一条时末尾的「正在输入」（paintLive 在没有流式请求时调） */
+function paceTypingRows(s) {
+    if (!pace || pace.id !== sid || !pace.hidden.length || !s) return [];
+    const next = s.messages.find(m => m.id === pace.hidden[0]);
+    if (!next) return [];
+    const hid = new Set(pace.hidden);
+    const vis = s.messages.filter(m => !hid.has(m.id));
+    const who = groupOn ? `them:${fromOf(s, next)}` : 'them';
+    const first = (vis.length ? speaker(vis[vis.length - 1]) : '') !== who;
+    const av = !first ? avatarGap() : groupOn ? namedAvatar(memberAv.get(fromOf(s, next)) ?? '', speakerName(s, next.from)) : avatarEl(locked ? '' : themAv, nameNow(s));
+    return [h('div', { class: `ph-bub-row them live${first ? ' grp-first' : ' cont'} grp-last` }, av,
+        h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i')))];
 }
 
 // ───────────────────────────── 画气泡 ─────────────────────────────
@@ -326,6 +414,8 @@ function bubbleContent(m) {
     if (m.webimg) return webImageContent(m);
     const tr = parseTransfer(m.content);
     if (tr) return { node: transferCard(tr, m.role === 'user', !!cleanReceived(m.received), m.id), sticker: true, transfer: true };   // sticker: true = 沿用表情那套「没有气泡框」的规则
+    const tk = parseTakeout(m.content);
+    if (tk) return { node: takeoutCard(tk, m), sticker: true, transfer: true, takeout: true };   // 外卖卡片：同样没有气泡框；transfer: true 让它共用转账那段「时间药丸挪到页脚」的样式
     const st = stickerFor(m);
     if (st) {
         const img = h('img', { class: 'ph-bub-img', alt: `[表情:${st.name}]`, title: st.name, draggable: false });
@@ -366,12 +456,12 @@ function bubbleRow(m, i, s, mine, pos) {
     }
     const me = m.role === 'user';
     const fav = favoriteAt(s, i);
-    const { node, sticker, photo, transfer } = bubbleContent(m);
+    const { node, sticker, photo, transfer, takeout } = bubbleContent(m);
     const meta = h('span', { class: 'ph-bub-meta' },
         fav ? h('span', { class: 'ph-bub-star', 'data-fk': 'bub-star', title: fav.note ? `已收藏：${fav.note}` : '已收藏', 'aria-label': '已收藏' }, icon('chat-star')) : null,
         h('time', null, clockText(m.at)));
     const bub = h('div', {
-        class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${transfer ? ' ph-bub-transfer' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
+        class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${transfer ? ' ph-bub-transfer' : ''}${takeout ? ' ph-bub-takeout' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${fading.has(m.id) ? ' ph-bub-in' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
         'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
         ...(groupOn && !me ? { 'data-from': fromOf(s, m) } : {}),
     }, node, meta);
@@ -419,10 +509,11 @@ async function render({ bottom } = {}) {
     const now = new Date();
     const nodes = [];
     let prevDay = '';
-    const liveHere = !!live && live.sessionId === id;   // 后面还要接生成中的气泡：最后一条对方的气泡不算这一组的最后一个
+    const paceHidden = paceUpdate(s, id);   // 逐条冒出来：还藏着的消息（画法同重新生成时被换掉的那批：不画，成组按画出来的算）
+    const liveHere = (!!live && live.sessionId === id) || paceHidden.size > 0;   // 后面还要接生成中的气泡 / 「正在输入」：最后一条对方的气泡不算这一组的最后一个
     const mine = () => avatarEl(myAv, '我', { me: true });
     // 重新生成进行中：旧的那一批还在会话里（写回成功才替换），这里只是不画；失败 / 停了 / 回复为空时它们照原样画回来。成组和头像按「画出来的」算
-    const gone = liveHere ? new Set(live.replaces) : new Set();
+    const gone = new Set([...(live && live.sessionId === id ? live.replaces : []), ...paceHidden]);
     const shown = s.messages.filter(m => !gone.has(m.id));
     let j = 0;
     s.messages.forEach((m, i) => {
@@ -437,7 +528,7 @@ async function render({ bottom } = {}) {
     // 排着重新生成时照出、可点（再点 = 什么都不做）
     const mineBusyHere = isPhoneBusy() && phoneGen.sessionId === id;
     const plainQueuedHere = replyQueue.has(id) && !replyQueue.item(id)?.regenerate;
-    if (!locked && !mineBusyHere && !plainQueuedHere && lastBatch(s.messages).length) {
+    if (!locked && !mineBusyHere && !plainQueuedHere && !paceHidden.size && lastBatch(s.messages).length) {
         nodes.push(h('div', { class: 'ph-bub-regen-row' },
             h('button', { type: 'button', class: 'ph-bub-regen', 'data-fk': 'chat-regen', title: '重新生成（替换最后这一批回复）', 'aria-label': '重新生成',
                 disabled: !!phoneWriteBlocked(), onclick: () => startReply(id, { regenerate: true }) }, icon('chat-regen'))));
@@ -445,13 +536,19 @@ async function render({ bottom } = {}) {
     el.msgs.replaceChildren(...nodes, el.live);
     paintLive();
     paintCompose();
+    scheduleTakeoutTick(s);
     if (focusNext != null) { const f = focusNext; focusNext = null; flashBubble(f); }
     else if (stick) toBottom();
 }
 
 /** 生成中的那几个气泡 + 「正在输入」（只在开着的正是生成中的那个会话时画） */
 function paintLive() {
-    if (!live || live.sessionId !== sid) { el.live.replaceChildren(); return; }
+    if (!live || live.sessionId !== sid) {
+        const stick0 = nearBottom();
+        el.live.replaceChildren(...paceTypingRows(sessionNow()));
+        if (stick0) toBottom();
+        return;
+    }
     const stick = nearBottom();
     const s = sessionNow();
     const msgs = (s?.messages ?? []).filter(m => !live.replaces.includes(m.id));
@@ -490,7 +587,7 @@ function modelBlock() {
         : 'RP 那边还没选好模型，手机现在跟着 RP，所以也发不出去。手机可以单独用一个模型，不用先去配 RP：';
 }
 
-/** 输入区：卡删了 → 一句说明；写不了 → 灰掉并写原因；生成中 → 发送键换成停止 */
+/** 输入区：卡删了 → 一句说明；写不了 → 灰掉并写原因。生成中发送键照旧（2026-12-03 起没有停止） */
 function paintCompose() {
     const blocked = phoneWriteBlocked();
     const mineBusy = isPhoneBusy() && phoneGen.sessionId === sid;
@@ -518,10 +615,8 @@ function paintCompose() {
             el.why.textContent = blocked || '';
         }
     }
-    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer]) b.disabled = !!blocked;
+    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout]) b.disabled = !!blocked;
     if (blocked || locked) closeMore();
-    el.send.hidden = mineBusy;
-    el.stop.hidden = !mineBusy;
     el.send.disabled = !!blocked || (!locked && !!modelBlock());
     // 发送时的提示（不是错误：比如「这个接口不能看图」）
     const hint = sid ? hints.get(sid) : null;
@@ -561,11 +656,13 @@ async function doSend() {
     if (!sid || locked || sending) return;
     const why = phoneWriteBlocked();
     if (why) { toast(why); return; }
-    // 本会话自己正在回复：发送键这时是「停止」，不发、文字留在框里（2026-12-03 排队时考虑过「也写进去、等这次结束再发」，没做：
-    // 回复是接在会话末尾写的（phone-store.js appendReply），会落在新消息【后面】——看着像在回新消息；而且「还没被回过的」图片 / 网址只认最后一条 assistant 之后的用户气泡
-    // （phone-photo.js freshPhotoIds、phone-web.js freshUserTexts），新消息里的图和网址模型就永远看不到了）。别处正忙 = 照常发，回复排队（startReply）
-    if (isPhoneBusy() && phoneGen.sessionId === sid) return;
+    // 本会话自己正在回复（2026-12-03 第二版）：照常写进去，回复排队（startReply → enqueueReply），这次结束后一次请求接着回。
+    // 在途那次的回复会写在新消息后面，新消息记在它的 unseen 上，仍算「还没被回过」（见文件头）。
+    // 只有【空着点】不排：TA 正在回 / 已经排着，再要一次「接着说」没有意义（还白花一次请求）
+    const selfPending = (isPhoneBusy() && phoneGen.sessionId === sid) || replyQueue.has(sid);
+    if (selfPending && !el.ta.value.trim() && !(pendingPhotos.get(sid)?.length)) return;
     if (modelBlock()) { paintCompose(); return; }   // 手机用的模型没配好：Enter 也不发（文字留在框里），提示行上有去选模型的按钮
+    paceCancel();
     sending = true;
     sendingId = sid;
     try { await sendAndReply(); } finally { sending = false; sendingId = null; pumpQueue(); }   // 没写成时：队首若是这个会话，刚才被挡着，现在可以发了
@@ -591,7 +688,7 @@ async function sendAndReply() {
     }
     toBottom();
     sendingId = null;   // 这条已经落盘：排着的这个会话可以发了（startReply 里可能直接排队 / 由 pumpQueue 发）
-    startReply(id);   // 手机空着：它的第一个 await 之前就同步立起了忙碌标记，返回后 sending 可以放开（发送键已经是「停止」）；别处正忙：排队
+    startReply(id);   // 手机空着：它的第一个 await 之前就同步立起了忙碌标记，返回后 sending 可以放开；手机正忙（别的会话或这个会话自己）：排队
 }
 
 /**
@@ -611,6 +708,8 @@ export async function startReply(id, { regenerate = false, auto = false, member 
     }
     if (isPhoneBusy()) return;                 // 成员变动后的接话 / 队列发的那次碰上忙（理论上不会）：不发
     if (!auto && !member && !queued) cancelWaitOnline();   // 用户自己点了重试 / 发了新消息：不再等断网恢复（排着的那次在排进去时已经取消过了）
+    paceCancel();                              // 新的一次请求：上一批还没冒完的直接全显示
+    streamed.set(id, 0);
     notices.delete(id);
     hints.delete(id);
     regens.set(id, regenerate);                // 重试 / 断网后的自动重发沿用同一个选项（重新生成失败了，重试仍是替换，不是再接一批）
@@ -618,7 +717,7 @@ export async function startReply(id, { regenerate = false, auto = false, member 
     const sess = sessionNow();
     live = { sessionId: id, bubbles: [], pending: '', replaces: regenerate && sess?.id === id ? lastBatch(sess.messages).map(i => sess.messages[i].id) : [] };   // lastBatch 给的是下标，不是消息
     let r;
-    // phoneReply 一开始（第一个 await 之前）就同步地立起忙碌标记，所以下面马上重画输入区时，发送键已经能换成「停止」
+    // phoneReply 一开始（第一个 await 之前）就同步地立起忙碌标记，所以下面马上重画时 ↻ 已经收起、再发的消息会排队
     const p = phoneReply(id, {
         regenerate,
         ...(regenerate && expect ? { expectReplace: expect } : {}),
@@ -630,6 +729,7 @@ export async function startReply(id, { regenerate = false, auto = false, member 
             if (live?.sessionId !== id) return;
             live.bubbles = pr.bubbles;
             live.pending = pr.pending;
+            streamed.set(id, Math.max(streamed.get(id) ?? 0, pr.bubbles.filter(b => !b.webq).length));
             live.pendingFrom = pr.pendingFrom ?? null;   // 群聊：正在输入的是谁
             if (Array.isArray(pr.replaces) && pr.replaces.join() !== live.replaces.join()) { live.replaces = pr.replaces; if (sid === id) render(); }
             if (sid === id) paintLive();
@@ -744,7 +844,7 @@ async function armWaitOnline(id) {
 /**
  * 群里加人 / 移人成功之后（group-dialogs.js 调；建群不调）：按会话最后一条通知发【一次】让成员接话的请求。
  * 不能发（phone-gen.js memberChangeBlocked：只读、手机 / RP 正忙、前一次还在跑、开关关着、模型没配好……）= 什么都不做，不排队、不补发；返回不发的原因（null = 发了）。
- * 界面和平时一样：「对方正在输入」、发送键变停止，可以停掉。
+ * 界面和平时一样：「对方正在输入」；期间用户发的消息排队（没有停止按钮）。
  */
 export async function startMemberReply(id) {
     const s = await getSession(id).catch(() => null);
@@ -839,7 +939,8 @@ const svgNode = html => { const s = h('span', { class: 'ph-transfer-ico' }); s.i
 const MORE_ITEMS = [
     { key: 'smile', fk: 'chat-smile', label: '表情', icon: () => icon('chat-smile'), expand: true, run: () => toggleStickers() },
     { key: 'photo', fk: 'chat-photo', label: '图片', title: `发图片（一次最多 ${MAX_PHOTOS_PER_SEND} 张，和这次的文字一起发）`, icon: () => icon('chat-image'), run: () => el.photoInput.click() },
-    { key: 'transfer', fk: 'chat-transfer', label: '转账', icon: () => svgNode(TRANSFER_SVG), run: () => doTransfer() },
+    { key: 'transfer', fk: 'chat-transfer', label: '转账', icon: () => icon('chat-transfer'), run: () => doTransfer() },
+    { key: 'takeout', fk: 'chat-takeout', label: '外卖', title: '帮对方点外卖', icon: () => icon('chat-takeout'), run: () => doTakeout() },
 ];
 
 let moreOpen = false;
@@ -886,12 +987,10 @@ async function doTransfer() {
     if (blockedNow()) return;
     const why = phoneWriteBlocked();
     if (why) { toast(why); return; }
-    if (isPhoneBusy() && phoneGen.sessionId === sid) { toast('对方正在回复，等一下再转账'); return; }
     if (modelBlock()) { paintCompose(); return; }
     const id = sid;
     const form = await askTransfer();
     if (!form || sid !== id || blockedNow() || phoneWriteBlocked()) return;
-    if (isPhoneBusy() && phoneGen.sessionId === id) return;
     sending = true;
     sendingId = id;
     try {
@@ -925,6 +1024,180 @@ function transferCard(tr, mine, received, msgId) {
         });
     }
     return card;
+}
+
+// ───────────────────────────── 外卖 ─────────────────────────────
+
+/** 默认图标「狐偷吃外卖」：一只狐狸耳朵从毛茸茸的弧线上冒出来（icons.js 的 chat-takeout，和「+」面板里是同一个）；单色线条，跟随文字色。固定字符串，不含用户内容 */
+const TAKEOUT_SVG = iconSvg('chat-takeout');
+
+/**
+ * 外卖表单（页内弹框，「欢迎下单狐偷吃外卖」）：物品行（购买物品 / 单价 / 个数，最多 8 行，第一行右边 + 加一行、后加的行右边 − 删掉）、合计（程序算，不能改）、
+ * 多久送达（分钟，默认 30）、备注、最下面一排「到付」（可切换）+ 取消 + 下单。校验不过不关、在表单里就地写原因。
+ * 返回 {items, amount, minutes, note, cod}；取消 = null。
+ */
+function askTakeout() {
+    const { overlay, panel, close, result } = openDialog('takeout-form', '欢迎下单狐偷吃外卖');
+    panel.firstChild.prepend(svgNode(TAKEOUT_SVG));   // 标题旁的狐狸耳朵
+    const inp = (fk, attrs) => h('input', { class: 'ph-chat-dlg-input', 'data-fk': fk, ...attrs });
+    const rowsBox = h('div', { class: 'ph-tk-rows' });
+    const rows = [];   // [{row, name, price, qty}]
+    const err = h('p', { class: 'ph-tk-err', role: 'alert', 'data-fk': 'takeout-err', hidden: true });
+    const total = h('b', { 'data-fk': 'takeout-total' }, '0.00');
+    const addBtn = h('button', { type: 'button', class: 'ph-tk-round', 'data-fk': 'takeout-add', 'aria-label': '再加一样物品', title: '再加一样', onclick: () => { if (rows.length < TAKEOUT_ROWS_MAX) { addRow(); sync(); rows[rows.length - 1].name.focus(); } } }, '+');
+    const field = (cap, input) => h('label', { class: 'ph-tk-f' }, h('span', null, cap), input);
+    const addRow = () => {
+        const first = rows.length === 0;
+        const r = {
+            name: inp('takeout-item', { type: 'text', 'aria-label': '购买物品', placeholder: '比如 奶茶' }),
+            price: inp('takeout-price', { type: 'number', inputmode: 'decimal', min: '0.01', step: '0.01', 'aria-label': '单价', placeholder: '0.00' }),
+            qty: inp('takeout-qty', { type: 'number', inputmode: 'numeric', min: '1', max: String(TAKEOUT_QTY_MAX), step: '1', value: '1', 'aria-label': '个数' }),
+        };
+        const del = first ? addBtn : h('button', { type: 'button', class: 'ph-tk-round', 'data-fk': 'takeout-del', 'aria-label': '删掉这一行', title: '删掉这一行', onclick: () => { rows.splice(rows.indexOf(r), 1); r.row.remove(); sync(); } }, '−');
+        r.row = h('div', { class: 'ph-tk-row', 'data-fk': 'takeout-row' }, field('购买物品：', r.name), field('单价：', r.price), field('个数：', r.qty), h('span', { class: 'ph-tk-act' }, del));
+        rows.push(r); rowsBox.append(r.row);
+        for (const i of [r.name, r.price, r.qty]) i.addEventListener('input', sync);
+    };
+    const minutes = inp('takeout-mins', { type: 'number', inputmode: 'numeric', min: '1', max: String(TAKEOUT_MINUTES_MAX), step: '1', value: String(TAKEOUT_DEFAULT_MINUTES), 'aria-label': '多久送达（分钟）' });
+    const note = inp('takeout-note', { type: 'text', maxLength: TAKEOUT_NOTE_MAX, placeholder: `（可不写，最多 ${TAKEOUT_NOTE_MAX} 字）`, 'aria-label': '备注' });
+    let cod = false;
+    const codBtn = h('button', { type: 'button', class: 'ph-tk-cod', 'data-fk': 'takeout-cod', role: 'checkbox', 'aria-checked': 'false', title: '货到付款：由收的人付钱',
+        onclick: () => { cod = !cod; codBtn.setAttribute('aria-checked', String(cod)); } }, h('i', { class: 'ph-tk-box', 'aria-hidden': 'true' }), '到付');
+    const cancel = h('button', { type: 'button', 'data-fk': 'takeout-cancel', onclick: () => close(null) }, '取消');
+    const order = () => buildTakeoutOrder(rows.map(r => ({ name: r.name.value, price: r.price.value, qty: r.qty.value })));
+    const sync = () => { total.textContent = order().total.toFixed(2); err.hidden = true; };   // 合计实时算；一改输入就把上次的提示收掉
+    const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'takeout-ok', onclick: () => {
+        const o = order();
+        const mins = parseTakeoutMinutesInput(minutes.value);
+        const why = o.error || (mins == null ? `多久送达要填 1–${TAKEOUT_MINUTES_MAX} 的整数（分钟）` : '');
+        if (why) { err.textContent = why; err.hidden = false; return; }
+        close({ items: o.items, amount: o.total, minutes: mins, note: note.value, cod });
+    } }, '下单');
+    addRow();
+    panel.append(h('div', { class: 'bk-body imp-body', 'data-fk': 'takeout-body' },
+        rowsBox,
+        h('div', { class: 'ph-tk-line ph-tk-sum' }, '合计：¥', total),
+        h('label', { class: 'ph-tk-line' }, '多久送达：', minutes, h('span', null, '分钟')),
+        h('label', { class: 'ph-tk-line ph-tk-grow' }, '备注：', note),
+        err),
+        h('div', { class: 'bk-foot' }, codBtn, cancel, ok));
+    for (const i of [minutes, note]) i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } });
+    document.body.append(overlay);
+    rows[0].name.focus();
+    return result;
+}
+
+/** 点「外卖」格子：弹表单 → 确认后等同于用户发了一条内容为 [外卖:物品|金额|分钟|备注|到付] 的消息（写入、触发回复、排队都走现成的路径，同 doTransfer）。输入框里的草稿不动 */
+async function doTakeout() {
+    const blockedNow = () => (!sid || locked || sending) ? true : false;
+    if (blockedNow()) return;
+    const why = phoneWriteBlocked();
+    if (why) { toast(why); return; }
+    if (modelBlock()) { paintCompose(); return; }
+    const id = sid;
+    const form = await askTakeout();
+    if (!form || sid !== id || blockedNow() || phoneWriteBlocked()) return;
+    sending = true;
+    sendingId = id;
+    try {
+        try { await sendUserText(id, takeoutToken(form.items, form.amount, form.minutes, form.note, form.cod)); }
+        catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+        toBottom();
+        sendingId = null;
+        startReply(id);
+    } finally { sending = false; sendingId = null; pumpQueue(); }
+}
+
+/**
+ * 外卖卡片的图：拿物品字符串里第一样东西的名字，走【角色搜图那条路】（web-image.js searchWebImage，必应 → 维基，用户加的图片搜索接口也算）。
+ * 现搜不存（不写进消息、不进备份）；同一个关键词在页面这一次打开期间只搜一次（结果记在内存里，包括「没搜到」——整个会话每来一个新气泡都会重画，不能每画一次搜一次）。
+ * 「让对方可以发网上的图片」（聊天预设 webImage）关着 = 不搜、一直是默认图标。永远不抛错：失败 = null。
+ */
+const takeoutPics = new Map();   // 关键词 → Promise<{thumb, src?}|null>
+const takeoutPicDone = new Map();   // 关键词 → 已经有结果了的 {thumb, src?}|null（重画时同步用，免得默认图标闪一下）
+function takeoutPic(q) {
+    if (!takeoutPics.has(q)) {
+        if (takeoutPics.size >= 200) { takeoutPics.clear(); takeoutPicDone.clear(); }
+        takeoutPics.set(q, searchWebImage(q).then(hit => { const v = hit?.thumb ? hit : null; takeoutPicDone.set(q, v); return v; }, () => { takeoutPicDone.set(q, null); return null; }));
+    }
+    return takeoutPics.get(q);
+}
+function takeoutImg(hit) {
+    const img = h('img', { class: 'ph-takeout-img', alt: '', draggable: false, 'data-fk': 'bub-takeout-img' });
+    img.referrerPolicy = 'no-referrer';
+    if (hit.src !== 'custom') img.crossOrigin = 'anonymous';   // 理由同 webImageContent：用户自己加的接口的图不加
+    img.loading = 'lazy';
+    img.addEventListener('error', () => img.replaceWith(svgNode(TAKEOUT_SVG)), { once: true });   // 加载失败（失效 / 断网）= 回到默认图标
+    img.src = hit.thumb;
+    return img;
+}
+
+/** 外卖卡片现在的状态：'shipping'（配送中）/ 'delivered'（已送达，没确认）/ 'received'（已确认）；送达时刻 = 气泡时间 + 分钟，现算 */
+function takeoutState(tk, m, now = Date.now()) {
+    if (cleanReceived(m.received)) return 'received';
+    return now >= (takeoutDueAt(m.content, m.at) ?? Infinity) ? 'delivered' : 'shipping';
+}
+
+/**
+ * 外卖卡片：左边一张图（搜到的 / 默认「狐偷吃外卖」图标），右边物品、金额、备注；页脚一行状态（时间药丸由 CSS 落在页脚右侧）。
+ *   配送中：「配送中，预计 HH:MM 送达」，点了没反应；到点后——对方发的：「已送达，点击确认收到」，点一下 = 确认（receiveTakeout，不发请求）、之后「已收到」；
+ *   我发的：「已送达」，对方确认后「对方已收到」。到点自动变样见 scheduleTakeoutTick。
+ */
+function takeoutCard(tk, m) {
+    const mine = m.role === 'user';
+    const state = takeoutState(tk, m);
+    const canTake = !mine && state === 'delivered' && !locked;
+    const dueAt = takeoutDueAt(m.content, m.at);
+    const status = state === 'received' ? (mine ? '对方已收到' : '已收到')
+        : state === 'delivered' ? (mine ? '已送达' : '已送达，点击确认收到')
+            : `配送中，预计 ${clockText(dueAt)} 送达`;
+    const pic = h('div', { class: 'ph-takeout-pic' }, svgNode(TAKEOUT_SVG));
+    const sw = sessionNow();
+    if (!sw || resolvePreset(phoneMem.record, sw.presetId).preset.webImage !== false) {
+        const done = takeoutPicDone.get(tk.first);
+        if (done) pic.replaceChildren(takeoutImg(done));
+        else if (done === undefined) takeoutPic(tk.first).then(hit => { if (hit) pic.replaceChildren(takeoutImg(hit)); });   // 搜到才换，没搜到 = 一直是默认图标
+    }
+    let downAt = 0;
+    const card = h('div', { class: `ph-takeout${state === 'received' ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-takeout', 'data-state': state, 'data-items': tk.items, 'data-amount': tk.text,
+        ...(canTake ? { role: 'button', 'aria-label': `确认收到外卖：${tk.items}` } : {}) },
+        h('div', { class: 'ph-takeout-top' }, pic,
+            h('div', { class: 'ph-takeout-txt' },
+                h('b', { class: 'ph-takeout-items', 'data-fk': 'bub-takeout-items' }, tk.items),
+                h('span', { class: 'ph-takeout-amt' }, `¥${tk.text}`, tk.cod ? h('em', { class: 'ph-takeout-cod', 'data-fk': 'bub-takeout-cod' }, '到付') : null),
+                tk.note ? h('span', { class: 'ph-takeout-note' }, tk.note) : null)),
+        h('div', { class: 'ph-takeout-foot', 'data-fk': 'bub-takeout-status' }, status));
+    if (canTake) {
+        // 只认短按 click（同转账卡片）
+        card.addEventListener('pointerdown', () => { downAt = Date.now(); });
+        card.addEventListener('click', async () => {
+            if (downAt && Date.now() - downAt > 450) return;
+            const i = sessionNow()?.messages.findIndex(x => x.id === m.id) ?? -1;
+            if (i < 0) return;
+            try { await receiveTakeout(sid, i); } catch (e) { toast(e?.message ?? String(e), 'error'); }
+        });
+    }
+    return card;
+}
+
+/**
+ * 会话里还有没到点的外卖：定一个定时器，到点（再多等半秒）重画一次，卡片才会自己从「配送中」变成「已送达」。
+ * 只排【最近的一单】（到了重画时会再排下一单）；每次重画都先清掉旧的；离开会话（roomLeft）清掉；没有这样的外卖 = 不排。
+ * 不是轮询：不开 setInterval，不碰存储、不发请求，重画只是照存储里的样子再画一遍。
+ */
+function scheduleTakeoutTick(s) {
+    clearTimeout(takeoutTimer); takeoutTimer = 0;
+    if (!s || !sid) return;
+    const now = Date.now();
+    let next = Infinity;
+    for (const m of s.messages) {
+        if (cleanReceived(m.received)) continue;
+        const d = takeoutDueAt(m.content, m.at);
+        if (d != null && d > now && d < next) next = d;
+    }
+    if (next === Infinity) return;
+    const id = sid;
+    takeoutTimer = setTimeout(() => { takeoutTimer = 0; if (sid === id) render(); }, Math.min(next - now + 500, 2 ** 30));
 }
 
 // ───────────────────────────── 表情面板 ─────────────────────────────
@@ -1046,8 +1319,8 @@ function roomMenu(btn) {
     if (!s) return;
     const id = sid;
     const blocked = phoneWriteBlocked();
-    const busyHere = isPhoneBusy() && phoneGen.sessionId === id;
-    const why = blocked || (busyHere ? '正在回复，等它结束' : '');
+    // 正在回复时也能清空 / 删除（2026-12-03 没有停止按钮之后）：确认后先作废这次回复（cancelPhoneReply，收到的不写），再清 / 删
+    const why = blocked || '';
     const grp = isGroupChat(s);
     menuBelow(btn, [
         // 群聊（2026-11-30）：群设定（群名、成员描述、世界书条目）、成员（移除 / 加人）
@@ -1071,6 +1344,14 @@ function roomMenu(btn) {
                 if (text == null) return;
                 run(() => setSessionOptions(id, { intro: text }), '已保存');
             } },
+        // 我的姓名（2026-12-03，会话的 myName）：设了之后 {{user}} 和提示里所有称呼都用它，网名只当显示名（phone-data.js phonePersona）；私聊群聊一样
+        { label: s.myName ? `我的姓名：${s.myName}` : '我的姓名', fk: 'chat-myname', disabled: !!blocked, why: blocked,
+            onclick: async () => {
+                const text = await askText({ title: '我的姓名', value: s.myName ?? '', rows: 1, maxLength: 30,
+                    hint: '对方知道的你的名字。设了之后 TA 不会拿网名当真名叫你；空着 = 只用网名。从下一次回复起生效。' });
+                if (text == null) return;
+                run(() => setSessionOptions(id, { myName: text.replace(/\s+/g, ' ').trim() }), '已保存');
+            } },
         // 这个好友的主动消息开关（types.js「主动消息、约定」；默认开）：关掉后 TA 不会再主动找你，约好的事到点了也不提醒
         { label: s.autoMsg === false ? '主动消息：关' : '主动消息：开', fk: 'room-auto', disabled: !!blocked, why: blocked,
             onclick: async () => {
@@ -1085,6 +1366,7 @@ function roomMenu(btn) {
                 if (!await askConfirm({ title: grp ? '清空这个群的聊天记录？' : '清空和 TA 的聊天记录？', text: grp ? '所有消息和收藏都会删掉；群、成员、群设定留着。' : '所有消息和收藏都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
                 cancelWaitOnline();
                 if (replyQueue.take(id)) render();   // 排着的回复一起作废（清空了还发 = 白花一次）
+                cancelPhoneReply(id);                // 正在回的也作废：收到的部分不写进清空后的会话
                 run(() => clearSessionMessages(id));
             } },
         { label: grp ? '删除群聊' : '删除好友', fk: 'room-delete', danger: true, disabled: !!why, why,
@@ -1099,6 +1381,7 @@ function roomMenu(btn) {
                     text: grp ? '群里的聊天记录和收藏都会删掉（成员各自的好友和私聊不动）。' : `聊天记录和收藏都会删掉（角色卡本身不动，之后还能再加回来）。${extra}`, ok: '删除' })) return;
                 cancelWaitOnline();
                 replyQueue.take(id);
+                cancelPhoneReply(id);                // 正在回的也作废（不写、不冒失败提示）
                 const ok = await run(async () => { await deleteSession(id); return true; });
                 if (ok && sid === id) { roomLeft(); ctx.leaveRoom(); }
             } },
