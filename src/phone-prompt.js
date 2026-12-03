@@ -267,8 +267,8 @@ export function buildPhonePrompt(args) {
     if (typeof args.memberRule === 'string' && args.memberRule) parts.push(args.memberRule);
     // 时间观念（2026-12-03，phone-pace.js TIME_RULE）：预设开着 timeHint 就拼（只看预设，不看 forceTime——自动请求和平时一样，前缀一致）。
     // 放在固定规则这里而不是预设正文：存下来的聊天预设是整份拷贝，改默认文字已经存过的人拿不到；群聊也根本不用预设的 system
-    if (preset.timeHint) parts.push(TIME_RULE);
-    parts.push(WILL_RULE);
+    // 2026-12-03 晚：私聊的这两段挪进了默认聊天预设的 system（用户：性子归预设，程序调用类的标记才归固定规则）；群聊不用预设的 system，仍在这里拼
+    if (group) { if (preset.timeHint) parts.push(TIME_RULE); parts.push(WILL_RULE); }
     if (preset.stickers && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
         parts.push(squeezeBlankLines(sub(preset.stickerHint.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));
