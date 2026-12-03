@@ -7,9 +7,12 @@
 //   - 花钱之前先落盘：主动消息先把「今天用了几次、轮到过谁」写下去；日历事项先把这个会话的「已处理到」（handledUntil）推到现在写下去；写不成就不发。
 //     所以刷新 / 崩溃 / 请求失败 / [不发] 都不会让同一批到点的事再花第二次钱（2026-11-30 用户定的：失败不重试）。
 //   - 请求一律走 phone-gen.js phoneReply（opts.auto），不另写发请求的代码：同一个模型、同一套 key 规矩。
-//   - 朋友圈的自动轮次（2026-11-29，types.js「朋友圈」）也并在这次检查里（第 3 步，在日历事项和主动消息之后）：每次检查最多一轮、轮到谁在本地定
+//   - 朋友圈的自动轮次（2026-11-29，types.js「朋友圈」；2026-12-03 起每个好友每天最多一轮、没有总轮数，两轮之间至少 30 分钟）也并在这次检查里（第 3 步，在日历事项和主动消息之后）：每次检查最多一轮、轮到谁在本地定
 //     （phone-moments.js roundCandidates），先把轮次落盘（moments-store.js bumpRoundCount）再发（moments-gen.js runMomentsRound）。
-//     【主动消息的总开关不管它】（用户定的）：总开关关着时只跳过第 1、2 步；朋友圈自己的开关 = 每天轮次设 0。其余「不检查」的条件（只读、忙、模型没配好）照样挡它。
+//     【主动消息的总开关不管它】（用户定的）：总开关关着时只跳过第 1、2 步；朋友圈自己的开关 = auto.moments 设 0（「聊天设置」里的开关）。其余「不检查」的条件（只读、忙、模型没配好）照样挡它。
+//   - 每天的次数是范围「最少–最多」（2026-12-03）：「问」的池子只有主动消息（上限 auto.daily，计 autoUsage.used，先落盘再发）；
+//     「发了」（autoUsage.sent）由主动消息写入气泡、刷朋友圈那一轮真的发了帖各 +1（写入之后记，写失败无所谓；只点赞评论、回应用户的帖子都不算）。今天 sent < dailyMin 时主动消息的说明用强制版
+//     （phone-auto.js proactiveNote force：不给 [不发] 选项）；模型仍回 [不发] / 空就照常不写，算问过没发，不重试。朋友圈和日历不占「问」的次数。
 //
 // 给测试留的入口（模块导出，不挂 window）：autoClock（换掉「现在几点」和随机数）、runAutoCheck({now, rand})（手动触发一次检查，走的是同一条路）、lastAutoCheck()。
 //
@@ -17,12 +20,12 @@
 
 import { state, ui } from '../state.js';
 import { endpointById, endpointsLoading, endpointsUnavailable, refProblem, onEndpointsChange } from '../model-picker.js';
-import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, phoneWriteBlocked, bumpAutoUsage, setHandledUntil } from './phone-store.js';
+import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, phoneWriteBlocked, bumpAutoUsage, bumpAutoSent, setHandledUntil } from './phone-store.js';
 import { calMem, ensureCalendarLoaded } from './calendar-store.js';
 import { phoneReply, isPhoneBusy, phoneQueued } from './phone-gen.js';
 import { momMem, ensureMomentsLoaded, bumpRoundCount } from './moments-store.js';
 import { runMomentsRound, reactionsBusy } from './moments-gen.js';
-import { roundsRemaining, roundCandidates } from '../../phone-moments.js';
+import { roundCandidates, momentsSettings } from '../../phone-moments.js';
 import { isShowingSession } from './chat/chat-app.js';
 import { roomRefresh, noticeFor } from './chat/chat-room.js';
 import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
@@ -30,7 +33,7 @@ import { showPhoneNotice } from './chat/chat-notify.js';
 import { cardInfo, themAvatarUrl } from './chat/chat-ui.js';
 import { phoneModelRef, previewOf } from '../../phone-data.js';
 import {
-    autoSettings, remainingToday, proactiveCandidates, simulatedAt, lastActivityAt, proactiveNote, AUTO_RECHECK_MS,
+    autoSettings, remainingToday, proactiveCandidates, simulatedAt, lastActivityAt, proactiveNote, forceToday, AUTO_RECHECK_MS,
 } from '../../phone-auto.js';
 import { dueSessions, dueFor, handledAt, dueBubbleAt, calendarDueNote, CAL_PER_CHECK, calendarHeld } from '../../phone-calendar.js';
 
@@ -134,8 +137,8 @@ async function doCheck({ now, rand, reason }) {
         // 主动消息的总开关关着、朋友圈的轮次也是 0（或今天用完了）：什么都不用做
         const autoOn = autoSettings(phoneMem.record).on;
         await ensureMomentsLoaded();
-        const momentsWanted = roundsRemaining(phoneMem.record, momMem.record, clock()) > 0;
-        if (!autoOn && !momentsWanted) return stop(`${OFF}，朋友圈今天也没有剩下的轮次`);
+        const momentsWanted = momentsSettings(phoneMem.record).on;   // 开着 = 每个好友每天最多一轮（今天还有没有没轮到的，roundCandidates 自己算）
+        if (!autoOn && !momentsWanted) return stop(`${OFF}，朋友圈的自动轮次也关着`);
         const cardIds = await existingCardIds();
         const load = async () => (await Promise.all(ids.map(id => getSession(id).catch(() => null)))).filter(Boolean);
         const skip = () => new Set(ids.filter(id => isShowingSession(id)));   // 正显示在屏幕上的好友这次跳过（用户正看着 / 正在打字）
@@ -206,9 +209,15 @@ async function proactivePart({ out, clock, random, load, skip, cardIds }) {
         const s = await getSession(s0.id).catch(() => null);
         const t = clock();
         if (!s || !proactiveCandidates([s], { now: t, record: phoneMem.record, cardIds: await existingCardIds(), skip: skipNow() }).length) continue;
+        // 强制版说明（今天「发了」的还没到最少次数）：在记次数之前按现读的记录定（记次数不动 sent，前后一样）
+        const force = forceToday(phoneMem.record, t);
         try { await bumpAutoUsage(s.id, t); } catch (e) { return `次数没写成：${e?.message ?? e}`; }
         const at = simulatedAt({ now: t, lastAt: lastActivityAt(s), rand: random });
-        out.sent.push(await sendAuto(s.id, { kind: 'proactive', note: proactiveNote(t), at, now: t }));
+        const res = await sendAuto(s.id, { kind: 'proactive', note: proactiveNote(t, { force }), at, now: t });
+        res.force = force;
+        // 真的写入了气泡 = 「发了」一次（流到一半出错、已写下的也算）；写失败无所谓（最坏下一次多强制一次，「问」的次数照样被上限封住）
+        if (res.added > 0) await bumpAutoSent(clock()).catch(e => console.warn('[主动消息] 「发了」的次数没记上（不影响上限）', e?.message ?? e));
+        out.sent.push(res);
     }
     return null;
 }

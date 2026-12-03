@@ -29,14 +29,16 @@ export function phoneTimeText(now) {
 export const AUTO_GAP_MS = 4 * HOUR;
 /** 页面从后台回到可见时，距上一次检查至少隔多久才再查（启动时那一次不受它限制） */
 export const AUTO_RECHECK_MS = 10 * MINUTE;
-/** 每天主动消息判断的默认次数（用户定的 2）和可调范围（0 = 不做主动消息判断，约定照常） */
-export const AUTO_DAILY_DEFAULT = 2;
+/**
+ * 每天主动消息判断的次数是个范围「最少–最多」（2026-12-03 用户定的，默认 2–5）：
+ *   auto.daily = 最多问几次（上限，和以前一样；默认从 2 改成 5）；auto.dailyMin = 最少（默认 2）——今天「发了」的次数（autoUsage.sent）
+ *   还没到它时，主动消息那次请求的说明用强制版（不给 [不发] 这个选项）。dailyMin 永远夹在 0…daily 之间。
+ * AUTO_DAILY_MIN / MAX 是两个输入框的可调范围（0 = 不做主动消息判断，日历照常）。
+ */
+export const AUTO_DAILY_DEFAULT = 5;
+export const AUTO_DAILY_MIN_DEFAULT = 2;
 export const AUTO_DAILY_MIN = 0;
 export const AUTO_DAILY_MAX = 10;
-/** 朋友圈：每天最多几个角色轮到一次「刷朋友圈」（用户定的默认 2；0 = 关），和主动消息的每日次数分开计、分开设（2026-11-29，types.js「朋友圈」） */
-export const MOMENTS_DAILY_DEFAULT = 2;
-export const MOMENTS_DAILY_MIN = 0;
-export const MOMENTS_DAILY_MAX = 10;
 /** 朋友圈最多保留多少条帖子（用户定的默认 200，可调 20–2000；改小以后下一次写朋友圈时才裁，不在改设置那一刻删） */
 export const MOMENTS_KEEP_DEFAULT = 200;
 export const MOMENTS_KEEP_MIN = 20;
@@ -54,21 +56,31 @@ export const SKIP_TOKEN = '[不发]';
 
 // ═══════════════════════════ 发给模型的固定文字 ═══════════════════════════
 
-/** 主动消息判断那次请求的末尾说明（放在最后那条 system 的最末尾；只有这种请求才有） */
-export function proactiveNote(now) {
-    return `（这不是对方发来的消息。）对方已经有一阵没说话了，现在是 ${phoneTimeText(now)}。`
-        + `你可以按你的性格和你们的关系主动给对方发消息；如果现在不适合打扰，就只回一行 ${SKIP_TOKEN}，别的什么都不写。`;
+/**
+ * 主动消息判断那次请求的末尾说明（放在最后那条 system 的最末尾；只有这种请求才有）。
+ * force（2026-12-03）：今天「发了」的次数还没到 dailyMin 时用强制版——不出现 [不发] 这个选项，请它这次发点什么（仍按性格）。
+ * 只有这一段不同：第一条 system 和历史和平时的请求逐字节一致（test/phone-prefix.test.mjs）。模型就算仍回 [不发] / 空，照常不写、算问过没发、不重试。
+ */
+export function proactiveNote(now, { force = false } = {}) {
+    const head = `（这不是对方发来的消息。）对方已经有一阵没说话了，现在是 ${phoneTimeText(now)}。`;
+    if (force) return head + '这次请你主动给对方发点什么：按你的性格和你们的关系，想到什么说什么——分享点身边的事、接着之前的话题、问问对方在干嘛，都可以。';
+    return head + `你可以按你的性格和你们的关系主动给对方发消息；如果现在不适合打扰，就只回一行 ${SKIP_TOKEN}，别的什么都不写。`;
 }
 
 // ═══════════════════════════ 设置和每日次数（PhoneRecord.auto / autoUsage） ═══════════════════════════
 
 const clampDaily = v => (typeof v === 'number' && Number.isFinite(v) ? Math.min(AUTO_DAILY_MAX, Math.max(AUTO_DAILY_MIN, Math.round(v))) : AUTO_DAILY_DEFAULT);
-const clampMoments = v => (typeof v === 'number' && Number.isFinite(v) ? Math.min(MOMENTS_DAILY_MAX, Math.max(MOMENTS_DAILY_MIN, Math.round(v))) : MOMENTS_DAILY_DEFAULT);
+/** 最少次数：不是数字 = 默认 2；夹到 0…daily */
+const clampMin = (v, daily) => Math.min(daily, typeof v === 'number' && Number.isFinite(v) ? Math.max(AUTO_DAILY_MIN, Math.round(v)) : AUTO_DAILY_MIN_DEFAULT);
 const clampKeep = v => (typeof v === 'number' && Number.isFinite(v) ? Math.min(MOMENTS_KEEP_MAX, Math.max(MOMENTS_KEEP_MIN, Math.round(v))) : MOMENTS_KEEP_DEFAULT);
 
 /**
- * PhoneRecord.auto 的规范化：{off?: true, daily?: 整数, moments?: 整数, react?: false, keep?: 整数}。默认值不写（开、2 次；朋友圈每天 2 轮、发帖后让好友反应）；都是默认 = null（不写这个键）。
- * off 只认 true（别的一律当开）；daily / moments 不是数字 = 默认，超范围夹回来；react 只认 false（别的一律当开）。
+ * PhoneRecord.auto 的规范化：{off?: true, daily?: 整数, dailyMin?: 整数, moments?: 0, react?: false, keep?: 整数}。默认值不写（开、最多 5 次、最少 2 次；朋友圈开、发帖后让好友反应）；都是默认 = null（不写这个键）。
+ * off 只认 true（别的一律当开）；daily 不是数字 = 默认，超范围夹回来；react 只认 false（别的一律当开）。
+ * moments（2026-12-03 改成开关语义）：只认数字 0 = 关（每天不自动刷朋友圈）；别的（以前存的 1–10 轮、不是数字）一律当开（默认，不写）。
+ *   开着 = 每个好友每天最多一轮（phone-moments.js roundCandidates），不再有「每天总共几轮」的上限。
+ * dailyMin（2026-12-03）：不是数字 = 默认 2；夹到 0…daily（daily 设成 0 / 1 时最少也跟着降）；夹完等于「默认 2 再夹到 0…daily」就不写——
+ *   所以只存过 daily 的旧数据读出来最少 = min(2, daily)，存储形状不变。
  * moments / react（2026-11-29，types.js「朋友圈」）：朋友圈自己的两样设置，和主动消息的总开关互不相干（总开关关着不管朋友圈）。
  */
 export function normalizeAutoSettings(v) {
@@ -77,24 +89,26 @@ export function normalizeAutoSettings(v) {
     if (v.off === true) out.off = true;
     const d = clampDaily(v.daily);
     if (d !== AUTO_DAILY_DEFAULT) out.daily = d;
-    const m = clampMoments(v.moments);
-    if (m !== MOMENTS_DAILY_DEFAULT) out.moments = m;
+    const lo = clampMin(v.dailyMin, d);
+    if (lo !== clampMin(undefined, d)) out.dailyMin = lo;
+    if (v.moments === 0) out.moments = 0;
     if (v.react === false) out.react = false;
     const k = clampKeep(v.keep);
     if (k !== MOMENTS_KEEP_DEFAULT) out.keep = k;   // 朋友圈最多保留的帖子数，默认 200 不写
     return Object.keys(out).length ? out : null;
 }
 
-/** 朋友圈的设置（读 PhoneRecord；没有 = 默认）：{daily: 每天几轮（0 = 关）, react: 用户发帖 / 评论后让好友回应, keep: 最多保留几条帖子} */
+/** 朋友圈的设置（读 PhoneRecord；没有 = 默认）：{on: 每天自动刷朋友圈（每个好友每天最多一轮）, react: 用户发帖 / 评论后让好友回应, keep: 最多保留几条帖子} */
 export function momentsSettings(record) {
     const s = normalizeAutoSettings(record?.auto) ?? {};
-    return { daily: s.moments ?? MOMENTS_DAILY_DEFAULT, react: s.react !== false, keep: s.keep ?? MOMENTS_KEEP_DEFAULT };
+    return { on: s.moments !== 0, react: s.react !== false, keep: s.keep ?? MOMENTS_KEEP_DEFAULT };
 }
 
-/** 现在的设置（读 PhoneRecord；没有 = 默认）：{on, daily} */
+/** 现在的设置（读 PhoneRecord；没有 = 默认）：{on, daily: 每天最多问几次, dailyMin: 每天至少要真的发几次（0…daily）} */
 export function autoSettings(record) {
     const s = normalizeAutoSettings(record?.auto) ?? {};
-    return { on: s.off !== true, daily: s.daily ?? AUTO_DAILY_DEFAULT };
+    const daily = s.daily ?? AUTO_DAILY_DEFAULT;
+    return { on: s.off !== true, daily, dailyMin: s.dailyMin ?? clampMin(undefined, daily) };
 }
 
 /** 本地日期 'YYYY-MM-DD'（每日次数按它翻日） */
@@ -103,12 +117,19 @@ export function localDay(now) {
     return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
 }
 
-/** PhoneRecord.autoUsage 的规范化：{day, used, who?}；形状不对 = null（= 今天还没问过）。旧版本写过的 appts（约定每天的次数，2026-11-30 随约定一起废了）读到就丢 */
+const countOf = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+/**
+ * PhoneRecord.autoUsage 的规范化：{day, used, sent?, who?}；形状不对 = null（= 今天还没问过）。旧版本写过的 appts（约定每天的次数，2026-11-30 随约定一起废了）读到就丢。
+ * sent（2026-12-03）：今天角色「真的发了」几次——主动消息写入了气泡、刷朋友圈那一轮真的做了事、对用户帖子 / 评论的回应真的点赞或评论了，各算 1（一次请求算 1）。
+ *   > 0 才写；跨天和 used 一起清零。它只用来决定主动消息的说明用不用强制版（sent < dailyMin），不参与「还能问几次」。
+ */
 export function normalizeAutoUsage(v) {
     if (!isObj(v) || !/^\d{4}-\d{2}-\d{2}$/.test(v.day ?? '')) return null;
-    const used = typeof v.used === 'number' && Number.isFinite(v.used) && v.used > 0 ? Math.floor(v.used) : 0;
+    const used = countOf(v.used);
+    const sent = countOf(v.sent);
     const who = Array.isArray(v.who) ? [...new Set(v.who.filter(isNonEmptyStr))].slice(-USAGE_WHO_MAX) : [];
     const out = { day: v.day, used };
+    if (sent) out.sent = sent;
     if (who.length) out.who = who;
     return out;
 }
@@ -117,7 +138,12 @@ export function normalizeAutoUsage(v) {
 export function usageToday(usage, now) {
     const day = localDay(now);
     const u = normalizeAutoUsage(usage);
-    return u && u.day === day ? { day, used: u.used, who: u.who ?? [] } : { day, used: 0, who: [] };
+    return u && u.day === day ? { day, used: u.used, sent: u.sent ?? 0, who: u.who ?? [] } : { day, used: 0, sent: 0, who: [] };
+}
+
+/** 今天还要强制吗：今天「发了」的次数还没到 dailyMin（主动消息的说明用强制版）。总开关关着也照算（调用方只在要发主动消息时问） */
+export function forceToday(record, now) {
+    return usageToday(record?.autoUsage, now).sent < autoSettings(record).dailyMin;
 }
 
 /** 今天还能问几次（总开关关着 = 0） */
@@ -133,7 +159,18 @@ export function remainingToday(record, now) {
 export function bumpUsage(usage, sessionId, now) {
     const u = usageToday(usage, now);
     const who = [...u.who.filter(x => x !== sessionId), sessionId].slice(-USAGE_WHO_MAX);
-    return { day: u.day, used: u.used + 1, who };
+    return { day: u.day, used: u.used + 1, ...(u.sent ? { sent: u.sent } : {}), who };
+}
+
+/**
+ * 角色真的发了一次（写入之后）：sent +1，其余不动（翻日时整个换成新的一天：used 0、sent 1）。返回新的 autoUsage。
+ * 写失败无所谓（最坏多强制一次；总次数仍被 daily 封住）。
+ */
+export function bumpSent(usage, now) {
+    const u = usageToday(usage, now);
+    const out = { day: u.day, used: u.used, sent: u.sent + 1 };
+    if (u.who.length) out.who = u.who;
+    return out;
 }
 
 // ═══════════════════════════ 资格 ═══════════════════════════

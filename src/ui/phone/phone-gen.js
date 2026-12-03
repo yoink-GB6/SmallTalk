@@ -35,6 +35,7 @@
 //   - describeMyAvatar：用户换头像那一刻的「看头像写描述」请求——本模块里除 phoneReply 以外唯一发请求的地方，规矩见那个函数。
 // 朋友圈（2026-11-29，types.js「朋友圈」）：phonePromptFor 把这个角色能看见的朋友圈动态（moments-store.js momentEventsFor）放进 args.momentEvents，
 //   和聊天气泡按时间并进历史；没有动态 = 不放，请求和以前逐字节一致。朋友圈自己的请求在 moments-gen.js（同一个 phonePromptFor、同一个 phoneGen 忙碌标记）。
+//   聊天里让角色去点赞 / 评论（2026-12-03）：回复里的 [朋友圈点赞:编号] / [朋友圈评论:编号:内容] 在平时的请求和重新生成里、气泡写完后执行（moments-store.js applyChatMoments）。
 
 import { store } from '../../store.js';
 import { cardKey } from '../../migrate.js';
@@ -59,7 +60,7 @@ import { endpointById, endpointsLoading, endpointsUnavailable, refProblem } from
 import { fetchWebPages } from './web-page.js';
 import { state, persist, ui } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc, existingCardIds } from './phone-store.js';
-import { momentEventsFor } from './moments-store.js';   // 循环依赖（moments-store → moments-gen → 这里）：只在函数体里调用
+import { momentEventsFor, applyChatMoments } from './moments-store.js';   // 循环依赖（moments-store → moments-gen → 这里）：只在函数体里调用
 import { createReplyQueue } from '../../phone-queue.js';
 
 /**
@@ -397,7 +398,10 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         if (!bubbles.length && skipLines && auto && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         // [收款]（2026-12-03，phone-transfer.js）：平时的请求里（含重新生成：它不像成员变动那样不可逆，和换头像标记同一条线）执行；自动请求 / 接话请求不执行
         const receipt = !auto && split.receipts > 0;
-        if (!bubbles.length && !memberMarks.length && !receipt) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
+        // 聊天里让角色去给朋友圈点赞 / 评论（2026-12-03，phone-moments.js）：同 [收款]——平时的请求和重新生成里执行，自动请求 / 接话请求不执行（标记行 splitReply 已经去掉了）
+        // 群里只认这次请求开始时的成员说的（以前在过、这批没被拉回来的人的行本来就丢掉）
+        const momentMarks = !auto && split.momentMarks?.length ? split.momentMarks.filter(mk => !g || session.cards.includes(mk.from)) : [];
+        if (!bubbles.length && !memberMarks.length && !receipt && !momentMarks.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
         // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
@@ -413,6 +417,11 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         } : null;
         await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members, receipt,
             ...(auto && !member ? { auto: true, at: auto.at } : {}) });
+        // 气泡写成了（被拒会在上一句抛错）才去点赞 / 评论：另一个事务（朋友圈是另一条记录），失败了只记日志——气泡已经存下，不能因为朋友圈写不进去当整次失败
+        if (momentMarks.length) {
+            try { await applyChatMoments(momentMarks, { defaultCard: g ? null : session.cards[0] }); }
+            catch (e) { console.warn('[朋友圈] 聊天里答应的点赞 / 评论没写成', e?.message ?? e); }
+        }
         return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {
         return { ok: false, added: 0, replaced: 0, error: timer?.timedOut() ? AUTO_TIMEOUT_ERROR : scrubImageData(e?.message ?? String(e)), notes };

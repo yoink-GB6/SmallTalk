@@ -29,7 +29,7 @@ import { webImageRule, pagesBlock } from './phone-web.js';
 import { phoneTimeText } from './phone-auto.js';
 import { TRANSFER_RULE, transferHistoryText } from './phone-transfer.js';
 import { charAvatarLine, cleanAvatarDesc, avatarRule, groupAvatarRule } from './phone-avatar.js';
-import { mergeTimeline } from './phone-moments.js';
+import { mergeTimeline, MOMENT_CHAT_RULE, GROUP_MOMENT_CHAT_RULE } from './phone-moments.js';
 import { CALENDAR_RULE } from './phone-calendar.js';
 import { groupIntroText, groupAvatarLine, groupFormatText, groupMaxBubbles, normalizeNotice, noticePromptLine, MEMBER_RULE } from './phone-group.js';
 import { TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pace.js';
@@ -46,7 +46,9 @@ const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 export function fixedRules({ appoint, webImage, group = false }) {
     // 群聊（2026-11-30）：换头像的标记换的是【群头像】，规则换成群的那一版（groupAvatarRule）；同样平时 / 自动都拼
     // 群聊（2026-12-03）：再加一段演绎里成员变动的标记规则（MEMBER_RULE），同样平时 / 自动都拼（执行只在用户亲手发消息的那次回复里，phone-gen.js）
-    return { ...(appoint ? { appointRule: CALENDAR_RULE } : {}), avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage), transferRule: TRANSFER_RULE, ...(group ? { memberRule: MEMBER_RULE } : {}) };
+    // 聊天里让角色去给朋友圈点赞 / 评论（2026-12-03，phone-moments.js MOMENT_CHAT_RULE）：私聊、群聊各一版，平时 / 自动都拼（执行只在用户亲手发消息的那次回复和重新生成里，phone-gen.js）
+    return { ...(appoint ? { appointRule: CALENDAR_RULE } : {}), avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage), transferRule: TRANSFER_RULE, ...(group ? { memberRule: MEMBER_RULE } : {}),
+        momentRule: group ? GROUP_MOMENT_CHAT_RULE : MOMENT_CHAT_RULE };
 }
 
 /** 「对方正在听歌」进请求时的长度上限（按码点）：歌名、歌手各 80，当前那句歌词 100（歌词文件是用户导入的，一行可能很长） */
@@ -263,6 +265,8 @@ export function buildPhonePrompt(args) {
     if (typeof args.transferRule === 'string' && args.transferRule) parts.push(args.transferRule);
     // 群里演绎的成员变动标记（args.memberRule，2026-12-03，fixedRules 只给群）：固定的字、固定的位置
     if (typeof args.memberRule === 'string' && args.memberRule) parts.push(args.memberRule);
+    // 聊天里让角色去给朋友圈点赞 / 评论（args.momentRule，2026-12-03，fixedRules 平时 / 自动都传）：固定的字、固定的位置（最后一段固定规则）
+    if (typeof args.momentRule === 'string' && args.momentRule) parts.push(args.momentRule);
     if (preset.stickers && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
         parts.push(squeezeBlankLines(sub(preset.stickerHint.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));

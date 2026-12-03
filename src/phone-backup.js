@@ -18,7 +18,7 @@
 //   当前选择（手机用的模型、上次选的预设）：不导出、永不从备份拿。
 
 import {
-    normalizePhoneRecord, normalizeSession, normalizeChatPreset, normalizeImage, normalizeStickers, normalizeWallpaper, normalizeProfile, cleanStickerName, cleanStickerDesc,
+    normalizePhoneRecord, normalizeSession, normalizeChatPreset, normalizeImage, normalizeStickers, normalizeWallpaper, normalizeProfile, cleanStickerName, cleanFolderName, cleanStickerUrl,
     stickerNamer, buildPhoneIndex, phoneDoc, phoneRecordHasContent, usedImageIds, builtinPreset, WALLPAPER_SLOTS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, MAX_STICKERS,
 } from './phone-data.js';
 import { isGroupChat, isGroupTarget, targetSessionId, groupTarget } from './phone-kind.js';
@@ -103,9 +103,10 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
     }
     const prof = profileForBackup(record?.profile, images);
     if (prof) out.profile = prof;
-    const lib = (record?.stickers ?? []).filter(s => images.has(s.id));
+    // 有链接（url）的表情没有本机图：只带目录项（名字 / 文件夹 / 链接），不带图
+    const lib = (record?.stickers ?? []).filter(s => s.url || images.has(s.id));
     if (lib.length) {
-        if (stickers) out.stickers = lib.map(s => ({ ...structuredClone(s), ...inlineImage(images.get(s.id)) }));
+        if (stickers) out.stickers = lib.map(s => (s.url ? structuredClone(s) : { ...structuredClone(s), ...inlineImage(images.get(s.id)) }));
         else out.stickersOmitted = true;
     }
     // 聊天图片：按会话、按气泡的顺序，同一个 id 只带一次
@@ -163,9 +164,9 @@ export const photosBytes = p => (isObj(p) && Array.isArray(p.photos) ? p.photos.
 // ───────────────────────────── 单独导出 / 导入表情包 ─────────────────────────────
 
 export const STICKERS_FORMAT = 'smalltalk-stickers';
-/** 表情包文件：{format, version: 1, stickers: [{name, desc?, dataUrl}]}（明文，不含 key）。图丢了的表情不带 */
+/** 表情包文件：{format, version: 1, stickers: [{name, folder?, dataUrl | url}]}（明文，不含 key）。有链接的表情带 url、不带图；图丢了的本机表情不带 */
 export function stickersFile(record, images) {
-    const list = (normalizeStickers(record?.stickers)).filter(s => images.get(s.id)).map(s => ({ name: s.name, ...(s.desc ? { desc: s.desc } : {}), dataUrl: images.get(s.id).dataUrl }));
+    const list = (normalizeStickers(record?.stickers)).filter(s => s.url || images.get(s.id)).map(s => ({ name: s.name, ...(s.folder ? { folder: s.folder } : {}), ...(s.url ? { url: s.url } : { dataUrl: images.get(s.id).dataUrl }) }));
     return { format: STICKERS_FORMAT, version: 1, stickers: list };
 }
 /** 读表情包文件（只认形状；每一项的清洗在 unionStickers 里） */
@@ -280,38 +281,43 @@ export function profileChanged(backupPhone, local) {
 // ───────────────────────────── 表情并集（恢复和「导入表情包」共用） ─────────────────────────────
 
 /**
- * 表情取并集：图片（dataUrl）一样 = 同一个表情（保留本机的名字和描述，记下 备份 id → 本机 id）；新的换新 id，名字撞了加「 (2)」。
+ * 表情取并集：图片（dataUrl）一样 = 同一个表情（保留本机的名字和文件夹，记下 备份 id → 本机 id）；新的换新 id，名字撞了加「 (2)」。
  * 名字规范化后空了、图不是认得的图片 → 跳过（计入 skipped）。库满了（MAX_STICKERS）后面的跳过。
  * @param {Object[]} mine        本机的表情目录（规范化过）
  * @param {Map<string, Object>} images   本机的图（id → PhoneImage）
- * @param {any[]} theirs         备份 / 表情包文件里的 [{id?, name, desc?, dataUrl, w?, h?, at?}]
+ * @param {any[]} theirs         备份 / 表情包文件里的 [{id?, name, folder?, dataUrl, w?, h?, at?}]
  * @param {{newId: () => string, now: number}} deps
  * @returns {{list: Object[], newImages: Object[], idMap: Map<string, string>, added: number, dup: number, renamed: string[], skipped: number}}
  */
 export function unionStickers(mine, images, theirs, { newId, now }) {
     const list = [...(mine ?? [])];
     const byData = new Map();
-    for (const s of list) { const img = images.get(s.id); if (img && !byData.has(img.dataUrl)) byData.set(img.dataUrl, s.id); }
+    const byUrl = new Map();   // 有链接的表情：链接一样 = 同一个表情（没有本机图可比）
+    for (const s of list) {
+        if (s.url) { if (!byUrl.has(s.url)) byUrl.set(s.url, s.id); continue; }
+        const img = images.get(s.id); if (img && !byData.has(img.dataUrl)) byData.set(img.dataUrl, s.id);
+    }
     const nameFor = stickerNamer(list);
     const newImages = [], idMap = new Map(), renamed = [];
     let added = 0, dup = 0, skipped = 0;
     for (const t of Array.isArray(theirs) ? theirs : []) {
         const img = isObj(t) ? backupImage(t) : null;
+        const url = !img && isObj(t) ? cleanStickerUrl(t.url) : undefined;
         const want = isObj(t) ? cleanStickerName(t.name) : '';
-        if (!img || !want) { skipped++; continue; }
-        const hit = byData.get(img.dataUrl);
+        if ((!img && url === undefined) || !want) { skipped++; continue; }
+        const hit = img ? byData.get(img.dataUrl) : byUrl.get(url);
         if (hit) { dup++; if (isNonEmptyStr(t.id)) idMap.set(t.id, hit); continue; }
         if (list.length >= MAX_STICKERS) { skipped++; continue; }
         const id = newId();
         const name = nameFor(want);
         if (name !== want) renamed.push(`表情「${want}」→「${name}」`);
         const s = { id, name };
-        const desc = cleanStickerDesc(t.desc);
-        if (desc !== undefined) s.desc = desc;
+        const folder = cleanFolderName(t.folder);   // 旧文件里的 desc 不再读
+        if (folder !== undefined) s.folder = folder;
+        if (url !== undefined) s.url = url;
         s.at = typeof t.at === 'number' && Number.isFinite(t.at) ? t.at : now;
         list.push(s);
-        newImages.push({ ...img, id });
-        byData.set(img.dataUrl, id);
+        if (img) { newImages.push({ ...img, id }); byData.set(img.dataUrl, id); } else byUrl.set(url, id);
         if (isNonEmptyStr(t.id)) idMap.set(t.id, id);
         added++;
     }
@@ -578,3 +584,25 @@ export function phoneSummaryBits(s) {
 /** 摘要里算不算「带进来了东西」 */
 export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + (s.photosFilled ?? 0) + s.presetsAdded + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0)
     + (s.moments ? s.moments.postsAdded + s.moments.commentsAdded + s.moments.likesAdded : 0) + (s.calendarAdded ?? 0)) > 0;
+
+// ───────────────────────────── 选中的表情导出成「带分类的列表」 ─────────────────────────────
+
+export const STICKER_LIBRARY_TYPE = 'smalltalk-sticker-library';
+/**
+ * 把选中的表情导成 sticker-import.js 读得回来的带分类形状：{type, version: 1, categories: [{name, content: [{name, url}]}]}。
+ * 每个文件夹一个分类，没有文件夹的放 name 为 '' 的分类（读回来 = 未分组）。有链接的表情 url 是真网址；本机图没留来源网址，url 是 data URL。
+ * 图丢了的本机表情不带。
+ * @param {Object[]} stickers  规范化过的表情目录（要导的那些）
+ * @param {Map<string, Object>} images  id → PhoneImage
+ */
+export function stickerLibraryFile(stickers, images) {
+    const cats = new Map();
+    for (const s of normalizeStickers(stickers)) {
+        const img = images.get(s.id);
+        if (!s.url && !img) continue;
+        const key = s.folder ?? '';
+        if (!cats.has(key)) cats.set(key, []);
+        cats.get(key).push({ name: s.name, url: s.url ?? img.dataUrl });
+    }
+    return { type: STICKER_LIBRARY_TYPE, version: 1, categories: [...cats].map(([name, content]) => ({ name, content })) };
+}

@@ -35,18 +35,18 @@ import { restoreActive } from '../backup.js';   // 循环依赖：只在函数�
 import {
     normalizePhoneRecord, normalizeSession, normalizeImage, normalizeChatPreset, normalizeWallpaper, normalizeProfile, newSession, sessionIndexEntry, buildPhoneIndex,
     phoneIndexValid, sortIndex, sessionCardsMissing, makeBubbles, appendMessages, editMessage, deleteMessages, truncateFrom, clearMessages,
-    replaceBatch, toggleFavorite, editFavorites, favoriteItems, markRead, addSticker, renameSticker, setStickerDesc, removeSticker, usedImageIds,
+    replaceBatch, toggleFavorite, editFavorites, favoriteItems, markRead, addSticker, addStickerLinks, renameSticker, setStickersFolder, removeStickers, usedImageIds,
     cardsWithSession as cardsWithSessionIn, cleanIntro, newGroupSession, cleanProfileName, cleanSignature,
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
 import { parseTransfer, markLatestReceived, cleanReceived } from '../../phone-transfer.js';
-import { autoBaseAt, normalizeAutoSettings, bumpUsage } from '../../phone-auto.js';
+import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
 import { adoptCalendar, reloadCalendarFromStore } from './calendar-store.js';   // 循环依赖（calendar-store 也 import 这里）：只在函数体里调用
 import { photoPart, droppedPhotoIds, photoIdsOf, isPhotoMessage, MAX_PHOTOS_PER_SEND } from '../../phone-photo.js';
 import { cleanAvatarDesc } from '../../phone-avatar.js';
-import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile } from '../../phone-backup.js';
+import { PHONE_KEY, PHONE_INDEX_KEY, SESSION_PREFIX, sessionKey, imageKey, unionStickers, stickersFile, parseStickersFile, stickerLibraryFile } from '../../phone-backup.js';
 import { MOMENTS_KEY, normalizeMoments, removeAuthor, momentsEmpty } from '../../phone-moments.js';
 import { ensureMomentsLoaded, reloadMomentsFromStore, adoptMoments, momentsUnreadCount } from './moments-store.js';   // 循环依赖：只在函数体里调用
 
@@ -209,6 +209,25 @@ export async function getImage(id) {
     const img = raw && raw.id === id ? normalizeImage(raw) : null;
     if (img) phoneMem.images.set(id, img);
     return img;
+}
+
+/**
+ * 把一个表情的图填进 <img>（表情包库、聊天室表情页、聊天气泡、收藏都走这里，「按表情取图」只有这一个入口）：
+ * 有 url 的表情（从列表导入，图不在本机）直接指向那个网址——不带 referrer、不带凭据、懒加载；否则读本机的图（'phoneimg:<id>'）。
+ * 图读不到 / 网址加载失败 → 调 onLost()（各处自己换成「图丢了」的占位；onLost 里换掉节点即可）。
+ * @param {HTMLImageElement} img
+ * @param {{id: string, url?: string}} sticker   目录项
+ * @param {(img: HTMLImageElement) => void} onLost
+ */
+export function loadStickerImg(img, sticker, onLost) {
+    if (sticker?.url) {
+        img.referrerPolicy = 'no-referrer';
+        img.loading = 'lazy';
+        img.addEventListener('error', () => onLost(img), { once: true });
+        img.src = sticker.url;
+        return;
+    }
+    getImage(sticker?.id).then(x => { if (x) img.src = x.dataUrl; else onLost(img); }, () => onLost(img));
 }
 
 /** 现在存储里有哪些卡 id（判断会话是不是「只能看」用） */
@@ -885,6 +904,7 @@ export function setAutoSettings(patch) {
         const want = { ...cur };
         if ('on' in patch) { if (patch.on === false) want.off = true; else delete want.off; }
         if ('daily' in patch) want.daily = patch.daily;
+        if ('dailyMin' in patch) want.dailyMin = patch.dailyMin;   // 最少（2026-12-03）：规范化时夹到 0…daily
         if ('moments' in patch) want.moments = patch.moments;
         if ('react' in patch) { if (patch.react === false) want.react = false; else delete want.react; }
         if ('keep' in patch) want.keep = patch.keep;
@@ -904,6 +924,15 @@ export async function bumpAutoUsage(sessionId, now) {
     return true;
 }
 
+/**
+ * 角色真的发了一次（2026-12-03，autoUsage.sent）：主动消息写入了气泡、刷朋友圈那一轮真的做了事、对用户帖子 / 评论的回应真的点赞或评论了——【写入之后】调，+1。
+ * 只决定主动消息的说明用不用强制版，不影响「还能问几次」。写失败由调用方吞掉（最坏多强制一次，总次数仍被上限封住）。
+ */
+export async function bumpAutoSent(now) {
+    await updateRecord(r => ({ record: { ...r, autoUsage: bumpSent(r.autoUsage, now) } }));
+    return true;
+}
+
 /** 手机聊天用的「接口 + 模型」（null = 跟着 RP 的 chatModel）。当前选择：存本机、不进备份 */
 export function setPhoneModelRef(ref) {
     return updateRecord(r => {
@@ -916,16 +945,16 @@ export function setPhoneModelRef(ref) {
 /**
  * 加一个表情。图片界面已经按 phone-data.js imagePlan 处理好（缩放 / 原样 / 拒收）。名字撞了拒绝（抛错，message 是原因）。
  * 目录和图片在同一个事务里写。返回新的表情（PhoneStickerMeta）。
- * @param {{name: string, desc?: string, dataUrl: string, w?: number, h?: number}} spec
+ * @param {{name: string, folder?: string, dataUrl: string, w?: number, h?: number}} spec
  */
-export async function addStickerImage({ name, desc, dataUrl, w, h }) {
+export async function addStickerImage({ name, folder, dataUrl, w, h }) {
     const id = uid();
     const img = normalizeImage({ id, dataUrl, w, h });
     if (!img) throw new Error('只能用 PNG、JPEG、WebP、GIF 图片');
     let error = null;
     const out = await updateRecord(r => {
         error = null;
-        const a = addSticker(r.stickers ?? [], { id, name, desc, at: Date.now() });
+        const a = addSticker(r.stickers ?? [], { id, name, folder, at: Date.now() });
         if (a.error) { error = a.error; return null; }
         return { record: { ...r, stickers: a.list }, ops: [{ set: imageKey(id), value: img }], result: a.sticker };
     });
@@ -933,23 +962,48 @@ export async function addStickerImage({ name, desc, dataUrl, w, h }) {
     return out;
 }
 
-/** 表情改名（撞名拒绝）/ 改描述 */
+/**
+ * 从「名字 + 网址」列表一次加一批表情，只记链接、不下载图（一次写入，没有 'phoneimg:' 的写入）。
+ * 已有同名 / 同链接的跳过，同批重名加序号，库满了的跳过（规则在 phone-data.js addStickerLinks）。
+ * @param {{name: string, url: string, folder?: string}[]} items
+ * @returns {Promise<{added: number, dup: number, skipped: number, renamed: number}>}
+ */
+export async function addStickerUrls(items) {
+    let res = null;
+    await updateRecord(r => {
+        res = addStickerLinks(r.stickers ?? [], items, { newId: uid, now: Date.now() });
+        return res.added ? { record: { ...r, stickers: res.list } } : null;
+    });
+    return { added: res.added, dup: res.dup, skipped: res.skipped, renamed: res.renamed };
+}
+
+/** 表情改名（撞名拒绝） */
 export async function renameStickerById(id, name) {
     let error = null;
     await updateRecord(r => { error = null; const x = renameSticker(r.stickers ?? [], id, name); if (x.error) { error = x.error; return null; } return { record: { ...r, stickers: x.list } }; });
     if (error) throw new Error(error);
 }
-export const setStickerDescById = (id, desc) => updateRecord(r => ({ record: { ...r, stickers: setStickerDesc(r.stickers ?? [], id, desc) } }));
 
-/** 删一个表情（目录项和图片一个事务）。已经发过它的消息显示成文字 */
-export function deleteSticker(id) {
+/** 删一批表情（目录项和图片一个事务：全成或全不成）。已经发过它们的消息显示成文字 */
+export function deleteStickers(ids) {
     return updateRecord(r => {
-        const list = removeSticker(r.stickers ?? [], id);
+        const list = removeStickers(r.stickers ?? [], ids);
         if (list.length === (r.stickers ?? []).length) return null;
         const next = { ...r };
         if (list.length) next.stickers = list; else delete next.stickers;
         // 壁纸碰巧指着同一个 id（不会发生：两者 id 各自生成）时不删图
-        return { record: next, ops: usedImageIds(next).has(id) ? [] : [{ del: imageKey(id) }] };
+        const used = usedImageIds(next);
+        // 有链接的表情没有本机图，不用删
+        const withUrl = new Set((r.stickers ?? []).filter(s => s.url).map(s => s.id));
+        return { record: next, ops: ids.filter(id => !used.has(id) && !withUrl.has(id)).map(id => ({ del: imageKey(id) })) };
+    });
+}
+
+/** 把一批表情挪进某个文件夹（空 / 「未分组」= 移出）。一次写入 */
+export function moveStickers(ids, folder) {
+    return updateRecord(r => {
+        const next = setStickersFolder(r.stickers ?? [], ids, folder);
+        return JSON.stringify(next) === JSON.stringify(r.stickers ?? []) ? null : { record: { ...r, stickers: next } };
     });
 }
 
@@ -1089,8 +1143,17 @@ export async function avatarImage() {
 export async function exportStickers() {
     await ensurePhoneLoaded();
     const images = new Map();
-    for (const s of phoneMem.record?.stickers ?? []) { const img = await getImage(s.id); if (img) images.set(s.id, img); }
+    for (const s of phoneMem.record?.stickers ?? []) { if (s.url) continue; const img = await getImage(s.id); if (img) images.set(s.id, img); }
     return stickersFile(phoneMem.record, images);
+}
+
+/** 选中的表情导出成带分类的列表对象（界面 JSON.stringify 后下载）；只读标签页也能用 */
+export async function exportStickerSelection(ids) {
+    await ensurePhoneLoaded();
+    const want = new Set(ids), images = new Map();
+    const picked = (phoneMem.record?.stickers ?? []).filter(s => want.has(s.id));
+    for (const s of picked) { if (s.url) continue; const img = await getImage(s.id); if (img) images.set(s.id, img); }
+    return stickerLibraryFile(picked, images);
 }
 
 /**
@@ -1104,7 +1167,8 @@ export async function importStickers(text) {
     const ids = (phoneMem.record?.stickers ?? []).map(s => s.id);
     // 判重要比图片：先把本机的图读进来（事务外读；事务里核对目录没变，变了就中止重来）
     const images = new Map();
-    for (const id of ids) { const img = await getImage(id); if (img) images.set(id, img); }
+    const withUrl = new Set((phoneMem.record?.stickers ?? []).filter(s => s.url).map(s => s.id));
+    for (const id of ids) { if (withUrl.has(id)) continue; const img = await getImage(id); if (img) images.set(id, img); }
     let res = null;
     await updateRecord(r => {
         if (JSON.stringify((r.stickers ?? []).map(s => s.id)) !== JSON.stringify(ids)) throw new Error('表情库刚刚被改过，请再导入一次');

@@ -14,7 +14,7 @@ import { findSticker, stickerToken, splitInput } from './phone-data.js';
 import { parseWebImageMark, webImageToken, BUILTIN_SOURCES } from './phone-web.js';
 import { stripAppointTokens } from './phone-calendar.js';
 import { stripAvatarTokens, isAvatarTokenPrefix } from './phone-avatar.js';
-import { isMomentEchoLine } from './phone-moments.js';
+import { isMomentEchoLine, stripChatMomentTokens, isChatMomentTokenPrefix } from './phone-moments.js';
 import { speakerOf, isGroupEchoLine, stripMemberTokens, isMemberTokenPrefix } from './phone-group.js';
 import { isTimeGapLine } from './phone-pace.js';
 import { parseTransfer, stripReceiptToken, isReceiptTokenPrefix } from './phone-transfer.js';
@@ -135,6 +135,8 @@ export function userParts(text, stickers, opts) {
  *   去掉的原文放进 appointments（只收已经写完的行里的；冒号后面那段原文，认不认得出、存不存由 phone-gen.js 决定）。去掉后这行空了就整行不要。
  * 换头像（2026-11-29，types.js「头像」）：[换头像:…] / [搜图换头像:…] / [换回头像] 同样【不管开关】一律去掉、永远不显示（写到一半的也算），
  *   已经写完的行里的放进 avatar（{kind, arg}[]，执不执行、执行哪一个由 phone-gen.js 决定）。
+ * 聊天里的朋友圈点赞 / 评论（2026-12-03，phone-moments.js stripChatMomentTokens）：[朋友圈点赞:…] / [朋友圈评论:…] 在行里任何位置一律去掉、永远不显示，
+ *   写完的放进 momentMarks（{type, code?, text?, from?}[]，群里 from = 说这行话的成员；没有就不带这个字段），执不执行由 phone-gen.js 决定。
  * @param {{maxBubbles?: number, stickers?: {id: string, name: string}[], charName?: string, partial?: boolean, webImage?: boolean, webSources?: {code: string, kind: string}[]}} [opts]
  * @returns {{bubbles: {content: string, sticker?: string, webq?: string, webvia?: string}[], pending: string, appointments: string[], avatar: {kind: string, arg: string}[]}}
  */
@@ -146,6 +148,7 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     if (partial) pendingRaw = lines.pop() ?? '';
     const bubbles = [], appointments = [], avatar = [], memberMarks = [];
     let receipts = 0;   // 单独一行的 [收款] 标记数（隐藏标记，一律去掉；执不执行由 phone-gen.js 定）
+    const momentMarks = [];   // [朋友圈点赞:…] / [朋友圈评论:…]（2026-12-03，phone-moments.js「聊天里让角色去点赞 / 评论」）：一律去掉不显示；群里带说话人 from
     // 群聊（2026-11-30，types.js「群聊」的「说话人归属」）：members = [{id, label}]。每行先认开头的「名字：」（phone-group.js speakerOf），
     // 认出来的记成当前说话人、去掉前缀再走下面同一套切法；认不出名字的行归给当前说话人（这一批里上一个说话的人），
     // 这一批第一行就认不出 → 会话里最近说过话、而且还是成员的那位（lastSpeaker），再没有 → 第一个成员。
@@ -168,7 +171,9 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         avatar.push(...av.tokens);
         const rc = stripReceiptToken(av.line);
         receipts += rc.n;
-        let raw = rc.line;
+        const cm = stripChatMomentTokens(rc.line);
+        for (const mk of cm.marks) momentMarks.push(group ? { ...mk, from: cur ?? fallback } : mk);
+        let raw = cm.line;
         // 群里演绎的成员变动（2026-12-03，phone-group.js「演绎里的成员变动」）：[踢出:…] / [退群] / [拉进群:…] / [申请进群:…] 一律去掉不显示；
         // 写完的行里的记下来（位置 = 前面已经有几个气泡、说话人 = 当前说话人），执不执行由 phone-gen.js 决定。私聊里不认（照普通文字）
         if (group) {
@@ -206,8 +211,9 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     if (pending && (isTagLine(pending) || /^<\/?[A-Za-z][^<>]*$/.test(pending))) pending = '';
     // 写到一半的「[约」「[约定」（冒号还没来）：也先不当「正在输入」的内容（它多半是约定标记，界面上只画三个点，这里只是不把半截字交出去）
     if (/^[[［【]\s*约?定?$/.test(pending)) pending = '';
-    if (isAvatarTokenPrefix(pending) || isReceiptTokenPrefix(pending)) pending = '';   // 「[换」「[搜图换头」：换头像标记写到一半，同样不交出去
+    if (pending) pending = stripChatMomentTokens(pending).line.trim();   // 写完整了的聊天朋友圈标记先去掉（这行还没完，不执行）
+    if (isAvatarTokenPrefix(pending) || isReceiptTokenPrefix(pending) || isChatMomentTokenPrefix(pending)) pending = '';   // 「[换」「[搜图换头」：换头像标记写到一半，同样不交出去
     if (group && pending) { pending = stripMemberTokens(pending).line.trim(); if (isMemberTokenPrefix(pending)) pending = ''; }   // 成员变动标记写到一半，同样不交出去
-    const extra = receipts ? { receipts } : {};
+    const extra = { ...(receipts ? { receipts } : {}), ...(momentMarks.length ? { momentMarks } : {}) };
     return group ? { bubbles, pending, appointments, avatar, pendingFrom, memberMarks, ...extra } : { bubbles, pending, appointments, avatar, ...extra };
 }

@@ -1,10 +1,10 @@
 // 表情包库：从别人分享的「名字 + 图片网址」列表导入（.json / .txt / .docx）的解析（纯函数，不碰 DOM，Node 里可单测）。
-// 下载和入库在界面层（src/ui/phone/chat/me-stickers.js）；这里只把文件变成 [{name, url}]。
+// 入库在界面层（src/ui/phone/chat/me-stickers.js）；这里只把文件变成 [{name, url}]。
 //
 // 为什么要自己切：别人的列表常常是「哭倒:https://…/a.gif跳舞:https://…/b.gif」这样连着写（docx 里尤其，没有换行也没有空格），
 // 所以网址在哪结束不能只看空白——遇到空白 / 中文 / 图片扩展名（带不带 ?查询串）就结束，下一个名字从那里开始。
 
-import { cleanStickerName } from './phone-data.js';
+import { cleanStickerName, cleanFolderName } from './phone-data.js';
 import { openZip, readEntry } from './zip.js';
 
 /** 一次最多导入多少条（超出的截掉，结果里说明） */
@@ -69,7 +69,9 @@ export function extractPairs(text) {
 
 const NAME_KEYS = ['name', 'title', 'label', 'keyword', 'text', '名字', '名称'];
 const URL_KEYS = ['url', 'src', 'link', 'image', 'img', 'imageUrl', 'image_url', 'href', 'pic', '网址', '链接', '图片'];
-const isHttp = v => typeof v === 'string' && /^https?:\/\/\S+$/i.test(v.trim());
+/** data:image/ 开头的「网址」（我们自己导出的、本机上传没有网址的表情用它）：直接解码，不走网络 */
+export const DATA_IMG = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+const isHttp = v => typeof v === 'string' && (/^https?:\/\/\S+$/i.test(v.trim()) || DATA_IMG.test(v.trim()));
 
 /** 在任意 JSON 里找成对的 name + url、{名字: 网址} 映射，以及字符串里写成「名字:网址」的文本 */
 function pairsFromJson(node, depth = 0, out = []) {
@@ -87,13 +89,25 @@ function pairsFromJson(node, depth = 0, out = []) {
     return out;
 }
 
+/** categories[]：每项 {name, content}，content 是「名字:网址」文本，或 [{name, url}] 数组（我们自己导出的，data URL 不能走文本切分） */
+function pairsFromCategories(cats) {
+    const out = [];
+    for (const c of cats) {
+        if (!c || typeof c !== 'object') continue;
+        const folder = cleanFolderName(c.name);
+        const got = typeof c.content === 'string' ? extractPairs(c.content) : pairsFromJson(c.content);
+        for (const p of got) out.push(folder ? { ...p, folder } : p);
+    }
+    return out;
+}
+
 /** 去重（按网址）、丢空名字、截到 IMPORT_MAX */
 function finish(pairs) {
     const seen = new Set(), items = [];
     for (const p of pairs) {
         if (!p.name || !isHttp(p.url) || seen.has(p.url)) continue;
         seen.add(p.url);
-        items.push({ name: p.name, url: p.url });
+        items.push(p.folder ? { name: p.name, url: p.url, folder: p.folder } : { name: p.name, url: p.url });
     }
     const truncated = Math.max(0, items.length - IMPORT_MAX);
     return { items: items.slice(0, IMPORT_MAX), truncated };
@@ -116,7 +130,9 @@ export function parseStickerText(text) {
         try { obj = JSON.parse(s); } catch { obj = undefined; }
         if (obj && typeof obj === 'object') {
             if (!Array.isArray(obj) && obj.format === OWN_FORMAT) return { kind: 'own', items: [], truncated: 0, note: '' };
-            pairs = pairsFromJson(obj);
+            // 带分类的（别的应用的 suibian-sticker-library，和我们自己导出选中项的格式）：每个分类 = 一个文件夹，没有名字的分类 = 未分组
+            if (!Array.isArray(obj) && Array.isArray(obj.categories)) pairs = pairsFromCategories(obj.categories);
+            if (!pairs?.length) pairs = pairsFromJson(obj);
         }
     }
     if (!pairs?.length) pairs = extractPairs(s);   // 其它 JSON 认不出 / 不是 JSON：整个文件当文本

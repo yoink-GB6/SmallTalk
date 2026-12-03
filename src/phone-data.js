@@ -259,7 +259,6 @@ export const builtinPreset = () => ({ ...DEFAULT_CHAT_PRESET, params: { ...DEFAU
 // ═══════════════════════════ 表情库、图片 ═══════════════════════════
 
 export const STICKER_NAME_MAX = 40;
-export const STICKER_DESC_MAX = 200;
 export const MAX_STICKERS = 500;
 /** 表情上传时的尺寸规则：静态图长边超过 512 缩到 512 存 PNG（留透明）；动图（GIF、动态 WebP）原样；原样存的超过 1 MB 拒收 */
 export const STICKER_MAX_SIDE = 512;
@@ -360,14 +359,32 @@ export function cleanStickerName(v) {
     return Array.from(t).slice(0, STICKER_NAME_MAX).join('').trim();
 }
 
-/** 描述：去首尾空白、压成一行、最长 STICKER_DESC_MAX 字；空 = undefined（不写这个键） */
-export function cleanStickerDesc(v) {
+/** 文件夹名最长多少字 */
+export const FOLDER_NAME_MAX = 30;
+/** 界面上「没有文件夹」的叫法；不能当文件夹名用（输入它 = 移出文件夹） */
+export const NO_FOLDER_LABEL = '未分组';
+
+/** 文件夹名：压成一行、去首尾空白、最长 FOLDER_NAME_MAX 字；空 / 不是字符串 / 恰好是「未分组」→ undefined（= 没有文件夹，不写这个键） */
+export function cleanFolderName(v) {
     if (!isStr(v)) return undefined;
-    const t = v.replace(LINE_BREAKS, ' ').trim();
-    return t ? Array.from(t).slice(0, STICKER_DESC_MAX).join('') : undefined;
+    const t = Array.from(v.replace(LINE_BREAKS, ' ').replace(/\s+/g, ' ').trim()).slice(0, FOLDER_NAME_MAX).join('').trim();
+    return t && t !== NO_FOLDER_LABEL ? t : undefined;
 }
 
-const STICKER_KNOWN = new Set(['id', 'name', 'desc', 'at']);
+// 'desc' 留在已知键里：旧数据里的描述（2026-12 起表情只留名字）读入时丢掉，不会被当成「不认识的字段」原样保留
+const STICKER_KNOWN = new Set(['id', 'name', 'desc', 'folder', 'at', 'url']);
+
+/** 表情链接最长多少字（防手改的数据塞巨大字符串） */
+export const STICKER_URL_MAX = 2000;
+/**
+ * 表情的图片链接（2026-12，「名字:网址」列表导入不下载图片，只记链接）：只认 http(s)、去首尾空白、不含空白 / 引号 / 尖括号、不超 STICKER_URL_MAX。
+ * 不合格 → undefined（= 没有链接，这个表情就是本机图）。
+ */
+export function cleanStickerUrl(v) {
+    if (!isStr(v)) return undefined;
+    const t = v.trim();
+    return t.length <= STICKER_URL_MAX && /^https?:\/\/[^\s"'<>`\\]+$/i.test(t) ? t : undefined;
+}
 
 /**
  * 表情目录的规范化：不是数组 = []；不是对象、没有 id、名字规范化后空了 → 丢掉；id 重复的只留第一个；
@@ -385,8 +402,10 @@ export function normalizeStickers(list) {
         if (!name) continue;
         ids.add(s.id);
         const e = { id: s.id, name: nameFor(name) };
-        const desc = cleanStickerDesc(s.desc);
-        if (desc !== undefined) e.desc = desc;
+        const folder = cleanFolderName(s.folder);
+        if (folder !== undefined) e.folder = folder;
+        const url = cleanStickerUrl(s.url);   // 有链接 = 图不在本机（没有 phoneimg:<id>）
+        if (url !== undefined) e.url = url;
         e.at = typeof s.at === 'number' && Number.isFinite(s.at) ? s.at : 0;
         out.push(keepUnknown(e, s, STICKER_KNOWN));
     }
@@ -414,17 +433,51 @@ export function findSticker(stickers, name) {
  * 名字撞了【拒绝】（用户自己起的名字，悄悄改成「 (2)」会让他以为是原来那个）；导入 / 恢复时撞名才加序号（uniqueStickerName）。
  * @returns {{list: import('./types.js').PhoneStickerMeta[], sticker?: import('./types.js').PhoneStickerMeta, error?: string}}
  */
-export function addSticker(list, { id, name, desc, at }) {
+export function addSticker(list, { id, name, folder, at, url }) {
     const cur = Array.isArray(list) ? list : [];
     const n = cleanStickerName(name);
     if (!n) return { list: cur, error: '表情要有个名字（不能只有符号）' };
     if (cur.length >= MAX_STICKERS) return { list: cur, error: `表情库最多 ${MAX_STICKERS} 个` };
     if (cur.some(s => s.name === n)) return { list: cur, error: `已经有一个叫「${n}」的表情了` };
     const s = { id, name: n };
-    const d = cleanStickerDesc(desc);
-    if (d !== undefined) s.desc = d;
+    const f = cleanFolderName(folder);
+    if (f !== undefined) s.folder = f;
+    const u = cleanStickerUrl(url);
+    if (u !== undefined) s.url = u;
     s.at = typeof at === 'number' ? at : 0;
     return { list: [...cur, s], sticker: s };
+}
+
+/**
+ * 一批「名字 + 链接」一次加进目录（从列表导入，不下载图）。库里已有同名 / 已有同一个链接的跳过（dup，重复导入同一份列表时很常见）；
+ * 同一批里撞到的同名加「 (2)」序号（renamed）；链接不合格 / 名字空了 / 库满了的跳过（skipped）。
+ * @param {import('./types.js').PhoneStickerMeta[]} list
+ * @param {{name: string, url: string, folder?: string}[]} items
+ * @param {{newId: () => string, now: number}} deps
+ * @returns {{list: Object[], added: number, dup: number, skipped: number, renamed: number}}
+ */
+export function addStickerLinks(list, items, { newId, now }) {
+    const out = [...(Array.isArray(list) ? list : [])];
+    const haveNames = new Set(out.map(s => s.name)), haveUrls = new Set(out.map(s => s.url).filter(Boolean));
+    const nameFor = stickerNamer(out);
+    let added = 0, dup = 0, skipped = 0, renamed = 0;
+    for (const t of Array.isArray(items) ? items : []) {
+        const url = isObj(t) ? cleanStickerUrl(t.url) : undefined, want = isObj(t) ? cleanStickerName(t.name) : '';
+        if (url === undefined || !want) { skipped++; continue; }
+        if (haveNames.has(want) || haveUrls.has(url)) { dup++; continue; }   // haveNames 只有导入前库里的名字：同一批里的同名走下面的加序号
+        if (out.length >= MAX_STICKERS) { skipped++; continue; }
+        const name = nameFor(want);
+        if (name !== want) renamed++;
+        const s = { id: newId(), name };
+        const folder = cleanFolderName(t.folder);
+        if (folder !== undefined) s.folder = folder;
+        s.url = url;
+        s.at = now;
+        out.push(s);
+        haveUrls.add(url);
+        added++;
+    }
+    return { list: out, added, dup, skipped, renamed };
 }
 
 /** 改名（撞名拒绝）。id 不存在：原样返回、带 error */
@@ -440,18 +493,20 @@ export function renameSticker(list, id, name) {
     return { list: out };
 }
 
-/** 改描述（空 = 去掉） */
-export function setStickerDesc(list, id, desc) {
-    const d = cleanStickerDesc(desc);
+/** 把一批表情挪进文件夹（folder 空 / 「未分组」= 移出文件夹）。ids 里不存在的忽略；返回新数组 */
+export function setStickersFolder(list, ids, folder) {
+    const want = new Set(ids), f = cleanFolderName(folder);
     return (Array.isArray(list) ? list : []).map(s => {
-        if (s.id !== id) return s;
-        const { desc: _old, ...rest } = s;
-        return d === undefined ? rest : { ...rest, desc: d };
+        if (!want.has(s.id)) return s;
+        const { folder: _old, ...rest } = s;
+        return f === undefined ? rest : { ...rest, folder: f };
     });
 }
 
 /** 删一个（界面在同一个事务里把 'phoneimg:<id>' 也删掉） */
 export const removeSticker = (list, id) => (Array.isArray(list) ? list.filter(s => s.id !== id) : []);
+/** 删一批 */
+export const removeStickers = (list, ids) => { const del = new Set(ids); return Array.isArray(list) ? list.filter(s => !del.has(s.id)) : []; };
 
 /** 导入 / 恢复时起名：撞了加「 (2)」「 (3)」（和 RP 预设、世界书同一个起名函数）。返回一个起名函数，每起一个记进「已用」 */
 export const stickerNamer = list => makeUniqueNamer((Array.isArray(list) ? list : []).map(s => s?.name).filter(isStr));

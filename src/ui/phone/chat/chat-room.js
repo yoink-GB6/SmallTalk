@@ -30,12 +30,12 @@ import { h, toast } from '../../dom.js';
 import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩放 / 拖动 / 单击关 / 双击放大），和朋友圈共用
 import { icon } from '../icons.js';
 import {
-    phoneMem, getSession, getImage, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, editBubble, deleteBubble, truncateBubbles,
+    phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites,
 } from '../phone-store.js';
 import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
-import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX } from '../../../phone-data.js';
+import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat } from '../../../phone-kind.js';
 import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX } from '../../../phone-transfer.js';
@@ -58,6 +58,7 @@ let card = null;             // 对方的卡 {name, avatar}；卡删了 = null
 let themAv = '';             // 对方在手机里显示的头像（data URL；有聊天头像用它，没有用卡的头像，2026-11-29 types.js「头像」）。每次 render 重算
 let locked = null;           // 只能看的原因（卡被删了）；能聊 = null
 let stickerOpen = false;
+let stickerFolder = '';   // 表情页选中的文件夹页签（''= 未分组）；只在内存里
 let drawing = 0;
 /** 下一次画完要滚到中间并闪一下的气泡下标（openRoom 设；放在这里而不是 openRoom 自己去闪：几次重画可能前后脚，只有最后画完的那次的节点留在页面上） */
 let focusNext = null;
@@ -133,13 +134,13 @@ export function buildRoom(c) {
     el.live = h('div', { class: 'ph-chat-live', 'data-fk': 'chat-live' });
     el.notice = h('div', { class: 'ph-chat-notice', 'data-fk': 'chat-notice', hidden: true });
     el.ta = h('textarea', { class: 'ph-chat-input', 'data-fk': 'chat-input', rows: 1, placeholder: '发消息', 'aria-label': '输入消息（一行一个气泡）' });
-    // 输入框左边只有一个「+」（2026-12-03），点开在输入区上方展开「更多」小面板：表情 / 图片 / 转账（MORE_ITEMS 一条一格，以后加一项加一条）。
+    // 输入框左边只有一个「+」（2026-12-03），点开在输入框下面展开「更多」面板（按钮转成 ×，再点收起；点「表情」= 同一块区域切成表情页）：表情 / 图片 / 转账（MORE_ITEMS 一条一格，以后加一项加一条）。
     // 面板里的格子沿用原来表情按钮、图片按钮的 data-fk 和禁用条件（paintCompose 一起灰）；图片的文件框留在输入行里，点格子时在用户点击里同步 .click()
     el.plus = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-more', 'aria-label': '更多', title: '更多（表情、图片、转账）', 'aria-expanded': 'false', onclick: toggleMore }, icon('chat-plus'));
     el.more = h('div', { class: 'ph-chat-more', 'data-fk': 'chat-more-panel', hidden: true });
     for (const it of MORE_ITEMS) {
         const b = h('button', { type: 'button', class: 'ph-chat-moreitem', 'data-fk': it.fk, 'aria-label': it.label, title: it.title ?? it.label,
-            ...(it.expand ? { 'aria-expanded': 'false' } : {}), onclick: () => { closeMore(); it.run(); } }, h('span', { class: 'ph-chat-moreico' }, it.icon()), h('span', null, it.label));
+            ...(it.expand ? { 'aria-expanded': 'false' } : {}), onclick: () => { if (!it.expand) closeMore(); it.run(); } }, h('span', { class: 'ph-chat-moreico' }, it.icon()), h('span', null, it.label));
         el[it.key] = b;
         el.more.append(b);
     }
@@ -152,7 +153,7 @@ export function buildRoom(c) {
     el.hint = h('div', { class: 'ph-chat-notice ph-chat-hintbar', 'data-fk': 'chat-hint', role: 'status', hidden: true });
     el.why = h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-blocked', hidden: true });
     // 这个会话的回复在排队（2026-12-03）：一行小字，不 toast
-    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.attach, el.more, el.row, el.stickers);
+    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.attach, el.row, el.more, el.stickers);   // 面板（更多 / 表情页）在输入行下面，像键盘区
     // 看大图的查看层：盖在聊天画面上（在手机壳里面），点一下或 Esc 关
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';   // 搜来的图是网上的地址：同样不带来源页、不带 cookie（本机的 data URL 不受影响）
@@ -212,7 +213,6 @@ export async function openRoom(id, { focus = null } = {}) {
     if (n !== opening) return true;
     if (sid && sid !== id) roomLeft();
     sid = id;
-    stickerOpen = false;
     closeMore();
     locked = why;
     card = cards.get(s.cards[0]) ?? null;
@@ -238,8 +238,7 @@ function header(s) {
 export function roomLeft() {
     sid = null;
     focusNext = null;
-    stickerOpen = false;
-    el.stickers.hidden = true;
+    closeMore();
     closeViewer();
 }
 
@@ -279,12 +278,9 @@ function stickerFor(m) {
     return name ? findSticker(list, name) : null;
 }
 
-/** 图片异步填进去（图存在 'phoneimg:<id>'，按需读）；图丢了就换成灰色的文字 */
-function fillImage(img, id, fallback) {
-    getImage(id).then(x => {
-        if (x) img.src = x.dataUrl;
-        else img.replaceWith(h('span', { class: 'ph-bub-missing' }, fallback));
-    }, () => img.replaceWith(h('span', { class: 'ph-bub-missing' }, fallback)));
+/** 表情图填进去（本机图按需读 'phoneimg:<id>'，有链接的直接用网址，见 phone-store.js loadStickerImg）；图丢了 / 链接打不开就换成灰色的文字 */
+function fillImage(img, sticker, fallback) {
+    loadStickerImg(img, sticker, () => img.replaceWith(h('span', { class: 'ph-bub-missing' }, fallback)));
 }
 
 /** 图片气泡的内容：缩略图（点开看大图）；图不在这台设备上（备份时没带图片、图被删了）→ 灰色的一行字 */
@@ -333,7 +329,7 @@ function bubbleContent(m) {
     const st = stickerFor(m);
     if (st) {
         const img = h('img', { class: 'ph-bub-img', alt: `[表情:${st.name}]`, title: st.name, draggable: false });
-        fillImage(img, st.id, m.content);
+        fillImage(img, st, m.content);
         return { node: img, sticker: true };
     }
     if (m.sticker || WHOLE_TOKEN.test(m.content)) return { node: h('span', { class: 'ph-bub-missing' }, m.content), sticker: false };
@@ -583,7 +579,7 @@ async function sendAndReply() {
     pendingPhotos.delete(id);
     paintAttach();
     fitInput();
-    if (stickerOpen) { stickerOpen = false; el.stickers.hidden = true; el.smile.setAttribute('aria-expanded', 'false'); }
+    closeMore();
     try {
         // 一行一个气泡；整行的「[表情:名字]」发成表情气泡；选了图片就在文字前面按顺序各加一个图片气泡（数据层，图和气泡一个事务）
         if (text.trim() || photos.length) await sendUserText(id, text, photos.length ? { photos } : {});
@@ -848,7 +844,7 @@ const MORE_ITEMS = [
 
 let moreOpen = false;
 /** 点面板外面收起（只在展开时挂着；点「+」自己由它的 onclick 处理）。不登记后退层：它只是个小面板 */
-const moreOutside = e => { if (!el.more.contains(e.target) && !el.plus.contains(e.target)) closeMore(); };
+const moreOutside = e => { if (!el.more.hidden && !el.more.contains(e.target) && !el.plus.contains(e.target)) closeMore(); };   // 只管「更多」页；表情页点外面不收
 function toggleMore() {
     if (moreOpen) { closeMore(); return; }
     moreOpen = true;
@@ -860,7 +856,10 @@ function toggleMore() {
 function closeMore() {
     if (!moreOpen) return;
     moreOpen = false;
+    stickerOpen = false; stickerFolder = '';
     el.more.hidden = true;
+    el.stickers.hidden = true;
+    el.smile.setAttribute('aria-expanded', 'false');
     el.plus.setAttribute('aria-expanded', 'false');
     document.removeEventListener('pointerdown', moreOutside, true);
 }
@@ -875,7 +874,7 @@ function askTransfer() {
     const sync = () => { ok.disabled = parseAmountInput(amount.value) == null; };
     amount.addEventListener('input', sync);
     for (const i of [amount, note]) i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } });
-    panel.append(h('div', { class: 'bk-body imp-body' }, h('p', { class: 'dim' }, '只是个气泡样式，不是真的转账。'), amount, note), h('div', { class: 'bk-foot' }, cancel, ok));
+    panel.append(h('div', { class: 'bk-body imp-body' }, amount, note), h('div', { class: 'bk-foot' }, cancel, ok));
     document.body.append(overlay);
     amount.focus();
     return result;
@@ -931,10 +930,12 @@ function transferCard(tr, mine, received, msgId) {
 // ───────────────────────────── 表情面板 ─────────────────────────────
 
 function toggleStickers() {
-    stickerOpen = !stickerOpen;
-    el.smile.setAttribute('aria-expanded', String(stickerOpen));
-    el.stickers.hidden = !stickerOpen;
-    if (stickerOpen) { renderStickers(); toBottom(); }
+    // 面板原地切成表情页（「+」仍是 ×，点它整块关掉）
+    stickerOpen = true;
+    el.more.hidden = true;
+    el.smile.setAttribute('aria-expanded', 'true');
+    el.stickers.hidden = false;
+    renderStickers(); toBottom();
 }
 
 function renderStickers() {
@@ -944,13 +945,25 @@ function renderStickers() {
         el.stickers.replaceChildren(h('p', { class: 'ph-chat-hint', 'data-fk': 'chat-stickers-empty' }, '表情库还是空的：在「Me」→「表情包」里上传图片，就能在这里点着用了。'), manage);
         return;
     }
-    const grid = h('div', { class: 'ph-chat-st-grid' }, list.map(st => {
+    // 文件夹页签：文件夹列表由表情现算（和表情包库同一套：没有 folder = 未分组）；一个文件夹都没有时不出页签条
+    const folders = [...new Set(list.map(st => st.folder || ''))].filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh'));
+    let shown = list, tabs = null;
+    if (folders.length) {
+        const keys = list.some(st => !st.folder) ? ['', ...folders] : folders;
+        if (!keys.includes(stickerFolder)) stickerFolder = keys[0];   // 当前文件夹没了 → 回到第一个
+        shown = list.filter(st => (st.folder || '') === stickerFolder);
+        tabs = h('div', { class: 'ph-chat-st-tabs', 'data-fk': 'chat-stk-tabs' }, keys.map(k => h('button', {
+            type: 'button', class: `ph-chat-st-tab${k === stickerFolder ? ' on' : ''}`, 'data-fk': 'chat-stk-tab', 'data-folder': k, 'aria-pressed': String(k === stickerFolder),
+            onclick: () => { stickerFolder = k; renderStickers(); },
+        }, k || NO_FOLDER_LABEL)));
+    }
+    const grid = h('div', { class: 'ph-chat-st-grid' }, shown.map(st => {
         const img = h('img', { alt: '', draggable: false });
-        fillImage(img, st.id, st.name);
+        fillImage(img, st, st.name);
         return h('button', { type: 'button', class: 'ph-chat-st', 'data-fk': `chat-st:${st.name}`, title: st.name, 'aria-label': `表情：${st.name}`, onclick: () => insertSticker(st.name) },
             img, h('span', null, st.name));
     }));
-    el.stickers.replaceChildren(grid, manage);
+    el.stickers.replaceChildren(...(tabs ? [tabs] : []), grid, manage);
 }
 
 /** 往输入框里插入单独一行「[表情:名字]」（不直接发：和文字一起按行发） */

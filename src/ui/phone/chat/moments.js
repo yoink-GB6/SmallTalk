@@ -7,7 +7,7 @@
 // 画面结构（pane = chat-app.js 放进 Moments 栏的节点）：
 //   div.ph-chat-pane.ph-mo-pane[data-pane=moments]
 //     div.ph-mo-scroll              时间线（自己滚）：一条一条的帖子 + 「加载更多」（2026-11-30：顶上那条「好友正在看你的朋友圈 · 停止」小条去掉了；
-//                                   好友的回应在这一批全部结束后一次出现，压着的逻辑在 moments-store.js「回应一次出现」）
+//                                   2026-12-03 起好友的回应到一个显示一个，见 moments-store.js「回应到一个显示一个」）
 //     div.ph-mo-bar                 评论输入条（点「评论」或点某条评论后出现，平时藏着）
 //     div.ph-mo-compose             发帖页（盖在时间线上面，moments-compose.js 建）
 //     div.ph-photo-view             看大图的层（点一下关；双指 / 滚轮缩放、拖动平移、双击放大，见 image-zoom.js）

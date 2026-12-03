@@ -13,6 +13,7 @@
 // ── 花钱的规矩（用户发帖 / 评论引发的回应请求）──
 //   「还欠哪些好友的回应」落盘成待发清单（记录上的 pending），和帖子 / 评论在【同一个事务】里写；moments-gen.js 每发一个之前先把它从清单里划掉（落盘成功才发）。
 //   页面刷新 / 崩溃后清单里剩下的【不续发】：第一次读进来时丢掉（控制台记一行）。所以一条帖子的每个好友最多一次请求。
+//   页面开着时清单一直排着（2026-12-03）：忙就等、空了接着发，不设时限；每个好友的回应写进去就显示（不再攒到整批结束一次出现）。
 //
 // UI 模块之间有故意保留的循环依赖（phone-store.js ↔ 本文件 ↔ moments-gen.js）：顶层只放声明，从兄弟 ui 模块导入的函数只在函数体里调用。
 
@@ -27,7 +28,7 @@ import { normalizeImage, usedImageIds } from '../../phone-data.js';
 import { isPrivateChat } from '../../phone-kind.js';
 import {
     MOMENTS_KEY, normalizeMoments, momentsEmpty, capMoments, momentsImageIds, droppedMomentImages, addUserPost, removePost, toggleLike, addComment, removeComment,
-    reactionTargets, reactionRequestCount, replyTarget, momentsUnread, latestAt, momentEvents, bumpRound, applyMomentActions, normalizePending, momentsSettings,
+    reactionTargets, reactionRequestCount, replyTarget, momentsUnread, latestAt, momentEvents, bumpRound, applyMomentActions, normalizePending, momentsSettings, chatMomentActions,
     MAX_POST_PHOTOS, PENDING_MAX,
 } from '../../phone-moments.js';
 
@@ -45,7 +46,6 @@ const listeners = new Set();
  */
 export function onMomentsChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function emit(what) {
-    updateHold();
     for (const fn of listeners) { try { fn({ what }); } catch (e) { console.error(e); } }
     try { notifyPhoneChange('moments'); } catch (e) { console.error(e); }
 }
@@ -110,8 +110,7 @@ export function adoptMoments(rec) {
  */
 export async function listMoments() {
     await ensureMomentsLoaded();
-    // 回应还在一个个回来时：先压着这一批新到的赞和评论（见下面「回应一次出现」）
-    return structuredClone(heldView(momMem.record)?.posts ?? []).reverse();
+    return structuredClone(momMem.record?.posts ?? []).reverse();
 }
 
 /** 一张帖子里的图（PhoneImage）；不在这台设备上 = null */
@@ -133,16 +132,16 @@ export async function momentsFriends() {
     return [...out].map(([cardId, sessionId]) => ({ cardId, sessionId }));
 }
 
-/** 朋友圈的设置：{daily: 每天几轮「刷朋友圈」（0 = 关，默认 2）, react: 用户发帖 / 评论后让好友回应（默认开）, keep: 最多保留几条帖子（默认 200）}。同步，读内存 */
+/** 朋友圈的设置：{on: 每天自动「刷朋友圈」（每个好友每天最多一轮；默认开）, react: 用户发帖 / 评论后让好友回应（默认开）, keep: 最多保留几条帖子（默认 200）}。同步，读内存 */
 export const momentsSettingsNow = () => momentsSettings(phoneMem.record);
 
 /**
  * 改朋友圈的设置（存在 PhoneRecord.auto 上，和主动消息的设置同一处；当前选择：存本机、不进备份；默认值不写）。
- * @param {{daily?: number, react?: boolean, keep?: number}} patch   keep：最多保留几条帖子（20–2000，默认 200）；改小以后下一次写朋友圈时才裁
+ * @param {{on?: boolean, react?: boolean, keep?: number}} patch   on：每天自动刷朋友圈（存成 auto.moments：关 = 0，开 = 不写）；keep：最多保留几条帖子（20–2000，默认 200）；改小以后下一次写朋友圈时才裁
  */
 export function setMomentsSettings(patch) {
     const p = {};
-    if ('daily' in patch) p.moments = patch.daily;
+    if ('on' in patch) p.moments = patch.on === false ? 0 : 1;   // 规范化时：0 = 关（写下）、非 0 = 开（默认，不写）
     if ('react' in patch) p.react = patch.react !== false;
     if ('keep' in patch) p.keep = patch.keep;
     return setAutoSettings(p);
@@ -158,52 +157,11 @@ export async function reactionCountFor(visibleTo = null) {
 }
 
 /** 朋友圈的未读条数（同步，读内存；还没读进来 = 0）。角色发的新帖、角色给你的帖子点赞 / 评论、角色回复你的评论 */
-export const momentsUnreadCount = () => momentsUnread(heldView(momMem.record));
+export const momentsUnreadCount = () => momentsUnread(momMem.record);
 
-// ───────────────────────────── 回应一次出现（2026-11-30 用户定的） ─────────────────────────────
-// 用户发帖 / 评论之后，好友们的赞和评论【不一个个冒出来】：这一批回应全部结束之前（清单里还有没发的，或者还有一个在路上——和原来那条「还剩 N 个」小条同一个判断），
-// 界面上那条帖子不显示这批新到的赞和评论，未读角标也不亮；全部结束后一次性出现（像真的朋友圈过一会儿突然多了几条）。
-// 【只是界面上压着不画】：数据照常随到随存（applyActions 照写）；发给模型的东西（momentEventsFor）不经过这里；刷新页面后已存的照常显示（这个状态只在内存里）。
-// 做法：一批开始时（第一次发现「还在进行」）记下那一刻已有的赞和评论（快照）；进行期间只显示快照里的 + 用户自己的；结束后丢掉快照、通知重画。
-let hold = null;        // {likes: Set<'帖子 id|作者'>, comments: Set<评论 id>}；null = 没压着
-let holdTimer = null;
-const reactionsInProgress = () => (momMem.record?.pending?.length ?? 0) > 0 || reactionsBusy();
-function snapshotOf(rec) {
-    const likes = new Set(), comments = new Set();
-    for (const p of rec?.posts ?? []) {
-        for (const l of p.likes ?? []) likes.add(`${p.id}|${l.by}`);
-        for (const c of p.comments ?? []) comments.add(c.id);
-    }
-    return { likes, comments };
-}
-/** 每次朋友圈变了（emit）先看一眼：开始了就记快照、起一个半秒一次的小定时器等它结束（结束时可能没有任何写入，所以要自己看） */
-function updateHold() {
-    if (reactionsInProgress()) {
-        if (!hold) hold = snapshotOf(momMem.record);
-        if (!holdTimer) holdTimer = setInterval(() => { if (!reactionsInProgress()) { clearInterval(holdTimer); holdTimer = null; if (hold) { hold = null; emit('change'); } } }, 500);
-    } else if (hold && !holdTimer) { hold = null; }
-}
-/** moments-gen.js 一批回应发完（draining 清掉）的那一刻调：马上放出来（不等半秒一次的定时器），这样「回应都做完了」和「界面上出现了」是同一刻 */
-export function releaseHoldIfDone() {
-    if (!hold || reactionsInProgress()) return;
-    clearInterval(holdTimer); holdTimer = null; hold = null;
-    emit('change');
-}
-/** 现在压着这一批回应吗（界面 / 测试看） */
-export const reactionsHeld = () => !!hold;
-/** 界面上看到的样子：压着时去掉快照之后别人新加的赞和评论（用户自己的照常显示）；没压着 = 原样 */
-function heldView(rec) {
-    if (!hold || !rec?.posts) return rec;
-    return { ...rec, posts: rec.posts.map(p => {
-        const likes = (p.likes ?? []).filter(l => l.by === 'me' || hold.likes.has(`${p.id}|${l.by}`));
-        const comments = (p.comments ?? []).filter(c => c.by === 'me' || hold.comments.has(c.id));
-        if (likes.length === (p.likes ?? []).length && comments.length === (p.comments ?? []).length) return p;
-        const n = { ...p };
-        if (likes.length) n.likes = likes; else delete n.likes;
-        if (comments.length) n.comments = comments; else delete n.comments;
-        return n;
-    }) };
-}
+// ───────────────────────────── 回应到一个显示一个（2026-12-03 用户改的） ─────────────────────────────
+// 以前（2026-11-30）用户发帖 / 评论之后，好友们的赞和评论攒到这一批全部结束才一次出现；现在改成到一个显示一个：
+// applyActions 写进去就 emit，界面重画、未读角标即时亮。没有压着的状态了。
 
 /** 还欠几个好友的回应请求（待发清单的长度；正在发的那一个不算） */
 export const pendingReactionCount = () => momMem.record?.pending?.length ?? 0;
@@ -247,7 +205,7 @@ async function updateMoments(mutate, { newImages = [] } = {}) {
  * 用户发一条朋友圈。photos：已经按 imagePlan({kind: 'photo'}) 处理好的图（pick-image.js fileToPhoneImage(file, 'photo') 的结果），最多 9 张；
  * visibleTo：null = 所有好友（含以后加的）；数组 = 只给勾了的这几个好友（卡 id）。帖子、图、待发的回应请求在【同一个事务】里写。
  * 反应开关开着时，写成功后接着给看得见的好友（最多 30 个）各发一次回应请求（串行、在后台；一个失败不影响下一个、不重试、不打扰；
- * 手机 / RP 正在生成时先等它们结束）。这些请求是用户亲手触发的，不算每日朋友圈轮次。
+ * 手机 / RP 正在生成时先等它们结束，不限时；2026-12-03）。这些请求是用户亲手触发的，不算每日朋友圈轮次，也不算「发了」的次数（autoUsage.sent）。
  * 被拒（只读 / 停止保存 / 正在恢复、没字也没图、图不合格、可见范围是空的）= 抛 Error。
  * @param {{text?: string, photos?: {dataUrl: string, w?: number, h?: number}[], visibleTo?: string[]|null}} spec
  * @returns {Promise<{post: Object, requests: number}>}  requests：这次排了几个回应请求
@@ -336,11 +294,10 @@ export function deleteMyComment(postId, commentId) {
 
 /** 标已读（打开朋友圈时）：readAt = 现在和最新一件事里晚的那个。已经是已读的不写 */
 export function markMomentsRead() {
-    if (!momentsUnread(heldView(momMem.record))) return Promise.resolve();
+    if (!momentsUnread(momMem.record)) return Promise.resolve();
     return updateMoments(cur => {
         if (!cur) return null;
-        // 压着回应时只标到「看得见的最新一件」：不然这期间标的已读会把还没显示出来的那批也算成已读，放出来时角标就不亮了
-        const t = hold ? latestAt(heldView(cur)) : Math.max(Date.now(), latestAt(cur));
+        const t = Math.max(Date.now(), latestAt(cur));
         return t > (cur.readAt ?? 0) ? { rec: { ...cur, readAt: t } } : null;
     });
 }
@@ -369,6 +326,17 @@ export async function takePending() {
     return job;
 }
 
+/**
+ * 刚划掉的那一个没发出去（划掉到发请求之间的那一下，手机被别的请求占了）：放回清单最前面，等下一次空下来再发（2026-12-03，回应排队不丢）。
+ * 只在确定没发请求时调（momentsRequest 返回 sent: false 且是「忙」）。
+ */
+export async function requeuePending(job) {
+    await updateMoments(cur => {
+        const list = normalizePending([job, ...normalizePending(cur?.pending)]).slice(0, PENDING_MAX);
+        return list.length ? { rec: { ...(cur ?? { v: 1 }), pending: list } } : null;
+    });
+}
+
 /** 清掉整个待发清单（停止、刷新后丢弃、模型没配好时） */
 export function clearPending() {
     return updateMoments(cur => {
@@ -378,7 +346,7 @@ export function clearPending() {
     });
 }
 
-/** 要发一轮「刷朋友圈」之前：今天的轮次 +1、记下轮到了谁（phone-moments.js bumpRound），【写成功才返回】（写失败 = 抛错 = 不发） */
+/** 要发一轮「刷朋友圈」之前：今天的轮次 +1、记下轮到了谁（phone-moments.js bumpRound；每个好友每天最多一轮靠它），【写成功才返回】（写失败 = 抛错 = 不发） */
 export async function bumpRoundCount(cardId, now) {
     await updateMoments(cur => ({ rec: bumpRound(cur, cardId, now) }));
     return true;
@@ -393,6 +361,37 @@ export async function applyActions(cardId, actions, { kind, now, rand }) {
         const r = applyMomentActions(cur, cardId, actions, { kind, now, rand, newId: uid });
         return { rec: r.rec, result: r.added };
     })) ?? { posts: 0, comments: 0, likes: 0 };
+}
+
+/**
+ * 聊天回复里角色答应了的朋友圈点赞 / 评论（2026-12-03，phone-moments.js「聊天里让角色去点赞 / 评论」；phone-gen.js 在气泡写成功之后调）。
+ * marks：splitReply 的 momentMarks；群里每个带 from（说这行话的成员），私聊不带、用 defaultCard（会话的卡）。
+ * 只有【现在的好友】（单聊、卡还在 = momentsFriends）才做：不是好友的群成员写了也悄悄不做。
+ * 一个事务里按现读的记录：标记 → 动作（chatMomentActions：编号对不上 / 撞号 / 看不见 = 丢）→ applyMomentActions（同帖 2 句、已赞不重复）。
+ * 不排任何回应请求（不链式触发）。被挡掉的悄悄不做；返回 {comments, likes}（测试 / 日志用）。
+ */
+export async function applyChatMoments(marks, { defaultCard = null, now = new Date(), rand } = {}) {
+    if (!Array.isArray(marks) || !marks.length) return { comments: 0, likes: 0 };
+    const friends = new Set((await momentsFriends()).map(f => f.cardId));
+    const byCard = new Map();
+    for (const mk of marks) {
+        const cid = mk?.from ?? defaultCard;
+        if (!cid || !friends.has(cid)) continue;
+        if (!byCard.has(cid)) byCard.set(cid, []);
+        byCard.get(cid).push(mk);
+    }
+    if (!byCard.size) return { comments: 0, likes: 0 };
+    return (await updateMoments(cur => {
+        let rec = cur;
+        const added = { comments: 0, likes: 0 };
+        for (const [cid, list] of byCard) {
+            const actions = chatMomentActions(rec, cid, list);
+            if (!actions.length) continue;
+            const r = applyMomentActions(rec, cid, actions, { kind: 'react', now, rand, newId: uid });
+            rec = r.rec; added.comments += r.added.comments; added.likes += r.added.likes;
+        }
+        return { rec, result: added };
+    })) ?? { comments: 0, likes: 0 };
 }
 
 /** 卡 id → 卡名（事件行和朋友圈请求里的名字）。当前 RP 卡用内存里的，别的读存储；读不到的不放 */
