@@ -10,7 +10,7 @@ small talk练习器？
 因为我发现small talk和silly tavern缩写都是st！
 
 # 使用
-（temp）web：https://still-snowflake-14c7.xl18745709810.workers.dev/
+（temp）web：tbc
 
 exe：解压后双击/`node server.mjs`+`http://127.0.0.1:5178/` or `node server.mjs --open` or smalltalk-win-x64.zip -> node.exe
 
