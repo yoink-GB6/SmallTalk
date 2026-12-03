@@ -588,9 +588,6 @@
 .ph-chat-blocked { margin: 0 2px 6px; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
 /* 「手机用的模型没配好」那行里的按钮（chat-room.js modelBlock，2026-12-02）：像一个小链接按钮，点了去 Me →「接口」给手机选模型 */
 #phone .ph-chat-blocked button.ph-chat-nomodel-btn { margin-left: 4px; color: var(--accent); text-decoration: underline; font-size: 12px; }
-/* 这个会话的回复在排队（chat-room.js el.queued，2026-12-03）：一行小字，和上面那行同样低调 */
-.ph-chat-queued { margin: 0 2px 6px; font-size: 12px; color: var(--dim); }
-.ph-chat-queued[hidden] { display: none; }
 .ph-chat-notice {
   display: flex; align-items: center; gap: 6px; margin: 0 0 6px; padding: 6px 8px; font-size: 12px; overflow-wrap: anywhere;
   border-radius: var(--radius-card); background: color-mix(in srgb, var(--bad) 12%, var(--panel)); border: var(--border-width) solid color-mix(in srgb, var(--bad) 35%, var(--line));

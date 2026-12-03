@@ -314,10 +314,11 @@ async function resolveAvatar(action, session, signal) {
  *     见文件头「主动消息 / 约定」；回复只有 [不发] = 什么都不写，返回 {ok: true, added: 0, skipped: true}。
  *   onProgress：流式中每来一段调一次（splitReply partial 的结果），界面据此画「已经写完的气泡 + 正在输入」。
  *     replaces = 这次要替换掉的旧气泡 id（不是重新生成 = []）：流式期间它们【还在会话里】，界面想在流式时把它们藏起来 / 画淡可以按这个认
- * @returns {Promise<{ok: boolean, added: number, replaced: number, aborted?: boolean, error?: string, skipped?: boolean, notes: string[]}>}
+ *   expectReplace（2026-12-03，排队的重新生成用）：要换掉的那批的 id；和现读的最后一批对不上 = 不发，返回 {stale: true}
+ * @returns {Promise<{ok: boolean, added: number, replaced: number, aborted?: boolean, error?: string, skipped?: boolean, stale?: boolean, notes: string[]}>}
  *   ok = false 且 added = 0：什么都没写（被拒 / 出错 / 回复是空的），error 是给人看的原因；replaced：这次替换掉了几个旧气泡（没写 = 0）
  */
-export async function phoneReply(sessionId, { regenerate = false, markAsRead = false, auto = null, onProgress, onNotes } = {}) {
+export async function phoneReply(sessionId, { regenerate = false, markAsRead = false, auto = null, onProgress, onNotes, expectReplace = null } = {}) {
     const blocked = phoneWriteBlocked();
     if (blocked) return { ok: false, added: 0, replaced: 0, error: blocked, notes: [] };
     if (phoneGen.busy) return { ok: false, added: 0, replaced: 0, error: '手机里正在回复，等这次结束再发', notes: [] };
@@ -334,6 +335,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         if (!session) return { ok: false, added: 0, replaced: 0, error: '这个会话已经不在了', notes };
         // 重新生成：只记下要换掉的那批，发给模型的历史里去掉它们；真删在写回时（见文件头）
         const replaceIds = regenerate && !auto ? regenerateIds(session) : [];
+        // 排队的重新生成（2026-12-03，chat-room.js pumpQueue）：点 ↻ 那一刻的最后一批 = expectReplace。现读的最后一批对不上（期间清空 / 删了 / 插进来新的一批 / 用户发了新的）
+        // = 什么都不发、不写，返回 stale（界面上不提示）——绝不换错批
+        if (regenerate && Array.isArray(expectReplace) && (!replaceIds.length || replaceIds.join(',') !== expectReplace.join(','))) return { ok: false, added: 0, replaced: 0, stale: true, notes };
         const ctx = await phonePromptFor(withoutMessageIds(session, replaceIds), { auto });
         notes = ctx.notes;
         if (notes.length) { try { onNotes?.(notes); } catch (e) { console.error(e); } }
