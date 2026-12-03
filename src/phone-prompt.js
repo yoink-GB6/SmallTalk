@@ -33,7 +33,14 @@ import { CALENDAR_RULE } from './phone-calendar.js';
 import { groupIntroText, groupAvatarLine, groupFormatText, groupMaxBubbles, normalizeNotice, noticePromptLine, MEMBER_RULE } from './phone-group.js';
 import { TIME_RULE, TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pace.js';
 
-const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
+/**
+ * 有自己的主意（2026-12-03）：对方提要求时按性格决定答不答应，不是让干啥干啥。固定的字、固定的位置，平时 / 自动请求、私聊 / 群聊都拼
+ * （和 TIME_RULE 一样放固定规则而不是预设正文：存下来的聊天预设是整份拷贝，改默认文字已经存过的人拿不到）
+ */
+export const WILL_RULE = '你有自己的脾气和底线：对方提的要求（比如让你换个丢人的形象、交代自己的糗事）不必有求必应，按你的性格决定是答应、拒绝、讨价还价还是打岔糊弄过去；'
+    + '被说服了、被哄好了、被拿住把柄了再松口也可以。没有真的答应，就不要照做，也不要写对应的标记。';
+
+const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
 /**
  * 第一条 system 里那两段固定规则（日历规则 appointRule、换头像规则 avatarRule）：【平时的请求和自动请求（主动消息、日历到点、朋友圈三种）一律照拼】。
@@ -261,6 +268,7 @@ export function buildPhonePrompt(args) {
     // 时间观念（2026-12-03，phone-pace.js TIME_RULE）：预设开着 timeHint 就拼（只看预设，不看 forceTime——自动请求和平时一样，前缀一致）。
     // 放在固定规则这里而不是预设正文：存下来的聊天预设是整份拷贝，改默认文字已经存过的人拿不到；群聊也根本不用预设的 system
     if (preset.timeHint) parts.push(TIME_RULE);
+    parts.push(WILL_RULE);
     if (preset.stickers && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
         parts.push(squeezeBlankLines(sub(preset.stickerHint.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));

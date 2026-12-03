@@ -6,7 +6,7 @@
 
 import { h, toast } from '../../dom.js';
 import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings } from '../phone-store.js';
-import { autoSettings, AUTO_DAILY_MIN, AUTO_DAILY_MAX, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX } from '../../../phone-auto.js';
+import { autoSettings, usageToday, AUTO_DAILY_MIN, AUTO_DAILY_MAX, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX } from '../../../phone-auto.js';
 import { momentsSettingsNow, setMomentsSettings } from '../moments-store.js';
 import { fileToPhoneImage } from '../pick-image.js';
 import { applyBlocked, attempt, blockNote } from './me-common.js';
@@ -48,6 +48,8 @@ export function makeBackground() {
     numberInput(momDaily, 'daily');
     numberInput(momKeep, 'keep');
     momReact.addEventListener('change', async () => { await attempt(() => setMomentsSettings({ react: momReact.checked })); syncAuto(true); });
+    // 今天已经问了几次（只是把 PhoneRecord.autoUsage 念出来：没收到主动消息时，能分清是「没轮到」还是「问了、对方决定不发」）
+    const used = h('p', { class: 'ph-me-dim', 'data-fk': 'me-auto-used' });
     const autoBox = h('section', { class: 'ph-me-autobox', 'data-fk': 'me-auto' },
         h('h3', { class: 'ph-me-label ph-me-sechead' }, '自动消息'),
         h('label', { class: 'ph-me-field check' }, autoOn, h('span', { class: 'ph-me-label' }, '让好友主动给我发消息'),
@@ -55,6 +57,7 @@ export function makeBackground() {
                 + '问一次就是一次请求（花一次额度），它也可能决定不发。页面没打开时什么都不会发生。关掉后一个都不问。每个好友还可以在聊天右上角的菜单里单独关。')),
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每天最多问几次'), daily,
             h('span', { class: 'ph-me-hint' }, `每天最多问几个好友要不要主动找你（同一个好友一天最多被问一次；和你聊过之后至少隔几个小时才会被问）。0 = 不问。（${AUTO_DAILY_MIN}–${AUTO_DAILY_MAX}）`)),
+        used,
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每天几个好友刷朋友圈'), momDaily,
             h('span', { class: 'ph-me-hint' }, `轮到的好友会被问一次要不要发朋友圈 / 评论，问一次就是一次请求（花一次额度），它也可能决定什么都不做。同一个好友一天最多轮到一次。0 = 关。（${MOMENTS_DAILY_MIN}–${MOMENTS_DAILY_MAX}）`)),
         h('label', { class: 'ph-me-field check' }, momReact, h('span', { class: 'ph-me-label' }, '我发朋友圈 / 评论后让好友回应'),
@@ -73,6 +76,8 @@ export function makeBackground() {
         const a = autoSettings(phoneMem.record);
         autoOn.checked = a.on;
         if (force || document.activeElement !== daily) daily.value = String(a.daily);
+        const n = usageToday(phoneMem.record?.autoUsage, new Date()).used;
+        used.textContent = n ? `今天已经问了 ${n} 次（问了不一定有消息：对方可以决定不发）。` : '今天还没问过：没有好友轮到（和你聊过不到 4 小时、或连着两次主动找你都没回的不会被问）。';
         const m = momentsSettingsNow();
         momReact.checked = m.react;
         if (force || document.activeElement !== momDaily) momDaily.value = String(m.daily);

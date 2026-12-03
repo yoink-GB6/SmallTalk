@@ -6,7 +6,7 @@
 //
 // ── 导出（exportAll）──
 //   1. 先落盘（只读标签页不落盘，导出存储里已经保存的内容），一个事务里读出 global / card:* / chat:* / preset:*（同一时刻的快照）
-//   2. 问接口层要接口列表：exportEndpointsForBackup()（llm.js，key 离开接口层的唯一通道），以及两个模型引用指向的接口地址
+//   2. 问接口层要接口列表：exportEndpointsForBackup()（llm.js，key 离开接口层的唯一通道）；网页版再记下聊天 / 记忆 / 手机用的「接口地址 + 模型名」（selection，backup-selection.js，不含 key）
 //   3. 弹导出对话框：小计、密码（含 key 时必填且至少 8 位）、各种提醒。确认后在对话框里显示「正在加密…」
 //   4. 含 key 或设了密码 → 整个备份 JSON 用密码加密（encryptBackup）→ 下载；否则下载明文 JSON
 //   5. （2026-11-30）有音乐 / 书、导出框里勾着「带上音乐」「带上书」：第 4 步的结果不直接下载，而是原样放进一个 zip，
@@ -55,6 +55,7 @@ import { cardKey, chatKey, indexKey, presetKey, indexEntry } from '../migrate.js
 import { buildBackup, backupFileName, parseBackup, planBackupImport, mergeIndex, mergeChatHighlights, summaryText, countBackup, isEmptyForRestore,
     endpointsForExport, planEndpointImport, endpointSummaryText, settingsInBackup, exportSelfCheck, apiKeyFieldPlace, presetSensitivePlace, endpointHost } from '../backup.js';
 import { encryptBackup, decryptBackup, cryptoAvailable, BackupCryptoError } from '../backup-crypto.js';
+import { selectionForBackup, planSelectionFill } from '../backup-selection.js';
 import { listEndpoints, createEndpoint, updateEndpoint, exportEndpointsForBackup, backendKind } from '../llm.js';
 import { h, toast, uid, download } from './dom.js';
 import { ui, persist, presets, flushNow, presetBlocked, reloadGlobalFromStore, reloadCardVars, stopSaving, STOPPED_TEXT, adoptRestoredHighlights, readOnlyText } from './state.js';
@@ -63,7 +64,7 @@ import { renderAll } from './shell.js';
 import { stopScripts, reconcileScripts } from './script-host.js';   // 循环依赖：只在函数体里调用
 import { CARDVARS_PREFIX, cardVarsKey, unionCardVars } from '../cardvars.js';
 import { invalidateArchiveTab } from './tab-archive.js';
-import { refreshEndpoints } from './tab-provider.js';   // 循环依赖：只在函数体里调用
+import { refreshEndpoints, refreshHealth } from './tab-provider.js';   // 循环依赖：只在函数体里调用
 import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, profileChanged, countPhone, stickersBytes, photosBytes,
     PHONE_KEY, PHONE_INDEX_KEY, sessionKey, imageKey } from '../phone-backup.js';
 import { MOMENTS_KEY } from '../phone-moments.js';
@@ -279,9 +280,19 @@ async function runExport(mode) {
             // 不再记 refEndpoints（「聊天 / 记忆用的模型指向哪个接口地址」）：接口和模型是当前在用的选择，不进备份
             const eps = endpointsForExport(await exportEndpointsForBackup());
             if (eps.length) full.endpoints = eps;
+            // 正在用的接口 + 模型（2026-12-03，backup-selection.js）：只记地址和模型名，不记 id、不含 key；
+            // 只在网页版、带了接口列表时写。读不到接口列表就不写这一块（不影响别的）
+            if (kind === 'direct' && eps.length) {
+                try {
+                    const sel = selectionForBackup({ chat: entries.global?.chatModel, memory: entries.global?.memory?.modelRef, phone: entries[PHONE_KEY]?.modelRef },
+                        await listEndpoints(), eps);
+                    if (sel) full.selection = sel;
+                } catch (e) { console.warn('没记下正在用的接口和模型（不影响备份）', e?.message ?? e); }
+            }
         } catch (e) {
             epError = `读不到接口列表（${e?.message ?? e}），这次备份不含接口`;
             delete full.endpoints;
+            delete full.selection;
         }
         // 用户自己加的图片搜索接口（2026-11-29，types.js「图片搜索接口」）：key 存在这个浏览器里（两种版本都是），跟着「接口和 key」这一套走——
         // 带 key 就算进 secrets（hasKeys → 必须设密码、整个文件加密），不加密时把 key 去掉。读不到就不带，在对话框里说一句
@@ -880,7 +891,7 @@ export async function importBackupFile(file) {
         }
         const { plan, switchTo } = result;
         // 接口：和卡 / 存档的写入互不相干，放在它们成功之后；失败只影响接口这一项。
-        // 聊天 / 记忆用的模型不会因此改指到新建的接口上（当前选择不从备份拿）
+        // 聊天 / 记忆 / 手机用的模型只在本机那一处还空着、备份里记了 selection 时才指到（新建的或同地址的）接口上（applyBackupSelection）
         const ep = backup.endpoints ? await importEndpoints(backup.endpoints) : null;
         delete backup.endpoints;   // 里面可能有 key：用完就丢
         // 图片搜索接口（2026-11-29）：同接口，放在内容写成之后、失败只影响它这一项；新加的先关着（开关是当前选择，不从备份拿）
@@ -888,11 +899,17 @@ export async function importBackupFile(file) {
         delete backup.imgSearch;   // 同上
         const isText = isr ? imgSearchSummaryText(isr) : '';
         // 选择器、顶栏告警用的是接口列表的缓存（model-picker.js）：新建了接口要重读一次，不然要刷新页面才选得到它们，
-        // 顶栏还会说「还没添加接口」——而恢复后聊天用的接口和模型正是要用户自己去选的
+        // 顶栏还会说「还没添加接口」——而备份里没记 selection 时，恢复后聊天用的接口和模型正是要用户自己去选的
         if (ep) { try { await refreshEndpoints(); } catch (e) { console.warn('重读接口列表失败', e?.message ?? e); } }
+        // 正在用的接口 + 模型（2026-12-03，backup-selection.js）：接口合并完之后，只给本机还空着的那几处按地址补上
+        const selFilled = backup.selection ? await applyBackupSelection(backup.selection) : [];
+        delete backup.selection;
         plan.summary.notes.push(...parsed.notes);
-        if (fresh) plan.summary.notes.push('当前用的预设、人设、接口和模型没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；'
+        if (fresh) plan.summary.notes.push(selFilled.includes('chat')
+            ? '当前用的预设、人设没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；聊天用的接口和模型已按备份选好'
+            : '当前用的预设、人设、接口和模型没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；'
             + '聊天用的接口和模型请在页面顶部选一下（外置记忆压缩用的在「记忆」页选）');
+        else if (selFilled.length) plan.summary.notes.push('本机还没选的接口和模型按备份补上了');
         if (plan.summary.skipped.length || plan.summary.renamed.length) console.warn('从备份恢复：', { 跳过: plan.summary.skipped, 改名: plan.summary.renamed });
         // 音乐和书：普通那份成功之后才并（一首 / 一本一个事务；失败只记原因、接着下一个；存储满了停下）。同样盖着遮罩、保存照常（它们不经过 state）
         let mediaText = '', mediaBad = false;
@@ -946,6 +963,44 @@ export async function importBackupObject(backup) {
         importing = false;
         reconcileScripts();   // 同 importBackupFile
     }
+}
+
+/**
+ * 备份里的 selection（正在用的接口 + 模型，规则见 backup-selection.js）→ 给本机还空着的那几处补上引用。
+ * 在接口合并（importEndpoints）之后调：新建的接口这时才有 id。主体恢复（doImport）失败时根本走不到这里，所以不会留下半份。
+ * 'global' 和 'phone' 两条记录在【一个事务】里现读、现算、一起写（要么都补上要么都不动）；之后重读进内存。
+ * 和 doImport 一样拿存档锁、暂停普通保存（免得一次带着旧 global 的保存排在后面把它盖掉）。
+ * 失败只记一句（报错文字来自存储层，不含 key；这一块本来也没有 key），不影响已经恢复好的东西。
+ * @returns {Promise<string[]>} 补上了哪几处（'chat' / 'memory' / 'phone'）
+ */
+async function applyBackupSelection(sel) {
+    if (persist.readOnly || persist.stopped) return [];
+    let filled = [];
+    await runArchiveOp(async () => {
+        let endpoints;
+        try { endpoints = await listEndpoints(); } catch (e) { console.warn('读不到接口列表，没有按备份补上正在用的接口和模型', e?.message ?? e); return; }
+        persist.paused = true;
+        try {
+            await flushNow();   // 暂停期间只是等已经在路上的那次写完
+            let fill = null;
+            await store.transact(['global', PHONE_KEY], ([g, rec]) => {
+                fill = planSelectionFill(sel, { global: g, phone: rec }, endpoints);   // transact 可能重跑：每次从头算
+                return [...(fill.global ? [{ set: 'global', value: fill.global }] : []), ...(fill.phone ? [{ set: PHONE_KEY, value: fill.phone }] : [])];
+            });
+            if (fill?.global) await reloadGlobalFromStore();
+            if (fill?.phone) await reloadPhoneFromStore();
+            filled = fill?.filled ?? [];
+        } catch (e) {
+            console.warn('按备份补上正在用的接口和模型失败（别的都已恢复）', e?.message ?? e);
+        } finally {
+            persist.paused = false;
+        }
+    });
+    if (filled.length) {
+        try { await refreshHealth(); } catch { /* 只是顶栏的灯 */ }
+        renderAll();
+    }
+    return filled;
 }
 
 /**

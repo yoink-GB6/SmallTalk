@@ -70,14 +70,6 @@
     <!-- 聊天区顶上不再有工具栏（存档名、楼数、开场白、手动徽标都挪走了，见 tab-archive.js / 顶栏）。
          #chat-info 只在有话要说时出现：上下文上限丢了楼、有隐藏楼层（chat.js renderChatInfo）；平时 hidden -->
     <div id="chat-info" class="dim" hidden></div>
-    <!-- 聊天内搜索（src/ui/chat-search.js）：入口在「存档」页第一行最后的「搜索聊天记录」；Ctrl+F 不拦截，留给浏览器自己的页内查找 -->
-    <div id="chat-search" hidden>
-      <input id="chat-search-input" type="text" placeholder="搜索当前存档（不分大小写）" autocomplete="off" aria-label="搜索关键词">
-      <span id="chat-search-count" class="dim" aria-live="polite"></span>
-      <button id="chat-search-prev" class="ghost" type="button" title="上一处（Shift+Enter）" disabled>↑ 上一处</button>
-      <button id="chat-search-next" class="ghost" type="button" title="下一处（Enter）" disabled>↓ 下一处</button>
-      <button id="chat-search-close" class="ghost" type="button" title="关闭（Esc）">✕</button>
-    </div>
     <!-- 一张卡都没有、也还没聊过时的引导（src/ui/chat.js 的 renderChatEmpty 控制显示）。放在 #chat 外面：#chat 的子节点是按楼层下标一一对应的 -->
     <div id="chat-empty" class="empty" hidden>还没有角色卡。把角色卡（PNG / JSON）拖进这个页面，或者打开手机里的「<button id="chat-empty-archive" class="linkbtn" type="button">Meetup</button>」点「导入」。也可以直接在下面发消息，和 Assistant 聊。</div>
     <div id="chat"></div>

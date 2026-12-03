@@ -2162,20 +2162,22 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .note-item textarea { font-family: inherit; font-size: inherit; min-height: 80px; }
 .note-meta { font-size: var(--font-size-sm); }
 
-/* ───────── 聊天内搜索（src/ui/chat-search.js） ───────── */
-#chat-search { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 14px; border-bottom: var(--border-width) solid var(--line); background: var(--panel-2); }
-#chat-search[hidden] { display: none; }
-#chat-search-input { flex: 1 1 180px; min-width: 0; }
-#chat-search-count { white-space: nowrap; min-width: 5.5em; }
-/* 当前这一处所在的楼：用主题色描边（深色模式下 --accent 也是亮色，看得清） */
+/* ───────── 聊天内搜索（src/ui/chat-search.js）：搜索框 + 结果列表放在右侧面板「记忆」页最上面 ───────── */
+#mem-search { margin-bottom: 10px; }
+#chat-search-input { width: 100%; box-sizing: border-box; }
+#chat-search-results { margin-top: 6px; }
+#chat-search-results[hidden] { display: none; }
+#chat-search-count { margin-bottom: 4px; font-size: var(--font-size-sm); }
+.cs-list { max-height: 40vh; overflow-y: auto; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); }
+.cs-item { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 6px 10px; border: 0; border-bottom: var(--border-width) solid var(--line); border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; }
+.cs-item:last-child { border-bottom: 0; }
+.cs-item:hover, .cs-item:focus-visible { background: var(--panel-2); }
+.cs-meta { font-size: var(--font-size-sm); color: var(--dim); }
+.cs-snip { overflow-wrap: anywhere; }
+.cs-snip b { background: var(--warn); color: var(--accent-text); border-radius: var(--radius-tiny); padding: 0 1px; font-weight: 700; }
+/* 点了结果的那一楼：主题色描边（深色模式下 --accent 也是亮色，看得清） */
 .mes.search-hit { outline: 2px solid var(--accent); outline-offset: -1px; }
 mark.st-search-mark { background: var(--warn); color: var(--accent-text); border-radius: var(--radius-tiny); padding: 0 1px; }
-@media (max-width: 900px) {
-  /* 窄屏：输入框独占一行，计数和按钮在下一行 */
-  #chat-search { padding: 6px 10px; }
-  #chat-search-input { flex-basis: 100%; }
-  #chat-search button, #chat-search input { min-height: 36px; }
-}
 /* 「拼装」页：不稳定内容检查的明细（缓存可见性这一步新增） */
 .hint-list { margin: 4px 0 8px; display: flex; flex-direction: column; gap: 6px; }
 .hint-item { border-left: var(--bar-width-thin) solid var(--hint-neutral); padding: 2px 8px; font-size: var(--font-size-sm); }

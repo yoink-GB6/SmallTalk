@@ -29,6 +29,7 @@ import { cardScripts } from './scripts.js';
 import { CARDVARS_PREFIX, normalizeCardVars, unionCardVars } from './cardvars.js';
 import { isPhoneBackupKey, phoneForBackup, countPhone, phoneSummaryBits, phoneAdded } from './phone-backup.js';
 import { cleanBackupImgSearch } from './phone-imgsearch.js';
+import { cleanBackupSelection } from './backup-selection.js';
 
 export const BACKUP_FORMAT = 'smalltalk-backup';
 export const BACKUP_VERSION = 1;
@@ -374,8 +375,13 @@ export function parseBackup(text, { fromEncrypted = false } = {}) {
         if (dropped) notes.push('这个备份文件没有加密，却在图片搜索接口里写着 key（SmallTalk 自己不会导出这样的文件），为了安全没有使用这些 key');
     }
     // refEndpoints：以前的版本导出时记下「聊天 / 记忆用的模型指向哪个接口地址」，恢复到空浏览器时据此自动指回去。
-    // 现在接口和模型属于「当前在用的选择」，不从备份拿（也不再自动选模型），所以旧文件里的这个字段直接丢掉
+    // 旧文件里的这个字段直接丢掉；现在由 selection（下面）取代：只补本机还空着的那几处
     delete data.refEndpoints;
+    // selection（2026-12-03，「正在用的接口 + 模型」，规则见 backup-selection.js）：形状不对的丢掉，不拒绝整个文件
+    if (data.selection !== undefined) {
+        const sel = cleanBackupSelection(data.selection);
+        if (sel) data.selection = sel; else delete data.selection;
+    }
     return { ok: true, backup: data, notes };
 }
 
@@ -577,8 +583,10 @@ export function endpointSummaryText({ added = 0, addedNoKey = 0, filled = 0, ski
 //       导出时：不写进备份（globalForBackup）；
 //       恢复到已有数据的浏览器：一律保持本机的，不管弹框怎么答；旧版本导出的、带着这些字段的备份，这些字段一律忽略；
 //       空浏览器：不从备份拿，用默认——人设 = 列表里第一个；预设 = 恢复进来的预设里的第一个（一个都没有 = 内置默认）；
-//         聊天 / 记忆压缩用的接口和模型 = 不写，读档时补成默认引用（网页版里显示成「还没选接口」，本地版是默认的 Claude Code）——
-//         【不按地址自动指到备份里的模型】：项目里出过「自动选中一个已下线的模型然后报错」的事；手动模式关；「隐藏已完成」关；缓存开关默认。
+//         聊天 / 记忆压缩用的接口和模型 = 不写，读档时补成默认引用（网页版里显示成「还没选接口」，本地版是默认的 Claude Code）；手动模式关；「隐藏已完成」关；缓存开关默认。
+//     例外（2026-12-03）：聊天 / 记忆 / 手机 Chat 用的「接口 + 模型」在备份顶层另记一块 selection（地址 + 模型名，不含 id、不含 key，
+//       只在网页版、带了接口列表时写），恢复时只给本机【还空着的】那几处按地址补上，已经选好的不动——global 里的 chatModel / memory.modelRef
+//       仍然不进备份、仍然不从备份的 global 拿。规则见 backup-selection.js，写入在 ui/backup.js applyBackupSelection。
 //
 // 旧版本（这一版之前）的页面读到这种「不带当前选择」的备份不会出错（读代码确认过）：
 //   缺 activePresetId → 它当作「备份里没有当前预设」= 内置默认预设；缺 chatModel / memory.modelRef → 它的 planModelRefs 判成「不覆盖」，

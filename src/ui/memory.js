@@ -9,6 +9,7 @@ import { createMemoryQueue, MEMORY_REQUEST_GAP_MS, MEMORY_MAX_FAILS } from '../m
 import { runRegexScripts } from '../regex.js';
 import { complete, backendKind } from '../llm.js';
 import { $, h } from './dom.js';
+import { mountMemoryTab } from './chat-search.js';   // 记忆页最上面的搜索块（每次重画要重新挂回去）
 import { state, ui, save, persist, idsOfEpoch, patchStoredChat } from './state.js';
 import { renderModelPicker, refUnpicked, endpointById, endpointsLoading, onEndpointsChange } from './model-picker.js';
 import { allScripts, macroContext, placementOf, displayText, refreshPreview } from './pipeline.js';
@@ -482,7 +483,7 @@ export function renderMemoryTab() {
     }
     if (!turns.length) {
         kids.push(h('div', { class: 'empty' }, '还没有回复。每次回复结束后，会在后台把这一轮压成一句话。'));
-        return void tab.replaceChildren(...kids);
+        return void mountMemoryTab(tab, kids);
     }
     // 合并段（memory-fold.js 文件头「合并段」）：一段只占一行（排在它第一条成员的位置），被它覆盖的轮不再各占一行。
     // 待换上的段（成员的行还在、还照常按行发）也显示成一行「已合并」，提示里说明什么时候换上
@@ -543,5 +544,5 @@ export function renderMemoryTab() {
     kids.push(h('table', { class: 'grid' },
         h('thead', null, h('tr', null, ['楼', '状态','这一轮的摘要（可直接改）', '原文→摘要', ''].map(t => h('th', null, t)))),
         h('tbody', null, rows)));
-    tab.replaceChildren(...kids);
+    mountMemoryTab(tab, kids);
 }

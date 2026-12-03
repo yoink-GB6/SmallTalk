@@ -146,7 +146,7 @@ onAppLayers('meetup', writerLayers);   // 后退键：Meetup 里的写卡页 / �
 initBackKey();
 initTheme();          // Settings 里的主题下拉框（<html data-theme> 的首屏设置在 index.html 的内联脚本里）
 bindArchive();
-bindChatSearch();     // 聊天区工具栏的「搜索」
+bindChatSearch();     // 「记忆」页最上面的聊天搜索框
 bindHighlights();      // 划线：选中文字出按钮、画高亮、点高亮出备注浮层（src/ui/highlight-ui.js）
 renderAll();
 scrollChatToEnd();

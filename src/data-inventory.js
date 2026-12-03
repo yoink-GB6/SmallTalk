@@ -46,6 +46,7 @@
 /**
  * 全局记录（存储键 'global'，types.js GlobalRecord）的每个字段。
  * 整体备份导出 global 时去掉 kind = 'selection' 的字段（backup.js globalForBackup；memory 里的 modelRef 也去掉），其余原样带走。
+ * （例外：聊天 / 记忆 / 手机用的「接口 + 模型」另以地址 + 模型名记在备份顶层 selection，恢复时只补本机空着的那几处，见 chatModel 那一条、backup-selection.js）
  * 恢复到已有数据的浏览器时（backup.js planBackupImport）：新 global 的底子永远是本机现在的 global（当前选择、不认识的字段都是本机的）；
  *   内容类字段换成「本机 + 备份」的并集（unionContent）；答了「是」时三样设置换成备份里的（applyBackupSettings）。什么都没变时 out.global 为 null（不写）。
  *   之后 ui/backup.js 在同一个写入事务里写下新 global，最后 state.js reloadGlobalFromStore 读进内存。
@@ -145,7 +146,8 @@ export const GLOBAL_FIELDS = {
             + 'batch 界面已隐藏，固定 10（2026-11-22 用户定）：存储 / 备份里残留的 batch 值运行时被忽略，见 memory-fold.js）',
         kind: 'setting', backup: 'yes', restore: 'ask', fresh: 'remap', export: null,
         how: 'enabled / keep / summaryLen / mergeEvery 等是设置：弹框答「是」才用备份里的（不是对象 / 去掉 modelRef 后为空 = 没有）。'
-            + '【modelRef（以及旧写法 model / openaiModel）是当前选择】：导出时去掉；答「是」时也保留本机的；空浏览器：设置原样、modelRef 不写 = 读档时补默认引用（所以登记成 fresh = remap）',
+            + '【modelRef（以及旧写法 model / openaiModel）是当前选择】：导出时从 global 里去掉；答「是」时也保留本机的；空浏览器：设置原样、modelRef 不写 = 读档时补默认引用（所以登记成 fresh = remap）。'
+            + 'modelRef 空着时从备份补（2026-12-03）：备份顶层 selection.memory 记「接口地址 + 模型名」，规则同 chatModel（backup-selection.js）',
     },
     stableRandom: {
         what: '「拼装」页的「随机宏在同一个存档里固定结果」开关；只认 true，关着时不写（OPTIONAL_GLOBAL_KEYS）。酒馆没有这个设置',
@@ -160,8 +162,11 @@ export const GLOBAL_FIELDS = {
     chatModel: {
         what: '聊天用的「接口 + 模型」引用 {endpoint: 接口 id, model}',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
-        how: '导出时不写进备份（以前另记的 refEndpoints 也不再写，旧文件里的忽略）；已有数据：保持本机的；'
-            + '空浏览器：不写 = 读档时补默认引用（网页版里显示「还没选接口」，本地版是 Claude Code）。不按地址自动指到备份里的模型',
+        how: 'global 里的这个字段导出时不写进备份（以前另记的 refEndpoints 也不再写，旧文件里的忽略），恢复时也不从备份的 global 拿。'
+            + '【空着时从备份补】（2026-12-03，backup-selection.js）：网页版、带了接口列表时，备份顶层 selection.chat 另记「接口地址 + 模型名」（不记 id、不含 key）；'
+            + '恢复时接口合并完之后，只有本机这一处还没选（没有引用 / 指向不存在的接口 / 网页版里显示「还没选接口」的默认引用）才按地址指到本机同地址的接口，'
+            + '已经选好且有效的一律不动、对不上地址的不填（ui/backup.js applyBackupSelection，global 和 phone 一个事务）。'
+            + '备份里没有 selection（旧备份、本地版导出的）时：已有数据保持本机的；空浏览器不写 = 读档时补默认引用（网页版里显示「还没选接口」，本地版是 Claude Code）',
     },
     contextLimit: {
         what: '上下文上限 {mode, maxContext}（「拼装」页）',
@@ -297,7 +302,9 @@ export const STORE_KEYS = {
     phoneSelection: {
         key: 'phone', what: 'PhoneRecord 里的【当前选择】：modelRef（手机聊天用的「接口 + 模型」，没有 = 跟 RP 的 chatModel）、lastPresetId（上次新建会话时选的聊天预设）',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
-        how: '导出时不带（phoneForBackup 不写）；恢复时永不从备份拿、本机的不动；空浏览器 = 没有（跟着 RP 的模型、默认预设）。只有这两样的 phone 记录不算「有数据」（hasPhoneData）',
+        how: '导出时 phone 字段里不带（phoneForBackup 不写）；恢复时不从备份的 phone 拿、本机的不动；空浏览器 = 没有（跟着 RP 的模型、默认预设）。只有这两样的 phone 记录不算「有数据」（hasPhoneData）。'
+            + 'modelRef 空着时从备份补（2026-12-03，backup-selection.js）：网页版、本机另选了手机模型、带了接口列表时，备份顶层 selection.phone 记「接口地址 + 模型名」（不记 id、不含 key）；'
+            + '恢复时只有备份里手机那处确实有记录、且本机没有 modelRef（或指向不存在的接口）才按地址补上；本机另选了有效的不动。lastPresetId 不补',
     },
     phoneAuto: {
         key: 'phone', what: 'PhoneRecord.auto：主动消息的总开关和每天的判断次数 {off?: true, daily?: 0–10}（2026-11-29；默认开、2 次，默认值不写；Me →「聊天设置」→「自动消息」）；'
