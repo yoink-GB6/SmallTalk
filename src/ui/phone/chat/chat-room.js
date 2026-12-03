@@ -30,14 +30,15 @@ import { h, toast } from '../../dom.js';
 import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩放 / 拖动 / 单击关 / 双击放大），和朋友圈共用
 import { icon } from '../icons.js';
 import {
-    phoneMem, getSession, getImage, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, editBubble, deleteBubble, truncateBubbles,
+    phoneMem, getSession, getImage, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites,
 } from '../phone-store.js';
 import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX } from '../../../phone-data.js';
-import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
+import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat } from '../../../phone-kind.js';
+import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX } from '../../../phone-transfer.js';
 import { normalizeNotice, noticeText } from '../../../phone-group.js';
 import { openGroupSettings, openGroupMembers } from './group-dialogs.js';
 import { groupsAffectedByUnfriend } from '../phone-store.js';
@@ -132,18 +133,26 @@ export function buildRoom(c) {
     el.live = h('div', { class: 'ph-chat-live', 'data-fk': 'chat-live' });
     el.notice = h('div', { class: 'ph-chat-notice', 'data-fk': 'chat-notice', hidden: true });
     el.ta = h('textarea', { class: 'ph-chat-input', 'data-fk': 'chat-input', rows: 1, placeholder: '发消息', 'aria-label': '输入消息（一行一个气泡）' });
-    el.smile = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-smile', 'aria-label': '表情', title: '表情', 'aria-expanded': 'false', onclick: toggleStickers }, icon('chat-smile'));
+    // 输入框左边只有一个「+」（2026-12-03），点开在输入区上方展开「更多」小面板：表情 / 图片 / 转账（MORE_ITEMS 一条一格，以后加一项加一条）。
+    // 面板里的格子沿用原来表情按钮、图片按钮的 data-fk 和禁用条件（paintCompose 一起灰）；图片的文件框留在输入行里，点格子时在用户点击里同步 .click()
+    el.plus = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-more', 'aria-label': '更多', title: '更多（表情、图片、转账）', 'aria-expanded': 'false', onclick: toggleMore }, icon('chat-plus'));
+    el.more = h('div', { class: 'ph-chat-more', 'data-fk': 'chat-more-panel', hidden: true });
+    for (const it of MORE_ITEMS) {
+        const b = h('button', { type: 'button', class: 'ph-chat-moreitem', 'data-fk': it.fk, 'aria-label': it.label, title: it.title ?? it.label,
+            ...(it.expand ? { 'aria-expanded': 'false' } : {}), onclick: () => { closeMore(); it.run(); } }, h('span', { class: 'ph-chat-moreico' }, it.icon()), h('span', null, it.label));
+        el[it.key] = b;
+        el.more.append(b);
+    }
     el.photoInput = h('input', { type: 'file', multiple: true, accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, 'data-fk': 'chat-photo-file', onchange: pickPhoto });
-    el.photo = h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'chat-photo', 'aria-label': '发图片', title: `发图片（一次最多 ${MAX_PHOTOS_PER_SEND} 张，和这次的文字一起发）`, onclick: () => el.photoInput.click() }, icon('chat-image'));
     el.attach = h('div', { class: 'ph-chat-attach', 'data-fk': 'chat-photo-preview', hidden: true });
     el.send = h('button', { type: 'button', class: 'ph-chat-send', 'data-fk': 'chat-send', 'aria-label': '发送', title: '发送（空着点 = 让 TA 接着说）', onclick: doSend }, icon('chat-send'));
     el.stop = h('button', { type: 'button', class: 'ph-chat-send ph-chat-stop', 'data-fk': 'chat-stop', 'aria-label': '停止', title: '停止（已经收到的会留下）', hidden: true, onclick: () => stopPhoneReply() }, icon('chat-stop'));
-    el.row = h('div', { class: 'ph-chat-inputrow' }, el.smile, el.photo, el.photoInput, el.ta, el.send, el.stop);
+    el.row = h('div', { class: 'ph-chat-inputrow' }, el.plus, el.photoInput, el.ta, el.send, el.stop);
     el.stickers = h('div', { class: 'ph-chat-stickers', 'data-fk': 'chat-stickers', hidden: true });
     el.hint = h('div', { class: 'ph-chat-notice ph-chat-hintbar', 'data-fk': 'chat-hint', role: 'status', hidden: true });
     el.why = h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-blocked', hidden: true });
     // 这个会话的回复在排队（2026-12-03）：一行小字，不 toast
-    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.attach, el.row, el.stickers);
+    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.attach, el.more, el.row, el.stickers);
     // 看大图的查看层：盖在聊天画面上（在手机壳里面），点一下或 Esc 关
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';   // 搜来的图是网上的地址：同样不带来源页、不带 cookie（本机的 data URL 不受影响）
@@ -204,6 +213,7 @@ export async function openRoom(id, { focus = null } = {}) {
     if (sid && sid !== id) roomLeft();
     sid = id;
     stickerOpen = false;
+    closeMore();
     locked = why;
     card = cards.get(s.cards[0]) ?? null;
     ctx.enterRoom(header(s));
@@ -318,6 +328,8 @@ function webImageContent(m) {
 function bubbleContent(m) {
     if (m.image) return photoContent(m);
     if (m.webimg) return webImageContent(m);
+    const tr = parseTransfer(m.content);
+    if (tr) return { node: transferCard(tr, m.role === 'user', !!cleanReceived(m.received), m.id), sticker: true, transfer: true };   // sticker: true = 沿用表情那套「没有气泡框」的规则
     const st = stickerFor(m);
     if (st) {
         const img = h('img', { class: 'ph-bub-img', alt: `[表情:${st.name}]`, title: st.name, draggable: false });
@@ -358,12 +370,12 @@ function bubbleRow(m, i, s, mine, pos) {
     }
     const me = m.role === 'user';
     const fav = favoriteAt(s, i);
-    const { node, sticker, photo } = bubbleContent(m);
+    const { node, sticker, photo, transfer } = bubbleContent(m);
     const meta = h('span', { class: 'ph-bub-meta' },
         fav ? h('span', { class: 'ph-bub-star', 'data-fk': 'bub-star', title: fav.note ? `已收藏：${fav.note}` : '已收藏', 'aria-label': '已收藏' }, icon('chat-star')) : null,
         h('time', null, clockText(m.at)));
     const bub = h('div', {
-        class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
+        class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${transfer ? ' ph-bub-transfer' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
         'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
         ...(groupOn && !me ? { 'data-from': fromOf(s, m) } : {}),
     }, node, meta);
@@ -510,7 +522,8 @@ function paintCompose() {
             el.why.textContent = blocked || '';
         }
     }
-    for (const b of [el.ta, el.smile, el.photo]) b.disabled = !!blocked;
+    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer]) b.disabled = !!blocked;
+    if (blocked || locked) closeMore();
     el.send.hidden = mineBusy;
     el.stop.hidden = !mineBusy;
     el.send.disabled = !!blocked || (!locked && !!modelBlock());
@@ -814,6 +827,105 @@ function closeViewer() {
     el.zoom?.reset();
     el.viewImg.removeAttribute('src');
     phoneNavChanged();
+}
+
+// ───────────────────────────── 「+」面板和转账 ─────────────────────────────
+
+/** 转账图标：圆里一对方向相反的箭头（内联 SVG，不用图片文件）。固定字符串，不含用户内容 */
+const TRANSFER_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M7.5 9.5h9m-2.5-2.5 2.5 2.5-2.5 2.5M16.5 14.5h-9m2.5-2.5-2.5 2.5 2.5 2.5"/></svg>';
+const CHECK_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12.3 2.7 2.7L16 9.6"/></svg>';
+const svgNode = html => { const s = h('span', { class: 'ph-transfer-ico' }); s.innerHTML = html; return s; };
+
+/**
+ * 「+」面板里的格子，一条一格（要加新项：在这里加一条，fk 沿用 / 新起一个 data-fk，run 写点了以后做什么；不用动别处）。
+ * expand = 这一格控制着一个展开的面板（带 aria-expanded）。disabled 的统一规则在 paintCompose（只读 / 停止保存时整排灰）
+ */
+const MORE_ITEMS = [
+    { key: 'smile', fk: 'chat-smile', label: '表情', icon: () => icon('chat-smile'), expand: true, run: () => toggleStickers() },
+    { key: 'photo', fk: 'chat-photo', label: '图片', title: `发图片（一次最多 ${MAX_PHOTOS_PER_SEND} 张，和这次的文字一起发）`, icon: () => icon('chat-image'), run: () => el.photoInput.click() },
+    { key: 'transfer', fk: 'chat-transfer', label: '转账', icon: () => svgNode(TRANSFER_SVG), run: () => doTransfer() },
+];
+
+let moreOpen = false;
+/** 点面板外面收起（只在展开时挂着；点「+」自己由它的 onclick 处理）。不登记后退层：它只是个小面板 */
+const moreOutside = e => { if (!el.more.contains(e.target) && !el.plus.contains(e.target)) closeMore(); };
+function toggleMore() {
+    if (moreOpen) { closeMore(); return; }
+    moreOpen = true;
+    el.more.hidden = false;
+    el.plus.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', moreOutside, true);
+    toBottom();
+}
+function closeMore() {
+    if (!moreOpen) return;
+    moreOpen = false;
+    el.more.hidden = true;
+    el.plus.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', moreOutside, true);
+}
+
+/** 转账表单（页内弹框）：金额必填（数字，最多两位小数），备注可空。返回 {amount, note}；取消 = null */
+function askTransfer() {
+    const { overlay, panel, close, result } = openDialog('chat-transfer-dialog', '转账');
+    const amount = h('input', { type: 'number', inputmode: 'decimal', min: '0.01', max: String(TRANSFER_MAX), step: '0.01', class: 'ph-chat-dlg-input', 'data-fk': 'chat-transfer-amount', placeholder: '金额（元）', 'aria-label': '金额' });
+    const note = h('input', { type: 'text', maxLength: TRANSFER_NOTE_MAX, class: 'ph-chat-dlg-input', 'data-fk': 'chat-transfer-note', placeholder: `备注（可不写，最多 ${TRANSFER_NOTE_MAX} 字）`, 'aria-label': '备注' });
+    const cancel = h('button', { type: 'button', 'data-fk': 'chat-transfer-cancel', onclick: () => close(null) }, '取消');
+    const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'chat-transfer-ok', disabled: true, onclick: () => { const a = parseAmountInput(amount.value); if (a != null) close({ amount: a, note: note.value }); } }, '转账');
+    const sync = () => { ok.disabled = parseAmountInput(amount.value) == null; };
+    amount.addEventListener('input', sync);
+    for (const i of [amount, note]) i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } });
+    panel.append(h('div', { class: 'bk-body imp-body' }, h('p', { class: 'dim' }, '只是个气泡样式，不是真的转账。'), amount, note), h('div', { class: 'bk-foot' }, cancel, ok));
+    document.body.append(overlay);
+    amount.focus();
+    return result;
+}
+
+/** 点「转账」格子：弹表单 → 确认后等同于用户发了一条内容为 [转账:金额 备注] 的消息（写入、触发回复、排队都走现成的路径）。输入框里的草稿不动 */
+async function doTransfer() {
+    const blockedNow = () => (!sid || locked || sending) ? true : false;
+    if (blockedNow()) return;
+    const why = phoneWriteBlocked();
+    if (why) { toast(why); return; }
+    if (isPhoneBusy() && phoneGen.sessionId === sid) { toast('对方正在回复，等一下再转账'); return; }
+    if (modelBlock()) { paintCompose(); return; }
+    const id = sid;
+    const form = await askTransfer();
+    if (!form || sid !== id || blockedNow() || phoneWriteBlocked()) return;
+    if (isPhoneBusy() && phoneGen.sessionId === id) return;
+    sending = true;
+    sendingId = id;
+    try {
+        try { await sendUserText(id, transferToken(form.amount, form.note)); }
+        catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+        toBottom();
+        sendingId = null;
+        startReply(id);
+    } finally { sending = false; sendingId = null; pumpQueue(); }
+}
+
+/** 转账卡片：上半橙底（图标 + 金额 + 备注），下半页脚「转账」。时间药丸由 CSS 落在页脚右侧。备注空时按谁发的写默认话 */
+function transferCard(tr, mine, received, msgId) {
+    // 已领取：橙色变浅发灰、图标换对勾、小字写「已收款」（对方的）/「已被领取」（我发的）。对方发的、还没领的：点一下 = 领取
+    const canTake = !mine && !received && !locked;
+    const note = received ? (mine ? '已被领取' : '已收款') : (tr.note || (mine ? '转账给对方' : '转账给你'));
+    let downAt = 0;
+    const card = h('div', { class: `ph-transfer${received ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-transfer', 'data-amount': tr.text, 'data-state': received ? 'received' : 'open',
+        ...(canTake ? { role: 'button', 'aria-label': `领取转账 ¥${tr.text}` } : {}) },
+        h('div', { class: 'ph-transfer-top' }, received ? svgNode(CHECK_SVG) : svgNode(TRANSFER_SVG),
+            h('div', { class: 'ph-transfer-txt' }, h('b', { class: 'ph-transfer-amt' }, `¥${tr.text}`), h('span', { class: 'ph-transfer-note' }, note))),
+        h('div', { class: 'ph-transfer-foot' }, '转账'));
+    if (canTake) {
+        // 只认短按 click：触屏长按（开菜单）松手后浏览器也会补一个 click，按下超过 450ms 的忽略；右键走 contextmenu 不产生 click
+        card.addEventListener('pointerdown', () => { downAt = Date.now(); });
+        card.addEventListener('click', async () => {
+            if (downAt && Date.now() - downAt > 450) return;
+            const i = sessionNow()?.messages.findIndex(x => x.id === msgId) ?? -1;
+            if (i < 0) return;
+            try { await receiveTransfer(sid, i); } catch (e) { toast(e?.message ?? String(e), 'error'); }
+        });
+    }
+    return card;
 }
 
 // ───────────────────────────── 表情面板 ─────────────────────────────

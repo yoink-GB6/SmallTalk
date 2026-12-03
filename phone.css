@@ -1937,3 +1937,37 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
 :root[data-theme="bubblegum"] .mu-bar-disc { color: var(--gum-pink-text); }
 :root[data-theme="bubblegum"] #phone button.mu-ly-line.cur { color: var(--accent); }
 /* ⟦/bubblegum⟧ */
+
+/* ═══ Chat：「+」面板和转账气泡（2026-12-03）═══
+   「+」面板：输入行上方一排「图标 + 文字」的格子（chat-room.js MORE_ITEMS），不随主题单写（只用 --dim / --accent / --line 这些变量）。
+   转账气泡：微信那种小卡片，五套主题同一套样式。气泡本身带 .ph-bub-sticker（沿用上面「去框的图片 / 表情气泡」那段统一规则：无底色无边框无内边距），
+   这里只管卡片本身，以及把时间药丸从「叠在图右下」改到页脚右侧（不盖住「转账」二字）。选择器多叠一个 .ph-bub-transfer 来压过那段的 !important（同样 !important、特异性更高）。 */
+.ph-chat-more { display: flex; gap: 4px; padding: 6px 0 8px; }
+#phone button.ph-chat-moreitem { flex: none; width: 64px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 2px; border-radius: var(--radius-card); font-size: 12px; color: var(--text); }
+#phone button.ph-chat-moreitem:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+#phone button.ph-chat-moreitem[aria-expanded="true"] { color: var(--accent); }
+.ph-chat-moreico { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: color-mix(in srgb, var(--dim) 14%, transparent); color: var(--dim); }
+.ph-chat-moreico .ph-ico svg, .ph-chat-moreico svg { width: 22px; height: 22px; }
+.ph-chat-dlg-input { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 0; font: inherit; }
+
+.ph-transfer { width: 200px; max-width: 100%; border-radius: 12px; overflow: hidden; background: #fff; color: #999; text-align: left; }
+.ph-transfer-top { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: #f79c1f; color: #fff; }
+.ph-transfer-ico { flex: none; display: grid; place-items: center; width: 34px; height: 34px; }
+.ph-transfer-ico svg { width: 34px; height: 34px; }
+.ph-transfer-txt { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.ph-transfer-amt { font-size: 18px; font-weight: 600; letter-spacing: .3px; }
+.ph-transfer-note { font-size: 12px; opacity: .92; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-transfer-foot { padding: 4px 12px 5px; font-size: 11px; color: #999; }
+.ph-transfer.takeable { cursor: pointer; }
+.ph-transfer.received .ph-transfer-top { background: #f9d9a6; }
+@media (prefers-color-scheme: dark) {
+  .ph-transfer { background: #2b2b2b; }
+  .ph-transfer-top { background: #c47a12; }
+  .ph-transfer.received .ph-transfer-top { background: #6b5636; color: #e4d6bf; }
+  .ph-transfer-foot { color: #8a8a8a; }
+}
+.ph-bub.ph-bub-sticker.ph-bub-transfer > .ph-bub-meta {
+  right: 10px !important; bottom: 4px !important; padding: 0 !important; background: none !important; color: #999 !important; font-size: 10px !important;
+}
+.ph-bub.ph-bub-sticker.ph-bub-transfer > .ph-bub-meta .ph-bub-star { color: #f79c1f; }
+.ph-bub.ph-bub-flash.ph-bub-transfer { border-radius: 12px !important; }

@@ -27,6 +27,7 @@ import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS,
 import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
 import { webImageRule, pagesBlock } from './phone-web.js';
 import { phoneTimeText } from './phone-auto.js';
+import { TRANSFER_RULE, transferHistoryText } from './phone-transfer.js';
 import { charAvatarLine, cleanAvatarDesc, avatarRule, groupAvatarRule } from './phone-avatar.js';
 import { mergeTimeline } from './phone-moments.js';
 import { CALENDAR_RULE } from './phone-calendar.js';
@@ -45,7 +46,7 @@ const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 export function fixedRules({ appoint, webImage, group = false }) {
     // 群聊（2026-11-30）：换头像的标记换的是【群头像】，规则换成群的那一版（groupAvatarRule）；同样平时 / 自动都拼
     // 群聊（2026-12-03）：再加一段演绎里成员变动的标记规则（MEMBER_RULE），同样平时 / 自动都拼（执行只在用户亲手发消息的那次回复里，phone-gen.js）
-    return { ...(appoint ? { appointRule: CALENDAR_RULE } : {}), avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage), ...(group ? { memberRule: MEMBER_RULE } : {}) };
+    return { ...(appoint ? { appointRule: CALENDAR_RULE } : {}), avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage), transferRule: TRANSFER_RULE, ...(group ? { memberRule: MEMBER_RULE } : {}) };
 }
 
 /** 「对方正在听歌」进请求时的长度上限（按码点）：歌名、歌手各 80，当前那句歌词 100（歌词文件是用户导入的，一行可能很长） */
@@ -134,7 +135,7 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
             continue;
         }
         const st = m.sticker ? byId.get(m.sticker) : null;
-        const raw = st ? stickerToken(st.name) : m.content;
+        const raw = st ? stickerToken(st.name) : transferHistoryText(m.content, m.received);   // 已领取的转账带「（已收款）」
         // 群聊：成员说的每一行写成「名字：内容」（和要它输出的格式一样，示范比说明管用）；用户的照旧
         const text = speakerLabel && m.role === 'assistant' ? `${speakerLabel(m.from)}：${raw}` : raw;
         const piece = m.image ? { text, image: m.image } : { text };
@@ -258,6 +259,8 @@ export function buildPhonePrompt(args) {
     if (typeof args.appointRule === 'string' && args.appointRule) parts.push(args.appointRule);
     // 换头像的规则（args.avatarRule，phone-avatar.js avatarRule；2026-11-30 起平时的请求和自动请求都传，见 fixedRules）：同样是固定的字、固定的位置
     if (typeof args.avatarRule === 'string' && args.avatarRule) parts.push(args.avatarRule);
+    // 转账的规则（args.transferRule，2026-12-03，fixedRules 平时 / 自动都传）：固定的字、固定的位置（换头像规则后面）
+    if (typeof args.transferRule === 'string' && args.transferRule) parts.push(args.transferRule);
     // 群里演绎的成员变动标记（args.memberRule，2026-12-03，fixedRules 只给群）：固定的字、固定的位置
     if (typeof args.memberRule === 'string' && args.memberRule) parts.push(args.memberRule);
     if (preset.stickers && stickers.length) {

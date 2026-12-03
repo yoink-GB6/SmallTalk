@@ -395,7 +395,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const avatar = !auto && bubbles.length ? await resolveAvatar(pickAvatarAction(split.avatar, { webImage: ctx.args.webImage, ...(ctx.args.webSources ? { sources: ctx.args.webSources } : {}) }), session, phoneGen.abort.signal) : null;
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
         if (!bubbles.length && skipLines && auto && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
-        if (!bubbles.length && !memberMarks.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
+        // [收款]（2026-12-03，phone-transfer.js）：平时的请求里（含重新生成：它不像成员变动那样不可逆，和换头像标记同一条线）执行；自动请求 / 接话请求不执行
+        const receipt = !auto && split.receipts > 0;
+        if (!bubbles.length && !memberMarks.length && !receipt) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
         // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
@@ -409,7 +411,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
             names: Object.fromEntries(g.labels),
             cardIds: await existingCardIds(),
         } : null;
-        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members,
+        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members, receipt,
             ...(auto && !member ? { auto: true, at: auto.at } : {}) });
         return { ok: !error, added: bubbles.length, replaced, aborted, ...(error ? { error } : {}), notes };
     } catch (e) {

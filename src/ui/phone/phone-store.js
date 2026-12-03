@@ -40,6 +40,7 @@ import {
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
 import { userParts } from '../../phone-reply.js';
+import { parseTransfer, markLatestReceived, cleanReceived } from '../../phone-transfer.js';
 import { autoBaseAt, normalizeAutoSettings, bumpUsage } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
 import { adoptCalendar, reloadCalendarFromStore } from './calendar-store.js';   // 循环依赖（calendar-store 也 import 这里）：只在函数体里调用
@@ -631,11 +632,12 @@ export async function sendUserSticker(id, stickerId) {
  *     和气泡在同一次写里；旧头像图（不再被这个会话引用）由 updateSession 在同一个事务里删掉。parts 为空时同样不换。
  *   avatarSeen：这次请求带了「对方刚换了头像」的提醒（值 = 那次换头像的时间）：记到会话上，下一次就不再带。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false } = {}) {
+    // receipt（2026-12-03，phone-transfer.js）：回复里有 [收款] 标记 → 在同一次写里把「最近一条还没领取的、我发的转账」标成已领取（没有就忽略）；只有标记没有气泡也写
     // members（2026-12-03，phone-group.js「演绎里的成员变动」）：{marks, idOf: {称呼: 卡 id}, names: {卡 id: 称呼}, cardIds: Set} —— 只有用户亲手发消息的那次群聊回复（不是重新生成）才给。
     //   在【这个事务里】按现读的会话排（planMemberMarks）：变动和气泡一起写，通知条在它出现的位置；被踢 / 退群的人这批里后面的话丢掉。只有标记没有气泡也写。
     const marks = members?.marks?.length && at == null ? members.marks : [];
-    if (!parts.length && !marks.length) return getSession(id);
+    if (!parts.length && !marks.length && !receipt) return getSession(id);
     const now = new Date();
     const newImages = avatar?.img ? [avatar.img] : [];
     return updateSession(id, s => {
@@ -652,7 +654,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
             const plan = marks.length && isGroupChat(s)
                 ? planMemberMarks(s, parts, marks, { idOf: name => members.idOf?.[name] ?? null, cardExists: cid => !!members.cardIds?.has(cid) })
                 : { items: parts.map(b => ({ bubble: b })), ops: 0 };
-            if (!plan.items.length) return s;
+            if (!plan.items.length) return receipt ? withReceipt(s, now.getTime()) : s;
             const times = replyTimes(plan.items.map(x => x.bubble ?? { notice: true }), { now: now.getTime(), lastAt: sessionLastAt(s, { skipIds: skip }), start: oldFirst, rand: paceRand });
             msgs = [];
             plan.items.forEach((x, i) => {
@@ -669,9 +671,29 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         }
         let n = replaceBatch(base, replaceIds, msgs, { now, newId: uid });
         n = withChatAvatar(n, avatar);
+        if (receipt) n = withReceipt(n, now.getTime());
         if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
         return markAsRead ? markRead(n) : n;
     }, { newImages, ...(calendarMarks.length ? { calendar: (rec, s) => (sessionTarget(s) ? addCharEvents(rec, calendarMarks, { cardId: sessionTarget(s), now: now.getTime(), newId: uid }) : rec) } : {}) });   // 群里订的事 = 和这个群约的（对象 'g:<会话 id>'，2026-11-30）
+}
+
+/** 最近一条还没领的、我发的转账标成已领取；没有 = 原对象 */
+function withReceipt(s, at) {
+    const msgs = markLatestReceived(s.messages, at);
+    return msgs ? { ...s, messages: msgs } : s;
+}
+
+/** 领取对方发的转账（用户点卡片）：第 i 个气泡必须是对方发的、合法的、还没领的转账；不发任何请求。返回 true = 这次真的领了 */
+export async function receiveTransfer(id, i) {
+    await requireUnlocked(id);
+    let done = false;
+    await updateSession(id, s => {
+        const m = s.messages[i];
+        if (!m || m.role !== 'assistant' || !parseTransfer(m.content) || cleanReceived(m.received)) return s;
+        done = true;
+        return { ...s, messages: s.messages.map((x, k) => (k === i ? { ...x, received: Date.now() } : x)) };
+    });
+    return done;
 }
 
 /** 错开气泡时间用的随机数（测试可以换掉，见 phone-pace.js） */

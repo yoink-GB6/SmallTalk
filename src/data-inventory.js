@@ -328,7 +328,7 @@ export const STORE_KEYS = {
     },
     phonechat: {
         key: 'phonechat:<sessionId>', what: '一个手机会话（PhoneSession）：引用的卡 cards（数组，单聊一张；一张卡只有一个会话，恢复时容忍多个）、好友验证消息 intro（每次发送都进提示）、聊天预设 presetId（不写 = 默认）、'
-            + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
+            + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true；转账气泡上可选的 received = 转账已领取的时间（毫秒），随会话进备份）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
             + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、日历的「已处理到」handledUntil（2026-11-30，当前状态，见 phoneCalHandled 那一行）；'
             + '旧版本的 appointments（2026-11-29 偷偷存的约定）读到时留着，第一次读日历时迁进 phonecal、从会话上去掉（新代码不再写它）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,

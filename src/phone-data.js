@@ -17,6 +17,7 @@ import { normalizeAutoSettings, normalizeAutoUsage } from './phone-auto.js';
 import { normalizeLegacyAppointments, normalizeHandledUntil } from './phone-calendar.js';
 import { cleanAvatarDesc, normalizeChatAvatar, normalizeAvatarSeen, userAvatarLine } from './phone-avatar.js';
 import { isGroupChat, isPrivateChat } from './phone-kind.js';
+import { parseTransfer, cleanReceived } from './phone-transfer.js';
 import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, normalizeNotice } from './phone-group.js';
 export { isGroupChat, isPrivateChat };
 
@@ -610,7 +611,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -644,6 +645,8 @@ export function normalizeMessages(list) {
         if (m.role === 'assistant') { const wi = cleanWebImg(m.webimg); if (wi) e.webimg = wi; }
         // 主动发来的气泡（2026-11-29）：只认 assistant 上的 true（数「连着主动发了几批没回」用）
         if (m.role === 'assistant' && m.auto === true) e.auto = true;
+        // 转账已领取（2026-12-03，phone-transfer.js）：只认转账气泡上的有限正数，坏了 = 当没领
+        { const rc = cleanReceived(m.received); if (rc && parseTransfer(m.content)) e.received = rc; }
         // 群通知（2026-12-03，phone-group.js「群通知条」）：只认 system 行上的 {kind, cards}；坏了 = 丢掉这个字段（这一行退回普通灰字）
         if (m.role === 'system') { const nt = normalizeNotice(m.notice); if (nt) e.notice = nt; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
@@ -823,6 +826,7 @@ export const PREVIEW_MAX = 40;
 export function previewOf(m) {
     if (!m) return '';
     if (m.image || m.webimg) return PHOTO_TOKEN;
+    { const t = parseTransfer(m.content); if (t) return `[转账] ¥${t.text}`; }
     if (m.sticker || /^\[表情[:：][^\]]*\]$/.test(m.content)) return '[表情]';
     const flat = String(m.content).replace(/\s+/g, ' ').trim();
     const chars = Array.from(flat);
