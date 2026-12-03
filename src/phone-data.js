@@ -74,8 +74,10 @@ export const LEGACY_CONTEXT_TOKENS = 16000;
 export const DEFAULT_REPLY_TOKENS = 400;
 
 /**
- * 旧版本内置默认预设的 system 原文（没有「按设定判断自己懂多少」那一句）。存下来的默认预设里 system 恰好等于其中之一 = 用户没改过它
- * （存的是整份拷贝，所以光靠「有没有存」分不出来），读入时换成现在的默认，这样没改过的人自动拿到新加的话；改过的（哪怕只改一个字）原样不动。
+ * 以前出过厂的默认 system 原文。存下来的默认预设里 system 恰好等于其中之一 = 用户没改过它
+ * （存的是整份拷贝，所以光靠「有没有存」分不出来），读入时换成现在的默认；改过的（哪怕只改一个字）原样不动。
+ * 三版：最早的（和现在的默认相同）、加了「懂多少」一句的、再加「脾气」「留意时间」的。
+ * 后两版里那几句现在归 traits（性子和习惯），所以换成新默认 = system 回到只有框架，traits 另拿默认。
  */
 const LEGACY_SYSTEMS = Object.freeze([[
     '你是{{char}}，正在用手机和{{user}}发消息聊天。',
@@ -89,7 +91,7 @@ const LEGACY_SYSTEMS = Object.freeze([[
     '关于{{user}}：',
     '{{persona}}',
 ].join('\n'), [
-    // 2026-12-03 以前的默认（只有「懂多少」那句，没有「有自己的脾气」和「留意时间」）
+    // 2026-12-03 以前的默认（只有「懂多少」那句）
     '你是{{char}}，正在用手机和{{user}}发消息聊天。',
     '按{{char}}的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
     '',
@@ -101,7 +103,29 @@ const LEGACY_SYSTEMS = Object.freeze([[
     '',
     '关于{{user}}：',
     '{{persona}}',
+].join('\n'), [
+    // 2026-12-03 白天的默认（「懂多少」「脾气」「留意时间」三句都写在 system 里）
+    '你是{{char}}，正在用手机和{{user}}发消息聊天。',
+    '按{{char}}的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
+    '{{char}}有自己的脾气和底线：{{user}}提的要求（比如让换个丢人的形象、交代自己的糗事）不必有求必应，按性格决定是答应、拒绝、讨价还价还是打岔糊弄过去；被说服了、被哄好了、被拿住把柄了再松口也可以。没有真的答应，就不要照做。',
+    '留意时间：每次最后会告诉你现在几点、对方这次隔了多久才回；聊天记录里隔得久的地方有一行「—— 过了多久 · 日期时间 ——」（那是记录里的分隔，不是消息，不要照着写）。可以像真人一样自然地对时间有反应——隔了很久才回、秒回、深夜还没睡、一大早就来找你——但不要每次都提时间。',
+    '',
+    '关于{{char}}：',
+    '{{description}}',
+    '{{personality}}',
+    '',
+    '{{scenario}}',
+    '',
+    '关于{{user}}：',
+    '{{persona}}',
 ].join('\n')]);
+
+/** 「性子和习惯」的默认（2026-12-03）：私聊和群聊都拼在开头那段后面（群里是多个角色，所以不用 {{char}} / {{user}}，说「你」和「对方」） */
+export const DEFAULT_TRAITS = [
+    '按角色的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
+    '你有自己的脾气和底线：对方提的要求（比如让你换个丢人的形象、交代自己的糗事）不必有求必应，按性格决定是答应、拒绝、讨价还价还是打岔糊弄过去；被说服了、被哄好了、被拿住把柄了再松口也可以。没有真的答应，就不要照做。',
+    '留意时间：每次最后会告诉你现在几点、对方这次隔了多久才回；聊天记录里隔得久的地方有一行「—— 过了多久 · 日期时间 ——」（那是记录里的分隔，不是消息，不要照着写）。可以像真人一样自然地对时间有反应——隔了很久才回、秒回、深夜还没睡、一大早就来找你——但不要每次都提时间。',
+].join('\n');
 
 /** 内置默认预设（草稿，暂定；见 types.js ChatPreset 下面的原文）。冻结，不要原地改它 */
 export const DEFAULT_CHAT_PRESET = Object.freeze({
@@ -111,12 +135,6 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
     updatedAt: '',
     system: [
         '你是{{char}}，正在用手机和{{user}}发消息聊天。',
-        // 2026-11-29 用户要的：角色不该全知全能。按设定判断自己懂多少，不懂的就像真人一样说不知道
-        '按{{char}}的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
-        // 2026-12-03 用户要的：角色不是让干啥干啥；时间观念那段也从程序的固定规则挪到这里
-        // （这两样是角色的性子，归预设，用户看得见改得了；写约定 / 换头像那类"程序调用"的标记才归固定规则。群聊不用这段 system，phone-prompt.js 另拼）
-        '{{char}}有自己的脾气和底线：{{user}}提的要求（比如让换个丢人的形象、交代自己的糗事）不必有求必应，按性格决定是答应、拒绝、讨价还价还是打岔糊弄过去；被说服了、被哄好了、被拿住把柄了再松口也可以。没有真的答应，就不要照做。',
-        '留意时间：每次最后会告诉你现在几点、对方这次隔了多久才回；聊天记录里隔得久的地方有一行「—— 过了多久 · 日期时间 ——」（那是记录里的分隔，不是消息，不要照着写）。可以像真人一样自然地对时间有反应——隔了很久才回、秒回、深夜还没睡、一大早就来找你——但不要每次都提时间。',
         '',
         '关于{{char}}：',
         '{{description}}',
@@ -127,6 +145,7 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
         '关于{{user}}：',
         '{{persona}}',
     ].join('\n'),
+    traits: DEFAULT_TRAITS,
     format: '像真人用手机发消息那样回：口语、简短、自然。一次发 1 到 {{maxBubbles}} 条，每条单独占一行。\n'
         + '不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。\n'
         // 2026-11-29 用户要求「只输出模仿真实聊天软件里会出现的消息」：RP 卡的设定常要求带状态栏 / 折叠块 / 固定格式，
@@ -145,7 +164,7 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
 //   memory：手机聊天的外置记忆（用户的想法：复用 RP 那套，改成「每 10 轮对话压一段」，大概 {enabled, every: 10}）；
 //   proactive / moments / group：主动消息、朋友圈、拉群
 // webImage / webPage（2026-11-29，types.js「角色搜图」「发网址」）：两个开关，默认开；只在关掉时才写 false（默认值不写字段，没动过它们的人存储形状不变）
-const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'format', 'maxBubbles', 'stickers', 'stickerHint', 'history', 'contextTokens', 'timeHint', 'params', 'webImage', 'webPage']);
+const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'traits', 'format', 'maxBubbles', 'stickers', 'stickerHint', 'history', 'contextTokens', 'timeHint', 'params', 'webImage', 'webPage']);
 
 /** 数字字段：不是有限数 = 默认值；有小数的取整；超范围夹回来 */
 function clampInt(v, { min, max, def }) {
@@ -168,6 +187,8 @@ export function normalizeChatPreset(p) {
         createdAt: isStr(p.createdAt) ? p.createdAt : '',
         updatedAt: isStr(p.updatedAt) ? p.updatedAt : '',
         system: isStr(p.system) && !LEGACY_SYSTEMS.includes(p.system) ? p.system : d.system,
+        // traits：空字符串 = 用户清空了，尊重；缺了 / 不是字符串 = 默认
+        traits: isStr(p.traits) ? p.traits : d.traits,
         format: isStr(p.format) ? p.format : d.format,
         maxBubbles: clampInt(p.maxBubbles, PRESET_NUMBERS.maxBubbles),
         stickers: typeof p.stickers === 'boolean' ? p.stickers : d.stickers,

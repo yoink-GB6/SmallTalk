@@ -42,7 +42,7 @@ export function makePreset() {
 
     // ── 三段文字 ──
     function textField(key, label, hint) {
-        const ta = h('textarea', { class: 'ph-me-textarea', rows: key === 'system' ? 9 : 5, spellcheck: false, 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
+        const ta = h('textarea', { class: 'ph-me-textarea', rows: key === 'system' ? 9 : key === 'traits' ? 7 : 5, spellcheck: false, 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
         ta.addEventListener('change', () => save({ [key]: ta.value }, [key]));
         fields[key] = { sync: (p, force) => { if (force || document.activeElement !== ta) ta.value = p[key]; } };
         return h('label', { class: 'ph-me-field' }, h('span', { class: 'ph-me-label' }, label), ta, h('span', { class: 'ph-me-hint' }, hint));
@@ -116,6 +116,7 @@ export function makePreset() {
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'preset' }, note,
         h('p', { class: 'ph-me-dim' }, '这一份预设对所有好友生效。改完离开输入框就保存。'),
         textField('system', '系统提示', '给模型的开场设定：它是谁、对方是谁。可用占位符：{{char}}（角色名）、{{user}}（你的名字）、{{description}}、{{personality}}、{{scenario}}、{{persona}}；其他酒馆宏也照常替换。'),
+        textField('traits', '性子和习惯', '私聊和群聊都会带上，紧跟在上面那段后面：角色懂多少、有没有脾气、留不留意时间之类。群里是好几个角色，所以这里写「你」和「对方」，不要用 {{char}}、{{user}}。留空 = 不带。'),
         textField('format', '怎么回', '告诉模型怎么回：发短消息、一行一条。只认一个占位符：{{maxBubbles}}（换成下面「一次最多几条」的数字）。'),
         boolField('stickers', '让对方发表情', '打开且表情库里有表情时，才会附上下面那段表情提示。'),
         textField('stickerHint', '表情提示', '告诉模型有哪些表情可以发。只认一个占位符：{{stickers}}（换成表情名字的列表；只发名字，不发描述）。'),

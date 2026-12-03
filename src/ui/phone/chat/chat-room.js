@@ -20,6 +20,10 @@
 // 发图片（2026-11-29，types.js「发图片」）：表情按钮旁边的「图片」按钮选图 → 先处理好（pick-image.js，kind 'photo'）暂放在输入框上面（按会话分开，只在内存里），
 //   点发送时和文字一起发：图片气泡在前、文字在后。可以多选，一次最多 9 张（每张一个气泡，按选择顺序）。图片气泡点一下 = 手机壳里的查看层看大图；长按菜单里没有「复制」「编辑」。
 //
+// 发送排队（2026-12-03，docs/NOTES.md「手机：发送排队」）：手机里别处正在请求（别的会话的回复、主动消息、日历、朋友圈、成员变动后的接话）时点发送，
+//   气泡照常立刻写进会话，回复请求排进 phone-gen.js replyQueue（每个会话最多一项、先进先出、只在内存里），等手机空下来由 pumpQueue 一个一个发；
+//   排着的那次就是一次平时的 startReply（执行隐藏标记、带「正在听歌」……，不算每日次数）。本会话自己正在回复时发送键仍是「停止」（不排队，原因见 doSend）。
+//
 // UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
 import { h, toast } from '../../dom.js';
@@ -29,7 +33,7 @@ import {
     phoneMem, getSession, getImage, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites,
 } from '../phone-store.js';
-import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked } from '../phone-gen.js';
+import { phoneReply, stopPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, INTRO_MAX } from '../../../phone-data.js';
 import { avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
@@ -69,6 +73,8 @@ const hints = new Map();
 /** 点了发送、到 startReply 把请求发出去之前的这一小段（要等用户消息落盘）：再点一次 / 再按 Enter 都不处理。
  *  为什么：doSend 先清空输入框再 await 写入，这时发送键还没变「停止」，第二下点击读到空文本、会跳过写入直接请求回复，请求抢在用户消息落盘前发出，模型回的就是没看到这句话的旧内容 */
 let sending = false;
+/** 正在写用户消息的那个会话（sending 期间）：pumpQueue 不在这时发它排着的那一项——等这条写进去再一起发，免得请求拼在这条落盘之前（模型看不到它，之后还得再发一次） */
+let sendingId = null;
 /** 断网失败后「连上了自动重发一次」的等待：{id, sig, fn}。sig = 失败时这个会话的样子（条数 + 最后一条的 id），回来时对不上就不发（用户期间改过 / 清空过 / 发过新的） */
 let waitOnline = null;
 /** 每个会话最近一次请求是不是「重新生成」（重试 / 自动重发要沿用） */
@@ -136,7 +142,9 @@ export function buildRoom(c) {
     el.stickers = h('div', { class: 'ph-chat-stickers', 'data-fk': 'chat-stickers', hidden: true });
     el.hint = h('div', { class: 'ph-chat-notice ph-chat-hintbar', 'data-fk': 'chat-hint', role: 'status', hidden: true });
     el.why = h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-blocked', hidden: true });
-    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.attach, el.row, el.stickers);
+    // 这个会话的回复在排队（2026-12-03）：一行小字，不 toast
+    el.queued = h('p', { class: 'ph-chat-queued', 'data-fk': 'chat-queued', role: 'status', hidden: true }, '前面还有回复在进行，轮到后自动发');
+    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.queued, el.attach, el.row, el.stickers);
     // 看大图的查看层：盖在聊天画面上（在手机壳里面），点一下或 Esc 关
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';   // 搜来的图是网上的地址：同样不带来源页、不带 cookie（本机的 data URL 不受影响）
@@ -149,9 +157,13 @@ export function buildRoom(c) {
     el.ta.addEventListener('input', () => { fitInput(); if (sid) drafts.set(sid, el.ta.value); });
     // 回车一律是换行（电脑和手机一样，和 RP 的输入框一致），发送只靠发送按钮，没有快捷键
     // 接口列表读回来 / 变了：「模型没配好」那行提示跟着变（打开会话时列表可能还在读）
-    onEndpointsChange(() => { if (sid) paintCompose(); });
+    onEndpointsChange(() => { if (sid) paintCompose(); pumpQueue(); });   // 列表读回来了：排在队首、在等「接口列表还在读」的那一项可以发了
+    // 发送排队（2026-12-03）：手机的一次请求结束 → 发下一个排着的；被顶走写入权 → 排着的清掉（phone-gen.js 已清，这里只重画）
+    onPhoneIdle(() => pumpQueue());
+    addEventListener('smalltalk:writer-lost', () => { replyQueue.clear(); if (sid) paintCompose(); });
     // 手机的数据变了：只管和这个会话有关的
     onPhoneChange(({ what, id }) => {
+        if (what === 'reload') replyQueue.clear();   // 恢复备份后重读：排着的全部作废（会话可能都换了），不补发
         if (!sid) return;
         if (what === 'session' && id === sid) {
             render(); readIfShowing();
@@ -414,7 +426,7 @@ async function render({ bottom } = {}) {
     });
     if (!shown.length) nodes.push(h('p', { class: 'ph-chat-hint', 'data-fk': 'chat-room-empty' }, locked ? '没有聊天记录。' : '还没有消息。说点什么吧——一行一个气泡。'));
     // 「重新生成」：最后一批回复下面的一个小 ↻（替换这一批，用户定的）。卡删了、正在回复时不出
-    if (!locked && !isPhoneBusy() && lastBatch(s.messages).length) {
+    if (!locked && !isPhoneBusy() && !replyQueue.has(id) && lastBatch(s.messages).length) {   // 这个会话有排着的回复（2026-12-03）也不出
         nodes.push(h('div', { class: 'ph-bub-regen-row' },
             h('button', { type: 'button', class: 'ph-bub-regen', 'data-fk': 'chat-regen', title: '重新生成（替换最后这一批回复）', 'aria-label': '重新生成',
                 disabled: !!phoneWriteBlocked(), onclick: () => startReply(id, { regenerate: true }) }, icon('chat-regen'))));
@@ -471,7 +483,8 @@ function modelBlock() {
 function paintCompose() {
     const blocked = phoneWriteBlocked();
     const mineBusy = isPhoneBusy() && phoneGen.sessionId === sid;
-    const otherBusy = isPhoneBusy() && !mineBusy;
+    // 别处正忙（2026-12-03 起）不再灰掉发送键、也不写「等那边结束再发」：照常发，回复排队（el.queued 那行）
+    const queuedHere = !!sid && replyQueue.has(sid);
     if (locked) {
         el.row.hidden = true;
         el.stickers.hidden = true;
@@ -491,14 +504,15 @@ function paintCompose() {
                 h('button', { type: 'button', class: 'ph-chat-nomodel-btn', 'data-fk': 'chat-nomodel-pick', onclick: () => ctx.openMeModel() }, '给手机选模型'));
         } else {
             el.why.dataset.fk = 'chat-blocked';
-            el.why.hidden = !blocked && !otherBusy;
-            el.why.textContent = blocked || (otherBusy ? '手机里正在给别的好友回复，等那边结束再发。' : '');
+            el.why.hidden = !blocked;
+            el.why.textContent = blocked || '';
         }
     }
+    el.queued.hidden = !queuedHere || !!locked;
     for (const b of [el.ta, el.smile, el.photo]) b.disabled = !!blocked;
     el.send.hidden = mineBusy;
     el.stop.hidden = !mineBusy;
-    el.send.disabled = !!blocked || otherBusy || (!locked && !!modelBlock());
+    el.send.disabled = !!blocked || (!locked && !!modelBlock());
     // 发送时的提示（不是错误：比如「这个接口不能看图」）
     const hint = sid ? hints.get(sid) : null;
     el.hint.hidden = !hint;
@@ -511,7 +525,7 @@ function paintCompose() {
     el.notice.hidden = !nt;
     if (nt) {
         el.notice.replaceChildren(h('span', { 'data-fk': 'chat-notice-text' }, nt),
-            !locked ? h('button', { type: 'button', 'data-fk': 'chat-retry', disabled: !!blocked || isPhoneBusy(), onclick: () => startReply(sid, { regenerate: regens.get(sid) === true }) }, '重试') : null,
+            !locked ? h('button', { type: 'button', 'data-fk': 'chat-retry', disabled: !!blocked || isPhoneBusy() || queuedHere, onclick: () => startReply(sid, { regenerate: regens.get(sid) === true }) }, '重试') : null,
             h('button', { type: 'button', class: 'ph-chat-notice-x', 'data-fk': 'chat-notice-close', 'aria-label': '关掉这条提示', onclick: () => { notices.delete(sid); paintCompose(); } }, '×'));
     }
 }
@@ -537,10 +551,14 @@ async function doSend() {
     if (!sid || locked || sending) return;
     const why = phoneWriteBlocked();
     if (why) { toast(why); return; }
-    if (isPhoneBusy()) return;                 // 发送键这时是「停止」或灰的；Enter 也一样不发，文字留在框里
+    // 本会话自己正在回复：发送键这时是「停止」，不发、文字留在框里（2026-12-03 排队时考虑过「也写进去、等这次结束再发」，没做：
+    // 回复是接在会话末尾写的（phone-store.js appendReply），会落在新消息【后面】——看着像在回新消息；而且「还没被回过的」图片 / 网址只认最后一条 assistant 之后的用户气泡
+    // （phone-photo.js freshPhotoIds、phone-web.js freshUserTexts），新消息里的图和网址模型就永远看不到了）。别处正忙 = 照常发，回复排队（startReply）
+    if (isPhoneBusy() && phoneGen.sessionId === sid) return;
     if (modelBlock()) { paintCompose(); return; }   // 手机用的模型没配好：Enter 也不发（文字留在框里），提示行上有去选模型的按钮
     sending = true;
-    try { await sendAndReply(); } finally { sending = false; }
+    sendingId = sid;
+    try { await sendAndReply(); } finally { sending = false; sendingId = null; pumpQueue(); }   // 没写成时：队首若是这个会话，刚才被挡着，现在可以发了
 }
 
 async function sendAndReply() {
@@ -562,7 +580,8 @@ async function sendAndReply() {
         return;
     }
     toBottom();
-    startReply(id);   // 它的第一个 await 之前就同步立起了忙碌标记，所以返回后 sending 可以放开：发送键已经是「停止」
+    sendingId = null;   // 这条已经落盘：排着的这个会话可以发了（startReply 里可能直接排队 / 由 pumpQueue 发）
+    startReply(id);   // 手机空着：它的第一个 await 之前就同步立起了忙碌标记，返回后 sending 可以放开（发送键已经是「停止」）；别处正忙：排队
 }
 
 /**
@@ -570,9 +589,17 @@ async function sendAndReply() {
  * @param {string} id
  * @param {{regenerate?: boolean}} [o]
  */
-export async function startReply(id, { regenerate = false, auto = false, member = null } = {}) {
-    if (isPhoneBusy()) { if (!member) toast('手机里正在回复，等这次结束再发'); return; }
-    if (!auto && !member) cancelWaitOnline();             // 用户自己点了重试 / 发了新消息：不再等断网恢复
+export async function startReply(id, { regenerate = false, auto = false, member = null, queued = false } = {}) {
+    // 发送排队（2026-12-03）：手机正忙、或已经有排着的（先来先发）→ 排进 replyQueue，不拦、不 toast。
+    // 排的只有「平时的回复」：成员变动后的接话不排（它的条件 memberChangeBlocked 已经把「忙 / 有排队」挡掉了）；重新生成 / 带替换的重试不排（那两个按钮在忙时本来就不能点）。
+    // queued = pumpQueue 发的那一次：已经轮到它了，不再看队列
+    if (!queued && !member && (isPhoneBusy() || phoneQueued())) {
+        if (regenerate) { toast('手机里正在回复，等这次结束再试'); return; }
+        enqueueReply(id, { auto });
+        return;
+    }
+    if (isPhoneBusy()) return;                 // 成员变动后的接话 / 队列发的那次碰上忙（理论上不会）：不发
+    if (!auto && !member && !queued) cancelWaitOnline();   // 用户自己点了重试 / 发了新消息：不再等断网恢复（排着的那次在排进去时已经取消过了）
     notices.delete(id);
     hints.delete(id);
     regens.set(id, regenerate);                // 重试 / 断网后的自动重发沿用同一个选项（重新生成失败了，重试仍是替换，不是再接一批）
@@ -613,6 +640,53 @@ export async function startReply(id, { regenerate = false, auto = false, member 
     }
     if (sid) await render();                   // 不管开着的是哪个会话：忙碌结束了，发送键 / ↻ 要恢复
     if (r.added > 0 && !ctx.isShowing(id)) notifyReply(id, r.added);
+}
+
+/**
+ * 排一项（startReply 在手机正忙时调）：每个会话最多一项（已经在排 = 什么都不加，轮到时按那一刻会话里的全部内容发一次）。
+ * 用户发了新的：这个会话的失败提示清掉、断网自动重发取消（同不排队时 startReply 的做法）；断网恢复后的自动重发（auto）排进来时不取消别的。
+ */
+function enqueueReply(id, { auto = false } = {}) {
+    if (!auto) cancelWaitOnline();
+    notices.delete(id);
+    replyQueue.add(id);
+    if (sid === id) render();                  // 「在等」那行出来、↻ 收起来
+    pumpQueue();                               // 手机其实空着（队首在等接口列表之类）：试一下
+}
+
+let pumping = false, pumpAgain = false;
+/**
+ * 发队首那一项（手机一次请求结束、接口列表读回来、排进新的一项、发送写完时调；没有定时器）。整个手机同一时间仍然只有一个请求：
+ *   - 手机正忙 / 接口列表还在读 / 队首正在写用户消息（sendingId）→ 先不发，等下一次调用（这几样结束时都会再调到这里）；
+ *   - 只读 / 停止保存 / 正在恢复 → 整个队列清掉（好不了；恢复完会话可能都换了），不发、不弹框；
+ *   - 这一项的会话不在了 / 卡删了 / 手机用的模型没配好 → 丢掉这一项，接着看下一项；
+ *   - 都没问题 → 拿出来，同步调 startReply（phoneReply 第一个 await 之前就立起忙碌标记，中间没有空隙让自动请求插进来）。
+ * 失败（报错、一个字没收到）走 startReply 平时的处理（失败提示 / 断网等 online），不重新入队；一次只拿一项，所以不会自己反复重发。
+ * 自动请求那边（phone-auto.js gate、朋友圈回应、成员接话、头像描述）把「队列不空」当成忙，所以队列空了才轮到它们。
+ */
+async function pumpQueue() {
+    if (pumping) { pumpAgain = true; return; }
+    pumping = true;
+    try {
+        for (;;) {
+            pumpAgain = false;
+            const id = replyQueue.peek();
+            if (!id || isPhoneBusy() || endpointsLoading() || id === sendingId) return;
+            const blocked = phoneWriteBlocked();
+            if (blocked) { if (replyQueue.clear()) console.info('[手机] 排着的回复不发了：', blocked); if (sid) render(); return; }
+            const s = await getSession(id).catch(() => null);
+            const why = !s ? '会话不在了' : (await sessionLocked(s).catch(() => '会话读不出来')) || phoneModelProblem();
+            if (replyQueue.peek() !== id) continue;   // 等的时候队列变了（清空 / 被拿走）：重新看队首
+            if (why) { replyQueue.take(id); console.info('[手机] 排着的回复不发了：', why); if (sid === id) render(); continue; }
+            if (isPhoneBusy() || endpointsLoading() || id === sendingId || phoneWriteBlocked()) continue;   // 等的时候又忙了：回到上面再判断（多半是 return，等下一次调用）
+            replyQueue.take(id);
+            startReply(id, { queued: true });
+            return;
+        }
+    } finally {
+        pumping = false;
+        if (pumpAgain) { pumpAgain = false; setTimeout(pumpQueue, 0); }
+    }
 }
 
 function cancelWaitOnline() {
@@ -867,6 +941,7 @@ function roomMenu(btn) {
             onclick: async () => {
                 if (!await askConfirm({ title: grp ? '清空这个群的聊天记录？' : '清空和 TA 的聊天记录？', text: grp ? '所有消息和收藏都会删掉；群、成员、群设定留着。' : '所有消息和收藏都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
                 cancelWaitOnline();
+                if (replyQueue.take(id)) render();   // 排着的回复一起作废（清空了还发 = 白花一次）
                 run(() => clearSessionMessages(id));
             } },
         { label: grp ? '删除群聊' : '删除好友', fk: 'room-delete', danger: true, disabled: !!why, why,
@@ -880,6 +955,7 @@ function roomMenu(btn) {
                 if (!await askConfirm({ title: grp ? `删除群聊「${nameNow(s)}」？` : `删除好友「${nameNow(s)}」？`,
                     text: grp ? '群里的聊天记录和收藏都会删掉（成员各自的好友和私聊不动）。' : `聊天记录和收藏都会删掉（角色卡本身不动，之后还能再加回来）。${extra}`, ok: '删除' })) return;
                 cancelWaitOnline();
+                replyQueue.take(id);
                 const ok = await run(async () => { await deleteSession(id); return true; });
                 if (ok && sid === id) { roomLeft(); ctx.leaveRoom(); }
             } },

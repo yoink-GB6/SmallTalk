@@ -31,14 +31,7 @@ import { charAvatarLine, cleanAvatarDesc, avatarRule, groupAvatarRule } from './
 import { mergeTimeline } from './phone-moments.js';
 import { CALENDAR_RULE } from './phone-calendar.js';
 import { groupIntroText, groupAvatarLine, groupFormatText, groupMaxBubbles, normalizeNotice, noticePromptLine, MEMBER_RULE } from './phone-group.js';
-import { TIME_RULE, TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pace.js';
-
-/**
- * 有自己的主意（2026-12-03）：对方提要求时按性格决定答不答应，不是让干啥干啥。固定的字、固定的位置，平时 / 自动请求、私聊 / 群聊都拼
- * （和 TIME_RULE 一样放固定规则而不是预设正文：存下来的聊天预设是整份拷贝，改默认文字已经存过的人拿不到）
- */
-export const WILL_RULE = '你有自己的脾气和底线：对方提的要求（比如让你换个丢人的形象、交代自己的糗事）不必有求必应，按你的性格决定是答应、拒绝、讨价还价还是打岔糊弄过去；'
-    + '被说服了、被哄好了、被拿住把柄了再松口也可以。没有真的答应，就不要照做，也不要写对应的标记。';
+import { TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pace.js';
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -252,6 +245,8 @@ export function buildPhonePrompt(args) {
 
     // 4. 第一条 system。我们自己的占位符先换掉，再交给宏（宏不认识它们）
     const parts = [group ? groupHeadText(group, { ctx, persona, userName }) : squeezeBlankLines(sub(preset.system))];
+    // 性子和习惯（2026-12-03，预设的 traits）：私聊群聊都紧跟在开头那段后面；空 = 用户清空了，不拼。私聊过宏，群里是多个角色，原样
+    if (typeof preset.traits === 'string' && preset.traits.trim()) parts.push(group ? preset.traits.trim() : squeezeBlankLines(sub(preset.traits)));
     if (wiText) parts.push(wiText);
     // 群里「怎么回」：固定的群格式（每行「名字：内容」），不用预设的 format（那段写着「不在前面写名字」）。条数上限 = groupMaxBubbles(预设的 maxBubbles)
     if (group) parts.push(groupFormatText(groupMaxBubbles(preset.maxBubbles), memberNames[0], userName));
@@ -265,10 +260,6 @@ export function buildPhonePrompt(args) {
     if (typeof args.avatarRule === 'string' && args.avatarRule) parts.push(args.avatarRule);
     // 群里演绎的成员变动标记（args.memberRule，2026-12-03，fixedRules 只给群）：固定的字、固定的位置
     if (typeof args.memberRule === 'string' && args.memberRule) parts.push(args.memberRule);
-    // 时间观念（2026-12-03，phone-pace.js TIME_RULE）：预设开着 timeHint 就拼（只看预设，不看 forceTime——自动请求和平时一样，前缀一致）。
-    // 放在固定规则这里而不是预设正文：存下来的聊天预设是整份拷贝，改默认文字已经存过的人拿不到；群聊也根本不用预设的 system
-    // 2026-12-03 晚：私聊的这两段挪进了默认聊天预设的 system（用户：性子归预设，程序调用类的标记才归固定规则）；群聊不用预设的 system，仍在这里拼
-    if (group) { if (preset.timeHint) parts.push(TIME_RULE); parts.push(WILL_RULE); }
     if (preset.stickers && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
         parts.push(squeezeBlankLines(sub(preset.stickerHint.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));

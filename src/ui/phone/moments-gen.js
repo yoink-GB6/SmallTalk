@@ -6,7 +6,8 @@
 //   - 'reply'：用户评论了角色的帖子 / 回复了角色的评论，给那个角色一次（addMyComment 写待发清单 → drainReactions）。
 // 怎么发：和平时的手机聊天【同一条路】——phone-gen.js phonePromptFor（同一个手机模型、同一套 key 规矩、同样不带图不抓网页的「自动请求」拼法）+ buildPhonePrompt
 //   + llm.js generate（usageLog: false），说明放在最末尾（args.autoNote），前面的前缀和这个角色平时的请求一样（提示缓存）。忙碌标记也是同一个 phoneGen.busy：
-//   朋友圈的请求进行时手机聊天发不出去（「手机里正在回复」），反过来也一样，同一时间整个手机只有一个请求。
+//   同一时间整个手机只有一个请求。朋友圈的请求进行时用户在手机聊天里发的消息照常显示、回复请求排队（2026-12-03，phone-gen.js replyQueue），
+//   这个请求结束后先发排着的；反过来，有人在排队时朋友圈的请求也等着（排着的优先）。
 // 回复：只认动作标记（phone-moments.js parseMomentsReply），其余文字全部丢掉；不产生约定、不换头像（2026-11-30 起那两条规则照拼——为了前缀和平时一致、命中提示缓存——
 //   但回复里的那两种标记一律不看）。总超时见 phone-gen.js AUTO_TIMEOUT_MS。
 //   新帖可以带一行 [配图:关键词]：走角色搜图那条路搜一张（web-image.js searchWebImage），只记关键词和地址（现搜不存）。
@@ -15,7 +16,7 @@
 
 import { generate } from '../../llm.js';
 import { state, ui } from '../state.js';
-import { phoneGen, phonePromptFor, phoneModelProblem, armAutoTimeout, AUTO_TIMEOUT_ERROR } from './phone-gen.js';
+import { phoneGen, phonePromptFor, phoneModelProblem, armAutoTimeout, AUTO_TIMEOUT_ERROR, phoneQueued, phoneWentIdle } from './phone-gen.js';
 import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, phoneWriteBlocked } from './phone-store.js';
 import { momMem, ensureMomentsLoaded, takePending, clearPending, applyActions, cardNames, authorsOf, releaseHoldIfDone } from './moments-store.js';
 import { searchWebImage } from './web-image.js';
@@ -115,6 +116,7 @@ export async function momentsRequest(job, { clock, rand }) {
         phoneGen.sessionId = null;
         phoneGen.abort = null;
         inFlight = false;
+        phoneWentIdle();   // 用户排着的发送轮到下一个（2026-12-03，chat-room.js pumpQueue）
     }
 }
 
@@ -160,11 +162,13 @@ async function doDrain() {
             await ensurePhoneLoaded();
             await ensureMomentsLoaded();
             if (stopAsked || !momMem.record?.pending?.length) return done;
-            for (let t = 0; (phoneGen.busy || ui.busy || ui.switching || endpointsLoading()) && t < REACT_WAIT_MS; t += 1000) {
+            // 用户在手机 Chat 里排着的发送（2026-12-03，phoneQueued）也算忙：排着的优先，回应等它们发完
+            const waiting = () => phoneGen.busy || phoneQueued() || ui.busy || ui.switching || endpointsLoading();
+            for (let t = 0; waiting() && t < REACT_WAIT_MS; t += 1000) {
                 await sleep(1000);
                 if (stopAsked) return done;
             }
-            if (phoneGen.busy || ui.busy || ui.switching || endpointsLoading()) { await giveUp('手机或 RP 一直在生成'); return done; }
+            if (waiting()) { await giveUp('手机或 RP 一直在生成'); return done; }
             const why = phoneWriteBlocked() ?? phoneModelProblem() ?? (!momentsSettings(phoneMem.record).react ? '「让好友回应」关着' : null);
             if (why) { await giveUp(why); return done; }
             let job;

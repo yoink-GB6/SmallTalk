@@ -120,7 +120,7 @@ export function replyTimes(parts, { now, lastAt = -Infinity, start, rand = Math.
 //   - 每次都会变的（现在几点、这次隔了多久）只放在【最后那条 system】里（replyGapText）；
 //   - 历史里的时间分隔行（gapLineText）只由前后两个气泡自己的时间决定，写的是绝对的「过了多久 + 那一刻的日期时间」，没有「X 分钟前」这种相对现在的说法：
 //     发过一次之后永远是同一行字，前缀不变（时区变了才会变）；
-//   - 第一条 system 里那段固定说明（TIME_RULE）只看预设的 timeHint，平时和自动请求一样。
+//   - 「留意时间」那段文字在预设的 traits（性子和习惯）里，和 timeHint 无关；timeHint 只管历史里的分隔行和最后那条 system 里的时间。
 
 /** 历史里相邻两个气泡隔了这么久以上，中间插一行时间分隔 */
 export const TIME_GAP_MIN = 60 * 60 * 1000;
@@ -171,6 +171,3 @@ export function replyGapMs(messages) {
     return list[i].at - prev.at;
 }
 
-/** 第一条 system 里的固定说明（预设开着 timeHint 才拼；私聊和群聊共用） */
-export const TIME_RULE = '留意时间：每次最后会告诉你现在几点、对方这次隔了多久才回；聊天记录里隔得久的地方有一行「—— 过了多久 · 日期时间 ——」（那是记录里的分隔，不是消息，不要照着写）。'
-    + '可以像真人一样自然地对时间有反应——隔了很久才回、秒回、深夜还没睡、一大早就来找你——但不要每次都提时间。';

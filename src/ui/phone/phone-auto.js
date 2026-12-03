@@ -2,7 +2,7 @@
 //
 // 这是唯一会在用户没点发送时自动花模型额度的地方，所以写法全是「宁可不发」：
 //   - 只有两个入口会自动检查：页面启动就绪后一次（initPhoneAuto）、页面从后台回到可见时（距上一次检查 ≥ 10 分钟）。没有定时器，页面没开就什么都不发生。
-//   - 每发一个请求之前都把「能不能发」的条件全查一遍（gate）：只读 / 停止保存 / 正在恢复、手机或 RP 正忙、总开关关着、手机用的模型没配好——任一条不满足就停下整次检查。
+//   - 每发一个请求之前都把「能不能发」的条件全查一遍（gate）：只读 / 停止保存 / 正在恢复、手机或 RP 正忙、用户发的消息在排队（2026-12-03）、总开关关着、手机用的模型没配好——任一条不满足就停下整次检查。
 //   - 一次只发一个请求（runAutoCheck 自己防重入，phoneReply 也有全手机唯一的忙碌标记）；任何失败都不重试（当场不试、以后也不试），记一行 console.warn，不弹东西打扰用户。
 //   - 花钱之前先落盘：主动消息先把「今天用了几次、轮到过谁」写下去；日历事项先把这个会话的「已处理到」（handledUntil）推到现在写下去；写不成就不发。
 //     所以刷新 / 崩溃 / 请求失败 / [不发] 都不会让同一批到点的事再花第二次钱（2026-11-30 用户定的：失败不重试）。
@@ -19,7 +19,7 @@ import { state, ui } from '../state.js';
 import { endpointById, endpointsLoading, endpointsUnavailable, refProblem, onEndpointsChange } from '../model-picker.js';
 import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, phoneWriteBlocked, bumpAutoUsage, setHandledUntil } from './phone-store.js';
 import { calMem, ensureCalendarLoaded } from './calendar-store.js';
-import { phoneReply, isPhoneBusy } from './phone-gen.js';
+import { phoneReply, isPhoneBusy, phoneQueued } from './phone-gen.js';
 import { momMem, ensureMomentsLoaded, bumpRoundCount } from './moments-store.js';
 import { runMomentsRound, reactionsBusy } from './moments-gen.js';
 import { roundsRemaining, roundCandidates } from '../../phone-moments.js';
@@ -63,15 +63,19 @@ function modelProblem() {
 function baseGate() {
     return phoneWriteBlocked()
         ?? (isPhoneBusy() ? '手机正在回复' : null)
+        ?? (phoneQueued() ? QUEUED : null)
         ?? (ui.busy ? 'RP 正在生成' : null)
         ?? (ui.switching ? 'RP 正在切换存档' : null)
         ?? modelProblem();
 }
 const OFF = '主动消息的总开关关着';
+/** 用户在手机 Chat 里发的消息在排队等回复（2026-12-03，phone-gen.js replyQueue）：排着的优先，自动请求这次不发（和「手机正在回复」一样停下整次检查） */
+const QUEUED = '有用户发的消息在排队';
 /** 主动消息 / 日历事项的请求之前：baseGate + 总开关 */
 function gate() {
     return phoneWriteBlocked()
         ?? (isPhoneBusy() ? '手机正在回复' : null)
+        ?? (phoneQueued() ? QUEUED : null)
         ?? (ui.busy ? 'RP 正在生成' : null)
         ?? (ui.switching ? 'RP 正在切换存档' : null)
         ?? (!autoSettings(phoneMem.record).on ? OFF : null)

@@ -4,6 +4,8 @@
 // 并发（用户定的：RP 正在生成时手机照样能发，互不影响）：
 //   - 手机自己一个忙碌标记 phoneGen.busy，【不用 ui.busy】（RP 的；记忆、隐藏、前端卡、恢复备份都看它）。同一时间整个手机只有一次生成。
 //   - 恢复备份在手机正在回复时拒绝（ui/backup.js importBlocked 问 isPhoneBusy）。
+//   - 手机正忙时用户在别的会话点发送：气泡照写，回复请求排进 replyQueue（2026-12-03，见 replyQueue 的注释和 chat-room.js pumpQueue）；
+//     每次请求结束调 phoneWentIdle 让排着的接上；自动请求把「队列不空」也当成忙（排着的优先）。
 //   - 生成开始时记下会话 id；写回时按 id 走 phone-store.js（事务里读最新的记录、接在末尾），不管现在打开的是哪个会话、RP 那边在干什么。
 //   - 写回的规矩：一个字没收到（出错 / 马上停止）或回复切完是空的 → 什么都不写，用户的气泡留着，可以空发送或重新生成；
 //     收到了内容（正常结束、中途停止、流到一半出错）→ 收到的全部留下（同 RP「停止时留下收到的部分」）。
@@ -58,6 +60,7 @@ import { fetchWebPages } from './web-page.js';
 import { state, persist, ui } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc, existingCardIds } from './phone-store.js';
 import { momentEventsFor } from './moments-store.js';   // 循环依赖（moments-store → moments-gen → 这里）：只在函数体里调用
+import { createReplyQueue } from '../../phone-queue.js';
 
 /**
  * splitReply 切出来的 [图片:关键词] 气泡（带 webq）：搜图，写成 webimg（{q, thumb, full?, page?, title?}；没搜到 / 出错 / 被停止 / 超出一次回复的上限 = 只有 {q}），并去掉 webq。
@@ -79,9 +82,29 @@ async function resolveWebImages(bubbles, signal) {
 /** 手机的忙碌标记（和 RP 的 ui.busy 分开）。sessionId：正在给哪个会话回；abort：停止用 */
 export const phoneGen = { busy: false, sessionId: null, abort: null };
 export const isPhoneBusy = () => phoneGen.busy;
+
+/**
+ * 用户发送的排队（2026-12-03，docs/NOTES.md「手机：发送排队」）：手机正忙时用户在某个会话点发送，气泡照常写进去，回复请求排进这里（会话 id，每个会话最多一项，先进先出，只在内存里）。
+ * 发队列的是 chat-room.js（pumpQueue）；放在这里是为了让自动请求（phone-auto.js 的 gate、朋友圈的回应、成员变动后的接话、头像描述）不 import 聊天画面也能看到「有人在排队」= 当成忙：
+ * 排着的优先于自动请求。
+ */
+export const replyQueue = createReplyQueue();
+export const phoneQueued = () => replyQueue.size() > 0;
+
+/**
+ * 「手机的一次请求结束了」的通知（2026-12-03）：phoneReply 和朋友圈的 momentsRequest 在 finally 里清掉忙碌标记后调 phoneWentIdle，
+ * 订阅者（chat-room.js 的 pumpQueue）在下一个宏任务里收到——让发起那次请求的调用方先把自己的收尾（live = null、失败提示……）做完。
+ */
+const idleFns = new Set();
+export function onPhoneIdle(fn) { idleFns.add(fn); return () => idleFns.delete(fn); }
+export function phoneWentIdle() {
+    setTimeout(() => { for (const fn of idleFns) { try { fn(); } catch (e) { console.error(e); } } }, 0);
+}
+
 // 写入权被别的页面顶走（archive.js 派发，2026-12-02）：正在进行的手机回复 / 朋友圈回应 / 自动请求一并 abort。
 // 收到的部分照「停止」处理，但写回会被拒（只读），所以什么都不落盘。只挂 window 事件、不调别的 ui 模块的函数（顶层规矩）
-if (typeof window !== 'undefined') window.addEventListener('smalltalk:writer-lost', () => { try { phoneGen.abort?.abort(); } catch { /* 已经停了 */ } });
+// 排着的发送一并清掉（2026-12-03：被顶走后这一页再也发不出去，排着也没用）
+if (typeof window !== 'undefined') window.addEventListener('smalltalk:writer-lost', () => { replyQueue.clear(); try { phoneGen.abort?.abort(); } catch { /* 已经停了 */ } });
 
 /** 停止正在进行的手机回复（已经收到的会留下） */
 export function stopPhoneReply() { phoneGen.abort?.abort(); }
@@ -392,6 +415,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         phoneGen.busy = false;
         phoneGen.sessionId = null;
         phoneGen.abort = null;
+        phoneWentIdle();   // 排着的发送轮到下一个（chat-room.js pumpQueue）
     }
 }
 
@@ -409,6 +433,7 @@ export const phoneModelProblem = () => modelProblem(phoneModelRef(phoneMem.recor
 export function memberChangeBlocked(session) {
     return phoneWriteBlocked()
         ?? (phoneGen.busy ? '手机正在回复' : null)
+        ?? (phoneQueued() ? '有用户发的消息在排队' : null)   // 排着的优先（2026-12-03）
         ?? (ui.busy ? 'RP 正在生成' : null)
         ?? (ui.switching ? 'RP 正在切换存档' : null)
         ?? (!isGroupChat(session) ? '不是群聊' : null)
@@ -451,8 +476,9 @@ export function describeMyAvatar(avatarId) {
 
 async function runDescribe(avatarId) {
     await ensurePhoneLoaded();
-    for (let t = 0; (phoneGen.busy || ui.busy) && t < AVATAR_DESC_WAIT_MS; t += 1000) await new Promise(r => setTimeout(r, 1000));
-    if (phoneGen.busy || ui.busy) return 'skipped';
+    // 有用户发的消息在排队（2026-12-03）也算忙：排着的优先
+    for (let t = 0; (phoneGen.busy || phoneQueued() || ui.busy) && t < AVATAR_DESC_WAIT_MS; t += 1000) await new Promise(r => setTimeout(r, 1000));
+    if (phoneGen.busy || phoneQueued() || ui.busy) return 'skipped';
     if (phoneWriteBlocked()) return 'skipped';
     const prof = phoneMem.record?.profile;
     if (!avatarId || prof?.avatar !== avatarId || prof.avatarAsked === avatarId) return 'skipped';
