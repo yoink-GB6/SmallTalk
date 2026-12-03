@@ -34,7 +34,9 @@ import {
 const MIME_BY_EXT = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', flac: 'audio/flac', weba: 'audio/webm', mp4: 'audio/mp4' };
 const LRC_MAX_BYTES = 1024 * 1024;   // .lrc 文件一般几 KB；超过 1 MB 肯定不是歌词
 
-const ui = { screen: 'library', listId: null, selecting: false, sel: new Set(), detailId: null, back: 'library' };
+// back = 详情页的返回回到哪（'list' | 'player' | 'library'）；playerBack = 播放画面的返回回到哪（'list' | 'library'）。
+// 两个分开记（2026-12-03）：以前播放画面也读 back，从播放画面进了详情再回来，播放画面的返回就被改成了回曲库
+const ui = { screen: 'library', listId: null, selecting: false, sel: new Set(), detailId: null, back: 'library', playerBack: 'library' };
 let root = null, fileInput = null, lrcInput = null, mini = null;
 let pl = null;            // 播放画面的节点引用（renderPlayer 时建）
 let lastScreen = null;
@@ -52,7 +54,7 @@ export function showPlayerScreen() {
     ui.screen = 'player'; ui.selecting = false; ui.sel.clear();
     // 返回键回到正在放的那个歌单；那个歌单不在了就回首页
     const lid = PL.currentListId();
-    ui.back = MS.getList(lid) ? 'list' : 'library';
+    ui.back = ui.playerBack = MS.getList(lid) ? 'list' : 'library';
     if (ui.back === 'list') ui.listId = lid;
     render();
 }
@@ -74,12 +76,18 @@ export function buildMusicBody() {
     mini = createNowBar({ always: true, where: 'mini' });
     onPhoneShown(v => { if (v === 'music') render(); });
     onAppHome('music', () => { ui.screen = 'library'; ui.selecting = false; ui.sel.clear(); });
-    // 后退键（phone.js onAppLayers）：不在曲库首页 = 一层，后退 = 点那一屏顶上的返回键。
-    // 歌单 → 播放 → 详情这样连着进时也只算一层：后退一次回上一屏，还在下一级里的话层会被重算补回来（nav-history.js 的自愈）。
+    // 后退键（phone.js onAppLayers）：从曲库首页往里每进一屏算一层（screenChain：歌单 → 播放 → 详情，按返回键实际会走的路），
+    // 层 id 就是屏幕名、不随别的东西变。后退 = 点最上面那一屏顶上的返回键，回到上一屏时下面的层原样还在，
+    // 不会「先删后补」——以前连着进几屏只算一层、id 随屏幕变，后退回上一屏要在 popstate 里补压一条历史，
+    // Chrome 会把那之前没有用户操作的条目标成可跳过（2026-12-03 改）。
     // 选择模式（曲库 / 歌单里的「选择」）再算一层，后退 = 「取消」退出选择
     onAppLayers('music', () => {
-        const out = [];
-        if (ui.screen !== 'library') out.push({ id: ui.screen, close: () => { if (subBack) subBack(); else { ui.screen = 'library'; endSelect(); } } });
+        const chain = screenChain();
+        const out = chain.map((id, i) => ({
+            id,
+            // 最上面那屏 = 它顶上的返回键（subBack）；下面的（一次退好几条时才轮到）= 直接回到它下面那一屏
+            close: i === chain.length - 1 && subBack ? subBack : () => goScreen(chain[i - 1] ?? 'library'),
+        }));
         if (ui.selecting) out.push({ id: 'select', close: endSelect });
         return out;
     });
@@ -89,6 +97,22 @@ export function buildMusicBody() {
 }
 
 // ───────────────────────────── 总调度 ─────────────────────────────
+
+/** 播放画面的返回回到哪一屏 */
+const playerBackTo = () => ui.playerBack === 'list' && MS.getList(ui.listId) ? 'list' : 'library';
+/** 详情页的返回回到哪一屏 */
+const detailBackTo = () => ui.back === 'player' ? 'player' : ui.back === 'list' && MS.getList(ui.listId) ? 'list' : 'library';
+/** 从曲库首页到当前这一屏，一路按返回键会经过的屏（不含曲库），从下到上。后退键的层由它算 */
+function screenChain() {
+    const upTo = s => s === 'list' ? ['list'] : s === 'player' ? [...upTo(playerBackTo()), 'player'] : s === 'detail' ? [...upTo(detailBackTo()), 'detail'] : [];
+    return upTo(ui.screen);
+}
+/** 切到某一屏（返回键 / 后退键共用） */
+function goScreen(s) {
+    ui.screen = s;
+    if (s === 'library') { ui.selecting = false; ui.sel.clear(); }
+    render();
+}
 
 function render() {
     if (!root) return;
@@ -172,7 +196,7 @@ function songRow(t, { listId, canMove, index, count }) {
 
 function rowClick(id, listId) {
     if (ui.selecting) { toggleSel(id); return; }
-    ui.back = 'list';
+    ui.back = ui.playerBack = 'list';
     ui.screen = 'player';
     render();
     PL.playTrack(id, listId);
@@ -305,12 +329,12 @@ function renderList() {
         ? selectHead(tracks.map(t => t.id),
             btn('加入歌单', 'mu-sel-addlist', addSelectedToList, { disabled: !ui.sel.size }),
             btn(isDef ? '删除' : '移除', 'mu-sel-remove', removeSelected, { danger: true, disabled: !ui.sel.size, title: isDef ? '从曲库里删掉这些歌' : '移出这个歌单（不在别的歌单里的歌回到 default）' }))
-        : subHead(l.name, () => { ui.screen = 'library'; render(); },
+        : subHead(l.name, () => goScreen('library'),
             isDef ? null : btn('改名', 'mu-rename', renameCurrentList, { disabled: !!why, title: why ?? '改歌单的名字' }),
             btn('选择', 'mu-select', () => { ui.selecting = true; ui.sel.clear(); render(); }, { disabled: !!why || !tracks.length, title: why ?? '选择要移除的歌' }));
     setRoot(head,
         ui.selecting ? null : h('div', { class: 'mu-list-tools' },
-            btn('播放全部', 'mu-play-all', () => { if (tracks.length) { ui.back = 'list'; ui.screen = 'player'; render(); PL.playTrack(tracks[0].id, l.id); } }, { icon: 'mu-play', text: true, disabled: !tracks.length }),
+            btn('播放全部', 'mu-play-all', () => { if (tracks.length) { ui.back = ui.playerBack = 'list'; ui.screen = 'player'; render(); PL.playTrack(tracks[0].id, l.id); } }, { icon: 'mu-play', text: true, disabled: !tracks.length }),
             btn('添加', 'mu-list-add', () => addTarget(l.id), { icon: 'mu-add', text: true, disabled: !!why || adding, title: why ?? '选本机的音频文件，放进这个歌单' })),
         h('div', { class: 'mu-scroll' }, h('div', { class: 'mu-status dim', 'data-fk': 'mu-status', hidden: true }),
             tracks.length ? rows : h('div', { class: 'mu-empty', 'data-fk': 'mu-empty' }, icon('music'), h('p', null, '这个歌单还是空的。'), h('p', { class: 'dim' }, '点「添加」，选本机的音频文件（可以多选）。'))),
@@ -490,7 +514,7 @@ function renderDetail() {
     title.value = t.title; artist.value = t.artist; album.value = t.album;
     const lyricBox = h('textarea', { class: 'mu-field mu-lyric-box', 'data-fk': 'mu-d-lyric', rows: 7, placeholder: '把歌词粘贴在这里（带 [00:12.30] 这样时间戳的 .lrc 内容会滚动，纯文字也行）', disabled: dis });
     (t.lyric ? MS.getLyric(t.id) : Promise.resolve('')).then(text => { if (lyricBox.isConnected && !lyricBox.value) lyricBox.value = text; }, () => {});
-    const back = () => { ui.screen = ui.back === 'player' ? 'player' : ui.back === 'list' && MS.getList(ui.listId) ? 'list' : 'library'; render(); };
+    const back = () => goScreen(detailBackTo());
     setRoot(
         subHead('歌曲详情', back),
         h('div', { class: 'mu-scroll mu-detail' },
@@ -532,7 +556,7 @@ async function attachLyricFile(file) {
 // ───────────────────────────── 播放画面 ─────────────────────────────
 
 function renderPlayer() {
-    const back = () => { ui.screen = ui.back === 'list' && MS.getList(ui.listId) ? 'list' : 'library'; render(); };
+    const back = () => goScreen(playerBackTo());
     const wrap = h('div', { class: 'mu-player', 'data-fk': 'mu-player' });
     setRoot(subHead('正在播放', back, iconBtn('chat-more', '歌曲详情', 'mu-p-detail', () => { if (PL.currentId()) openDetail(PL.currentId()); })), wrap);
     pl = { wrap, dragging: false, lyIdx: -2, lyKey: null };

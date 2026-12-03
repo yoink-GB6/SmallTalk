@@ -546,6 +546,25 @@
 .ph-bub-photo { display: block; max-width: min(200px, 100%); max-height: 240px; width: auto; height: auto; border-radius: calc(var(--radius-card) - 2px); cursor: zoom-in; background: color-mix(in srgb, var(--dim) 12%, transparent); }
 .ph-bub-photobox .ph-bub-meta { float: none; display: flex; justify-content: flex-end; margin: 3px 3px 0; }
 .ph-bub-photobox .ph-bub-missing { display: block; padding: 6px 8px; }
+/* 去框的图片 / 表情气泡（2026-12-03，照微信）：只含一张图（.ph-bub-photobox 里直接是 .ph-bub-photo）或一个表情（.ph-bub-sticker）的气泡，
+   没有底色 / 边框 / 内边距 / 阴影，就是一张 12px 圆角的图；时间改成叠在图右下角的小药丸。
+   为什么集中放这里并全用 !important：五套主题各自给 .ph-bub 画了底色、片边齿孔、像素边、直角（特异性都比这里高，bubblegum 还带 #gm-x），统一压掉比每个主题各写一份稳。
+   用 :has 判断「里面还是图」：图加载失败被换成灰色占位后（.ph-bub-imgfail / .ph-bub-missing）自动回到有框的占位块。
+   选中 / 搜索跳转的闪烁原来靠 box-shadow，这里没有框，改成 outline（outline 会跟着圆角走） */
+.ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) {
+  padding: 0 !important; background: none !important; border: 0 !important; box-shadow: none !important; border-radius: 12px !important;
+}
+.ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) > :is(.ph-bub-photo, .ph-bub-img) { border-radius: 12px !important; }
+.ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) > .ph-bub-meta {
+  position: absolute !important; right: 6px !important; bottom: 6px !important; margin: 0 !important; float: none !important; display: inline-flex !important;
+  padding: 2px 6px; border-radius: 10px; background: rgb(0 0 0 / .45); color: #fff !important; font: 10px/1.2 var(--font-chat) !important;
+  letter-spacing: 0 !important; text-shadow: none !important; pointer-events: none;
+}
+.ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) > .ph-bub-meta .ph-bub-star { color: #ffd54f; }
+/* 角色搜图还在加载时图是 0×0，去框后会整个看不见：给它一个浅底的最小占位尺寸（object-fit 保证小图不变形） */
+.ph-bub-webphoto { min-width: 120px; min-height: 80px; object-fit: cover; }
+.ph-bub.ph-bub-flash:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) { animation: ph-media-flash 1.6s ease-out; }
+@keyframes ph-media-flash { 0%, 40% { outline: 3px solid var(--accent); outline-offset: 1px; } 100% { outline: 3px solid transparent; outline-offset: 1px; } }
 /* 看大图的查看层：盖住整个聊天画面（在手机壳里），点一下关 */
 /* 看大图的层：聊天室和朋友圈共用一套规则和手势（image-zoom.js），规则在朋友圈那一段（:is(.ph-chat-room, .ph-mo-pane) > .ph-photo-view） */
 .ph-photo-view img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px; }
@@ -658,6 +677,7 @@ button.ph-notice:hover { background: var(--panel); }
   button.ph-notice { transition: none; }
   .ph-bub-typing i, .ph-bub-flash { animation: none; }
   .ph-bub-flash { box-shadow: 0 0 0 3px var(--accent); }
+  .ph-bub.ph-bub-flash:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) { animation: none; box-shadow: none !important; outline: 3px solid var(--accent); }
 }
 
 /* Princesse：气泡几乎是方的（--radius-message 为 0），「我」这边不掺强调色而是加一条香槟金的左线，和它 RP 里用户楼的细线一个意思 */

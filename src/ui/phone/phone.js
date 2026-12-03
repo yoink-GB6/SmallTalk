@@ -57,7 +57,8 @@
 //   导航状态一变就调 phoneNavChanged() 重算（showView / setSettingsPage / 开合手机在这里调；各应用在自己画标题栏的地方调）。
 //   带目标的跳转（openSettings(选择器)、通知进会话）一次换好几层，也只是重算：之后后退照样一层层退。
 //   另有一层 'rp'（2026-12-02）：在 Meetup 里选了存档（closePhoneToHome）之后，RP 聊天页上后退 = 回到 Meetup；
-//   手机以别的方式重新打开时作废（见 closePhoneToHome / openPhoneImpl）。
+//   它下面垫着一层占位的 'app:meetup'（2026-12-03，手机收着也算，rpHold），回 Meetup 时不用在 popstate 里补压历史；
+//   手机以别的方式重新打开时两层一起作废（见 closePhoneToHome / openPhoneImpl）。
 //
 // 层级：z-index 19，高于窄屏抽屉（16），低于拖放提示（20）、页内弹框（25，含恢复备份的遮罩和各种确认框）、提示条（30）。
 //
@@ -101,9 +102,13 @@ export function onAppLayers(id, fn) { appLayers.set(id, fn); }
 
 /** 手机这一组层现在应当是什么（见文件头「后退键」） */
 function navLayers() {
-    if (!open) return [];
     const out = [];   // 手机开着本身不算层：锁屏 / 桌面是根
-    if (view === 'lock' || view === 'home') return out;
+    // 从 Meetup 进了 RP（rpHold，见 closePhoneToHome）：手机收着 / 回了桌面也留一层「占位」的 app:meetup 垫在 'rp' 下面，
+    // 后退回 Meetup 时这一层原样还在（id 相同，refresh 视为没变），不用在 popstate 里补压历史
+    if (!open || view === 'lock' || view === 'home') {
+        if (rpHold) out.push({ id: 'app:meetup', close: () => { rpHold = false; } });
+        return out;
+    }
     out.push({ id: 'app:' + view, close: () => showView('home') });
     if (view === 'settings' && settingsPage !== null) out.push({ id: 'settings:' + settingsPage, close: () => setSettingsPage(null) });
     for (const l of appLayers.get(view)?.() ?? []) out.push({ id: view + ':' + l.id, close: l.close });
@@ -324,7 +329,8 @@ function openPhoneImpl(focus) {
     if (isNarrow()) closeDrawer();      // 窄屏：抽屉和手机都是铺满的，别叠着
     // 后退键：用户自己回到了手机里（点手机图标、通知、跳转……），「从 Meetup 进了 RP」那一层作废，历史跟着退掉；
     // 走 backToMeetup 打开时它已经出栈，这里是空操作
-    if (rpNav) { const n = rpNav; rpNav = null; n.done(); }
+    // 垫在下面的占位层（rpHold）也一起作废：下面 showView 重算时它跟着退掉，历史对账一次退两条
+    if (rpNav) { const n = rpNav; rpNav = null; rpHold = false; n.done(); }
     open = true;
     showView(unlocked ? (view === 'lock' ? 'home' : view) : 'lock');
     // 回到 Settings 的某一页：收着的时候状态可能变了（shell.js 只在看得见时重画），进来补画一次
@@ -352,21 +358,28 @@ export function closePhone() {
  * 别的收起（Esc、Clippings 跳转、搜索）仍然是 closePhone：再打开回到原位。
  */
 export function closePhoneToHome() {
-    const fromMeetup = open && unlocked && view === 'meetup';   // 真的是从 Meetup 里进的（拖文件导入等别的路径进 RP 不算）
+    const fromMeetup = open && unlocked && view === 'meetup' && !rpNav;   // 真的是从 Meetup 里进的（拖文件导入等别的路径进 RP 不算）
+    // 后退键（2026-12-02 用户真机试过后定的；2026-12-03 改成「占位 + rp」两层）：从 Meetup 进了 RP——在聊天页按后退 = 回到 Meetup 的卡 / 存档列表。
+    // 层栈变成 [app:meetup（占位：手机已收起，navLayers 在 rpHold 时照样给出这一层）, rp]。占位层就是用户在 Meetup 里时那一条历史，
+    // rp 在用户点存档的这次点击里压上（有用户操作）。在 RP 页后退 → 退到占位那条，backToMeetup 打开手机进 Meetup，
+    // 层数刚好对上，不在 popstate 里 pushState（以前是 rp 出栈后重开 Meetup 再补压一条：Chrome 会把没有用户操作就被压过的
+    // 那条历史标成可跳过，用户在 Meetup 里再按后退就直接离开了网站）。再后退 = 回桌面，再后退 = 离开页面。
+    // 连着进不同存档不会越堆越多（回到 Meetup 时 rp 已出栈，再进再压，最多两条）。叠在 RP 页上的抽屉、弹框在 rp 上面，后退先关它们。
+    // 手机以别的方式重新打开（点手机图标……）时 rp 和占位一起作废（openPhoneImpl）。rpHold 要在 showView / closePhone 重算之前设好。
+    if (fromMeetup) rpHold = true;
     if (unlocked && view !== 'lock' && view !== 'home') showView('home');
     closePhone();
-    // 后退键（2026-12-02 用户真机试过后定的）：从 Meetup 进了 RP 算一层 'rp'——在聊天页按后退 = 回到 Meetup 的卡 / 存档列表。
-    // 手机这一组层随收起退掉、这一层压上，总数通常少了，历史只退不涨；连着进不同存档也不会越堆越多（回到 Meetup 时它已出栈，再进再压）。
-    // 之后叠在 RP 页上的抽屉、弹框在它上面，后退先关它们。手机以别的方式重新打开（点手机图标……）时作废（openPhoneImpl 里 done）。
-    if (fromMeetup && !rpNav) rpNav = pushLayer(backToMeetup, { id: 'rp' });
+    if (fromMeetup) rpNav = pushLayer(backToMeetup, { id: 'rp' });
 }
 
-let rpNav = null;   // 'rp' 这一层的句柄（见 closePhoneToHome）
+let rpNav = null;    // 'rp' 这一层的句柄（见 closePhoneToHome）
+let rpHold = false;  // rp 下面垫着占位的 app:meetup（navLayers）；rp 出栈回到 Meetup、或 rp 作废时清掉
 /** 'rp' 层的后退：打开手机进 Meetup（现成的带目标打开：没解锁也直接进，防御）；写卡页不停留（app.js 登记的 Meetup「回首页」只关写卡页，展开状态保留） */
 function backToMeetup() {
     rpNav = null;
     try { homeResets.get('meetup')?.(); } catch (e) { console.error(e); }
-    openAppView('meetup');
+    // rpHold 留到打开之后再清：打开途中手机先停在桌面那一下，占位层也一直在，进到 Meetup 时 id 相同、层栈不动
+    try { openAppView('meetup'); } finally { rpHold = false; phoneNavChanged(); }
 }
 
 /** 顶栏的手机图标：见文件头「导航」 */

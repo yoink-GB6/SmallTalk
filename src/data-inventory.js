@@ -276,7 +276,7 @@ export const STORE_KEYS = {
     // 'phone' 这一条记录里三类都有，所以按「这条记录里的哪一部分」分三行登记（key 相同）
     phone: {
         key: 'phone', what: '手机这一层的小记录（PhoneRecord）里的【内容】：聊天预设 presets（含改过的「默认聊天预设」，id \'default\'；预设上有两个默认开的开关 webImage「让对方可以发网上的图片」、webPage「发链接时让对方看网页内容」，只在关掉时写 false）、表情库目录 stickers（名字、描述；图在 phoneimg:*）',
-        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '表情包：单独导出 / 导入一个 JSON 文件（{format: \'smalltalk-stickers\', version: 1, stickers: [{name, desc?, dataUrl}]}，导入 = 并集）；聊天预设没有单独的导出',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '表情包：单独导出 / 导入一个 JSON 文件（{format: \'smalltalk-stickers\', version: 1, stickers: [{name, desc?, dataUrl}]}，导入 = 并集；「导入」还认别人分享的「名字:图片网址」列表 .json / .txt / .docx，确认后把图下载下来按普通表情存，不新增存储字段）；聊天预设没有单独的导出',
         how: '第一次真写东西时才建这条记录；可选字段规范化后是空的就不写。进备份的顶层 phone 字段（phone-backup.js phoneForBackup）。'
             + '恢复时并集（planPhoneImport）：聊天预设去掉 id / 名字 / 时间后内容相同的跳过，撞名加「 (2)」；备份里改过的默认和本机生效的默认不同 → 作为普通预设加进来（「默认聊天预设（来自备份）」），不改本机的默认；'
             + '表情按图片（dataUrl）判重，相同的保留本机的名字和描述，撞名加「 (2)」。空浏览器：原样（备份里的 \'default\' 还是默认）。'

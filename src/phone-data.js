@@ -120,6 +120,16 @@ const LEGACY_SYSTEMS = Object.freeze([[
     '{{persona}}',
 ].join('\n')]);
 
+/**
+ * 以前出过厂的默认 format 原文（和 LEGACY_SYSTEMS 同一套机制：存下来的 format 恰好等于其中之一 = 没改过，读入时换成现在的默认；改过一个字都原样不动）。
+ * 2026-12-03 以前说的是「一次发 1 到 {{maxBubbles}} 条」——模型把上限当目标、每次都发满，所以改成按需的说法。
+ */
+const LEGACY_FORMATS = Object.freeze([
+    '像真人用手机发消息那样回：口语、简短、自然。一次发 1 到 {{maxBubbles}} 条，每条单独占一行。\n'
+        + '不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。\n'
+        + '只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。',
+]);
+
 /** 「性子和习惯」的默认（2026-12-03）：私聊和群聊都拼在开头那段后面（群里是多个角色，所以不用 {{char}} / {{user}}，说「你」和「对方」） */
 export const DEFAULT_TRAITS = [
     '按角色的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
@@ -146,7 +156,7 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
         '{{persona}}',
     ].join('\n'),
     traits: DEFAULT_TRAITS,
-    format: '像真人用手机发消息那样回：口语、简短、自然。一次发 1 到 {{maxBubbles}} 条，每条单独占一行。\n'
+    format: '像真人用手机发消息那样回：口语、简短、自然。每条消息单独占一行。发几条看这次想说多少：很多时候一两条就够，话多的时候才多发几条，最多 {{maxBubbles}} 条；不要为了凑数把一句话拆开，也不要每次都发满。\n'
         + '不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。\n'
         // 2026-11-29 用户要求「只输出模仿真实聊天软件里会出现的消息」：RP 卡的设定常要求带状态栏 / 折叠块 / 固定格式，
         // 这里明说「即使设定要求也不要」，切气泡（phone-reply.js）那边另有兜底去掉 <details> 之类
@@ -189,7 +199,7 @@ export function normalizeChatPreset(p) {
         system: isStr(p.system) && !LEGACY_SYSTEMS.includes(p.system) ? p.system : d.system,
         // traits：空字符串 = 用户清空了，尊重；缺了 / 不是字符串 = 默认
         traits: isStr(p.traits) ? p.traits : d.traits,
-        format: isStr(p.format) ? p.format : d.format,
+        format: isStr(p.format) && !LEGACY_FORMATS.includes(p.format) ? p.format : d.format,
         maxBubbles: clampInt(p.maxBubbles, PRESET_NUMBERS.maxBubbles),
         stickers: typeof p.stickers === 'boolean' ? p.stickers : d.stickers,
         stickerHint: isStr(p.stickerHint) ? p.stickerHint : d.stickerHint,
