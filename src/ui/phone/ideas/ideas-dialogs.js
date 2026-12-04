@@ -22,6 +22,7 @@ const TAG_MAX = 30;
  */
 export function openPreview(item, { onEdit }) {
     const { panel, overlay, close } = openDialog('ideas-preview', '查看完整指令');
+    panel.querySelector('.bk-head')?.remove();   // 不要标题栏：弹框里直接就是内容（标题只留给读屏的 aria-label）
     let text = item.content;       // 当前预览里的这份文字（临时的）
     let area = null;               // 进了临时编辑后的文本框
     const view = h('div', { class: 'card ideas-preview-text', 'data-fk': 'ideas-preview-text', title: '双击可以临时修改（不会保存）' }, text);
@@ -81,6 +82,7 @@ function askDuplicate() {
  */
 export function openEditor({ item, items, draft = null, ops, onView }) {
     const { panel, overlay, close } = openDialog('ideas-editor', item ? '编辑指令' : '新建指令');
+    panel.querySelector('.bk-head')?.remove();   // 不要标题栏
     const src = draft ?? item;
     const picked = new Set(src ? src.tags : []);
     const known = tagCounts(items).map(t => t.name);
@@ -96,7 +98,7 @@ export function openEditor({ item, items, draft = null, ops, onView }) {
     // 可见范围：两个互斥的按钮（选中的是 primary，aria-pressed 同步）
     const visPrivate = h('button', { type: 'button', 'data-fk': 'ideas-vis-private', onclick: () => setVis('private') }, '仅自己可见');
     const visPublic = h('button', { type: 'button', 'data-fk': 'ideas-vis-public', onclick: () => setVis('public') }, '对所有人可见');
-    const visNote = h('p', { class: 'dim ideas-edit-note', 'data-fk': 'ideas-vis-note' }, '会上传到公开的表里，所有人都能看到和修改，请不要写私密内容。');
+    const visNote = h('p', { class: 'dim ideas-edit-note', 'data-fk': 'ideas-vis-note' }, '（本网站所有用户都能看到哦）');
     const setVis = v => {
         vis = v;
         visPrivate.classList.toggle('primary', v === 'private');
@@ -184,10 +186,12 @@ export function openEditor({ item, items, draft = null, ops, onView }) {
     panel.append(
         h('div', { class: 'bk-body imp-body' },
             ta,
-            h('label', { class: 'ideas-field' }, h('span', null, '作者'), author),
-            h('div', { class: 'ideas-field' }, h('span', null, '标签'), pickBox,
-                h('div', { class: 'ideas-tagadd' }, tagIn, h('button', { type: 'button', 'data-fk': 'ideas-tag-add', onclick: addTag }, '添加'))),
-            h('div', { class: 'ideas-field' }, h('span', null, '可见范围'), h('div', { class: 'ideas-vis' }, visPrivate, visPublic), visNote)),
+            // 作者、标签：标签字和输入框在同一行（已选 / 可选的标签片在下面）
+            h('label', { class: 'ideas-field ideas-row' }, h('span', null, '作者：'), author),
+            h('div', { class: 'ideas-field' },
+                h('div', { class: 'ideas-row' }, h('span', null, '标签：'), tagIn, h('button', { type: 'button', 'data-fk': 'ideas-tag-add', onclick: addTag }, '添加')),
+                pickBox),
+            h('div', { class: 'ideas-field' }, h('div', { class: 'ideas-vis' }, visPrivate, visPublic), visNote)),   // 「可见范围」小标题去掉，只留两个选项
         h('div', { class: 'bk-foot ideas-foot' }, del, cancel, save));
     document.body.append(overlay);
     ta.focus();

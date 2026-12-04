@@ -11,7 +11,7 @@ import { h } from '../dom.js';
 import { icon } from './icons.js';
 import { buildReadingView } from './reading/reading-app.js';   // Reading 应用自己建整个画面（书架 / 阅读），见 reading/reading-app.js
 import { buildMusicBody } from './music/music-app.js';   // Music 应用的内容区（曲库 / 歌单 / 播放画面）；<audio> 在 phone.js 的常驻层里，见 music/player.js
-import { buildIdeasBody } from './ideas/ideas-app.js';   // Ideas 应用的内容区（番外指令广场：列表 / 搜索 / 新建 / 点赞）
+import { buildIdeasBody, ideasHeadButton } from './ideas/ideas-app.js';   // Ideas 应用的内容区（番外指令广场：列表 / 搜索 / 新建 / 点赞）
 import { buildChatView } from './chat/chat-app.js';   // Chat 应用自己建整个画面（标题栏、底部三栏、会话、聊天画面），见 chat/chat-app.js
 
 /** kind: 'view' = 点了进它自己的画面；'exit' = 点了直接收起手机、露出后面的 RP 画面（现在没有应用用它，留着备用） */
@@ -103,7 +103,8 @@ export function buildAppView(app, nav) {
     return h('section', { class: 'ph-view ph-app', 'data-view': app.id, 'data-page': app.id === 'settings' ? 'menu' : null, hidden: true },
         h('header', { class: 'ph-app-head' },
             h('button', { class: 'ph-back', type: 'button', 'aria-label': '返回桌面', title: '返回桌面', onclick: nav.back }, icon('back')),
-            h('h2', { class: 'ph-app-title' }, app.name),
-            h('span', { class: 'ph-app-head-pad' })),
+            // Ideas：标题栏上写「番外指令奇思妙想广场」（桌面图标下面仍是 Ideas），右端放打开 / 关闭抽屉的按钮
+            h('h2', { class: 'ph-app-title' }, app.id === 'ideas' ? '番外指令奇思妙想广场' : app.name),
+            h('span', { class: 'ph-app-head-pad' }, app.id === 'ideas' ? ideasHeadButton() : null)),
         body);
 }

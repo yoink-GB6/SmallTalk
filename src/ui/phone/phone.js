@@ -106,7 +106,7 @@ function navLayers() {
     // 从 Meetup 进了 RP（rpHold，见 closePhoneToHome）：手机收着 / 回了桌面也留一层「占位」的 app:meetup 垫在 'rp' 下面，
     // 后退回 Meetup 时这一层原样还在（id 相同，refresh 视为没变），不用在 popstate 里补压历史
     if (!open || view === 'lock' || view === 'home') {
-        if (rpHold) out.push({ id: 'app:meetup', close: () => { rpHold = false; } });
+        if (rpHold) out.push({ id: 'app:' + rpFrom, close: () => { rpHold = false; } });
         return out;
     }
     out.push({ id: 'app:' + view, close: () => showView('home') });
@@ -358,7 +358,12 @@ export function closePhone() {
  * 别的收起（Esc、Clippings 跳转、搜索）仍然是 closePhone：再打开回到原位。
  */
 export function closePhoneToHome() {
-    const fromMeetup = open && unlocked && view === 'meetup' && !rpNav;   // 真的是从 Meetup 里进的（拖文件导入等别的路径进 RP 不算）
+    // 真的是从手机里的 Meetup / Clippings 进的（拖文件导入等别的路径进 RP 不算）。
+    // Clippings（2026-12-05 用户定的统一规则）：单击摘抄跳到聊天后，点手机图标 = 桌面（和 Meetup 选存档一样），后退 = 回 Clippings；
+    // 层栈同下面那套，只是占位层是 'app:clippings'（rpFrom 记来源）
+    const from = open && unlocked && (view === 'meetup' || view === 'clippings') && !rpNav ? view : null;
+    const fromMeetup = !!from;
+    rpFrom = from ?? 'meetup';
     // 后退键（2026-12-02 用户真机试过后定的；2026-12-03 改成「占位 + rp」两层）：从 Meetup 进了 RP——在聊天页按后退 = 回到 Meetup 的卡 / 存档列表。
     // 层栈变成 [app:meetup（占位：手机已收起，navLayers 在 rpHold 时照样给出这一层）, rp]。占位层就是用户在 Meetup 里时那一条历史，
     // rp 在用户点存档的这次点击里压上（有用户操作）。在 RP 页后退 → 退到占位那条，backToMeetup 打开手机进 Meetup，
@@ -373,13 +378,18 @@ export function closePhoneToHome() {
 }
 
 let rpNav = null;    // 'rp' 这一层的句柄（见 closePhoneToHome）
-let rpHold = false;  // rp 下面垫着占位的 app:meetup（navLayers）；rp 出栈回到 Meetup、或 rp 作废时清掉
-/** 'rp' 层的后退：打开手机进 Meetup（现成的带目标打开：没解锁也直接进，防御）；写卡页不停留（app.js 登记的 Meetup「回首页」只关写卡页，展开状态保留） */
+let rpHold = false;  // rp 下面垫着占位的 app:<rpFrom>（navLayers）；rp 出栈回到来源、或 rp 作废时清掉
+let rpFrom = 'meetup';   // 从哪个应用进的 RP：'meetup' | 'clippings'
+/**
+ * 'rp' 层的后退：打开手机回到来源应用（现成的带目标打开：没解锁也直接进，防御）。
+ * Meetup：写卡页不停留（app.js 登记的 Meetup「回首页」只关写卡页，展开状态保留）；Clippings：展开状态本来就在内存里，回去还是那张卡 / 那个存档展开着
+ */
 function backToMeetup() {
     rpNav = null;
-    try { homeResets.get('meetup')?.(); } catch (e) { console.error(e); }
-    // rpHold 留到打开之后再清：打开途中手机先停在桌面那一下，占位层也一直在，进到 Meetup 时 id 相同、层栈不动
-    try { openAppView('meetup'); } finally { rpHold = false; phoneNavChanged(); }
+    const to = rpFrom;
+    if (to === 'meetup') { try { homeResets.get('meetup')?.(); } catch (e) { console.error(e); } }
+    // rpHold 留到打开之后再清：打开途中手机先停在桌面那一下，占位层也一直在，进到来源应用时 id 相同、层栈不动
+    try { openAppView(to); } finally { rpHold = false; phoneNavChanged(); }
 }
 
 /** 顶栏的手机图标：见文件头「导航」 */

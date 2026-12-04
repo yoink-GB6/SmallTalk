@@ -2080,29 +2080,33 @@ button.ph-tk-cod[aria-checked="true"] .ph-tk-box::after { content: ""; position:
    【只写布局】（间距、排列、限高、单列、抽屉的位置和滑入）：按钮 / 卡片 / 小片 / 输入框全部复用全站现成的 class（button、button.primary、button.ghost、.card、.badge、input[type=text]），
    主题直接作用在它们身上；这里不定颜色、边框、圆角、阴影、字体（遮罩只引用全站现成的 --scrim 变量）。应用根节点带 .ph-settings（和 Meetup / Clippings 一样：保持页面通用按钮的样子，不被手机的按钮重置规则抹掉） ═══ */
 .ph-ideas { display: flex; flex-direction: column; gap: 8px; }
-.ideas-titlebar { display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: center; }
-.ph-ideas .ideas-title { margin: 0; text-align: center; }
-.ideas-open { position: relative; justify-self: end; display: grid; place-items: center; }
+/* 应用标题栏：名字太长放不下就省略（不挤掉右边的开关按钮）；开关按钮在标题栏右端的 44px 格子里 */
+.ph-view[data-view="ideas"] .ph-app-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.ph-view[data-view="ideas"] .ph-app-head-pad { display: grid; place-items: center; }
+.ideas-open { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; }
 .ideas-open svg { width: 20px; height: 20px; display: block; }
-.ideas-dot { position: absolute; top: -4px; right: -4px; min-width: 14px; text-align: center; box-sizing: border-box; }
-.ideas-active { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ideas-active > span { min-width: 0; overflow-wrap: anywhere; }
-.ideas-active[hidden] { display: none; }
 .ideas-search { min-width: 0; box-sizing: border-box; width: 100%; }
-.ideas-refresh svg, .ideas-drawer .ph-ico svg { width: 16px; height: 16px; vertical-align: -3px; }
-.ideas-chips, .ideas-sugs, .ideas-tagbox, .ideas-tagpick { display: flex; flex-wrap: wrap; gap: 6px; }
+.ideas-chips, .ideas-tagpick { display: flex; flex-wrap: wrap; gap: 6px; }
 .ideas-chips:empty, .ideas-sugs[hidden] { display: none; }
-.ideas-sug small, .ideas-badge small { margin-left: 4px; }
-/* 抽屉：挂在应用整屏（.ph-view，绝对定位）上，从右边滑进来，宽约七成；遮罩盖住它后面的画面，状态栏那一条不盖 */
-.ideas-mask { position: absolute; top: var(--ph-status-h); right: 0; bottom: 0; left: 0; z-index: 5; background: var(--scrim); }
+/* 作者建议：搜索框下面的下拉列表，一个作者占一整行（名字在左、条数在行尾），行高够手指点 */
+.ideas-sugs { display: flex; flex-direction: column; margin-top: 4px; }
+.ideas-sug { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; box-sizing: border-box; min-height: 44px; text-align: left; }
+.ideas-sug-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 标签：只显示名字，网格一行三四个（按抽屉宽度算），每个等宽、过长省略 */
+.ideas-tagbox { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; }
+.ideas-tagbox > .badge { min-height: 36px; box-sizing: border-box; justify-content: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 抽屉：挂在应用整屏（.ph-view，绝对定位）上，从右边滑进来，宽约七成；遮罩盖住它后面的画面，状态栏和标题栏（46px，里面有开关按钮）不盖 */
+.ideas-mask { position: absolute; top: calc(var(--ph-status-h) + 46px); right: 0; bottom: 0; left: 0; z-index: 5; background: var(--scrim); }
 .ideas-mask[hidden], .ideas-drawer[hidden] { display: none; }
-.ideas-drawer { position: absolute; top: var(--ph-status-h); right: 0; bottom: 0; z-index: 6; width: 70%; max-width: 320px; margin: 0; box-sizing: border-box; display: flex; flex-direction: column; animation: ideas-slide .18s ease-out; }
+.ideas-drawer { position: absolute; top: calc(var(--ph-status-h) + 46px); right: 0; bottom: 0; z-index: 6; width: 70%; max-width: 320px; margin: 0; box-sizing: border-box; display: flex; flex-direction: column; animation: ideas-slide .18s ease-out; }
 @keyframes ideas-slide { from { transform: translateX(100%); } to { transform: none; } }
 @media (prefers-reduced-motion: reduce) { .ideas-drawer { animation: none; } }
-.ideas-drawer-head { flex: none; justify-content: space-between; }
-.ideas-drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px 16px; display: flex; flex-direction: column; gap: 10px; }
-.ideas-drawer-body > button { width: 100%; box-sizing: border-box; }
-.ideas-drawer-sub { margin-top: 4px; }
+/* 抽屉里：第一行 排序（左）/ 新建（右）；第二行 搜索；中间 标签（只有这一块滚动）；最底 只看我的（固定） */
+.ideas-drawer-row { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px 6px; }
+.ideas-drawer-search { flex: none; padding: 4px 12px 8px; }
+.ideas-drawer-tags { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 8px; }
+.ideas-drawer-foot { flex: none; padding: 8px 12px 12px; }
+.ideas-drawer-foot > button { width: 100%; box-sizing: border-box; }
 .ideas-grid { display: flex; flex-direction: column; }
 .ideas-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .ideas-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
@@ -2120,11 +2124,13 @@ button.ph-tk-cod[aria-checked="true"] .ph-tk-box::after { content: ""; position:
 .ideas-foot { flex-wrap: wrap; }
 .ideas-foot > .ideas-foot-left { margin-right: auto; }   /* 编辑 / 删除在按钮行最左，其余靠右 */
 .ideas-field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
-.ideas-tagadd { display: flex; gap: 6px; margin-top: 4px; }
-.ideas-tagadd input { flex: 1; min-width: 0; margin: 0; }
+/* 作者 / 标签：标签字和输入框在同一行 */
+.ideas-row { display: flex; align-items: center; gap: 6px; flex-direction: row; }
+.ideas-row > span { flex: none; }
+.ideas-row > input { flex: 1; min-width: 0; margin: 0; }
 .ideas-edit-note { margin: 10px 0 0; }
 .ideas-badges { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .ideas-vis { display: flex; gap: 6px; }
 .ideas-vis > button { flex: 1; }
-.ideas-lock .ph-ico svg, .ideas-drawer-body .ph-ico svg { width: 13px; height: 13px; vertical-align: -2px; }
+.ideas-lock .ph-ico svg, .ideas-drawer .ph-ico svg { width: 13px; height: 13px; vertical-align: -2px; }
 /* ═══ Ideas 段结束 ═══ */

@@ -1560,45 +1560,46 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
      浅色 底 ≈ #dbf3fd：正文 #1b1530 15.6:1、次要字 #554d76 7.3:1、强调 #6d28d9 6.6:1；卡片层（再叠一层 --gum-holo-card）≈ #d0eefb：正文 14.7:1、次要 6.9:1；
      深色 底 ≈ #0f2c42：正文 #e9ecff 12.4:1、次要 #a5a1c9 6.3:1、强调 #c792ff 6.4:1；卡片层 ≈ #163a54：正文 10.6:1、次要 5.4:1。 */
 :root[data-theme="bubblegum"] {
-  --gum-holo-bg: rgb(214 241 253 / .9);          /* 没有 backdrop-filter 时的底，下面 @supports 里换成更透的 */
-  --gum-holo-card: rgb(160 220 245 / .22);        /* 面板里的卡片 / 条目 / 页签栏 */
-  --gum-holo-card-2: rgb(160 220 245 / .32);
-  --gum-holo-line: rgb(8 120 170 / .3);
-  --gum-holo-edge: rgb(14 165 233 / .85);
-  --gum-holo-glow: rgb(56 189 248 / .5);
-  --gum-holo-hi: rgb(255 255 255 / .8);
-  --gum-holo-inner: rgb(56 189 248 / .12);
+  --gum-holo-bg: rgb(232 246 255 / .82);          /* 没有 backdrop-filter 时的底，下面 @supports 里换成更透的 */
+  --gum-holo-card: rgb(170 222 245 / .16);        /* 面板里的卡片 / 条目 / 页签栏 */
+  --gum-holo-card-2: rgb(170 222 245 / .24);
+  --gum-holo-line: rgb(8 120 170 / .22);
+  --gum-holo-edge: rgb(14 165 233 / .55);
+  --gum-holo-glow: rgb(56 189 248 / .26);
+  --gum-holo-hi: rgb(255 255 255 / .7);
+  --gum-holo-inner: rgb(56 189 248 / .05);
   --gum-holo-corner: #0284c7;
-  --gum-holo-scan: rgb(8 120 170 / .045);
-  --gum-holo-blur: blur(12px) saturate(1.4);
+  --gum-holo-scan: rgb(8 120 170 / .012);
+  --gum-holo-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.08'/%3E%3C/svg%3E");   /* 亚克力的细颗粒：内联 SVG 噪点，约 4% 浓度，不是素材文件 */
+  --gum-holo-blur: blur(18px) saturate(1.2);
   /* 第八轮：面板内部的渐变（叠在 --gum-holo-bg 上面）：上亮青 → 下蓝紫、左上角一团光斑、一条很慢的斜向流光 */
-  --gum-holo-top: rgb(190 242 255 / .5);
-  --gum-holo-bottom: rgb(132 120 230 / .22);
-  --gum-holo-spot: rgb(255 255 255 / .5);
-  --gum-holo-sheen: rgb(255 255 255 / .3);
+  --gum-holo-top: rgb(230 249 255 / .45);
+  --gum-holo-bottom: rgb(175 195 245 / .12);
+  --gum-holo-spot: rgb(255 255 255 / .4);
+  --gum-holo-sheen: rgb(255 255 255 / .25);
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="bubblegum"] {
-    --gum-holo-bg: rgb(13 42 64 / .96);
-    --gum-holo-card: rgb(90 190 240 / .1);
-    --gum-holo-card-2: rgb(90 190 240 / .16);
-    --gum-holo-line: rgb(110 220 255 / .24);
-    --gum-holo-edge: rgb(110 220 255 / .85);
-    --gum-holo-glow: rgb(61 200 255 / .42);
-    --gum-holo-hi: rgb(200 245 255 / .28);
-    --gum-holo-inner: rgb(61 200 255 / .1);
+    --gum-holo-bg: rgb(13 42 64 / .88);
+    --gum-holo-card: rgb(90 190 240 / .07);
+    --gum-holo-card-2: rgb(90 190 240 / .12);
+    --gum-holo-line: rgb(110 220 255 / .18);
+    --gum-holo-edge: rgb(110 220 255 / .55);
+    --gum-holo-glow: rgb(61 200 255 / .24);
+    --gum-holo-hi: rgb(200 245 255 / .2);
+    --gum-holo-inner: rgb(61 200 255 / .05);
     --gum-holo-corner: #7ee8ff;
-    --gum-holo-scan: rgb(140 230 255 / .035);
+    --gum-holo-scan: rgb(140 230 255 / .01);
     /* 深色的"亮青"只能提一点点（再亮次要字就不够 4.5:1），渐变主要靠往下沉进深蓝紫 */
     --gum-holo-top: rgb(20 110 150 / .07);
-    --gum-holo-bottom: rgb(70 30 140 / .42);
+    --gum-holo-bottom: rgb(60 50 150 / .24);
     --gum-holo-spot: rgb(90 220 255 / .035);
     --gum-holo-sheen: rgb(160 235 255 / .03);
   }
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(214 241 253 / .8); }
-  @media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(13 42 64 / .8); } }
+  :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(232 246 255 / .45); --gum-holo-blur: blur(28px) saturate(1.6); --gum-holo-top: rgb(230 249 255 / .3); --gum-holo-bottom: rgb(175 195 245 / .08); --gum-holo-glow: rgb(56 189 248 / .22); }
+  @media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(13 42 64 / .43); --gum-holo-bottom: rgb(60 50 150 / .16); --gum-holo-top: rgb(20 110 150 / .05); --gum-holo-glow: rgb(61 200 255 / .2); } }
 }
 /* 手机桌面上相邻图标共用的全息面板（2026-12-02 起每组一块 .ph-desk-panel，由 src/ui/phone/desk.js 按图标的摆放生成）也是同一条规则；位置 / 偏移投影 / 图标样子在 phone.css 的 bubble gum 段 */
 :root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) {
@@ -1618,6 +1619,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
     linear-gradient(var(--gum-holo-corner) 0 0) left 3px bottom 3px / 2px 12px no-repeat,
     linear-gradient(var(--gum-holo-corner) 0 0) right 3px bottom 3px / 12px 2px no-repeat,
     linear-gradient(var(--gum-holo-corner) 0 0) right 3px bottom 3px / 2px 12px no-repeat,
+    var(--gum-holo-noise),
     repeating-linear-gradient(0deg, var(--gum-holo-scan) 0 1px, transparent 1px 3px),
     var(--gum-holo-layers),
     var(--gum-holo-bg);
@@ -1640,13 +1642,13 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 @keyframes gum-holo-sheen { 0% { --gum-sheen: -40%; } 30% { --gum-sheen: 140%; } 100% { --gum-sheen: 140%; } }
 /* 小的几种（菜单、提示条、工具条、小条）：角标短一点（尺寸列表要和上面的层数一一对上：8 条角标、扫描线、渐变三层、底色） */
 :root[data-theme="bubblegum"] :is(.mp-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .mu-bar):not(#gm-x) {
-  background-size: 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, auto, auto, auto, auto, auto;
+  background-size: 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, auto, auto, auto, auto, auto, auto;
 }
 /* 右侧面板（宽屏）是贴着页面边的一整列：不要圆角；光晕往里收（往外的那半被页面边裁掉），左边那条描边就是它和聊天区的分界。
    不加 backdrop-filter：宽屏下它后面只有页面底色，磨糊没意义；而且 backdrop-filter 会让面板里 position:fixed 的东西以面板为参照。 */
 /* 也因此它的底要几乎不透明（窄屏抽屉下面就是聊天区，透出来的字会和面板里的字打架）：在它自己身上把 --gum-holo-bg 换成 97% 的 */
-:root[data-theme="bubblegum"] #inspector:not(#gm-x) { border-radius: 0; border-width: 0 0 0 1px; -webkit-backdrop-filter: none; backdrop-filter: none; --gum-holo-bg: rgb(214 241 253 / .97); }
-@media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector:not(#gm-x) { --gum-holo-bg: rgb(13 42 64 / .97); } }
+:root[data-theme="bubblegum"] #inspector:not(#gm-x) { border-radius: 0; border-width: 0 0 0 1px; -webkit-backdrop-filter: none; backdrop-filter: none; --gum-holo-bg: rgb(228 245 254 / .95); }
+@media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector:not(#gm-x) { --gum-holo-bg: rgb(13 42 64 / .95); } }
 /* 弹框的标题栏 / 底栏：一条淡的分隔，标题栏淡淡一层青 */
 :root[data-theme="bubblegum"] .bk-head { background: linear-gradient(90deg, var(--gum-holo-card-2), transparent 80%); }
 /* 提示条：左边那条状态色加粗留着（出错红 / 成功绿 / 普通是霓虹紫），其余三边是全息的发光边 */
@@ -2439,10 +2441,20 @@ details[open] > .scr-head::before { content: '▾'; }
    窗口里是和聊天区一样的 .mes > .mes_block > .mes_text 结构，所以 .mes / .mes_text 的基础排版和主题规则原样生效（不另抄数值）；
    窗口的底色、文字的继承起点分别和 #chat、body 共用规则（见上面那两处），主题变量由 clip-look.js 照 :root 的值写回窗口上。
    卡的 <style> 前缀是 .mes_text:where(.clip-look *)（render.js LOOK_STYLE_PREFIX），只作用在窗口里。整楼 inert（只读），这里再把指针关掉，只留窗口自己滚动 */
-.exc-look-toggle { font-size: var(--font-size-xs); padding: 0 4px; white-space: nowrap; }
-.clip-look { margin: 2px 4px 6px 24px; max-height: 220px; overflow: auto; overscroll-behavior: contain; padding: 8px; box-sizing: border-box;
+/* 有原貌的一条（tab-excerpts.js rowOf）：原貌窗口 + 下面一小行备注；那行划线原文藏起来（节点留着给双击改备注、悬停、搜索用），有备注才露出来 */
+.exc-item.exc-has-look { align-items: flex-start; padding: 6px 4px; }
+.exc-look-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.exc-item.exc-has-look:not(.exc-has-note) .exc-look-col > .exc-name { display: none; }
+.exc-item.exc-has-look .exc-look-col > .exc-name { font-size: var(--font-size-sm); white-space: normal; }
+.exc-item.exc-has-look > .exc-pick, .exc-item.exc-has-look > .exc-floor { margin-top: 4px; }
+.clip-look { margin: 0; max-height: 220px; overflow: auto; overscroll-behavior: contain; padding: 8px; box-sizing: border-box;
   border: var(--border-width) solid var(--line); border-radius: var(--radius-control); cursor: pointer; touch-action: manipulation; user-select: none; }
 .clip-look[aria-busy="true"] { min-height: 2.5em; }
+/* 窗口取到了底色（clip-look.js：data-bg = floor 本楼卡的层 / chat 聊天区的底）时，窗口本身就是这一楼的"面"：
+   主题给楼层画的气泡底 / 边框 / 阴影 / 内边距（.mes 等，各主题规则优先级不一，所以用 !important）不再盖在上面，取来的颜色铺满，文字直接落在它上面。
+   卡的 <style> 只能作用在 .mes_text 里面的元素上（前缀要求是后代），碰不到这三层本身，所以这里不会压掉卡的样子。data-bg = default 时保持聊天区的样子 */
+.clip-look:is([data-bg="floor"], [data-bg="chat"]) :is(.mes, .mes_block, .mes_text) { background: transparent !important; }
+.clip-look:is([data-bg="floor"], [data-bg="chat"]) .mes { padding: 0 !important; border: 0 !important; box-shadow: none !important; outline: 0 !important; }
 .clip-look .mes, .clip-look .mes * { pointer-events: none !important; }
 .clip-look-frontend { padding: 6px 8px; margin: 4px 0; background: var(--panel-2); color: var(--dim); border-radius: var(--radius-control); font-size: var(--font-size-xs); }
 ::highlight(st-hl-look) { background-color: var(--hl-bg); }

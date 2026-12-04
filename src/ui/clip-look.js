@@ -2,9 +2,9 @@
 // 不是截图，是用聊天区同一条显示管线现画的；只读、静态，不跑任何脚本。界面接在 tab-excerpts.js 里。
 //
 // 规则（用户定的）：
-//   - 只有「这张卡在聊天区里会跑显示正则」时才有原貌：正则组 = 全局 → 当前预设 → 这张卡自带（pipeline.js allScripts，和聊天区打开这张卡时
-//     跑的完全是同一组）；其中至少有一条【启用的】（disabled 不为真）、管显示的（markdownOnly，placement 含用户输入 1 或 AI 输出 2）。
-//     我们没有「许可」这一层：卡自带正则导入后由「正则」页的开关管，开关就是 disabled。关掉的正则在这里一律不跑（runRegexScripts 自己就跳过）。
+//   - 每张卡都有原貌（2026-12-05 用户改的：没有正则也有 Markdown 排版、引号、斜体、折叠栏，原貌就是"那一楼在聊天区里的样子"）。
+//     跑的正则 = 聊天区打开这张卡时跑的那一组：全局 → 当前预设 → 这张卡自带（pipeline.js allScripts）；关掉的（disabled）一律不跑。
+//     我们没有「许可」这一层：卡自带正则导入后由「正则」页的开关管，开关就是 disabled。
 //   - 画划线所在的第一楼（跨楼的取 from.floor），当前候选的原文；划线不在当前候选上（isShown 为假）就不标亮。
 //   - Clippings 的卡这一层是手风琴（同一时间只展开一张），所以任何时候只为一张卡准备正则（src 里只存一张卡）。换卡 / 收起就把缓存清掉。
 //   - 懒加载：窗口先是一个空壳，进入可见范围（IntersectionObserver）才读存档、画。tab-excerpts.js 每次 draw 都会整页重画，
@@ -49,7 +49,7 @@ const LOOK_SKIP = `${SKIP}, .clip-look-frontend`;   // 可见文字的拼法：�
 const HL_NAME = 'st-hl-look';
 const hlSupported = () => typeof CSS !== 'undefined' && Boolean(CSS.highlights) && typeof Highlight !== 'undefined';
 
-/** 管显示的、启用的正则（判断「这张卡有没有原貌」用） */
+/** 管显示的、启用的正则（只用来算缓存签名） */
 const isDisplayScript = s => !!s && s.disabled !== true && s.markdownOnly === true && typeof s.findRegex === 'string' && s.findRegex !== ''
     && Array.isArray(s.placement) && (s.placement.includes(1) || s.placement.includes(2));
 /** 正则组的签名：开关 / 内容变了，画好的缓存就作废 */
@@ -79,11 +79,11 @@ export function clearLooks() {
 }
 
 /**
- * 这张卡（手风琴里展开的那张）现在有没有原貌。没准备好时返回 null 并开始准备，准备好了调 onReady（tab-excerpts.js 重画）。
+ * 这张卡（手风琴里展开的那张）准备好画原貌了没有。没准备好（非当前卡要从存储读卡对象）时返回 false 并开始准备，准备好了调 onReady（tab-excerpts.js 重画）。
  * @param {string|null} cardId
- * @returns {boolean|null}
+ * @returns {boolean}
  */
-export function cardHasLook(cardId, onReady) {
+export function lookCardReady(cardId, onReady) {
     if (!cardId) { if (src) clearLooks(); return false; }
     // 换了卡；或者准备的时候它是当前卡（没从存储读卡对象）、现在不是了：重新准备
     if (src?.cardId !== cardId || (src.cur && cardId !== persist.cardId)) {
@@ -99,11 +99,10 @@ export function cardHasLook(cardId, onReady) {
                 mine.ready = true;
                 if (src === mine) setTimeout(() => { if (src === mine) onReady?.(); }, 0);   // 一定在调用方的 draw 结束之后
             })();
-            return null;
+            return false;
         }
     }
-    if (!src.ready) return null;
-    return scriptsNow().some(isDisplayScript);
+    return src.ready;
 }
 
 /** 这张卡在聊天区里会跑的正则组（全局 → 当前预设 → 卡自带） */
@@ -218,14 +217,14 @@ function repaintLookHl() {
 }
 
 /** 真正画一个窗口：读存档 → 渲染 → 放进去 → 标亮 → 滚到划线 */
-async function mount(el, chatId, hl) {
+async function mount(el, chatId, hl, onFail) {
     const mine = src;
     const data = await chatData(chatId);
     if (src !== mine || !el.isConnected) return;
     const floor = hl.from.floor;
     let r = null;
     try { r = data && renderFloor(chatId, data, floor); } catch (e) { console.warn('原貌：渲染失败', e?.message ?? e); }
-    if (!r) { el.remove(); return; }   // 那一楼不在了 / 对不上：不出原貌
+    if (!r) { el.remove(); onFail?.(); return; }   // 那一楼不在了 / 对不上：不出原貌，调用方退回纯文字行
     const { mes, body } = buildFloor(r.html, data.messages[floor]);
     for (const [n, v] of rootVarsFor(el.parentElement ?? el)) el.style.setProperty(n, v);
     el.replaceChildren(mes);
@@ -269,14 +268,15 @@ async function mount(el, chatId, hl) {
 }
 
 /**
- * 一条划线的原貌窗口（空壳，进入可见范围才画）。调用方先用 cardHasLook 确认这张卡有原貌。
+ * 一条划线的原貌窗口（空壳，进入可见范围才画）。调用方先用 lookCardReady 确认这张卡准备好了。
+ * 窗口放在那一条的行里面，点它就是点那一行（单击跳转 / 双击改备注 / 批量里勾选），这里不另挂点击。
  * @param {string} chatId
  * @param {import('../types.js').Highlight} hl
- * @param {(e: MouseEvent) => void} onClick  点窗口 = 和点那一行一样（单击跳转 / 双击改备注 / 批量里勾选）
+ * @param {() => void} [onFail]  画不出来（那一楼不在了 / 对不上）时调：窗口已经拿掉，调用方把纯文字行露出来
  */
-export function lookFor(chatId, hl, onClick) {
+export function lookFor(chatId, hl, onFail) {
     const el = h('div', { class: 'clip-look', 'data-fk': 'clip-look', 'data-floor': String(hl.from.floor), 'aria-busy': 'true',
-        title: '这一楼在聊天里的样子（只读；单击跳转过去）', onclick: onClick });
+        title: '这一楼在聊天里的样子（只读；单击跳转过去）' });
     if (!io) {
         io = new IntersectionObserver(es => {
             for (const e of es) {
@@ -286,7 +286,7 @@ export function lookFor(chatId, hl, onClick) {
             }
         }, { rootMargin: '200px 0px' });
     }
-    jobs.set(el, () => { mount(el, chatId, hl); });
+    jobs.set(el, () => { mount(el, chatId, hl, onFail); });
     io.observe(el);
     return el;
 }

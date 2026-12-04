@@ -12,8 +12,9 @@
 //     全选和勾存档 / 角色只管【现在列出来的】（有搜索时 = 匹配的那些）；已经勾上、后来被搜索藏起来的照样算在「已选」里、照样删。
 //   - 当前存档和别的存档的划线都能批量删（每行的「删除」按钮 2026-11-29 去掉了）、直接改备注（archive.js editHighlightsAcross：当前的改内存，别的在一个事务里只换那条记录的 highlights）。
 //   搜索词、批量勾选、展开状态都只在内存里（view）。
-//   - 卡这一层是手风琴（2026-12-05）：同一时间只展开一张。展开着的那张卡要是有启用的显示正则，每条划线下面多一个「原貌」窗口
-//     （那一楼在聊天区里的样子，划线处标亮；只读、静态），行尾一个小开关能对这一条收起。实现和安全说明在 clip-look.js。
+//   - 卡这一层是手风琴（2026-12-05）：同一时间只展开一张。展开着的那张卡（有没有正则都一样），每条划线就是一个「原貌」窗口
+//     （那一楼在聊天区里的样子，划线处标亮；只读、静态），备注在窗口下面；没有开关（用户定的：默认就展开）。实现和安全说明在 clip-look.js。
+//   - 单击一条划线跳转之后（2026-12-05）：和 Meetup 选存档同一条规则（phone.js closePhoneToHome）——再点手机图标 = 桌面，后退 = 回 Clippings。
 //
 // 数据怎么来（划线只存位置不存文字，所以文字都是现切的）：
 //   - 当前存档：直接用内存里的（currentHighlights + state.chat），划线刚加 / 刚改就能看到，不等落盘。
@@ -33,9 +34,9 @@ import { chatKey } from '../migrate.js';
 import { listCards, cardChats, liveChats, openChat, editHighlightsAcross, highlightEditBlocked } from './archive.js';   // 循环依赖：只在函数体里调用
 import { flashHighlight, repaintHighlights, scrollToHighlight } from './highlight-ui.js';     // 同上
 import { restoreActive } from './backup.js';                              // 同上
-import { closePhone, isClippingsShown } from './phone/phone.js';   // 这一页现在是手机里的 Clippings 应用
+import { closePhoneToHome, isClippingsShown } from './phone/phone.js';   // 这一页现在是手机里的 Clippings 应用
 import { chatDoc, isShown, sliceHighlight, storedHighlights, comparePoint } from '../highlight.js';
-import { cardHasLook, lookFor, resetLookDom, clearLooks } from './clip-look.js';   // 同上
+import { lookCardReady, lookFor, resetLookDom, clearLooks } from './clip-look.js';   // 同上
 import { excerptName, filterGroups, itemKey, chatKeys, groupKeys, allKeys, pickState, setPicked, picksToEdits } from '../excerpts.js';
 
 const TITLE_TEXT_MAX = 3000;   // 悬停提示里全文最多多少字（整楼划线可能很长）
@@ -44,9 +45,8 @@ const CLICK_DELAY = 250;       // 单击的跳转推迟多久（这期间来第�
 /**
  * 运行期的界面状态（不存盘）。open：'c:<卡id>' / 'h:<卡id>/<存档id>' → 展开与否（没记的按默认：当前卡、当前存档展开）
  * 卡这一层是手风琴（2026-12-05）：展开一张，别的卡全记成收起（headOf 的 accordion），所以记下的展开卡最多一张（搜索时的「自动展开」不改记录）。
- * lookOff：这几条（itemKey）的「原貌」被用户收起了（clip-look.js；只在内存里）
  */
-const view = { query: '', batch: false, picked: new Set(), open: new Map(), editing: null, busy: false, lookOff: new Set() };
+const view = { query: '', batch: false, picked: new Set(), open: new Map(), editing: null, busy: false };
 const cache = new Map();       // 别的存档的读取结果：'卡id/存档id' → {sig, items}
 let groupsNow = [];            // 上一次读到的全部分组（没过滤）：批量删除按它算
 let seq = 0;                   // 防止慢的读取把新的结果盖掉
@@ -114,7 +114,9 @@ async function gather(force) {
 async function jump(cardId, chatId, hl) {
     const same = cardId === persist.cardId && chatId === persist.chatId;
     if (!same && !await openChat(cardId, chatId)) return;   // 被拒（只读、生成中……）openChat 里已经弹过原因
-    closePhone();   // 手机盖着聊天区（窄屏铺满全屏，宽屏浮在聊天区上）：先收起，再滚动、闪
+    // 手机盖着聊天区（窄屏铺满全屏，宽屏浮在聊天区上）：先收起，再滚动、闪。
+    // 2026-12-05 起和 Meetup 选存档同一条规则（phone.js closePhoneToHome）：再点手机图标 = 桌面，后退 = 回 Clippings
+    closePhoneToHome();
     const cur = currentHighlights().find(x => x.id === hl.id);
     const floor = cur?.from.floor ?? hl.from.floor;
     const row = $('#chat').children[floor];
@@ -242,30 +244,28 @@ function headOf({ cls, fk, openKey, open, label, count, keys, pickFk, accordion 
 }
 
 /**
- * 一条划线：纯文字那一行，withLook 时行尾多一个「原貌」开关、行下面多一个原貌窗口（clip-look.js；用户对这一条收起了就只有开关）。
- * 点原貌窗口 = 点这一行（单击跳转 / 双击改备注 / 批量里勾选）。返回节点数组
+ * 一条划线（2026-12-05 第三版，用户定的「原貌为主」）：
+ *   - withLook（手风琴里展开着的那张卡）：这一条就是一个原貌窗口（clip-look.js，那一楼在聊天区里的样子、划线处标亮），备注（有的话）在窗口下面一小行；
+ *     那行划线原文不再显示（.exc-name 还在、文字照旧，只是 CSS 藏起来：双击改备注、悬停全文、搜索都还认它）。
+ *     原貌画不出来（那一楼不在了 / 对不上）→ 窗口拿掉、退回原来的纯文字行。
+ *   - 别的情况（搜索时自动展开的别的卡、原文已经不在的）：原来的纯文字行。
+ * 单击跳转 / 双击改备注 / 批量里勾选都作用在整条上（点窗口 = 点这一条）。
  */
 function rowOf(g, c, it, withLook = false) {
     const hl = it.h, key = itemKey(g.cardId, c.chatId, hl.id);
     const picked = view.picked.has(key);
     const full = it.text === null ? '（原文已经不在了）' : it.text.slice(0, TITLE_TEXT_MAX) + (it.text.length > TITLE_TEXT_MAX ? '……' : '');
     const title = `${full}${hl.note ? `\n\n备注：${hl.note}` : ''}\n\n${view.batch ? '单击勾选' : '单击跳转，双击改备注'}`;
-    const row = h('div', { class: `exc-item${view.batch ? ' batch-row' : ''}${view.batch && picked ? ' batch-picked' : ''}${it.shown ? '' : ' exc-other-swipe'}`,
+    const look = withLook && it.text !== null;
+    const name = h('span', { class: 'exc-name', 'data-fk': 'exc-name' }, excerptName(hl, it.text));
+    const row = h('div', { class: `exc-item${view.batch ? ' batch-row' : ''}${view.batch && picked ? ' batch-picked' : ''}${it.shown ? '' : ' exc-other-swipe'}${look ? ' exc-has-look' : ''}${hl.note ? ' exc-has-note' : ''}`,
         'data-fk': 'exc-item', 'data-id': hl.id, 'data-key': key, title },
         view.batch ? checkbox(picked ? 'all' : 'none', 'exc-pick', '选中这条划线', e => { if (e.target.checked) view.picked.add(key); else view.picked.delete(key); draw(); }) : null,
-        h('span', { class: 'exc-name', 'data-fk': 'exc-name' }, excerptName(hl, it.text)),
+        look ? h('div', { class: 'exc-look-col' }, lookFor(c.chatId, hl, () => row.classList.remove('exc-has-look')), name) : name,
         h('span', { class: 'dim exc-floor' }, hl.from.floor === hl.to.floor ? `#${hl.from.floor}` : `#${hl.from.floor}–${hl.to.floor}`));
     // 行尾的「删除」按钮 2026-11-29 去掉了（用户定的）：删划线走「批量 → 勾 → 删除」（全成或全不成），或在聊天里点已划的文字
     row.addEventListener('click', e => onRowClick(e, row, g, c, it));
-    if (!withLook || it.text === null) return [row];
-    const off = view.lookOff.has(key);
-    row.append(h('button', { class: 'ghost exc-look-toggle', type: 'button', 'data-fk': 'clip-look-toggle', 'aria-pressed': String(!off),
-        title: off ? '显示这一楼在聊天里的样子' : '收起原貌', onclick: e => {
-            e.stopPropagation();
-            if (off) view.lookOff.delete(key); else view.lookOff.add(key);
-            draw();
-        } }, off ? '原貌 ▸' : '原貌 ▾'));
-    return off ? [row] : [row, lookFor(c.chatId, hl, e => onRowClick(e, row, g, c, it))];
+    return [row];
 }
 
 function toolbar(ro, shownKeys) {
@@ -311,10 +311,11 @@ function draw() {
     const groups = filterGroups(groupsNow, view.query);
     const hadFocus = !!searchBox && document.activeElement === searchBox;
     const caret = hadFocus ? [searchBox.selectionStart, searchBox.selectionEnd] : null;
-    // 原貌：只给手风琴里展开着的那张卡（按记下的展开状态，不算搜索时的自动展开）。这张卡没有启用的显示正则 = 没有原貌；
-    // 还没准备好（非当前卡要从存储读卡）= 先不画，准备好了再重画一次。没有展开的卡 = 清掉缓存
+    // 原貌：给手风琴里展开着的那张卡（按记下的展开状态；搜索时自动展开的别的卡照旧是纯文字行，免得一搜就给好几张卡准备渲染），
+    // 有没有正则都画（2026-12-05 用户改的：原貌就是"那一楼在聊天区里的样子"）。还没准备好（非当前卡要从存储读卡）= 先画纯文字行，
+    // 准备好了再重画一次。没有展开的卡 = 清掉缓存
     const lookG = groupsNow.find(g => isOpen(cardOpenKey(g), g.current)) ?? null;
-    const lookOn = cardHasLook(lookG?.cardId ?? null, () => draw()) === true;
+    const lookOn = lookCardReady(lookG?.cardId ?? null, () => draw());
     const kids = [toolbar(ro, allKeys(groups))];
     if (!groups.length) kids.push(h('div', { class: 'empty', 'data-fk': 'exc-no-match' }, `没有找到包含「${view.query.trim()}」的摘抄或备注`));
     for (const g of groups) {
@@ -322,7 +323,7 @@ function draw() {
         const cOpen = searching || isOpen(cardOpenKey(g), g.current);
         const count = g.chats.reduce((n, c) => n + c.items.length, 0);
         const block = [headOf({ cls: 'section-title exc-card-head', fk: 'exc-card-head', openKey: cardOpenKey(g), open: cOpen, label: g.cardName ?? '?', count, keys: groupKeys(g), pickFk: 'exc-pick-card', accordion: true })];
-        const withLook = lookOn && g === lookG;
+        const withLook = lookOn && g.cardId === lookG?.cardId;
         if (cOpen) for (const c of g.chats) {
             const hOpen = searching || isOpen(chatOpenKey(g, c), c.current);
             const chatBlock = [headOf({ cls: 'exc-chat-head', fk: 'exc-chat-head', openKey: chatOpenKey(g, c), open: hOpen,

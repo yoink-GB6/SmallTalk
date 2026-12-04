@@ -298,25 +298,9 @@ function paintGrid() {
     g.replaceChildren(...kids);
 }
 
-/** 现在生效的筛选条件的文字说明（没有条件 = ''） */
-function activeText() {
-    const f = [];
-    if (S.keyword.trim()) f.push(`包含「${S.keyword.trim()}」`);
-    if (S.author) f.push(`作者：${S.author}`);
-    if (S.tags.length) f.push(`标签：${S.tags.join('、')}`);
-    if (S.onlyMine) f.push('只看仅自己可见的');
-    return f.join('；');
-}
-const activeCount = () => (S.keyword.trim() ? 1 : 0) + (S.author ? 1 : 0) + S.tags.length + (S.onlyMine ? 1 : 0);
-
-function clearFilters() {
-    S.keyword = ''; S.author = null; S.tags = []; S.onlyMine = false; S.shown = SHOW_STEP;
-    el.search.value = '';
-    paint();
-}
-
-// ── 抽屉：新建 / 排序 / 刷新 / 搜索 / 标签都在里面，从应用画面的右边滑出（在手机壳里面，不盖到手机外） ──
-// 抽屉和遮罩挂在 .ph-view（应用整屏的那个 section，position:absolute）上，所以盖得住标题栏和列表、盖不到状态栏和手机外面。
+// ── 抽屉：排序 / 新建 / 搜索 / 标签 / 只看我的都在里面，从应用画面的右边滑出（在手机壳里面，不盖到手机外） ──
+// 开关按钮在应用标题栏右端（apps.js 把 ideasHeadButton() 放进去），开着时同一个按钮 = 关闭（加 primary 样式）。
+// 抽屉和遮罩挂在 .ph-view（应用整屏的那个 section，position:absolute）上，从标题栏下面开始盖：所以标题栏上的开关按钮始终点得到、盖不到状态栏和手机外面。
 // 后退键：开着就是一层（onAppLayers），后退 = 关抽屉；这里不 pushState。
 let drawerIsOpen = false;
 function setDrawer(open) {
@@ -324,40 +308,36 @@ function setDrawer(open) {
     el.mask.hidden = !open;
     el.drawer.hidden = !open;
     el.openBtn.setAttribute('aria-expanded', String(open));
+    el.openBtn.classList.toggle('primary', open);
+    el.openBtn.classList.toggle('ghost', !open);
     phoneNavChanged();
-    if (open) el.drawerClose.focus({ preventScroll: true });
 }
 const closeDrawer = () => { if (drawerIsOpen) setDrawer(false); };
 
 function paintFilters() {
-    // 作者筛选片 / 作者建议
+    // 作者筛选片 / 作者建议（搜索框下面的下拉列表，一个作者一整行）
     const chips = [];
     if (S.author) chips.push(h('button', { type: 'button', class: 'badge primary ideas-chip', 'data-fk': 'ideas-author-chip', title: '取消作者筛选', onclick: () => { S.author = null; paint(); } }, `作者：${S.author} ✕`));
     el.chips.replaceChildren(...chips);
     const sug = S.author ? [] : authorSuggestions(allItems(), S.keyword);
     el.sug.hidden = !sug.length;
     el.sug.replaceChildren(...sug.map(a => h('button', {
-        type: 'button', class: 'badge ideas-sug', 'data-fk': 'ideas-author-sug', 'data-author': a.name,
+        type: 'button', class: 'ideas-sug', 'data-fk': 'ideas-author-sug', 'data-author': a.name,
         onclick: () => { S.author = a.name; S.keyword = ''; el.search.value = ''; paint(); },
-    }, `by ${a.name}`, h('small', null, `${a.count} 条`))));
-    // 标签列表（抽屉里常驻）
-    const tc = tagCounts(allItems());   // 标签条数：公开和私人合计
+    }, h('span', { class: 'ideas-sug-name' }, `by ${a.name}`), h('small', { class: 'dim' }, `${a.count} 条`))));
+    // 标签列表（抽屉里常驻，只显示标签名；网格，一行三四个）
+    const tc = tagCounts(allItems());
     el.tagbox.replaceChildren(...(tc.length ? tc.map(t => h('button', {
-        type: 'button', class: `badge ideas-badge ideas-tag${S.tags.includes(t.name) ? ' primary' : ''}`, 'data-fk': 'ideas-tag-filter', 'data-tag': t.name, 'aria-pressed': String(S.tags.includes(t.name)),
+        type: 'button', class: `badge ideas-badge ideas-tag${S.tags.includes(t.name) ? ' primary' : ''}`, 'data-fk': 'ideas-tag-filter', 'data-tag': t.name, 'aria-pressed': String(S.tags.includes(t.name)), title: t.name,
         onclick: () => { S.tags = S.tags.includes(t.name) ? S.tags.filter(x => x !== t.name) : [...S.tags, t.name]; S.shown = SHOW_STEP; paint(); },
-    }, t.name, h('small', null, String(t.count)))) : [h('span', { class: 'dim' }, 'wandering……')]));
+    }, t.name)) : [h('span', { class: 'dim' }, 'wandering……')]));
     const s = SORTS.find(x => x.id === S.sort);
     el.onlyMine.classList.toggle('primary', S.onlyMine);
     el.onlyMine.setAttribute('aria-pressed', String(S.onlyMine));
     el.sort.textContent = s.label;
     el.sort.title = s.title;
     el.sort.dataset.sort = s.id;
-    // 主页上的提示：打开抽屉的按钮上的数字、列表上方的「已筛选」一行
-    const n = activeCount();
-    el.dot.hidden = !n;
-    el.dot.textContent = String(n);
-    el.active.hidden = !n;
-    el.activeText.textContent = n ? `已筛选：${activeText()}` : '';
+    // 筛选状态只在抽屉里看得出来（已选的标签 / 作者片、搜索框里的字）：主页上没有「已筛选」提示，开关按钮上也没有数字
 }
 
 function paint() { paintFilters(); paintGrid(); }
@@ -365,7 +345,7 @@ function paint() { paintFilters(); paintGrid(); }
 /** apps.js 遇到 Ideas 时调：建内容区（只建一次）。抽屉要等内容区挂进 .ph-view 才能接上去，见 attachDrawer */
 export function buildIdeasBody() {
     el.search = h('input', {
-        type: 'text', class: 'ideas-search', 'data-fk': 'ideas-search', placeholder: '搜索内容……', 'aria-label': '搜索内容',
+        type: 'text', class: 'ideas-search', 'data-fk': 'ideas-search', placeholder: '搜索内容 / 作者…', 'aria-label': '搜索内容或作者',
         oninput: () => { S.keyword = el.search.value; S.shown = SHOW_STEP; paint(); },
     });
     el.sort = h('button', {
@@ -383,23 +363,17 @@ export function buildIdeasBody() {
     el.sug = h('div', { class: 'ideas-sugs', 'data-fk': 'ideas-author-sugs', hidden: true });
     el.tagbox = h('div', { class: 'ideas-tagbox', 'data-fk': 'ideas-tagbox' });
     el.grid = h('div', { class: 'ideas-grid', 'data-fk': 'ideas-grid' });
-    // 主页：标题一行（右端是打开抽屉的按钮）+ 已筛选提示 + 列表
-    el.dot = h('span', { class: 'badge primary ideas-dot', hidden: true });
-    el.openBtn = h('button', { type: 'button', class: 'ghost ideas-open', 'data-fk': 'ideas-drawer-open', title: '新建、排序、搜索、标签', 'aria-label': '新建、排序、搜索、标签', 'aria-expanded': 'false', onclick: () => setDrawer(true) }, icon('settings'), el.dot);
-    el.activeText = h('span', { class: 'dim' });
-    el.active = h('div', { class: 'ideas-active', 'data-fk': 'ideas-active', hidden: true }, el.activeText, h('button', { type: 'button', class: 'ghost', 'data-fk': 'ideas-clear', onclick: clearFilters }, '清除'));
-    const root = h('div', { class: 'ph-ideas ph-settings' },
-        h('div', { class: 'ideas-titlebar' }, h('span'), h('h3', { class: 'ideas-title' }, '番外指令奇思妙想广场'), el.openBtn),
-        el.active, el.grid);
+    // 打开 / 关闭抽屉的按钮：放在应用标题栏右端（apps.js 取 ideasHeadButton()）
+    el.openBtn = h('button', { type: 'button', class: 'ghost ideas-open', 'data-fk': 'ideas-drawer-open', title: '排序、新建、搜索、标签', 'aria-label': '排序、新建、搜索、标签', 'aria-expanded': 'false', onclick: () => setDrawer(!drawerIsOpen) }, icon('settings'));
+    const root = h('div', { class: 'ph-ideas ph-settings' }, el.grid);
     // 抽屉 + 遮罩：先不挂，等 root 进了 .ph-view（apps.js 建完画面）再挂（attachDrawer）
-    el.drawerClose = h('button', { type: 'button', class: 'ghost', 'data-fk': 'ideas-drawer-close', 'aria-label': '关闭', onclick: closeDrawer }, '关闭');
     el.mask = h('div', { class: 'ideas-mask', 'data-fk': 'ideas-drawer-mask', hidden: true, onclick: closeDrawer });
-    el.drawer = h('aside', { class: 'bk-panel ph-settings ideas-drawer', 'data-fk': 'ideas-drawer', 'aria-label': '新建、排序、搜索、标签', hidden: true },
-        h('div', { class: 'bk-head ideas-drawer-head' }, h('b', null, 'Ideas'), el.drawerClose),
-        h('div', { class: 'ideas-drawer-body' },
-            h('button', { type: 'button', class: 'primary', 'data-fk': 'ideas-new', onclick: () => { closeDrawer(); newItem(); } }, '＋ 新建'),
-            el.sort, el.search, el.sug, el.chips, el.onlyMine,
-            h('div', { class: 'ideas-drawer-sub dim' }, '标签（可多选，同时满足）'), el.tagbox));
+    el.drawer = h('aside', { class: 'bk-panel ph-settings ideas-drawer', 'data-fk': 'ideas-drawer', 'aria-label': '排序、新建、搜索、标签', hidden: true },
+        // 第一行：左排序、右新建；第二行：搜索（作者建议是它下面的下拉列表）；中间：标签网格（只有这一块滚动）；最底：只看我的（固定）
+        h('div', { class: 'ideas-drawer-row' }, el.sort, h('button', { type: 'button', class: 'primary', 'data-fk': 'ideas-new', onclick: () => { closeDrawer(); newItem(); } }, '＋ 新建')),
+        h('div', { class: 'ideas-drawer-search' }, el.search, el.sug, el.chips),
+        h('div', { class: 'ideas-drawer-tags' }, el.tagbox),
+        h('div', { class: 'ideas-drawer-foot' }, el.onlyMine));
     paint();
     onAppHome('ideas', () => { closeDrawer(); if (S.status !== 'loading') enter(); });
     onPhoneShown(view => {
@@ -410,6 +384,9 @@ export function buildIdeasBody() {
     onAppLayers('ideas', () => (drawerIsOpen ? [{ id: 'drawer', close: closeDrawer }] : []));
     return root;
 }
+
+/** apps.js 把它放进应用标题栏右端 */
+export const ideasHeadButton = () => el.openBtn;
 
 /** 抽屉和遮罩挂到应用整屏的 .ph-view 上（第一次进来时；之后已经在了） */
 function attachDrawer(root) {
