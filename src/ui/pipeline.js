@@ -17,13 +17,17 @@ import { renderChatInfo } from './chat.js';   // 循环依赖（chat.js 也导�
 
 // ───────────────────────────── 拼装的入口 ─────────────────────────────
 
-/** 正则脚本的执行顺序：全局 → 预设 → 角色卡（和酒馆 engine.js 一致） */
-export function allScripts() {
+/**
+ * 正则脚本的执行顺序：全局 → 预设 → 角色卡（和酒馆 engine.js 一致）
+ * c：哪张卡的自带正则，默认当前卡。Clippings 的「原貌」给非当前卡画楼层时传那张卡（从存储读的卡对象）：
+ * 全局和预设照旧用现在的——聊天区里打开那张卡时跑的也正是这一组。
+ */
+export function allScripts(c = card()) {
     const tag = (list, origin) => (list ?? []).map(s => (s.origin = origin, s));
     return [
         ...tag(state.globalRegex, 'global'),
         ...tag(preset().extensions?.regex_scripts, 'preset'),
-        ...tag(card().regexScripts, 'card'),
+        ...tag(c.regexScripts, 'card'),
     ];
 }
 
@@ -65,12 +69,16 @@ export function macroSeed() {
  */
 export const currentAuthorNote = () => normalizeAuthorNote(persist.chatMeta?.authorNote);
 
-export function macroContext(chat, variables, outlets = {}) {
-    const c = card();
+/**
+ * 宏上下文。who 不给 = 当前卡、当前存档（原来的行为，别的调用方都不传）。
+ * who 给了（Clippings 的「原貌」给别的卡 / 别的存档画楼层，见 clip-look.js）：{card, seed, authorNote}——那张卡、那个存档的种子、那个存档的作者注释文字。
+ */
+export function macroContext(chat, variables, outlets = {}, who = null) {
+    const c = who?.card ?? card();
     return {
-        seed: macroSeed(),
+        seed: who ? who.seed : macroSeed(),
         stableRandom: state.stableRandom === true,
-        authorsNote: currentAuthorNote().prompt,   // {{authorsNote}}（macros.js）
+        authorsNote: who ? who.authorNote : currentAuthorNote().prompt,   // {{authorsNote}}（macros.js）
         user: state.persona.name || 'User',
         char: c.name,
         description: c.description,
@@ -247,11 +255,14 @@ export function displayText(msg, index) {
     return runRegexScripts(msg.content, allScripts(), displayOptions(msg, index));
 }
 
-/** 显示正则的参数（displayText 和 displayMapOf 共用，两边一定一致） */
-function displayOptions(msg, index) {
-    const depth = displayDepth(state.chat, index);
-    const ctx = macroContext(state.chat, structuredClone(state.variables));
-    return { placement: placementOf(msg), isMarkdown: true, depth, substitute: t => substitute(t, ctx) };
+/**
+ * 显示正则的参数（displayText 和 displayMapOf 共用，两边一定一致）
+ * chat / ctx 不给 = 当前存档（原来的行为）；Clippings 的「原貌」（displayMapFor）给别的存档的消息和宏上下文
+ */
+function displayOptions(msg, index, chat = state.chat, ctx = null) {
+    const depth = displayDepth(chat, index);
+    const c = ctx ?? macroContext(state.chat, structuredClone(state.variables));
+    return { placement: placementOf(msg), isMarkdown: true, depth, substitute: t => substitute(t, c) };
 }
 
 /**
@@ -262,4 +273,14 @@ function displayOptions(msg, index) {
  */
 export function displayMapOf(msg, index) {
     return displayMap(msg.content, allScripts(), displayOptions(msg, index));
+}
+
+/**
+ * Clippings 的「原貌」用：同 displayMapOf，但楼层可以来自任何卡的任何存档（不碰 state）。
+ * 显示正则的规则（gate、深度、placement、宏）和聊天区一模一样，只是把「哪张卡的正则、哪段聊天、哪个宏上下文」当参数传进来。
+ * @param {{chat: import('../types.js').ChatMessage[], scripts: import('../types.js').RegexScript[], ctx: object}} src
+ * @returns {{text: string, src: Int32Array}}
+ */
+export function displayMapFor(msg, index, { chat, scripts, ctx }) {
+    return displayMap(msg.content, scripts, displayOptions(msg, index, chat, ctx));
 }

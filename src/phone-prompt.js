@@ -46,7 +46,7 @@ const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
  * @returns {{appointRule?: string, avatarRule: string}}
  */
 export function fixedRules({ appoint, webImage, group = false, rules = null }) {
-    // rules（2026-12-03，聊天预设的 rules，「规则」一节的开关）：某条被关 = 这一条不拼（平时 / 自动请求一致，前缀照旧相同）；不给 / 全开 = 和以前逐字节一致
+    // rules（2026-12-03「规则」一节的开关；2026-12-05 起是 PhoneRecord.rules，不在预设里）：某条被关 = 这一条不拼（平时 / 自动请求一致，前缀照旧相同）；不给 / 全开 = 和以前逐字节一致
     const on = id => rules?.[id] !== false;
     // 群聊（2026-11-30）：换头像的标记换的是【群头像】，规则换成群的那一版（groupAvatarRule）；同样平时 / 自动都拼
     // 群聊（2026-12-03）：再加一段演绎里成员变动的标记规则（MEMBER_RULE），同样平时 / 自动都拼（执行只在用户亲手发消息的那次回复里，phone-gen.js）
@@ -303,8 +303,9 @@ export function buildPhonePrompt(args) {
     if (typeof args.memberRule === 'string' && args.memberRule) parts.push(args.memberRule);
     // 聊天里让角色去给朋友圈点赞 / 评论（args.momentRule，2026-12-03，fixedRules 平时 / 自动都传）：固定的字、固定的位置（最后一段固定规则）
     if (typeof args.momentRule === 'string' && args.momentRule) parts.push(args.momentRule);
-    // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（= 预设的 stickers 关）= 不发清单和写法
-    if (preset.stickers && stickers.length) {
+    // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
+    // args.preset.stickers === false 是旧的写法（开关还在预设上时），照旧认
+    if (args.preset?.stickers !== false && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
         parts.push(squeezeBlankLines(sub(STICKER_HINT.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));
     }

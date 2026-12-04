@@ -227,18 +227,22 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     // 「我」：手机里的个人资料（网名、个性签名）+ 这个会话的好友验证消息（intro）；没填网名 = 「对方」。
     // 2026-11-29 用户定的：手机和 RP 的人设分开，RP 人设的名字和描述都不读（phone-data.js phonePersona）
     const persona = phonePersona(phoneMem.record?.profile, session.intro, { myName: session.myName });
+    // 预设（2026-12-05 预设库）：这个会话的 presetId → 全局默认 → 'default'（phone-data.js resolvePreset）。平时 / 自动请求都走这里，拿到的是同一套。
+    // 指向的预设不在了 = 当作没写（跟全局默认），不提示
     const pr = resolvePreset(phoneMem.record, session.presetId);
-    if (pr.missing) notes.push('原来选的聊天预设已删除，这次用的是默认聊天预设');
+    // 「规则」一节的九个开关（2026-12-05 起是 PhoneRecord.rules，全局，不跟着预设变）：这一刻的一份，执行隐藏标记时也按它（runPhoneReply）
+    const rules = phoneMem.record?.rules ?? null;
+    const on = id => presetRuleOn({ rules }, id);
     // 发网址：开关开着才认。网址先当占位放进 args.webPages（「拼装」直接用，显示成「这次会抓取」）；真的抓在 phoneReply 里，抓完把它换成结果
     // 「还没被回过」按 phone-queue.js freshUserMessages 判断（2026-12-03：回复中也能发，在途请求没看到的消息记在回复的 unseen 上，仍算新的）
     const freshMsgs = auto ? [] : freshUserMessages(session.messages);
-    const urls = auto || pr.preset.webPage === false ? [] : extractUrls(freshMsgs.filter(m => typeof m.content === 'string').map(m => m.content));
+    const urls = auto || !on('webPage') ? [] : extractUrls(freshMsgs.filter(m => typeof m.content === 'string').map(m => m.content));
     const args = {
-        webImage: pr.preset.webImage !== false, webPages: urls.map(url => ({ url, pending: true })),
+        webImage: on('webImage'), webPages: urls.map(url => ({ url, pending: true })),
         preset: pr.preset, cards: gp ? gp.cards : [card], persona, messages: session.messages,
         worldEntries: gp ? gp.worldEntries : entriesForCard(card, cardId, state.books),
         ...(gp ? { group: gp.group } : {}),
-        stickers: pr.preset.stickers ? (phoneMem.record?.stickers ?? []) : [],
+        stickers: on('sticker') ? (phoneMem.record?.stickers ?? []) : [],
         wi: effectiveWiSettings(state.wi), globalVariables: state.variables.global ?? {},
         seed: `phone:${session.id}`, now: auto?.now instanceof Date ? auto.now : new Date(),
     };
@@ -248,9 +252,8 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     // 2026-11-30（复核查出的花钱问题）：规则【自动请求也照拼】（phone-prompt.js fixedRules），让第一条 system 和这个会话平时的请求逐字节一致、命中提示缓存。
     // 但自动请求（主动消息判断、日历到点、朋友圈）里【回复里的约定标记一律不存】（appoint = false；2026-11-29 复核：约定触发的那次若还能写新约定，
     // 模型每次都给自己续一条，约定触发的请求又不计每日次数——每次检查都会花钱）。自动请求里都不产生新约定
-    // 「规则」一节的开关（2026-12-03，预设的 rules）：关掉的规则不拼，对应的隐藏标记也不执行（见 runPhoneReply 里各标记）。「记日程」关着 = 不拼约定规则、不存约定标记（日历本身照常）
-    const rules = pr.preset.rules ?? null;
-    const ruleOn = appointOn(phoneMem.record, session) && rules?.appoint !== false;
+    // 「规则」一节的开关（PhoneRecord.rules）：关掉的规则不拼，对应的隐藏标记也不执行（见 runPhoneReply 里各标记）。「记日程」关着 = 不拼约定规则、不存约定标记（日历本身照常）
+    const ruleOn = appointOn(phoneMem.record, session) && on('appoint');
     const appoint = !auto && ruleOn;
     Object.assign(args, fixedRules({ appoint: ruleOn, webImage: args.webImage, group: isGroup, rules }));   // appointRule（开着才有）+ avatarRule（群里是换群头像的那一版）
     if (appoint) args.forceTime = true;   // 只动最后那条 system；自动请求的说明里自己带时间
@@ -295,7 +298,7 @@ export async function phonePromptFor(session, { auto = null } = {}) {
             if (images.size) args.images = images;
         }
     }
-    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null };
+    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null, rules, presetId: pr.id };
 }
 
 /**
@@ -401,7 +404,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         // 模型回的 [不发] 行（含全角括号）去掉：自动请求里只剩它 = 不想发，下面按「什么都不写」走，但不算出错；
         // 平时的请求里（2026-11-30）也去掉——以前会显示成一个写着「[不发]」的气泡；去掉后一个都不剩 = 按「回复是空的」处理
         // 群里不是现成员的人（以前在过、这批没被拉回来）说的行：丢掉（不然会以「前成员」的名义冒出来）。有成员变动标记要执行时交给 planMemberMarks 按顺序判断
-        const preset = ctx.args.preset;   // 「规则」开关：关掉的规则对应的隐藏标记不执行（标记行 splitReply 照旧去掉、不显示）
+        const preset = { rules: ctx.rules };   // 「规则」开关（PhoneRecord.rules，拼提示那一刻的一份）：关掉的规则对应的隐藏标记不执行（标记行 splitReply 照旧去掉、不显示）
         const willPlan = g && !auto && !replaceIds.length && split.memberMarks?.length && presetRuleOn(preset, 'member');
         if (g && !willPlan) split.bubbles = split.bubbles.filter(b => !b.from || session.cards.includes(b.from));
         const skipLines = split.bubbles.filter(isSkipBubble).length;

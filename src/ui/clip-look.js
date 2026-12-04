@@ -1,0 +1,292 @@
+// Clippings 的「原貌」（2026-12-05）：带美化正则的卡，摘抄下面现画一个小窗口，显示划线所在那一整楼在聊天区里的样子，划线处标亮。
+// 不是截图，是用聊天区同一条显示管线现画的；只读、静态，不跑任何脚本。界面接在 tab-excerpts.js 里。
+//
+// 规则（用户定的）：
+//   - 只有「这张卡在聊天区里会跑显示正则」时才有原貌：正则组 = 全局 → 当前预设 → 这张卡自带（pipeline.js allScripts，和聊天区打开这张卡时
+//     跑的完全是同一组）；其中至少有一条【启用的】（disabled 不为真）、管显示的（markdownOnly，placement 含用户输入 1 或 AI 输出 2）。
+//     我们没有「许可」这一层：卡自带正则导入后由「正则」页的开关管，开关就是 disabled。关掉的正则在这里一律不跑（runRegexScripts 自己就跳过）。
+//   - 画划线所在的第一楼（跨楼的取 from.floor），当前候选的原文；划线不在当前候选上（isShown 为假）就不标亮。
+//   - Clippings 的卡这一层是手风琴（同一时间只展开一张），所以任何时候只为一张卡准备正则（src 里只存一张卡）。换卡 / 收起就把缓存清掉。
+//   - 懒加载：窗口先是一个空壳，进入可见范围（IntersectionObserver）才读存档、画。tab-excerpts.js 每次 draw 都会整页重画，
+//     所以画好的 HTML 按楼缓存（同一楼的几条划线共用一次渲染），重画时只是重新解析一遍 HTML。
+//
+// 安全（主页面里有用户的模型 key；楼层内容来自第三方卡和模型输出，一律不可信）：
+//   - 和聊天区走同一个净化：render.js formatMessage（showdown → encodeStyleTags → DOMPurify（同一个实例、同样的钩子：class 加 custom-、链接
+//     noopener noreferrer、禁 <style>/<form>/action）→ decodeStyleTags）。唯一的参数差别是 <style> 选择器的前缀：聊天区是
+//     CHAT_STYLE_PREFIX（.mes_text 且不在 .clip-look 里），这里是 LOOK_STYLE_PREFIX（.mes_text 且在 .clip-look 里），两者优先级都和酒馆的
+//     `.mes_text ` 一样——卡的样式只作用在原貌窗口里面，不碰 Clippings 界面、手机壳、聊天区；当前卡在聊天区的样式也不漏进别的卡的原貌。
+//
+// 长得和聊天区一样（2026-12-05 用户要求「就该和聊天区那一楼一样」）：同源，而不是另抄一份数值——
+//   - 结构：.clip-look（窗口，相当于 #chat）> .mes[data-role] > .mes_block > .mes_head（名字）+ .mes_text（正文）。style.css 里 .mes / .mes_text
+//     的基础排版和各主题规则于是原样生效；少数写在 #chat / #sheld 下的规则（窗口底色、mi vida / bubble gum 的楼层底）在 style.css 里把选择器
+//     扩成同时匹配 .clip-look；继承下来的字体 / 字号 / 行高 / 颜色在 style.css 和 body 共用一条规则。
+//   - 主题变量：手机里有些主题会改写 --accent 等变量，原貌窗口上把 :root 的自定义属性里和这里不同的那些照 :root 的值写回去（copyRootVars），
+//     于是窗口里的变量和聊天区（它们都只从 :root 继承）一致。
+//   - 防误认：窗口不在 #chat 里、.mes 上不带 mesid / 酒馆那些属性；我们自己按 .mes / .mes_text 找楼层的代码都限定在 #chat 里（划线、搜索、
+//     删存档时的 unmountMessage、顶栏跟色），dom.js 的 $ 会跳过 .mes_text 里的元素。直通模式的卡脚本自己写的全页查询我们管不了（见 NOTES）。
+//   - 不调 mountMessage：前端卡（isFrontend 的代码块）不升级成 iframe，换成一行静态占位；所以没有 iframe、没有 postMessage、不发任何宿主事件。
+//   - HTML 先解析进 <template>（惰性文档：不执行、不加载）再处理前端卡 / 媒体，最后才放进页面。
+//   - 窗口里的内容 inert + pointer-events:none：按钮 / 链接 / 表单 / details 都点不着，也拿不到焦点；外层窗口照常能滚、点了跳转。
+//   - 和聊天区一样给内容加 contain: paint + isolation: isolate：卡的 position:fixed 遮罩出不了这个窗口。
+//   - <img> 加 referrerpolicy=no-referrer、loading=lazy；<audio>/<video> 去掉 autoplay。外链图片照样加载（和聊天区 allowExternalMedia 一致）。
+//
+// 只读：不写任何存储、不切存档、不发模型请求。别的存档的楼层用 store.get(chatKey) 读（和 tab-excerpts.js gather 读划线是同一个入口）。
+// UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，不调用兄弟 ui 模块的函数。
+
+import { h } from './dom.js';
+import { state, persist } from './state.js';
+import { store } from '../store.js';
+import { cardKey, chatKey } from '../migrate.js';
+import { formatMessage, isFrontend, LOOK_STYLE_PREFIX, THEME_ALIAS_VARS } from '../render.js';
+import { normalizeAuthorNote } from '../author-note.js';
+import { chatDoc, mapFloor, rawToVisible, visibleHighlights } from '../highlight.js';
+import { allScripts, macroContext, displayMapFor } from './pipeline.js';   // 循环依赖：只在函数体里调用
+import { collectText, makeRange, SKIP } from './highlight-ui.js';         // 同上
+import { chatSurfaceColor, floorLayerColor } from './topbar-tint.js';                     // 这个模块不导入任何东西
+
+const BODY_CLASS = 'clip-look-body';   // 原貌里的 .mes_text 另带这个 class（本文件和样式认它）
+const LOOK_SKIP = `${SKIP}, .clip-look-frontend`;   // 可见文字的拼法：同聊天区，再跳过我们自己的前端卡占位
+const HL_NAME = 'st-hl-look';
+const hlSupported = () => typeof CSS !== 'undefined' && Boolean(CSS.highlights) && typeof Highlight !== 'undefined';
+
+/** 管显示的、启用的正则（判断「这张卡有没有原貌」用） */
+const isDisplayScript = s => !!s && s.disabled !== true && s.markdownOnly === true && typeof s.findRegex === 'string' && s.findRegex !== ''
+    && Array.isArray(s.placement) && (s.placement.includes(1) || s.placement.includes(2));
+/** 正则组的签名：开关 / 内容变了，画好的缓存就作废 */
+const scriptsSig = list => JSON.stringify(list.filter(isDisplayScript).map(s => [s.id, s.findRegex, s.replaceString, s.placement, s.minDepth, s.maxDepth, s.trimStrings, s.substituteRegex]));
+
+/**
+ * 现在准备着的那张卡：{cardId, card, ready, loading}。card：非当前卡从存储读的卡对象（当前卡每次现取 state.card，正则页的开关立刻生效）。
+ * chats：存档 id → Promise<{messages, ctx}|null>；renders：'存档id/楼号' → {sig, content, html, dm, fm?, visible?}
+ */
+let src = null;
+let io = null;                  // 懒加载的 IntersectionObserver
+const jobs = new WeakMap();     // 空壳元素 → 画它的函数
+const live = new Map();         // 画好的窗口 → 它的高亮 Range[]（重建 CSS.highlights 用）
+
+/** 清掉画出来的东西（tab-excerpts.js draw 重画前调；换卡时连缓存一起清） */
+export function resetLookDom() {
+    io?.disconnect();
+    live.clear();
+    varsCache = null;
+    if (hlSupported()) CSS.highlights.delete(HL_NAME);
+}
+
+/** 连缓存一起清：换卡、收起卡、切页签进来（存储里的东西可能变了） */
+export function clearLooks() {
+    resetLookDom();
+    src = null;
+}
+
+/**
+ * 这张卡（手风琴里展开的那张）现在有没有原貌。没准备好时返回 null 并开始准备，准备好了调 onReady（tab-excerpts.js 重画）。
+ * @param {string|null} cardId
+ * @returns {boolean|null}
+ */
+export function cardHasLook(cardId, onReady) {
+    if (!cardId) { if (src) clearLooks(); return false; }
+    // 换了卡；或者准备的时候它是当前卡（没从存储读卡对象）、现在不是了：重新准备
+    if (src?.cardId !== cardId || (src.cur && cardId !== persist.cardId)) {
+        clearLooks();
+        // 当前卡：正则就在 state.card 上，当场就绪。【不能】走下面的异步分支——async 函数在第一个 await 之前是同步执行的，
+        // 当前卡没有 await，onReady（= draw）会在调用方的 draw 还没画完时被重入调用，外层 draw 接着用「没准备好」的结果把页面盖掉
+        // （2026-12-05 全量回归里「美化卡成了当前卡」那条就是这么挂的）
+        src = { cardId, card: null, cur: cardId === persist.cardId, ready: cardId === persist.cardId, chats: new Map(), renders: new Map() };
+        if (!src.ready) {
+            const mine = src;
+            (async () => {
+                try { mine.card = (await store.get(cardKey(cardId)))?.card ?? null; } catch (e) { console.warn('原貌：读卡失败', e?.message ?? e); }
+                mine.ready = true;
+                if (src === mine) setTimeout(() => { if (src === mine) onReady?.(); }, 0);   // 一定在调用方的 draw 结束之后
+            })();
+            return null;
+        }
+    }
+    if (!src.ready) return null;
+    return scriptsNow().some(isDisplayScript);
+}
+
+/** 这张卡在聊天区里会跑的正则组（全局 → 当前预设 → 卡自带） */
+function scriptsNow() {
+    if (src.cardId === persist.cardId) return allScripts();
+    return src.card ? allScripts(src.card) : [];
+}
+const cardNow = () => (src.cardId === persist.cardId ? state.card : src.card);
+
+/** 一个存档的消息和宏上下文：当前存档用内存里的，别的从存储读（只读） */
+function chatData(chatId) {
+    const cur = src.cardId === persist.cardId && chatId === persist.chatId;
+    if (cur) return Promise.resolve({ messages: state.chat, ctx: macroContext(state.chat, structuredClone(state.variables)), current: true });
+    if (!src.chats.has(chatId)) {
+        const { cardId } = src;
+        src.chats.set(chatId, (async () => {
+            const rec = await store.get(chatKey(cardId, chatId));
+            if (!rec || !Array.isArray(rec.messages)) return null;
+            const vars = { local: structuredClone(rec.variables && typeof rec.variables === 'object' ? rec.variables : {}), global: structuredClone(state.variables.global ?? {}) };
+            const ctx = macroContext(rec.messages, vars, {}, { card: cardNow() ?? { name: '' }, seed: `${cardId}:${chatId}`, authorNote: normalizeAuthorNote(rec.authorNote).prompt });
+            return { messages: rec.messages, ctx, current: false };
+        })().catch(e => { console.warn('原貌：读存档失败', e?.message ?? e); return null; }));
+    }
+    return src.chats.get(chatId);
+}
+
+/** 一楼 → 渲染结果（按楼缓存；原文和正则组都没变就复用） */
+function renderFloor(chatId, data, floor) {
+    const msg = data.messages[floor];
+    if (!msg || typeof msg.content !== 'string') return null;
+    const scripts = scriptsNow();
+    const sig = scriptsSig(scripts);
+    const key = `${chatId}/${floor}`;
+    const hit = src.renders.get(key);
+    // 楼数也比：楼数变了楼层深度就变（显示正则的 minDepth / maxDepth 看它）
+    if (hit && hit.sig === sig && hit.content === msg.content && hit.len === data.messages.length) return hit;
+    const dm = displayMapFor(msg, floor, { chat: data.messages, scripts, ctx: data.ctx });
+    const html = formatMessage(dm.text, { stylePrefix: LOOK_STYLE_PREFIX });
+    const out = { sig, content: msg.content, len: data.messages.length, html, dm, fm: null, visible: null };
+    src.renders.set(key, out);
+    return out;
+}
+
+/**
+ * :root 上的自定义属性（主题变量）里，和原貌窗口所在位置（手机里，有的主题会改写 --accent 等）不同的那些：{名字: :root 的值}。
+ * 聊天区的变量都只从 :root 继承（只有直通模式的美化会在 #sheld 上另写，那是当前卡专属，原貌不跟），所以写回这些就和聊天区一致。
+ * Chromium 的 getComputedStyle 能列出自定义属性；列不出来的浏览器退回一份固定名单。每次整页重画算一次（resetLookDom 清掉）。
+ */
+let varsCache = null;
+const FALLBACK_VARS = ['--text', '--dim', '--accent', '--accent-text', '--bg', '--bg-chat', '--bg-image-chat', '--bg-image-repeat', '--bg-image-size',
+    '--panel', '--panel-2', '--line', '--bot-bg', '--user-bg', '--font-chat', '--font-ui', '--font-mono', '--font-size-base', '--line-height-base',
+    '--font-size-sm', '--radius-message', '--radius-control', '--shadow-card', '--border-width', '--hl-bg', ...THEME_ALIAS_VARS];
+function rootVarsFor(host) {
+    if (varsCache) return varsCache;
+    const root = getComputedStyle(document.documentElement), here = getComputedStyle(host);
+    let names = [];
+    for (let i = 0; i < root.length; i++) if (root[i].startsWith('--')) names.push(root[i]);
+    if (!names.length) names = FALLBACK_VARS;
+    varsCache = [];
+    for (const n of names) {
+        const v = root.getPropertyValue(n);
+        if (v !== here.getPropertyValue(n)) varsCache.push([n, v]);
+    }
+    // 窗口底色 = 聊天区此刻垫底的不透明颜色（topbar-tint.js 同一个规则：卡的层 → #chat → #sheld → #bg1 → body，渐变取第一个不透明色标）。
+    // 不管是不是当前卡都用它（用户定的）：直通美化把深色画在 #bg1 / #sheld 上时，原貌里按深色配的字才有对的底。只是纯色，不抄背景图；
+    // 找不到（只有背景图）就不写，退回 style.css 里和 #chat 共用的底色规则。每次整页重画取一次，不实时盯
+    const bg = chatSurfaceColor();
+    if (bg) varsCache.push(['background', bg]);
+    return varsCache;
+}
+
+/**
+ * 净化后的 HTML → 原貌里的一楼：.mes[data-role] > .mes_block > .mes_head（名字）+ .mes_text.clip-look-body（正文）。
+ * 和聊天区同样的 class（不带 mesid 等酒馆属性、没有操作按钮），所以同一套样式规则生效。静态：前端卡换占位，媒体不自动播。
+ * 返回 {mes, body}
+ */
+function buildFloor(html, msg) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;   // <template> 的内容是惰性文档：这一步不执行、不加载任何东西
+    const root = tpl.content;
+    for (const pre of [...root.querySelectorAll('pre')]) {
+        if (!root.contains(pre) || !isFrontend(pre.textContent || '')) continue;
+        pre.replaceWith(h('div', { class: 'clip-look-frontend' }, '（前端卡，回到聊天里看）'));
+    }
+    for (const m of root.querySelectorAll('audio, video')) { m.removeAttribute('autoplay'); m.setAttribute('preload', 'none'); }
+    for (const img of root.querySelectorAll('img')) { img.setAttribute('referrerpolicy', 'no-referrer'); img.setAttribute('loading', 'lazy'); }
+    const body = h('div', { class: `mes_text ${BODY_CLASS}` });
+    // 同 render.js mountMessage：卡的 position:fixed 出不了正文，z-index 限在里面
+    body.style.contain = 'paint';
+    body.style.isolation = 'isolate';
+    body.append(root);
+    const mes = h('div', { class: 'mes clip-look-mes', 'data-role': msg.role === 'user' ? 'user' : 'assistant' },
+        h('div', { class: 'mes_block' },
+            h('div', { class: 'mes_head' }, h('span', { class: 'mes_name' }, String(msg.name ?? ''))),
+            body));
+    mes.inert = true;   // 整楼只读：里面的按钮 / 链接 / 表单 / details 都点不着、拿不到焦点
+    return { mes, body };
+}
+
+/** 包含这个 Range 的所有 <details> 祖先展开（原貌是 inert 的，收着的折叠栏用户点不开；别的折叠栏保持原样） */
+function openDetailsAround(range, stop) {
+    for (const n of [range.startContainer, range.endContainer, range.commonAncestorContainer]) {
+        for (let e = n.nodeType === 1 ? n : n.parentElement; e && e !== stop; e = e.parentElement) if (e.tagName === 'DETAILS') e.open = true;
+    }
+}
+
+function repaintLookHl() {
+    if (!hlSupported()) return;
+    const all = [];
+    for (const [el, ranges] of live) { if (el.isConnected) all.push(...ranges); else live.delete(el); }
+    if (all.length) CSS.highlights.set(HL_NAME, new Highlight(...all)); else CSS.highlights.delete(HL_NAME);
+}
+
+/** 真正画一个窗口：读存档 → 渲染 → 放进去 → 标亮 → 滚到划线 */
+async function mount(el, chatId, hl) {
+    const mine = src;
+    const data = await chatData(chatId);
+    if (src !== mine || !el.isConnected) return;
+    const floor = hl.from.floor;
+    let r = null;
+    try { r = data && renderFloor(chatId, data, floor); } catch (e) { console.warn('原貌：渲染失败', e?.message ?? e); }
+    if (!r) { el.remove(); return; }   // 那一楼不在了 / 对不上：不出原貌
+    const { mes, body } = buildFloor(r.html, data.messages[floor]);
+    for (const [n, v] of rootVarsFor(el.parentElement ?? el)) el.style.setProperty(n, v);
+    el.replaceChildren(mes);
+    // 窗口底色（用户定的顺序）：① 这一楼自己画出来的卡的层（这张卡自己的正则 / <style> 给大块上的底色，非当前卡也跟它自己的走）；
+    // ② 取不到 = 上面 rootVarsFor 已经写好的聊天区此刻的底色；③ 再没有 = style.css 的默认。
+    // ① 要量宽度，所以在放进页面之后取（getBoundingClientRect 当场排版，还没画到屏幕上，不会先闪一下 ② 的颜色）
+    let own = null;
+    try { own = floorLayerColor(body, { skip: '.clip-look-frontend' }); } catch { /* 量不出来就用 ② */ }
+    if (own) el.style.setProperty('background', own);
+    el.dataset.bg = own ? 'floor' : el.style.background ? 'chat' : 'default';
+    el.removeAttribute('aria-busy');
+    // 标亮：可见文字 → 对照表（同聊天区 highlight-ui.js viewOf：mapFloor + displayMap），再把划线的原文区间换成 DOM Range
+    let range = null;
+    try {
+        const view = collectText(body, LOOK_SKIP);
+        if (r.visible !== view.visible || !r.fm) { r.fm = mapFloor(r.content, view.visible, { display: r.dm }); r.visible = view.visible; }
+        const p = visibleHighlights([hl], chatDoc(data.messages), { floor })[0];
+        if (p) {
+            const span = p.whole ? { start: 0, end: view.visible.length } : rawToVisible(r.fm, p.start, p.end);
+            range = span && makeRange(view, span.start, span.end);
+        }
+    } catch (e) { console.warn('原貌：标亮失败', e?.message ?? e); range = null; }
+    el.dataset.hl = range ? '1' : '0';
+    if (!range) { el.scrollTop = 0; return; }
+    openDetailsAround(range, body);
+    live.set(el, [range]);
+    repaintLookHl();
+    // 滚到划线：第一行离窗口顶部约 1/4。图片晚到撑高时校正几次（用户自己滚了就不管）
+    let last = -1;
+    const place = () => {
+        if (!el.isConnected || (last >= 0 && Math.abs(el.scrollTop - last) > 2)) return;
+        const rects = range.getClientRects();
+        const rr = rects.length ? rects[0] : range.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        el.scrollTop = Math.max(0, el.scrollTop + (rr.top - box.top) - el.clientHeight * 0.25);
+        last = el.scrollTop;
+    };
+    place();
+    const until = Date.now() + 3000;
+    for (const img of body.querySelectorAll('img')) if (!img.complete) img.addEventListener('load', () => { if (Date.now() < until) place(); }, { once: true });
+}
+
+/**
+ * 一条划线的原貌窗口（空壳，进入可见范围才画）。调用方先用 cardHasLook 确认这张卡有原貌。
+ * @param {string} chatId
+ * @param {import('../types.js').Highlight} hl
+ * @param {(e: MouseEvent) => void} onClick  点窗口 = 和点那一行一样（单击跳转 / 双击改备注 / 批量里勾选）
+ */
+export function lookFor(chatId, hl, onClick) {
+    const el = h('div', { class: 'clip-look', 'data-fk': 'clip-look', 'data-floor': String(hl.from.floor), 'aria-busy': 'true',
+        title: '这一楼在聊天里的样子（只读；单击跳转过去）', onclick: onClick });
+    if (!io) {
+        io = new IntersectionObserver(es => {
+            for (const e of es) {
+                if (!e.isIntersecting) continue;
+                io.unobserve(e.target);
+                jobs.get(e.target)?.();
+            }
+        }, { rootMargin: '200px 0px' });
+    }
+    jobs.set(el, () => { mount(el, chatId, hl); });
+    io.observe(el);
+    return el;
+}

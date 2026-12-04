@@ -31,7 +31,7 @@ import { searchWebImage } from './web-image.js';
 import { autoClock } from './phone-auto.js';
 import { endpointsLoading } from '../model-picker.js';
 import { buildPhonePrompt } from '../../phone-prompt.js';
-import { phonePersona, resolvePreset } from '../../phone-data.js';
+import { phonePersona, ruleOn } from '../../phone-data.js';
 import { scrubImageData } from '../../phone-photo.js';
 import { isPrivateChat } from '../../phone-kind.js';
 import { momentsView, parseMomentsReply, momentsSettings } from '../../phone-moments.js';
@@ -109,8 +109,8 @@ export async function momentsRequest(job, { clock, rand }) {
         if (!session) return { ...out, error: '这个会话已经不在了' };
         await ensureMomentsLoaded();
         const persona = phonePersona(phoneMem.record?.profile, session.intro, { myName: session.myName });
-        const preset = resolvePreset(phoneMem.record, session.presetId).preset;
-        const webImage = preset.webImage !== false;
+        // 「让对方可以发网上的图片」（2026-12-05 起是全局的 PhoneRecord.rules.webImage，不在预设里）
+        const webImage = ruleOn(phoneMem.record, 'webImage');
         const now = clock();
         // friends：说明里点名那一句列出能 @ 的名字（2026-12-05），所以名字表要连好友一起查
         const { friends } = await mentionRoster();

@@ -65,7 +65,7 @@ import { stopScripts, reconcileScripts } from './script-host.js';   // 循环依
 import { CARDVARS_PREFIX, cardVarsKey, unionCardVars } from '../cardvars.js';
 import { invalidateArchiveTab } from './tab-archive.js';
 import { refreshEndpoints, refreshHealth } from './tab-provider.js';   // 循环依赖：只在函数体里调用
-import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, profileChanged, countPhone, stickersBytes, photosBytes,
+import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, profileChanged, chatSettingsChanged, countPhone, stickersBytes, photosBytes,
     PHONE_KEY, PHONE_INDEX_KEY, sessionKey, imageKey } from '../phone-backup.js';
 import { MOMENTS_KEY } from '../phone-moments.js';
 import { CAL_KEY } from '../phone-calendar.js';
@@ -706,7 +706,8 @@ async function localPhoneSettings() {
 /** 三样设置在弹框里的叫法（顺序和 backup.js SETTING_KEYS 一致） */
 // phoneWallpaper：手机的三张壁纸（不在 global 里，在 'phone' 记录里；也是「设置」，并进同一句问话，用户 2026-11-28 定的）
 // phoneProfile：手机里的个人资料（网名、签名、头像；同样并进这句问话，用户 2026-11-29 定的）
-const SETTING_TEXT = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸', phoneProfile: '手机个人资料' };
+// phoneChat：手机「规则」一节的九个开关 + 全局默认的聊天预设（2026-12-05，同样并进这句问话）
+const SETTING_TEXT = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸', phoneProfile: '手机个人资料', phoneChat: '手机聊天规则和默认聊天预设' };
 
 /**
  * 弹框：恢复到已有数据的浏览器、备份里有可应用的设置时，只问一句「是否应用备份中的……」。
@@ -872,7 +873,7 @@ export async function importBackupFile(file) {
             // 手机的壁纸和个人资料也是设置：备份里有、而且和这里的不一样，才算「一样可以应用的设置」
             const localPhone = await localPhoneSettings();
             const keys = [...settingsInBackup(backup.global), ...(wallpaperChanges(backup.phone, localPhone).length ? ['phoneWallpaper'] : []),
-                ...(profileChanged(backup.phone, localPhone) ? ['phoneProfile'] : [])];
+                ...(profileChanged(backup.phone, localPhone) ? ['phoneProfile'] : []), ...(chatSettingsChanged(backup.phone, localPhone) ? ['phoneChat'] : [])];
             if (keys.length) {
                 const choice = await askSettings(backup, keys);
                 if (!choice) return;
@@ -1083,12 +1084,13 @@ async function doImport(backup, { applySettings, fresh }) {
         // 快照里的手机数据就是本机的（恢复期间手机的写入一律被拒：patchPhone 看 persist.paused，phone-store.js 看 restoreActive）
         const phoneLocal = phoneEntriesFrom(snapshot);
         const pp = planPhoneImport(backup.phone, phoneLocal, { newId: uid, now: new Date(), fresh, applyWallpaper: applySettings,
-            applyProfile: applySettings, cardIdMap: plan.maps.cards });
+            applyProfile: applySettings, applyChatSettings: applySettings, cardIdMap: plan.maps.cards });
         plan.summary.phone = pp.summary;
         plan.summary.renamed.push(...pp.summary.renamed);
         plan.summary.skipped.push(...pp.summary.skipped);
         if (pp.wallpaperApplied.length) plan.summary.settingsApplied.push('phoneWallpaper');
         if (pp.profileApplied) plan.summary.settingsApplied.push('phoneProfile');
+        if (pp.summary.chatSettingsApplied) plan.summary.settingsApplied.push('phoneChat');
         const phoneTouched = !!(pp.record || pp.index || pp.sessions.length || pp.images.length || pp.favMerges.length || pp.dropImages.length || pp.moments || pp.calendar);
 
         const sets = [

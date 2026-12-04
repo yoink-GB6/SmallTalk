@@ -37,18 +37,21 @@ import { chatWriteBlocked } from './chat.js';          // 循环依赖：只在�
 import { highlightsListChanged } from './tab-excerpts.js';   // 循环依赖：只在函数体里调用
 import { chatDoc, mapFloor, rangeFromSelection, rawToVisible, visibleHighlights } from '../highlight.js';
 
-const SKIP = 'style, script, .smalltalk-frontend';   // 这些里面的文字不算「可见文字」
+export const SKIP = 'style, script, .smalltalk-frontend';   // 这些里面的文字不算「可见文字」
 const NAME_ALL = 'st-hl', NAME_NOTE = 'st-hl-note', NAME_FLASH = 'st-hl-flash';
 const supported = () => typeof CSS !== 'undefined' && Boolean(CSS.highlights) && typeof Highlight !== 'undefined';
 
 // ───────────────────────────── 一楼的「可见文字」和对照表 ─────────────────────────────
 
-/** 一楼 .mes_text 里的文字节点（跳过 SKIP）和它们在可见文字里的起点 */
-function collectText(body) {
+/**
+ * 一楼 .mes_text 里的文字节点（跳过 SKIP）和它们在可见文字里的起点。
+ * skip 默认 SKIP；Clippings 的「原貌」（clip-look.js）多跳过它自己的前端卡占位，拼法其余完全一样。
+ */
+export function collectText(body, skip = SKIP) {
     const nodes = [];
     let visible = '';
     const w = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
-        acceptNode: n => n.parentElement?.closest(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+        acceptNode: n => n.parentElement?.closest(skip) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     });
     while (w.nextNode()) { nodes.push({ node: w.currentNode, start: visible.length }); visible += w.currentNode.data; }
     return { nodes, visible };
@@ -92,8 +95,8 @@ function toVisibleIndex(view, node, offset) {
     return view.visible.length;
 }
 
-/** 可见文字的 [s, e) → DOM Range（空区间返回 null） */
-function makeRange(view, s, e) {
+/** 可见文字的 [s, e) → DOM Range（空区间返回 null）。view 只用到 nodes（collectText 的结果）；Clippings 的「原貌」也用 */
+export function makeRange(view, s, e) {
     if (e <= s) return null;
     let a = null, b = null;
     for (const n of view.nodes) {

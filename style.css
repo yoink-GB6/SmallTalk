@@ -778,7 +778,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
 }
 /* 聊天区每楼的小按钮（几百个）：不要蒙版、圈、拉丝，只留上下压纹和底色 */
-:root[data-theme="mivida"] #chat .mes button:not(#mv-x):not(#mv-y) {
+:root[data-theme="mivida"] :is(#chat, .clip-look) .mes button:not(#mv-x):not(#mv-y) {
   -webkit-mask-box-image: none;
   background:
     repeating-linear-gradient(90deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top left / 100% 3px no-repeat,
@@ -1702,11 +1702,11 @@ body {
   background-image: var(--bg-image-page);
   background-repeat: var(--bg-image-repeat);
   background-size: var(--bg-image-size);
-  color: var(--text);
-  font: var(--font-size-base)/var(--line-height-base) var(--font-ui);
   display: flex;
   flex-direction: column;
 }
+/* 文字的继承起点。Clippings 的「原貌」窗口（src/ui/clip-look.js）在手机里，手机会改字号 / 字色，所以它从这里重新起算，和聊天区一样 */
+body, .clip-look { color: var(--text); font: var(--font-size-base)/var(--line-height-base) var(--font-ui); }
 button, input, select, textarea { font: inherit; color: inherit; }
 button, select, input[type="text"], input:not([type]), input[type="number"], textarea {
   background: var(--control-bg);
@@ -1768,8 +1768,8 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; color: var(-
   .arch-card > header.arch-head > .arch-main { flex: 1 1 9em; }
   .arch-card > header.arch-head > .arch-last { display: none; }
 }
-#chat { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
-  background-color: var(--bg-chat); background-image: var(--bg-image-chat); background-repeat: var(--bg-image-repeat); background-size: var(--bg-image-size); }
+#chat { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+#chat, .clip-look { background-color: var(--bg-chat); background-image: var(--bg-image-chat); background-repeat: var(--bg-image-repeat); background-size: var(--bg-image-size); }   /* .clip-look：Clippings 的原貌窗口，底色同聊天区 */
 .mes { border: var(--border-width) solid var(--line); border-radius: var(--radius-message); background: var(--bot-bg); padding: 8px 12px; box-shadow: var(--shadow-card); }
 .mes:where([data-role="user"]) { background: var(--user-bg); }   /* :where：和 .mes 同优先级，美化脚本塞的 `.mes { background: … }` 对用户楼也生效 */
 .mes_head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
@@ -2435,6 +2435,17 @@ details[open] > .scr-head::before { content: '▾'; }
 .exc-pick { flex: none; margin: 0; }
 .exc-floor { flex: none; font-size: var(--font-size-xs); }
 .exc-item > button.ghost { flex: none; }
+/* 摘抄的「原貌」（src/ui/clip-look.js）：那一楼在聊天区里的样子，限高小窗口里滚动；点窗口 = 点那一行。
+   窗口里是和聊天区一样的 .mes > .mes_block > .mes_text 结构，所以 .mes / .mes_text 的基础排版和主题规则原样生效（不另抄数值）；
+   窗口的底色、文字的继承起点分别和 #chat、body 共用规则（见上面那两处），主题变量由 clip-look.js 照 :root 的值写回窗口上。
+   卡的 <style> 前缀是 .mes_text:where(.clip-look *)（render.js LOOK_STYLE_PREFIX），只作用在窗口里。整楼 inert（只读），这里再把指针关掉，只留窗口自己滚动 */
+.exc-look-toggle { font-size: var(--font-size-xs); padding: 0 4px; white-space: nowrap; }
+.clip-look { margin: 2px 4px 6px 24px; max-height: 220px; overflow: auto; overscroll-behavior: contain; padding: 8px; box-sizing: border-box;
+  border: var(--border-width) solid var(--line); border-radius: var(--radius-control); cursor: pointer; touch-action: manipulation; user-select: none; }
+.clip-look[aria-busy="true"] { min-height: 2.5em; }
+.clip-look .mes, .clip-look .mes * { pointer-events: none !important; }
+.clip-look-frontend { padding: 6px 8px; margin: 4px 0; background: var(--panel-2); color: var(--dim); border-radius: var(--radius-control); font-size: var(--font-size-xs); }
+::highlight(st-hl-look) { background-color: var(--hl-bg); }
 /* ───── 首次打开的小指引（src/ui/first-run-guide.js）：居中的卡片 + 半透明底；z-index 24，低于页内弹框的遮罩（25）和更新提示条（31）。点底不关 ───── */
 .fr-guide { position: fixed; inset: 0; z-index: 24; background: var(--scrim); display: grid; place-items: center; padding: 16px; }
 .fr-guide[hidden] { display: none; }
@@ -2489,7 +2500,7 @@ details[open] > .scr-head::before { content: '▾'; }
    上下各一条 6px 的深色片边，片边上一排 5×3 的齿孔（背景层，不占地方）；内边距上下各加 3px 给片边让位（宽度不变）。
    规则用 :where 包住主题前缀（只剩 .mes 的优先级）：卡的美化 `.mes { background: … }` 排在后面照样压得过；
    「允许直接操作页面」的美化动了配色（#sheld 带 data-theme-linked）时不画片边，让美化自己的样子露出来。 */
-:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked])) .mes {
+:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked]), :root[data-theme="mivida"] .clip-look) .mes {
   --mv-band: 6px;
   background:
     linear-gradient(90deg, var(--mv-hole) 0 5px, transparent 5px) 5px 1.5px / 12px 3px repeat-x,
@@ -2501,7 +2512,7 @@ details[open] > .scr-head::before { content: '▾'; }
   padding-top: 11px; padding-bottom: 11px;
 }
 /* 用户的楼 = 胶片片基：半透明琥珀 + 左上角斜着一道细高光 + 顶边一条亮线；没有片边 */
-:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked])) .mes:where([data-role="user"]) {
+:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked]), :root[data-theme="mivida"] .clip-look) .mes:where([data-role="user"]) {
   background:
     linear-gradient(112deg, transparent 0 18px, var(--mv-sheen) 18px 20px, transparent 20px 26px, var(--mv-sheen) 26px 27px, transparent 27px) top left / 90px 100% no-repeat,
     var(--user-bg);
@@ -2519,8 +2530,8 @@ details[open] > .scr-head::before { content: '▾'; }
    · 角色的楼 = 素的方框（直角、1px 细线）；
    · 用户的楼 = 游戏对话框：直角、双层边（外面 1px 紫线 + 隔 2px 一道淡紫的里线，都是 inset 阴影画在内边距里，宽度不变）。
    字多，所以不放滤镜、动画、渐变，几百楼也只是几条阴影。 */
-:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked])) .mes { border-color: var(--line); }
-:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked])) .mes:where([data-role="user"]) {
+:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked]), :root[data-theme="bubblegum"] .clip-look) .mes { border-color: var(--line); }
+:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked]), :root[data-theme="bubblegum"] .clip-look) .mes:where([data-role="user"]) {
   border-color: var(--gum-me-edge);
   box-shadow: inset 0 0 0 2px var(--user-bg), inset 0 0 0 3px var(--gum-me-inner);
 }

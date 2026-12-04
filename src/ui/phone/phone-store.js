@@ -40,6 +40,8 @@ import {
     cardsWithSession as cardsWithSessionIn, cleanIntro, cleanMyName, newGroupSession, cleanProfileName, cleanSignature,
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
+import { presetLibrary, globalPresetId, effectivePresetId, ALL_RULE_IDS, normalizeChatRules } from '../../phone-data.js';
+import { presetBody, cleanPresetName, uniquePresetName, presetFile, presetFileName, parsePresetFile, planPresetImport, sessionsUsing, deletePresetPlan, globalPresetPlan } from '../../phone-presets.js';
 import { userParts } from '../../phone-reply.js';
 import { parseTransfer, markLatestReceived, cleanReceived } from '../../phone-transfer.js';
 import { parseTakeout, takeoutDelivered, markEarliestTakeoutReceived } from '../../phone-takeout.js';
@@ -259,12 +261,6 @@ export async function sessionLocked(sessionOrId) {
 export async function sessionsUsingCard(cardId) {
     await ensurePhoneLoaded();
     return Object.values(phoneMem.index.sessions).filter(e => Array.isArray(e.cards) && e.cards.includes(cardId)).length;
-}
-
-/** 有几个会话在用这个聊天预设（'default' = 没写 presetId 的那些） */
-export async function sessionsUsingPreset(presetId) {
-    await ensurePhoneLoaded();
-    return Object.values(phoneMem.index.sessions).filter(e => (e.presetId ?? DEFAULT_PRESET_ID) === presetId).length;
 }
 
 // ───────────────────────────── 会话的写 ─────────────────────────────
@@ -579,7 +575,7 @@ export async function groupWorldChoices(cardIds) {
 }
 
 /**
- * 改会话的设置：intro（好友验证消息；'' = 去掉）、presetId（'default' / null = 默认）、title（'' = 去掉，显示卡名）、pinned、
+ * 改会话的设置：intro（好友验证消息；'' = 去掉）、presetId（null / '' = 跟全局默认；界面走 setSessionPreset）、title（'' = 去掉，显示卡名）、pinned、
  * autoMsg（这个好友的主动消息开关，2026-11-29：false = 关；true = 开，开是默认、不写字段）。
  * 改 intro 只改「每次发送都带上的那段」，不动加好友时写进去的那个气泡。
  * 不动 updatedAt（不算「消息变了」）。卡被删了的会话也能改。
@@ -591,7 +587,8 @@ export function setSessionOptions(id, patch) {
         const next = { ...s };
         if ('intro' in patch) { const t = cleanIntro(patch.intro); if (t) next.intro = t; else delete next.intro; }
         if ('myName' in patch) { const t = cleanMyName(patch.myName); if (t) next.myName = t; else delete next.myName; }
-        if ('presetId' in patch) { if (patch.presetId && patch.presetId !== DEFAULT_PRESET_ID) next.presetId = patch.presetId; else delete next.presetId; }
+        // presetId（2026-12-05）：null / '' = 跟全局默认（不写）；'default' 也是明确的选择（全局默认换成别的套时可以单独选回默认）
+        if ('presetId' in patch) { if (patch.presetId) next.presetId = patch.presetId; else delete next.presetId; }
         if ('title' in patch) { const t = String(patch.title ?? '').trim(); if (t) next.title = t; else delete next.title; }
         if ('pinned' in patch) { if (patch.pinned) next.pinned = true; else delete next.pinned; }
         if ('autoMsg' in patch) { if (patch.autoMsg === false) next.autoMsg = false; else delete next.autoMsg; }
@@ -934,12 +931,19 @@ async function updateRecord(mutate, extraKeys = []) {
     return extra?.result ?? next;
 }
 
-/** 现在的聊天预设列表（不含没改过的内置默认；要显示「默认」时加上 builtinPreset()） */
+// ── 聊天预设库（2026-12-05，docs/NOTES.md「手机：聊天预设库」；纯逻辑在 phone-data.js / phone-presets.js）──
+
+/** 现在存下来的聊天预设（不含没改过的内置默认）。界面列表用 presetLibraryNow（'default' 永远在第一个） */
 export const chatPresets = () => phoneMem.record?.presets ?? [];
+/** 预设库：'default'（存下来的或内置的）+ 其余，都是规范化过的拷贝 */
+export const presetLibraryNow = () => presetLibrary(phoneMem.record);
+/** 全局默认的那套的 id */
+export const globalPresetIdNow = () => globalPresetId(phoneMem.record);
 
 /**
- * 存一个聊天预设（新建或改）：没有 id = 新建（给新 id）；id 是 'default' = 改默认（存成 id 'default' 的一项，所有用默认的会话一起变）。
- * 规范化后存完整的一份，updatedAt 换成现在。返回存下来的那份。
+ * 存一个聊天预设（新建或改）：没有 id = 新建（给新 id）；id 是 'default' = 改默认（存成 id 'default' 的一项）。
+ * 改的是库里那一份：所有用它的会话一起变。只认正文字段和 name（别的忽略）；规范化后存完整的一份，updatedAt 换成现在。返回存下来的那份。
+ * name 会去首尾空白、撞名自动加「 (2)」（新建 / 改名都一样）；不给 name = 不改名。
  */
 export function saveChatPreset(preset) {
     const iso = new Date().toISOString();
@@ -948,22 +952,135 @@ export function saveChatPreset(preset) {
         const list = [...(r.presets ?? [])];
         const i = list.findIndex(p => p.id === id);
         const base = i >= 0 ? list[i] : (id === DEFAULT_PRESET_ID ? builtinPreset() : { createdAt: iso });
-        const p = normalizeChatPreset({ ...base, ...preset, id, name: preset?.name ?? base.name ?? (id === DEFAULT_PRESET_ID ? DEFAULT_PRESET_NAME : '新的聊天预设'),
-            createdAt: base.createdAt || iso, updatedAt: iso });
+        const lib = presetLibrary(r);
+        const name = typeof preset?.name === 'string' && cleanPresetName(preset.name)
+            ? (cleanPresetName(preset.name) === base.name ? base.name : uniquePresetName(lib, preset.name, id))
+            : base.name ?? (id === DEFAULT_PRESET_ID ? DEFAULT_PRESET_NAME : uniquePresetName(lib, '新的聊天预设'));
+        const p = normalizeChatPreset({ ...base, ...presetBody(preset), id, name, createdAt: base.createdAt || iso, updatedAt: iso });
         if (i >= 0) list[i] = p; else list.push(p);
         return { record: { ...r, presets: list }, result: p };
     });
 }
 
-/** 删一个聊天预设（'default' = 恢复默认）。用到它的会话改用默认（不改会话记录）；确认框里的「有 N 个会话在用」见 sessionsUsingPreset */
-export function deleteChatPreset(id) {
+/**
+ * 新建一套：from 给了 = 复制那一套的正文（名字「X 的副本」），没给 = 内置默认的正文（名字「新的聊天预设」）。返回存下来的那份。
+ * @param {{from?: string, name?: string}} [o]
+ */
+export function createChatPreset({ from, name } = {}) {
+    const src = from ? presetLibrary(phoneMem.record).find(p => p.id === from) : null;
+    if (from && !src) return Promise.reject(new Error('要复制的那套预设已经不在了'));
+    const body = presetBody(src ?? builtinPreset());
+    return saveChatPreset({ ...body, name: name ?? (src ? `${src.name} 的副本` : '新的聊天预设') });
+}
+
+/** 内置默认那套恢复出厂（删掉存下来的 'default'）。用它的会话一起回到出厂的文字 */
+export function resetDefaultPreset() {
     return updateRecord(r => {
-        const list = (r.presets ?? []).filter(p => p.id !== id);
+        const list = (r.presets ?? []).filter(p => p.id !== DEFAULT_PRESET_ID);
         if (list.length === (r.presets ?? []).length) return null;
         const next = { ...r };
         if (list.length) next.presets = list; else delete next.presets;
-        if (next.lastPresetId === id) delete next.lastPresetId;
         return { record: next };
+    });
+}
+
+/**
+ * 'phone' 记录 + 几个会话 + 目录一起改（【一个事务】：全成或全不成）。mutate(现读的记录, 现读的会话[]（不在了 = null）)
+ * 返回 {record?: 新记录（不给 = 不改）, sessions?: 改过的会话[]}；返回 null = 什么都不写。
+ */
+async function updateRecordAndSessions(ids, mutate) {
+    guard();
+    await ensurePhoneLoaded();
+    let rec = null, changed = [], index = null;
+    await patchPhone([PHONE_KEY, PHONE_INDEX_KEY, ...ids.map(sessionKey)], ([raw, idx, ...raws]) => {
+        rec = null; changed = []; index = null;
+        const cur = normalizePhoneRecord(raw, { newId: uid }) ?? { v: 1 };
+        const sessions = raws.map((x, i) => (x && x.id === ids[i] ? normalizeSession(x) : null));
+        const r = mutate(cur, sessions);
+        if (!r) return [];
+        rec = r.record ?? null;
+        changed = r.sessions ?? [];
+        let next = idx;
+        for (const s of changed) next = indexWith(next, s.id, sessionIndexEntry(s));
+        if (changed.length) index = next;
+        return [...(rec ? [{ set: PHONE_KEY, value: rec }] : []), ...changed.map(s => ({ set: sessionKey(s.id), value: s })), ...(index ? [{ set: PHONE_INDEX_KEY, value: index }] : [])];
+    });
+    if (rec) phoneMem.record = rec;
+    for (const s of changed) phoneMem.sessions.set(s.id, s);
+    if (index) phoneMem.index = index;
+    if (rec) emit('record');
+    for (const s of changed) emit('session', s.id);
+}
+
+/** 会话目录里写了 presetId 的会话（filter 再筛） */
+const sessionsWithPresetId = (filter = () => true) => Object.entries(phoneMem.index.sessions ?? {}).filter(([, e]) => e?.presetId && filter(e.presetId)).map(([id]) => id);
+
+/**
+ * 删一套聊天预设（'default' 不能删，见 resetDefaultPreset）。一个事务里：从库里去掉；它是全局默认 → 全局默认改回 'default'；
+ * 会话上 presetId 指着它的 → 清掉（跟全局默认）。全成或全不成。确认框里的「有 N 个会话在用」见 sessionsUsingPreset。
+ */
+export async function deleteChatPreset(id) {
+    if (id === DEFAULT_PRESET_ID) throw new Error('默认聊天预设不能删（可以恢复出厂）');
+    await ensurePhoneLoaded();
+    const ids = sessionsWithPresetId(p => p === id);
+    return updateRecordAndSessions(ids, (r, sessions) => deletePresetPlan(r, sessions, id));
+}
+
+/**
+ * Me →「聊天预设」的「设为全局默认」：只改全局默认 id，不动任何会话的 presetId（单独选过的保持原样，没选过的跟着新默认走）。
+ */
+export async function setGlobalPreset(id) {
+    await ensurePhoneLoaded();
+    return updateRecordAndSessions([], (r) => globalPresetPlan(r, id));
+}
+
+/**
+ * 这个会话改用 id 这套（会话菜单的「聊天预设」面板）。选的就是全局默认 = 清掉 presetId（跟全局默认，不写字段）。
+ */
+export function setSessionPreset(sessionId, id) {
+    const follow = id === globalPresetId(phoneMem.record);
+    return setSessionOptions(sessionId, { presetId: follow ? null : id });
+}
+
+/** 有几个会话在用这套（按解析链算实际用的：会话的 presetId → 全局默认 → 'default'） */
+export async function sessionsUsingPreset(presetId) {
+    await ensurePhoneLoaded();
+    return sessionsUsing(phoneMem.index.sessions, presetId, p => effectivePresetId(phoneMem.record, p)).length;
+}
+
+/** 导出一套：文件对象（phone-presets.js presetFile）和文件名。不在了 = null */
+export function exportChatPreset(id) {
+    const p = presetLibrary(phoneMem.record).find(x => x.id === id);
+    return p ? { file: presetFile(p), fileName: presetFileName(p.name) } : null;
+}
+
+/**
+ * 导入一个手机聊天预设文件（文字）。别的格式拒收（抛 Error，message 是给人看的原因）。
+ * 同名且内容完全相同 = 跳过，返回 {dup: true, name}；否则加成新的一套（撞名自动加后缀），返回 {dup: false, preset, renamed}。
+ */
+export async function importChatPresetText(text) {
+    await ensurePhoneLoaded();
+    const parsed = parsePresetFile(text);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const plan = planPresetImport(presetLibrary(phoneMem.record), parsed);
+    if (plan.dup) return { dup: true, name: plan.existing.name };
+    const preset = await saveChatPreset({ ...parsed.preset, name: plan.name });
+    return { dup: false, preset, renamed: plan.renamed };
+}
+
+/**
+ * 「规则」一节的一个开关（Me →「聊天设置」→「规则」；2026-12-05 起是全局的 PhoneRecord.rules，不在预设里）。
+ * id：phone-data.js ALL_RULE_IDS 之一；on = false 才写，全开 = 删掉 rules 键（默认不写字段）。没变 = 不写。
+ */
+export function setChatRule(id, on) {
+    if (!ALL_RULE_IDS.includes(id)) return Promise.reject(new Error(`不认识的规则：${id}`));
+    return updateRecord(r => {
+        const want = { ...(r.rules ?? {}) };
+        if (on) delete want[id]; else want[id] = false;
+        const n = normalizeChatRules(want);
+        const next = { ...r };
+        if (n) next.rules = n; else delete next.rules;
+        return JSON.stringify(next) === JSON.stringify(r) ? null : { record: next };
     });
 }
 

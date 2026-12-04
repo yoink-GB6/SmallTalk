@@ -766,6 +766,29 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
 #phone .ph-me button.ph-me-link { border-color: transparent; background: transparent; color: var(--accent); padding-left: 0; text-decoration: underline; }
 .ph-me-btnrow { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 
+/* 聊天预设库（2026-12-05，me-preset.js）：一套一行，点行头展开 / 折叠，展开后是操作按钮 + 编辑器 */
+.ph-me-preset { margin-bottom: 8px; background: var(--panel); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); overflow: hidden; }
+#phone .ph-me button.ph-me-preset-head { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; min-height: 46px; padding: 0 12px; color: var(--ph-ink); text-align: left; }
+.ph-me-preset-name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.ph-me-preset-count { color: var(--dim); font-size: var(--font-size-sm); white-space: nowrap; }
+.ph-me-preset-caret { color: var(--dim); width: 1em; text-align: center; }
+.ph-me-badge { padding: 1px 6px; border-radius: 999px; font-size: var(--font-size-sm); color: var(--accent-text); background: var(--accent); white-space: nowrap; }
+.ph-me-preset-body { padding: 0 12px 6px; border-top: var(--border-width) solid var(--line); }
+/* 会话菜单「聊天预设」面板（chat-room.js openPresetPanel）：盖在整页上的弹框，列表 + 选中那套的「展开编辑」 */
+.ph-chat-presetpanel { max-height: 86vh; display: flex; flex-direction: column; }
+.ph-chat-presetpanel .bk-body { overflow-y: auto; }
+.ph-chat-presetlist { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.ph-chat-preset-cur { display: flex; align-items: center; gap: 6px; }
+.ph-chat-preset-cur .ph-chat-preset-item { flex: 1; }
+button.ph-chat-preset-item { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 10px; text-align: left; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); color: inherit; }
+button.ph-chat-preset-item.on { border-color: var(--accent); }
+.ph-chat-preset-check { width: 1.2em; color: var(--accent); font-weight: 700; }
+.ph-chat-preset-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ph-chat-preset-tag { color: var(--dim); white-space: nowrap; }
+.ph-chat-preset-tag[data-fk="chat-preset-current"] { color: var(--accent); }
+.ph-chat-dlg-name { width: 100%; box-sizing: border-box; font: inherit; margin: 2px 0 6px; }
+.ph-chat-preset-editbox { border-top: var(--border-width) solid var(--line); margin-top: 6px; }
+
 /* 收藏 */
 .ph-me-fav-group { margin-bottom: 16px; }
 .ph-me-fav-head { margin: 0 0 6px; font-size: var(--font-size-base); font-weight: 600; overflow-wrap: anywhere; }
@@ -2053,3 +2076,53 @@ button.ph-tk-cod { margin-right: auto; display: inline-flex; align-items: center
 button.ph-tk-cod[aria-checked="true"] { color: var(--accent); }
 button.ph-tk-cod[aria-checked="true"] .ph-tk-box { background: currentColor; }
 button.ph-tk-cod[aria-checked="true"] .ph-tk-box::after { content: ""; position: absolute; left: 3.5px; top: .5px; width: 3px; height: 7px; border: solid var(--panel, #fff); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+/* ═══ Ideas 段（2026-12-05）：番外指令奇思妙想广场。类名都以 ideas- 开头。
+   【只写布局】（间距、排列、限高、单列、抽屉的位置和滑入）：按钮 / 卡片 / 小片 / 输入框全部复用全站现成的 class（button、button.primary、button.ghost、.card、.badge、input[type=text]），
+   主题直接作用在它们身上；这里不定颜色、边框、圆角、阴影、字体（遮罩只引用全站现成的 --scrim 变量）。应用根节点带 .ph-settings（和 Meetup / Clippings 一样：保持页面通用按钮的样子，不被手机的按钮重置规则抹掉） ═══ */
+.ph-ideas { display: flex; flex-direction: column; gap: 8px; }
+.ideas-titlebar { display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: center; }
+.ph-ideas .ideas-title { margin: 0; text-align: center; }
+.ideas-open { position: relative; justify-self: end; display: grid; place-items: center; }
+.ideas-open svg { width: 20px; height: 20px; display: block; }
+.ideas-dot { position: absolute; top: -4px; right: -4px; min-width: 14px; text-align: center; box-sizing: border-box; }
+.ideas-active { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ideas-active > span { min-width: 0; overflow-wrap: anywhere; }
+.ideas-active[hidden] { display: none; }
+.ideas-search { min-width: 0; box-sizing: border-box; width: 100%; }
+.ideas-refresh svg, .ideas-drawer .ph-ico svg { width: 16px; height: 16px; vertical-align: -3px; }
+.ideas-chips, .ideas-sugs, .ideas-tagbox, .ideas-tagpick { display: flex; flex-wrap: wrap; gap: 6px; }
+.ideas-chips:empty, .ideas-sugs[hidden] { display: none; }
+.ideas-sug small, .ideas-badge small { margin-left: 4px; }
+/* 抽屉：挂在应用整屏（.ph-view，绝对定位）上，从右边滑进来，宽约七成；遮罩盖住它后面的画面，状态栏那一条不盖 */
+.ideas-mask { position: absolute; top: var(--ph-status-h); right: 0; bottom: 0; left: 0; z-index: 5; background: var(--scrim); }
+.ideas-mask[hidden], .ideas-drawer[hidden] { display: none; }
+.ideas-drawer { position: absolute; top: var(--ph-status-h); right: 0; bottom: 0; z-index: 6; width: 70%; max-width: 320px; margin: 0; box-sizing: border-box; display: flex; flex-direction: column; animation: ideas-slide .18s ease-out; }
+@keyframes ideas-slide { from { transform: translateX(100%); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .ideas-drawer { animation: none; } }
+.ideas-drawer-head { flex: none; justify-content: space-between; }
+.ideas-drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+.ideas-drawer-body > button { width: 100%; box-sizing: border-box; }
+.ideas-drawer-sub { margin-top: 4px; }
+.ideas-grid { display: flex; flex-direction: column; }
+.ideas-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.ideas-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.ideas-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ideas-foot-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ideas-by { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ideas-empty { padding: 28px 8px; text-align: center; }
+.ideas-empty p { margin: 0 0 8px; }
+.ideas-more { align-self: center; }
+/* 弹框（挂在 <body> 上，不在 #phone 里）：预览和编辑 */
+.ideas-preview-text { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; line-height: 1.6; user-select: text; -webkit-user-select: text; }
+.ideas-preview-area { max-height: 50vh; }
+.ideas-preview-text + .ideas-meta, .ideas-preview-area + .ideas-meta { margin-top: 8px; }
+.ideas-likes { margin-left: auto; }
+.ideas-foot { flex-wrap: wrap; }
+.ideas-field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.ideas-tagadd { display: flex; gap: 6px; margin-top: 4px; }
+.ideas-tagadd input { flex: 1; min-width: 0; margin: 0; }
+.ideas-edit-note { margin: 10px 0 0; }
+.ideas-vis { display: flex; gap: 6px; }
+.ideas-vis > button { flex: 1; }
+.ideas-lock .ph-ico svg, .ideas-drawer-body .ph-ico svg { width: 13px; height: 13px; vertical-align: -2px; }
+/* ═══ Ideas 段结束 ═══ */

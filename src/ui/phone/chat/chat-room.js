@@ -34,11 +34,12 @@ import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩
 import { icon, iconSvg } from '../icons.js';
 import {
     phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, editBubble, deleteBubble, truncateBubbles,
-    toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites,
+    toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset,
 } from '../phone-store.js';
+import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预设」面板里的编辑器（和 Me 里同一个）
 import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
-import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, resolvePreset, INTRO_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
+import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat } from '../../../phone-kind.js';
 import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX } from '../../../phone-transfer.js';
@@ -1161,11 +1162,10 @@ function takeoutCard(tk, m) {
         : state === 'delivered' ? (mine ? '已送达' : '已送达，点击确认收到')
             : `配送中，预计 ${clockText(dueAt)} 送达`;
     const pic = h('div', { class: 'ph-takeout-pic' }, svgNode(TAKEOUT_SVG));
-    const sw = sessionNow();
     if (m.pic) {
         // 以前搜到过：直接用存下来的网址，不再搜。不知道它当时来自哪个来源，所以不加 crossorigin（<img> 只是显示，照样不带 referrer）
         pic.replaceChildren(takeoutImg({ thumb: m.pic, src: 'custom' }));
-    } else if (!sw || resolvePreset(phoneMem.record, sw.presetId).preset.webImage !== false) {
+    } else if (ruleOn(phoneMem.record, 'webImage')) {   // 「让对方可以发网上的图片」关着就不搜（2026-12-05 起是全局的 PhoneRecord.rules）
         const sidAtDraw = sid;
         const found = hit => {
             pic.replaceChildren(takeoutImg(hit));
@@ -1329,6 +1329,32 @@ function bubbleMenu(mid, at) {
     ].filter(Boolean), '消息菜单');
 }
 
+/**
+ * 「我的姓名和介绍」弹窗：上面姓名（单行，data-fk chat-intro-name），下面介绍（data-fk pc-text，沿用原来介绍框的 fk）。
+ * 外壳 fk 仍是 pc-text-dialog、确定 pc-text-ok、取消 pc-text-cancel（和 askText 同名，旧测试照用）。取消 / 点外面 / 后退 / Esc = 都不存（返回 null）。
+ */
+function askNameAndIntro(s) {
+    return new Promise(resolve => {
+        const { overlay, panel, close, result } = openDialog('pc-text-dialog', '我的姓名和介绍');
+        result.then(resolve);
+        const name = h('input', { type: 'text', class: 'ph-chat-dlg-name', 'data-fk': 'chat-intro-name', maxLength: MY_NAME_MAX, placeholder: '对方知道的你的名字，留空就只用网名' });
+        name.value = s.myName ?? '';
+        const intro = h('textarea', { class: 'ph-chat-dlg-text', 'data-fk': 'pc-text', rows: 5, maxLength: INTRO_MAX });
+        intro.value = s.intro ?? '';
+        const cancel = h('button', { type: 'button', 'data-fk': 'pc-text-cancel', onclick: () => close(null) }, '取消');
+        const yes = h('button', { type: 'button', class: 'primary', 'data-fk': 'pc-text-ok', onclick: () => close({ myName: name.value.replace(/s+/g, ' ').trim(), intro: intro.value }) }, '保存');
+        panel.append(h('div', { class: 'bk-body imp-body' },
+            h('label', { class: 'dim' }, '姓名'), name,
+            h('p', { class: 'dim' }, '设了姓名之后 TA 不会拿网名当真名叫你；空着 = 只用网名。'),
+            h('label', { class: 'dim' }, '介绍'), intro,
+            h('p', { class: 'dim' }, '加好友时写的那段好友验证消息：TA 每次回复都会记得这些（名字、身份、关系）。改了之后从下一次回复起按新的来；聊天里已经发出去的那条不变。')),
+            h('div', { class: 'bk-foot' }, cancel, yes));
+        document.body.append(overlay);
+        intro.focus();
+        intro.setSelectionRange(intro.value.length, intro.value.length);
+    });
+}
+
 /** 标题栏「⋯」：我的介绍、主动消息开关（2026-11-29）、拼装、清空聊天记录、删除好友（两个删除类的挨着放最后） */
 function roomMenu(btn) {
     const s = sessionNow();
@@ -1351,23 +1377,17 @@ function roomMenu(btn) {
                 await run(() => setSessionOptions(id, { title: text.replace(/\s+/g, ' ').trim() }), '已保存');
                 if (sid === id) ctx.setRoomHeader(header(sessionNow() ?? s));
             } },
-        { label: '我的介绍', fk: 'room-intro', disabled: !!blocked, why: blocked,
+        // 我的姓名和介绍（2026-12-05：原来单独的「我的姓名」并进来）：两个框、一次确定同时存（一次写入）、取消都不存。
+        // 姓名 = 会话的 myName（2026-12-03）：设了之后 {{user}} 和提示里所有称呼都用它，网名只当显示名（phone-data.js phonePersona）；私聊群聊一样
+        { label: '我的姓名和介绍', fk: 'room-intro', disabled: !!blocked, why: blocked,
             onclick: async () => {
-                const text = await askText({
-                    title: '我的介绍', value: s.intro ?? '', rows: 5, maxLength: INTRO_MAX,
-                    hint: '加好友时写的那段好友验证消息：TA 每次回复都会记得这些（名字、身份、关系）。改了之后从下一次回复起按新的来；聊天里已经发出去的那条不变。',
-                });
-                if (text == null) return;
-                run(() => setSessionOptions(id, { intro: text }), '已保存');
+                const r = await askNameAndIntro(s);
+                if (!r) return;
+                run(() => setSessionOptions(id, { myName: r.myName, intro: r.intro }), '已保存');
             } },
-        // 我的姓名（2026-12-03，会话的 myName）：设了之后 {{user}} 和提示里所有称呼都用它，网名只当显示名（phone-data.js phonePersona）；私聊群聊一样
-        { label: s.myName ? `我的姓名：${s.myName}` : '我的姓名', fk: 'chat-myname', disabled: !!blocked, why: blocked,
-            onclick: async () => {
-                const text = await askText({ title: '我的姓名', value: s.myName ?? '', rows: 1, maxLength: 30,
-                    hint: '对方知道的你的名字。设了之后 TA 不会拿网名当真名叫你；空着 = 只用网名。从下一次回复起生效。' });
-                if (text == null) return;
-                run(() => setSessionOptions(id, { myName: text.replace(/\s+/g, ' ').trim() }), '已保存');
-            } },
+        // 聊天预设（2026-12-05，预设库）：这个会话用哪套；私聊群聊一样。面板里可以直接展开编辑选中的那套、「应用于全局」
+        { label: `聊天预设：${presetLibrary(phoneMem.record).find(p => p.id === effectivePresetId(phoneMem.record, s.presetId))?.name ?? ''}`, fk: 'chat-preset',
+            onclick: () => openPresetPanel(id) },
         // 这个好友的主动消息开关（types.js「主动消息、约定」；默认开）：关掉后 TA 不会再主动找你，约好的事到点了也不提醒
         { label: s.autoMsg === false ? '主动消息：关' : '主动消息：开', fk: 'room-auto', disabled: !!blocked, why: blocked,
             onclick: async () => {
@@ -1402,4 +1422,72 @@ function roomMenu(btn) {
                 if (ok && sid === id) { roomLeft(); ctx.leaveRoom(); }
             } },
     ].filter(Boolean), '会话菜单');
+}
+
+/**
+ * 会话菜单「聊天预设」的小面板（2026-12-05，docs/NOTES.md「手机：聊天预设库」；私聊群聊完全一样）：先选、再应用——
+ *   列出所有预设，现在用的那套带「当前」标记；点一行 = 只是选中（高亮 / 打勾），不生效；选中的那套可以展开编辑（和 Me →「聊天预设」同一个编辑器，
+ *   改的是库里那一份，影响所有用它的会话）；底部「应用于 {会话显示名}」点了才把这个会话改用选中的那套并关面板（选中的是现在用的那套 = 灰）。
+ *   选的正好是全局默认 = 不写 presetId（跟全局默认，见 setSessionPreset）。「设为全局默认」只在 Me →「聊天预设」页里，这里没有。
+ * 是一张页内弹框（openDialog = .bk-overlay）：点卡片外面 = 关闭；后退键由 app.js 的 overlay 层组自动接管（= 在遮罩上按一下），这里不碰历史。
+ * 数据变了（自己的写、别处的写）就重画列表；展开着的编辑器不重建（重建会把正在输入的框弄没）。
+ */
+function openPresetPanel(sessionId) {
+    const { overlay, panel, close, result } = openDialog('chat-preset-panel', '聊天预设');
+    let editing = false;   // 选中的那套展开着
+    let editor = null;     // {id, el, sync}
+    let sel = null;        // 选中的那套（还没点过 = 现在用的那套）
+    const listEl = h('div', { class: 'ph-chat-presetlist' });
+    const editBox = h('div', { class: 'ph-chat-preset-editbox' });
+    const applyBtn = h('button', { type: 'button', class: 'primary', 'data-fk': 'chat-preset-apply' }, '应用');
+    const closeBtn = h('button', { type: 'button', 'data-fk': 'chat-preset-close', onclick: () => close(null) }, '关闭');
+    const note = h('p', { class: 'ph-me-block', role: 'status', hidden: true });
+    const currentId = () => effectivePresetId(phoneMem.record, phoneMem.sessions.get(sessionId)?.presetId);
+    applyBtn.addEventListener('click', async () => {
+        if (applyBtn.disabled || !sel) return;
+        const r = await run(() => setSessionPreset(sessionId, sel), '已应用');
+        if (r !== undefined) close(null);
+    });
+    function paint() {
+        const s = phoneMem.sessions.get(sessionId);
+        if (!s) { close(null); return; }
+        const lib = presetLibrary(phoneMem.record);
+        const cur = currentId();
+        const gid = globalPresetId(phoneMem.record);
+        const blocked = phoneWriteBlocked();
+        if (!sel || !lib.some(p => p.id === sel)) sel = cur;   // 选中的那套被删了（别处）→ 回到现在用的
+        listEl.replaceChildren(...lib.map(p => {
+            const on = p.id === sel;
+            const row = h('button', { type: 'button', class: `ph-chat-preset-item${on ? ' on' : ''}`, 'data-fk': 'chat-preset-item', 'data-id': p.id, 'aria-pressed': String(on),
+                onclick: () => { if (sel === p.id) return; sel = p.id; editing = false; paint(); } },
+                h('span', { class: 'ph-chat-preset-check', 'aria-hidden': 'true' }, on ? '✓' : ''),
+                h('span', { class: 'ph-chat-preset-name' }, p.name),
+                p.id === cur ? h('small', { class: 'ph-chat-preset-tag', 'data-fk': 'chat-preset-current' }, '当前') : null,
+                p.id === gid ? h('small', { class: 'ph-chat-preset-tag' }, '全局默认') : null);
+            if (!on) return row;
+            const edit = h('button', { type: 'button', class: 'ph-chat-preset-edit', 'data-fk': 'chat-preset-edit', 'aria-expanded': String(editing),
+                onclick: () => { editing = !editing; paint(); } }, editing ? '收起' : '展开编辑');
+            return h('div', { class: 'ph-chat-preset-cur' }, row, edit);
+        }));
+        if (editing) {
+            if (!editor || editor.id !== sel) editor = { id: sel, ...makePresetEditor(sel) };
+            if (editBox.lastChild !== editor.el) {   // 已经挂着就不动（挪节点会让正在输入的框失焦）
+                editBox.replaceChildren(h('p', { class: 'ph-chat-preset-warn dim', 'data-fk': 'chat-preset-warn' }, '改的是这一套本身：所有用它的会话都会跟着变。改完离开输入框就保存。'), editor.el);
+            }
+            editor.sync();
+            editBox.hidden = false;
+        } else { editBox.hidden = true; }
+        applyBtn.textContent = `应用于 ${nameNow(s)}`;
+        applyBtn.disabled = !!blocked || sel === cur;
+        applyBtn.title = blocked || (sel === cur ? '这个会话现在就在用这套' : '');
+        note.hidden = !blocked; note.textContent = blocked ?? '';
+    }
+    panel.classList.add('ph-chat-presetpanel');
+    panel.append(h('div', { class: 'bk-body imp-body' }, note,
+        h('p', { class: 'dim' }, '先点选一套，再点下面的按钮应用到这个会话。没单独选的会话跟着「全局默认」。'), listEl, editBox),
+        h('div', { class: 'bk-foot' }, closeBtn, applyBtn));
+    document.body.append(overlay);
+    paint();
+    const off = onPhoneChange(() => { if (overlay.isConnected) paint(); });
+    result.then(() => off());
 }

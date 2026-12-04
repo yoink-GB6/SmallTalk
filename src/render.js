@@ -296,6 +296,15 @@ function serializeRules(rules, nestedInStyle, prefix, win) {
 }
 
 /**
+ * 消息里 <style> 的作用域前缀（2026-12-05 起分两种，选择器优先级都和酒馆的 `.mes_text ` 完全一样，:where 不加优先级）：
+ *   - 聊天区：`.mes_text`，但不在 Clippings 的原貌窗口（.clip-look）里——当前卡的样式不会漏进别的卡的原貌；
+ *   - 原貌窗口：`.mes_text`，而且在 .clip-look 里——原貌里那张卡的样式只作用在窗口里，不碰聊天区。
+ * 原貌窗口里的结构和聊天区一样是 .mes > .mes_block > .mes_text（clip-look.js），所以聊天区的基础排版和主题规则在原貌里同样生效。
+ */
+export const CHAT_STYLE_PREFIX = '.mes_text:where(:not(.clip-look *)) ';
+export const LOOK_STYLE_PREFIX = '.mes_text:where(.clip-look *) ';
+
+/**
  * 把一段已经跑完显示正则的消息文本变成净化后的 HTML。流水线对应酒馆 messageFormatting：
  *   fixMarkdown → 引号包 <q> → \begin{align*} 替换 → showdown → trim → <code> 内 &amp; 还原
  *   → encodeStyleTags → DOMPurify → decodeStyleTags(.mes_text )
@@ -303,9 +312,11 @@ function serializeRules(rules, nestedInStyle, prefix, win) {
  * encode_tags（默认关）、推理前后缀保护、allow_name2_display 名字前缀剥离（我们不知道角色名）、
  * <code> 内换行的 \u0000 来回替换（中间没有步骤，在酒馆里也是空操作）。
  * @param {string} text
+ * @param {{stylePrefix?: string}} [opts]  stylePrefix：消息里 <style> 的每条选择器前加什么（作用域），默认 CHAT_STYLE_PREFIX（聊天区）。
+ *   Clippings 的「原貌」传 LOOK_STYLE_PREFIX（ui/clip-look.js）。净化（DOMPurify 及其钩子、FORBID_TAGS）一步不少，只有这个前缀不同
  * @returns {string}
  */
-export function formatMessage(text) {
+export function formatMessage(text, { stylePrefix = CHAT_STYLE_PREFIX } = {}) {
     if (!text) return '';
     let mes = String(text);
     if (options.autoFixMarkdown) mes = fixMarkdown(mes, true);
@@ -318,7 +329,7 @@ export function formatMessage(text) {
     mes = mes.replace(/<code(.*)>[\s\S]*?<\/code>/g, (match) => match.replace(/&amp;/g, '&'));
     mes = encodeStyleTags(mes);
     mes = getPurifier().sanitize(mes, PURIFY_CONFIG);
-    mes = decodeStyleTags(mes, { prefix: '.mes_text ' });
+    mes = decodeStyleTags(mes, { prefix: stylePrefix });
     return mes;
 }
 

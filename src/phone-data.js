@@ -147,13 +147,40 @@ export const STICKER_HINT = '可以发表情包：单独一行写 [表情:名字
 
 /**
  * 「规则」一节的开关（2026-12-03，docs/NOTES.md「手机：规则开关」）：程序认的写法，每条一个开关，默认全开。
- * 存在预设的 rules 上：{transfer: false, …}，只写关掉的；全开 = 没有这个字段。
- * 两个网络开关（webImage / webPage）不在这里：它们是预设原有的字段（原地不动）。
- * 「表情」那一行读写的是预设原有的 stickers 开关（不在 rules 里）；旧版存过的 rules.sticker:false 读入时当 stickers:false 处理后丢掉。
+ * 2026-12-05 起【不在预设里了】，是手机的全局设置 PhoneRecord.rules = {transfer: false, …}：只写关掉的；全开 = 没有这个字段。
+ *   为什么搬出来：有了多套聊天预设后，切预设不该让这些开关跟着变（它们是「程序认不认这种写法」，和角色的说话方式无关）。
+ * RULE_IDS：程序规则那六条；ALL_RULE_IDS：再加表情（sticker）和两个网络开关（webImage / webPage），一共九个，全在 PhoneRecord.rules 上。
+ * 旧数据（开关在 'default' 预设上：stickers / webImage / webPage 为 false、rules.<id> 为 false、更旧的 rules.sticker）读入时搬过来，见 legacyRulesFrom。
  */
 export const RULE_IDS = Object.freeze(['transfer', 'takeout', 'appoint', 'avatar', 'moment', 'member']);
-/** 这条规则开着吗（预设没有 rules / 没写这一项 = 开） */
-export const ruleOn = (preset, id) => preset?.rules?.[id] !== false;
+export const ALL_RULE_IDS = Object.freeze(['sticker', ...RULE_IDS, 'webImage', 'webPage']);
+/** 这条规则开着吗。holder = PhoneRecord（看它的 rules；没有 rules / 没写这一项 = 开） */
+export const ruleOn = (holder, id) => holder?.rules?.[id] !== false;
+
+/** PhoneRecord.rules 的规范化：只留 ALL_RULE_IDS 里值恰好是 false 的；一项都没关 / 不是对象 = null（不写字段） */
+export function normalizeChatRules(v) {
+    if (!isObj(v)) return null;
+    const off = {};
+    for (const id of ALL_RULE_IDS) if (v[id] === false) off[id] = false;
+    return Object.keys(off).length ? off : null;
+}
+
+/**
+ * 旧数据里开关存在预设上（2026-12-05 以前）：从【没规范化过的】预设列表里 id 'default' 那一份读出来（界面只改过默认那一份）。
+ * stickers:false / rules.sticker:false → sticker；rules.<六条> → 同名；webImage / webPage:false → 同名。一项都没关 = null。
+ * @param {any} presets   存储 / 备份里原样的 presets 数组
+ */
+export function legacyRulesFrom(presets) {
+    const p = Array.isArray(presets) ? presets.find(x => isObj(x) && x.id === DEFAULT_PRESET_ID) : null;
+    if (!p) return null;
+    const r = isObj(p.rules) ? p.rules : {};
+    const off = {};
+    if (p.stickers === false || r.sticker === false) off.sticker = false;
+    for (const id of RULE_IDS) if (r[id] === false) off[id] = false;
+    if (p.webImage === false) off.webImage = false;
+    if (p.webPage === false) off.webPage = false;
+    return normalizeChatRules(off);
+}
 
 /** 内置默认预设（草稿，暂定；见 types.js ChatPreset 下面的原文）。冻结，不要原地改它 */
 export const DEFAULT_CHAT_PRESET = Object.freeze({
@@ -180,7 +207,6 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
         // 这里明说「即使设定要求也不要」，切气泡（phone-reply.js）那边另有兜底去掉 <details> 之类
         + '只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。',
     maxBubbles: PRESET_NUMBERS.maxBubbles.def,
-    stickers: true,
     history: PRESET_NUMBERS.history.def,
     contextTokens: PRESET_NUMBERS.contextTokens.def,
     timeHint: true,
@@ -190,9 +216,12 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
 // 以后加的字段（现在不做，读到就原样保留——keepUnknown）：
 //   memory：手机聊天的外置记忆（用户的想法：复用 RP 那套，改成「每 10 轮对话压一段」，大概 {enabled, every: 10}）；
 //   proactive / moments / group：主动消息、朋友圈、拉群
-// webImage / webPage（2026-11-29，types.js「角色搜图」「发网址」）：两个开关，默认开；只在关掉时才写 false（默认值不写字段，没动过它们的人存储形状不变）
-const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'traits', 'format', 'maxBubbles', 'stickers', 'history', 'contextTokens', 'timeHint', 'params', 'webImage', 'webPage', 'rules',
+// stickers / webImage / webPage / rules（2026-12-05 搬到 PhoneRecord.rules）：预设上读到就丢，不当未知字段保留（搬家在 normalizePhoneRecord 里做）
+const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'traits', 'format', 'maxBubbles', 'history', 'contextTokens', 'timeHint', 'params',
+    'stickers', 'webImage', 'webPage', 'rules',
     'stickerHint' /* 已废弃：读到就丢，不当未知字段保留（表情提示现在是固定文字 STICKER_HINT） */]);
+/** 预设的「正文」字段（导出文件里只带这些；也是「编辑器」能改的全部）。文字 + 数字 + 一个开关 + 采样参数，没有任何连接信息 */
+export const PRESET_BODY_KEYS = Object.freeze(['system', 'traits', 'format', 'maxBubbles', 'history', 'contextTokens', 'timeHint', 'params']);
 
 /** 数字字段：不是有限数 = 默认值；有小数的取整；超范围夹回来 */
 function clampInt(v, { min, max, def }) {
@@ -219,21 +248,12 @@ export function normalizeChatPreset(p) {
         traits: isStr(p.traits) ? p.traits : d.traits,
         format: isStr(p.format) && !LEGACY_FORMATS.includes(p.format) ? p.format : d.format,
         maxBubbles: clampInt(p.maxBubbles, PRESET_NUMBERS.maxBubbles),
-        stickers: isObj(p.rules) && p.rules.sticker === false ? false : typeof p.stickers === 'boolean' ? p.stickers : d.stickers,
         history: clampInt(p.history, PRESET_NUMBERS.history),
         contextTokens: p.contextTokens === LEGACY_CONTEXT_TOKENS ? PRESET_NUMBERS.contextTokens.def : clampInt(p.contextTokens, PRESET_NUMBERS.contextTokens),
         timeHint: typeof p.timeHint === 'boolean' ? p.timeHint : d.timeHint,
         // params 缺了 = 默认那份；给了就以给的为准（用户删掉温度 = 让接口用它自己的默认，这是允许的）
         params: isObj(p.params) ? pickParams(p.params) : { ...d.params },
     };
-    if (p.webImage === false) out.webImage = false;
-    if (p.webPage === false) out.webPage = false;
-    // rules：只认 RULE_IDS 里值恰好是 false 的；不是对象 / 一项都没关 = 不写字段
-    if (isObj(p.rules)) {
-        const off = {};
-        for (const id of RULE_IDS) if (p.rules[id] === false) off[id] = false;
-        if (Object.keys(off).length) out.rules = off;
-    }
     // 不认识的字段原样保留，但酒馆的连接信息（反代地址 / 密码、凭据类字段名，清单见 preset-sanitize.js）一律不留：
     // 手改的 / 别人给的备份里带着它们，存下来再随导出带走就泄露了（和 RP 预设同一条规矩，复用同一份清单）
     const kept = keepUnknown({}, p, PRESET_KNOWN);
@@ -260,19 +280,49 @@ export function normalizeChatPresets(list, { newId }) {
 }
 
 /**
- * 一个会话实际用哪份预设（presetId 不写 = 'default'）。
- * 指向的预设不在了 → 用默认，missing = true（界面提示「原来的预设已删除」）。默认：存下来的 'default'，没有就是内置常量的一份拷贝。
- * @param {{presets?: any[]}|null} record   PhoneRecord（规范化过的）
+ * 全局默认的聊天预设 id（2026-12-05，PhoneRecord.defaultPresetId；不写 = 'default'）。指向的预设不在了 = 'default'。
+ * 没选过预设的会话都用它。
+ */
+export function globalPresetId(record) {
+    const want = record?.defaultPresetId;
+    if (!isNonEmptyStr(want) || want === DEFAULT_PRESET_ID) return DEFAULT_PRESET_ID;
+    return (Array.isArray(record?.presets) ? record.presets : []).some(p => p?.id === want) ? want : DEFAULT_PRESET_ID;
+}
+
+/**
+ * 一个会话实际用哪套预设的 id：会话的 presetId（在库里 / 是 'default'）→ 全局默认 → 'default'。
+ * 'default' 永远「在」（没存过就是内置那份）。指向的预设不在了 = 当作没写（跟全局默认）。
+ */
+export function effectivePresetId(record, presetId) {
+    if (presetId === DEFAULT_PRESET_ID) return DEFAULT_PRESET_ID;
+    if (isNonEmptyStr(presetId) && (Array.isArray(record?.presets) ? record.presets : []).some(p => p?.id === presetId)) return presetId;
+    return globalPresetId(record);
+}
+
+/**
+ * 一个会话实际用哪份预设（presetId = 会话上的 presetId；不写 = 全局默认）。解析链见 effectivePresetId。
+ * 同一个会话的平时请求和各种自动请求都经 phone-gen.js phonePromptFor 走这里，拿到的是同一套（第一条 system 逐字节一致，提示缓存才中）。
+ * missing：会话上写了 presetId 但那套已经不在了（当作没写，只是告诉调用方一声）。'default'：存下来的那份，没有就是内置常量的一份拷贝。
+ * @param {{presets?: any[], defaultPresetId?: string}|null} record   PhoneRecord（规范化过的）
  * @param {string|undefined} presetId
- * @returns {{preset: import('./types.js').ChatPreset, missing: boolean}}
+ * @returns {{preset: import('./types.js').ChatPreset, id: string, missing: boolean}}
  */
 export function resolvePreset(record, presetId) {
     const list = Array.isArray(record?.presets) ? record.presets : [];
-    const want = isNonEmptyStr(presetId) ? presetId : DEFAULT_PRESET_ID;
-    const hit = list.find(p => p?.id === want);
-    if (hit) return { preset: normalizeChatPreset(hit) ?? builtinPreset(), missing: false };
+    const id = effectivePresetId(record, presetId);
+    const hit = list.find(p => p?.id === id);
+    const preset = (hit && normalizeChatPreset(hit)) || builtinPreset();
+    return { preset, id, missing: isNonEmptyStr(presetId) && presetId !== id };
+}
+
+/**
+ * 预设库（界面列表用）：'default' 永远在第一个（没存过就是内置那份的拷贝），其余按存的顺序。都是规范化过的新对象。
+ * @returns {import('./types.js').ChatPreset[]}
+ */
+export function presetLibrary(record) {
+    const list = Array.isArray(record?.presets) ? record.presets : [];
     const def = list.find(p => p?.id === DEFAULT_PRESET_ID);
-    return { preset: (def && normalizeChatPreset(def)) || builtinPreset(), missing: want !== DEFAULT_PRESET_ID };
+    return [(def && normalizeChatPreset(def)) || builtinPreset(), ...list.filter(p => p?.id !== DEFAULT_PRESET_ID).map(p => normalizeChatPreset(p)).filter(Boolean)];
 }
 
 /** 内置默认的一份可以改的拷贝（params 也拷一份） */
@@ -560,7 +610,7 @@ export function dataUrlBytes(dataUrl) {
 
 // ═══════════════════════════ 'phone' 记录 ═══════════════════════════
 
-const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage']);
+const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'rules', 'defaultPresetId']);
 
 /**
  * 'phone' 记录的规范化。不是对象 = null（还没有这条记录）。可选字段规范化后是空的就不写（没用过某个功能的人记录上没有那个键）。
@@ -574,6 +624,12 @@ export function normalizePhoneRecord(v, { newId }) {
     const out = { v: 1 };
     const presets = normalizeChatPresets(v.presets, { newId });
     if (presets.length) out.presets = presets;
+    // 规则开关（2026-12-05 起是全局设置 rules）：记录上还没有 rules 时，从旧数据的 'default' 预设上搬过来（legacyRulesFrom）；
+    // 搬完预设上不再有这些键（normalizeChatPreset 丢掉它们），所以下次读到的是 rules（或全开 = 没有字段），搬家只发生一次、往返稳定
+    const rules = isObj(v.rules) ? normalizeChatRules(v.rules) : legacyRulesFrom(v.presets);
+    if (rules) out.rules = rules;
+    // 全局默认预设（2026-12-05）：不是 'default'、而且库里真有这一套才写（指向不在了 = 当作没写）
+    if (isNonEmptyStr(v.defaultPresetId) && v.defaultPresetId !== DEFAULT_PRESET_ID && presets.some(p => p.id === v.defaultPresetId)) out.defaultPresetId = v.defaultPresetId;
     const stickers = normalizeStickers(v.stickers);
     if (stickers.length) out.stickers = stickers;
     const wp = normalizeWallpaper(v.wallpaper);
@@ -653,7 +709,7 @@ export function normalizeProfile(p) {
  */
 export const phoneRecordHasContent = rec => isObj(rec)
     && ((Array.isArray(rec.presets) && rec.presets.length > 0) || (Array.isArray(rec.stickers) && rec.stickers.length > 0)
-        || !!normalizeWallpaper(rec.wallpaper) || !!normalizeProfile(rec.profile));
+        || !!normalizeWallpaper(rec.wallpaper) || !!normalizeProfile(rec.profile) || !!normalizeChatRules(rec.rules));
 
 /** 被表情目录、壁纸或个人头像指着的图片 id（换图 / 删表情时「旧图还有没有人用」就看它） */
 export function usedImageIds(rec) {
@@ -786,7 +842,9 @@ export function normalizeSession(s) {
     if (intro) out.intro = intro;
     const myName = cleanMyName(s.myName);
     if (myName) out.myName = myName;
-    if (isNonEmptyStr(s.presetId) && s.presetId !== DEFAULT_PRESET_ID) out.presetId = s.presetId;
+    // presetId（2026-12-05）：'default' 也是一个明确的选择（全局默认换成别的套之后，会话可以单独选回「默认」），所以任何非空字符串都留着；
+    // 指向的预设不在了也不改它（resolvePreset 当作没写），不在读档时清别的数据
+    if (isNonEmptyStr(s.presetId)) out.presetId = s.presetId;
     if (isNonEmptyStr(s.title)) out.title = s.title;
     out.createdAt = isStr(s.createdAt) ? s.createdAt : '';
     out.updatedAt = isStr(s.updatedAt) ? s.updatedAt : out.createdAt;

@@ -13,6 +13,7 @@ import { store, isWriterLost } from '../store.js';
 import { toast, uid } from './dom.js';
 import { alignPersonas } from '../personas.js';
 import { normalizeNotes } from '../notes.js';
+import { normalizeMineList } from '../ideas.js';
 import {
     defaultGlobal, emptyCard, normalizeGlobal, globalFromState, newChatName, cardKey, chatKey, indexKey, indexEntry, SCHEMA_VERSION,
     PRESET_PREFIX, presetKey, isLegacyGlobal, toGlobalV2, uniquePresetName, planPresetMigration, isPresetRecord,
@@ -244,6 +245,15 @@ export function setNotesField(list) {
 }
 
 /**
+ * Ideas 里「仅自己可见」的条目（state.ideasMine，只存本机，从不上传）写进 state：一条都没有时把键【删掉】（和便签同理，不用的人存储形状不变）。
+ * list 应该已经是规范化过的（ideas.js normalizeMineList 的结果）。调用方自己 save()。
+ */
+export function setIdeasMineField(list) {
+    if (Array.isArray(list) && list.length) state.ideasMine = list;
+    else delete state.ideasMine;
+}
+
+/**
  * 「便签」页的「隐藏已完成」（界面偏好，跟着全局记录存，types.js GlobalRecord.notesHideDone）。
  * 默认值（不隐藏）时把键【删掉】：和 setNotesField 同理，没动过这个开关的人存储里看不出区别。调用方自己 save()。
  */
@@ -260,6 +270,12 @@ export function setNotesHideDone(on) {
 function applyNotesFrom(rec) {
     if (!Object.hasOwn(rec, 'notes')) { delete state.notes; return; }
     setNotesField(normalizeNotes(state.notes, { newId: uid, now: Date.now() }));
+}
+
+/** 读档时：存储里没有 ideasMine → state 上也不能有；有就过一遍容错（和 applyNotesFrom 同理） */
+function applyIdeasMineFrom(rec) {
+    if (!Object.hasOwn(rec, 'ideasMine')) { delete state.ideasMine; return; }
+    setIdeasMineField(normalizeMineList(state.ideasMine, { newId: uid, now: Date.now() }));
 }
 
 /**
@@ -309,6 +325,7 @@ export function applyGlobal(stored) {
     assignGlobalFields(rest);
     setPersonaFields(alignPersonas(state));   // 多人设：和 persona 对齐；没有多人设时什么字段都不加
     applyNotesFrom(rest);                     // 便签：存储里没有就不要有；有就过一遍容错
+    applyIdeasMineFrom(rest);                 // Ideas 仅自己可见的条目：同上
     state.variables = { local: state.variables.local, global: globalVariables };
     snap.global = stored ? JSON.stringify(stored) : null;
     applyPresetLayer(stored, activePresetId);

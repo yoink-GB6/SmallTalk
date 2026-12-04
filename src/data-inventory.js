@@ -112,6 +112,13 @@ export const GLOBAL_FIELDS = {
         how: 'mergeNotes 追加：标题（去首尾空白）+ 内容都相同的算同一条、跳过，不看是否完成（保留本机那条和它的完成状态）；id 撞了换新的；'
             + '备份里没有 / 不是数组 = 没有便签，本机的不动',
     },
+    ideasMine: {
+        what: '手机 Ideas（番外指令广场）里「仅自己可见」的条目 [{id: p-…, content, author, tags, createdAt, updatedAt}]（2026-12-05；和公开的统一格式，只是没有 likes）；【只存本机，从不上传】。一条都没有时不写（OPTIONAL_GLOBAL_KEYS）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
+        how: '读入容错 ideas.js normalizeMineList：不是数组 = 空，坏项（不是对象 / 内容不是非空文字）丢掉，内容截到 20000 字，id 缺 / 不带 p- 前缀 / 重复就换新的；'
+            + '恢复时 mergeMine 取并集：本机的原样在前不删不改，备份里 content.trim() 相同的跳过（作者 / 标签不同也算同一条，保留本机那份），id 撞了换新的；空浏览器直接用备份的（同样过容错）；'
+            + '没有单独的导入导出；「清空所有数据」整库清空，自然包括它。不发给模型、不自动填进输入框；前端卡和脚本读不到（不在 state 的对外接口里）；永远不出现在任何对 Supabase 的请求里',
+    },
     notesHideDone: {
         // 【已废弃】界面精简（2026-11-22）去掉了「隐藏已完成」开关：界面不再读写它，读到旧值忽略，也不主动清理已存的值。
         // 仍留在 OPTIONAL_GLOBAL_KEYS 和 backup.js SELECTION_KEYS 里：这样旧数据里的 true 照旧不进整体备份、恢复时不从备份拿
@@ -275,12 +282,14 @@ export const STORE_KEYS = {
     // ── 手机（2026-11-28 手机第一步；契约 types.js「手机第一步」，纯逻辑 src/phone-data.js / src/phone-backup.js，读写 src/ui/phone/phone-store.js）──
     // 'phone' 这一条记录里三类都有，所以按「这条记录里的哪一部分」分三行登记（key 相同）
     phone: {
-        key: 'phone', what: '手机这一层的小记录（PhoneRecord）里的【内容】：聊天预设 presets（含改过的「默认聊天预设」，id \'default\'；预设上有两个默认开的开关 webImage「让对方可以发网上的图片」、webPage「发链接时让对方看网页内容」，只在关掉时写 false）、表情库目录 stickers（名字、描述；图在 phoneimg:*）',
-        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '表情包：单独导出 / 导入一个 JSON 文件（{format: \'smalltalk-stickers\', version: 1, stickers: [{name, desc?, dataUrl}]}，导入 = 并集；「导入」还认别人分享的「名字:图片网址」列表 .json / .txt / .docx，确认后把图下载下来按普通表情存，不新增存储字段）；聊天预设没有单独的导出',
+        key: 'phone', what: '手机这一层的小记录（PhoneRecord）里的【内容】：聊天预设库 presets（2026-12-05 起是多套，每个会话各选各的；含改过的「默认聊天预设」，id \'default\'，没改过就不在数组里；预设上只有正文：system / traits / format / 数字 / timeHint / params，规则开关不在这里了）、表情库目录 stickers（名字、文件夹；图在 phoneimg:*）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '表情包：单独导出 / 导入一个 JSON 文件（{format: \'smalltalk-stickers\', version: 1, stickers: [{name, desc?, dataUrl}]}，导入 = 并集；「导入」还认别人分享的「名字:图片网址」列表 .json / .txt / .docx，确认后把图下载下来按普通表情存，不新增存储字段）；'
+            + '聊天预设（2026-12-05）：一次导出一套 {type: \'smalltalk-phone-preset\', version: 1, name, preset: {正文}}（phone-presets.js；只有文字 / 数字 / 开关 / 采样参数，没有任何连接信息），导入只认这个格式（酒馆 / RP 预设拒收），同名且内容相同跳过、不同自动加后缀',
         how: '第一次真写东西时才建这条记录；可选字段规范化后是空的就不写。进备份的顶层 phone 字段（phone-backup.js phoneForBackup）。'
-            + '恢复时并集（planPhoneImport）：聊天预设去掉 id / 名字 / 时间后内容相同的跳过，撞名加「 (2)」；备份里改过的默认和本机生效的默认不同 → 作为普通预设加进来（「默认聊天预设（来自备份）」），不改本机的默认；'
+            + '恢复时并集（planPhoneImport）：聊天预设去掉 id / 名字 / 时间后内容相同的跳过（会话的 presetId 换算到本机那套），撞名加「 (2)」；id 本机没用过就照用，用过了换新 id；'
+            + '备份里改过的默认：本机的默认没改过（等于出厂）→ 直接当本机的默认；改过且不同 → 作为普通预设加进来（「默认聊天预设（来自备份）」），不改本机的默认；'
             + '表情按图片（dataUrl）判重，相同的保留本机的名字和描述，撞名加「 (2)」。空浏览器：原样（备份里的 \'default\' 还是默认）。'
-            + '两个开关跟着预设走（内容相同才判重，所以开关不同的预设算两份；没动过它们的人存储形状不变）。webImage 开着时发送那一刻自动往系统提示里拼一条固定规则（不写进预设正文）；webPage 开着时网址会发给第三方网页转文字服务。'
+            + '旧数据（2026-12-05 以前）预设上的规则开关（stickers / webImage / webPage / rules）读入时搬到 PhoneRecord.rules（见 phoneChat 那一行），预设上不再保留。'
             + '会发给模型的：聊天预设的文字；表情只发名字（描述不发，用户定的）。图片永远不发。前端卡和脚本读不到',
     },
     phoneWallpaper: {
@@ -298,6 +307,15 @@ export const STORE_KEYS = {
             + '会发给模型：网名（{{user}}，没有就是固定的「对方」，不读 RP 的人设）和个性签名（phone-data.js phonePersona）；头像的图不发。前端卡和脚本读不到。'
             + '头像的描述 avatarDesc（2026-11-29，types.js「头像」：换头像时自动让手机用的模型看一眼写的一句话，界面上哪都不显示）跟着个人资料走：进备份（phone.profile.avatarDesc，头像的图丢了就不带），'
             + '判重 / profileChanged 不看它；每次请求作为「关于我」里的一行「头像：…」发给模型',
+    },
+    phoneChat: {
+        key: 'phone', what: 'PhoneRecord.rules：「规则」一节的九个开关 {sticker?, transfer?, takeout?, appoint?, avatar?, moment?, member?, webImage?, webPage?: false}（只写关掉的，全开 = 没有这个键）；'
+            + 'PhoneRecord.defaultPresetId：全局默认的聊天预设 id（不写 = \'default\'；指向的那套不在了读入时丢掉）（2026-12-05：规则开关从预设里搬出来成了全局设置，切预设不跟着变）',
+        kind: 'setting', backup: 'yes', restore: 'ask', fresh: 'same', export: null,
+        how: '备份里是顶层 phone.rules / phone.defaultPresetId（默认时不写）。空浏览器：直接用备份的。已有数据：和本机的不同（开关逐个比；全局默认比两边那套的内容，phone-backup.js chatSettingsChanged）才算一样可以应用的设置，'
+            + '并进「是否应用备份中的……」那句问话（问话里叫「手机聊天规则和默认聊天预设」），答「是」开关整份换成备份的、全局默认指到换算后的那一套；和壁纸 / 个人资料跟着同一个回答。不在 global 里，所以不在 backup.js SETTING_KEYS 里。'
+            + '旧数据 / 旧备份（开关在 \'default\' 预设上）：本机的读入时搬过来（记录上还没有 rules 时，phone-data.js legacyRulesFrom），旧备份恢复时同样读出来当备份里的开关。'
+            + '会发给模型：开着的规则对应的固定文字进第一条 system（关掉 = 不拼、对应的隐藏标记也不执行）；前端卡和脚本读不到',
     },
     phoneSelection: {
         key: 'phone', what: 'PhoneRecord 里的【当前选择】：modelRef（手机聊天用的「接口 + 模型」，没有 = 跟 RP 的 chatModel）、lastPresetId（上次新建会话时选的聊天预设）',
@@ -327,14 +345,14 @@ export const STORE_KEYS = {
             + '没用过 = 不写。上一次检查的时间只在内存里，不落盘',
     },
     phonechat: {
-        key: 'phonechat:<sessionId>', what: '一个手机会话（PhoneSession）：引用的卡 cards（数组，单聊一张；一张卡只有一个会话，恢复时容忍多个）、好友验证消息 intro（每次发送都进提示）、聊天预设 presetId（不写 = 默认）、'
+        key: 'phonechat:<sessionId>', what: '一个手机会话（PhoneSession）：引用的卡 cards（数组，单聊一张；一张卡只有一个会话，恢复时容忍多个）、好友验证消息 intro（每次发送都进提示）、聊天预设 presetId（2026-12-05：这个会话单独选的那套；不写 = 跟全局默认；\'default\' 也是明确的选择；指向的那套不在了 = 当作没写、读入时不清）、'
             + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true；转账气泡上可选的 received = 转账已领取的时间（毫秒），随会话进备份）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
             + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、日历的「已处理到」handledUntil（2026-11-30，当前状态，见 phoneCalHandled 那一行）；'
             + '旧版本的 appointments（2026-11-29 偷偷存的约定）读到时留着，第一次读日历时迁进 phonecal、从会话上去掉（新代码不再写它）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '恢复时并集：判重只比「换算后的卡 + 每条消息的角色 / 原文 / 时间 / 说话人」，不看 id、标题、intro、预设的选择、readAt、置顶、收藏、消息 id、表情 id。'
             + '重复的不新增，备份里的收藏并进本机那个（mergeHighlights），别的一律不动。新加的换新 id，引用换算：卡（planBackupImport 的 maps.cards；映射不到的原样留着 = 「角色卡已删除」的会话，只能看）、'
-            + '预设（映射不到 = 默认）、旧的 personaId（2026-11-29 作废）读到就丢、表情（映射不到的留着，显示时退回按名字找 / 显示成文字）；恢复进来的都算已读。'
+            + '预设（按预设并集的换算对到本机那一套；映射不到 = 不写，跟全局默认）、旧的 personaId（2026-11-29 作废）读到就丢、表情（映射不到的留着，显示时退回按名字找 / 显示成文字）；恢复进来的都算已读。'
             + '世界书不存在会话里：每次生成时按这张卡在 RP 里现在生效的现算（books.js entriesForCard，用户定的「和 RP 是通的」）；旧数据里的 worlds 字段读到就丢掉。'
             + '删卡时不删会话（会话留着、只能看，按「卡在不在」现算，不落盘）。会发给模型：最近的消息（ChatPreset.history 条、受上下文上限约束）、intro。收藏不发；前端卡和脚本读不到。'
             + '图片气泡（2026-11-29，messages[].image = 图片 id，content 固定「[图片]」）：恢复时每个图片气泡各给一个新图片 id（备份里没带图的指向不存在的新 id = 显示「图片不在这台设备上」）；'
@@ -526,6 +544,14 @@ export const LOCAL_STORAGE_PREFS = {
         what: '一键备份用的「上次完整备份时的选择」（2026-12-02）：JSON {v: 1, keys, encrypt, music, books, stickers}，五个布尔值。'
             + '【绝不记密码】（任何形式都不存；encrypt 只记「上次设了密码」）。读入过 src/backup-remind.js parsePrefs：坏了 = 没有记录，只认这五个字段',
         where: 'src/backup-remind.js PREFS_KEY；读写在 src/ui/backup-remind.js loadPrefs / savePrefs（完整备份成功后记；第一次一键备份成功后记下默认）', default: '没有记录：一键备份按「不带 key、不带音乐和书、带表情图片、不加密」',
+    },
+    'smalltalk.ideasLiked': {
+        what: '手机 Ideas（番外指令广场）里这台设备点过赞的条目 id：JSON 数组（正整数，最多 2000 个，超出丢最老的）。用来显示「已赞」、再点 = 取消赞。界面偏好，不进备份、不进任何导出，恢复备份时不动',
+        where: 'src/ui/phone/ideas/ideas-store.js；读入过 src/ideas.js normalizeLiked（坏数据 = 空列表）', default: '没有记录：都显示未赞',
+    },
+    'smalltalk.ideasAuthor': {
+        what: '手机 Ideas 里上次填的作者名（字符串，最多 60 字），新建指令时默认填上。当前选择，不进备份',
+        where: 'src/ui/phone/ideas/ideas-store.js', default: '空（作者栏不预填）',
     },
     'smalltalk.backupState': {
         what: '提醒备份用（2026-12-02）：JSON {v: 1, at?, sig?, firstAt?, snoozeUntil?}——上次成功备份的时间、当时的数据指纹（不是数据本身，只是一串摘要）、'

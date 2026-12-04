@@ -135,17 +135,61 @@ function cardLayerColor(chat, bar) {
 }
 
 /** 重算一次 */
-export function syncTopbarTint() {
-    const bar = document.getElementById('top-bar');
-    if (!bar) return;
+/**
+ * 一楼自己画出来的"卡的层"颜色（判断同上面 cardLayerColor：我们没给底色的 .mes_block / .mes_text，或 .mes_text 里面的大块容器；
+ * 宽度 ≥ 这一楼正文宽度的 90%；取画出来的颜色，渐变取第一个不透明色标），但不靠 elementsFromPoint，直接在这一楼的 DOM 里按文档顺序找：
+ * 先 .mes_text 里面的大块，再 .mes_text 本身，再 .mes_block。没有返回 null。要在内容已经排版之后调（量宽度）。
+ * Clippings 的原貌窗口用它拿"这张卡自己的正则 / <style> 给的底色"（clip-look.js）。前端卡 iframe 不在这里认（原貌里没有 iframe）。
+ * @param {Element} body  这一楼的 .mes_text
+ * @param {{skip?: string}} [opts]  skip：不算卡的层的元素（选择器；原貌传它自己的前端卡占位，那是我们画的灰底）
+ * @returns {string|null}
+ */
+export function floorLayerColor(body, { skip = '' } = {}) {
+    if (!body) return null;
+    const need = body.getBoundingClientRect().width * 0.9;
+    if (!(need > 0)) return null;
+    const block = body.closest('.mes_block');
+    const cands = [...body.querySelectorAll([...BIG_BOX].join(',').toLowerCase()), body, ...(block ? [block] : [])];
+    for (const el of cands) {
+        if (skip && el.closest(skip)) continue;
+        if (el.getBoundingClientRect().width < need) continue;
+        if (el !== body && el !== block && !(BIG_BOX.has(el.tagName) && el.closest('.mes_text'))) continue;
+        const c = paint(el);
+        if (c) return c;
+    }
+    return null;
+}
+
+/**
+ * 聊天区从上到下的几层颜色：[卡的层?, #chat, #sheld, #bg1, body]（每层是 layerColor，没有就是计算 background-color，可能半透明）。
+ * 顶栏（syncTopbarTint）和 Clippings 的原貌窗口（chatSurfaceColor）共用，两边一定是同一个答案。
+ * @returns {{els: Element[], colors: string[]}}
+ */
+function chatLayers(bar) {
     const sheld = document.getElementById('sheld');
     const chat = document.getElementById('chat');
     // #bg1：酒馆的全屏背景层（在页面底色之上、所有内容之下）。直通模式的美化脚本常把整页的深色画在它上面、让聊天区透明——
     //   这时 <body> 的底色其实被它盖住了，所以它排在 <body> 前面（2026-12-03，用户的一张卡就是这样，顶栏一直是白的）
     const els = [chat, sheld, document.getElementById('bg1'), document.body].filter(Boolean);
     const layers = els.map(e => { const c = csOf(e); return layerColor(c.backgroundColor, c.backgroundImage) ?? c.backgroundColor; });
-    const card = chat ? cardLayerColor(chat, bar) : null;
-    const t = tintFor(card ? [card, ...layers] : layers, getComputedStyle(els[0]).color);
+    const card = chat && bar ? cardLayerColor(chat, bar) : null;
+    return { els, colors: card ? [card, ...layers] : layers };
+}
+
+/**
+ * 聊天区此刻垫底的那个不透明颜色（和顶栏跟色同一个规则）：'rgb(r g b)'；只有背景图、找不到不透明色时返回 null。
+ * Clippings 的原貌窗口拿它当底色（2026-12-05 用户定的：直通美化把深色画在 #bg1 / #sheld 上时，原貌里按深色配的字才不会落在浅底上）
+ */
+export function chatSurfaceColor() {
+    const rgb = pickOpaque(chatLayers(document.getElementById('top-bar')).colors);
+    return rgb ? `rgb(${rgb.map(Math.round).join(' ')})` : null;
+}
+
+export function syncTopbarTint() {
+    const bar = document.getElementById('top-bar');
+    if (!bar) return;
+    const { els, colors } = chatLayers(bar);
+    const t = tintFor(colors, getComputedStyle(els[0]).color);
     if (t.bg) bar.style.setProperty('--topbar-bg', t.bg); else bar.style.removeProperty('--topbar-bg');
     if (t.tone) bar.setAttribute('data-topbar-tone', t.tone); else bar.removeAttribute('data-topbar-tone');
 }

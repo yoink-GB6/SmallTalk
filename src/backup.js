@@ -21,6 +21,7 @@ import { normalizeBaseUrl, cleanModels, plain, LIMITS, MAX_ENDPOINTS, isBuiltinI
 const isBuiltinEp = e => isObj(e) && (isBuiltinId(e.id) || CLI_TYPES.includes(e.type));
 import { isEncryptedBackup, encryptedHeaderProblem } from './backup-crypto.js';
 import { normalizeNotes, mergeNotes } from './notes.js';
+import { normalizeMineList, mergeMine } from './ideas.js';   // Ideas 的「仅自己可见」条目（global.ideasMine，内容类，和便签同一套并集）
 import { alignPersonas, mergePersonas, switchPersona } from './personas.js';
 import { bookContent, bookScopeOf, remapBookCards, setBookScope, setBookName, isBookActiveFor } from './books.js';
 import { storedAuthorNote } from './author-note.js';
@@ -254,7 +255,7 @@ export function apiKeyFieldPlace(root) {
 function placeLabel(path) {
     const [top, a, b, c] = path;
     if (top === 'global') {
-        const label = { globalVariables: '全局变量', books: '额外世界书', globalRegex: '全局正则', notes: '便签', persona: '人设', personas: '人设',
+        const label = { globalVariables: '全局变量', books: '额外世界书', globalRegex: '全局正则', notes: '便签', ideasMine: 'Ideas 里仅自己可见的条目', persona: '人设', personas: '人设',
             memory: '外置记忆设置', wi: '世界书扫描设置', contextLimit: '上下文上限' }[a];
         return label ?? '全局设置';
     }
@@ -601,7 +602,8 @@ export const MEMORY_SELECTION_KEYS = Object.freeze(['modelRef', 'model', 'openai
 export const SETTING_KEYS = Object.freeze(['memory', 'contextLimit', 'wi']);
 // phoneWallpaper：手机的三张壁纸；phoneProfile：手机里的个人资料（2026-11-29）。它们不在 global 里（在 'phone' 记录里，phone-backup.js），
 // 所以不在 SETTING_KEYS 里，但也是「设置」：恢复到已有数据时并进同一句问话，答「是」才换（ui/backup.js），摘要里用这两个名字
-const SETTING_LABEL = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸', phoneProfile: '手机个人资料' };
+// phoneChat（2026-12-05）：手机「规则」一节的九个开关 + 全局默认的聊天预设（'phone' 记录上的 rules / defaultPresetId，phone-backup.js chatSettingsChanged）
+const SETTING_LABEL = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸', phoneProfile: '手机个人资料', phoneChat: '手机聊天规则和默认聊天预设' };
 
 /**
  * 导出时：存储里的 global → 写进备份的 global（新对象，浅拷贝；不改输入）。去掉「当前在用的选择」，其余原样（不认识的字段照带）。
@@ -708,7 +710,7 @@ function freshBase(backupG, settings) {
 // 备份里某一类缺失、形状不对、是空的：当作「备份里这类内容是空的」，本机的原样保留；任何情况下都不会因为备份里的坏数据清掉本机的内容。
 // 坏条目（不是对象的书 / 条目 / 正则脚本）：两条路径都丢掉并计入「跳过」——原样写进去的话，scanWorldInfo 等会抛错，消息发不出去（复核实测过）。
 
-const CONTENT_LABEL = { persona: '人设', books: '世界书', globalRegex: '全局正则', notes: '便签', globalVariables: '全局变量' };
+const CONTENT_LABEL = { persona: '人设', books: '世界书', globalRegex: '全局正则', notes: '便签', ideasMine: 'Ideas 里仅自己可见的条目', globalVariables: '全局变量' };
 const PERSONA_KEYS = ['persona', 'personas', 'activePersonaId'];
 
 /** 一个对象的浅拷贝（值深拷贝），去掉 __proto__ / constructor / prototype：备份里的对象来自 JSON.parse，可能带着自有的 __proto__ 键 */
@@ -838,7 +840,7 @@ function unionPersonas(localG, backupG, newId) {
  * 人设：列表原样，当前人设 = 列表里第一个（当前选择不从备份拿）。
  */
 function contentFromBackupOnly(g, backupG, summary, deps) {
-    for (const k of [...PERSONA_KEYS, 'books', 'globalRegex', 'notes', 'globalVariables']) delete g[k];
+    for (const k of [...PERSONA_KEYS, 'books', 'globalRegex', 'notes', 'ideasMine', 'globalVariables']) delete g[k];
     const p = alignPersonas(backupG);
     if (p.personas) {
         const first = switchPersona(p, p.personas[0].id);
@@ -851,6 +853,8 @@ function contentFromBackupOnly(g, backupG, summary, deps) {
     if (isObj(backupG.globalVariables)) { g.globalVariables = safeObj(backupG.globalVariables); summary.varsAdded = Object.keys(g.globalVariables).length; }
     const notes = normalizeNotes(backupG.notes, deps);
     if (notes.length) { g.notes = notes; summary.notesAdded = notes.length; }
+    const mine = normalizeMineList(backupG.ideasMine, deps);
+    if (mine.length) { g.ideasMine = mine; summary.ideasAdded = mine.length; }
 }
 
 /**
@@ -885,6 +889,12 @@ function unionContent(g, localG, backupG, { summary, newId, now, cardIdMap }) {
     shapeBad('notes', backupG.notes === undefined || Array.isArray(backupG.notes));
     Object.assign(summary, { notesAdded: notes.added, notesDup: notes.skipped });
     put('notes', notes.list, notes.added > 0);
+
+    // Ideas 里「仅自己可见」的条目：只比 content.trim()，作者 / 标签不同也算同一条，保留本机那份（ideas.js mergeMine）
+    const mine = mergeMine(normalizeMineList(localG.ideasMine, deps), Array.isArray(backupG.ideasMine) ? backupG.ideasMine : [], deps);
+    shapeBad('ideasMine', backupG.ideasMine === undefined || Array.isArray(backupG.ideasMine));
+    Object.assign(summary, { ideasAdded: mine.added, ideasDup: mine.skipped });
+    put('ideasMine', mine.list, mine.added > 0);
 
     const p = unionPersonas(localG, backupG, newId);
     Object.assign(summary, { personasAdded: p.added, personasDup: p.dup });
@@ -1265,6 +1275,7 @@ const CONTENT_SUMMARY = [
     ['booksAdded', 'booksDup', '本世界书', n => `${n} 本世界书和这里已有的内容完全相同，跳过`],
     ['regexAdded', 'regexDup', '条全局正则', n => `${n} 条全局正则和这里已有的内容相同，跳过（保留了这里的开关状态）`],
     ['notesAdded', 'notesDup', '条便签', n => `${n} 条便签和这里已有的标题、内容都相同，跳过（保留了这里的完成状态）`],
+    ['ideasAdded', 'ideasDup', '条 Ideas 里仅自己可见的条目', n => `${n} 条 Ideas 里仅自己可见的条目和这里已有的内容相同，跳过`],
     ['varsAdded', 'varsDup', '个全局变量', n => `${n} 个全局变量这里已经有了，保留了这里的值`],
 ];
 

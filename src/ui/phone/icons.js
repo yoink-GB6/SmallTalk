@@ -15,6 +15,10 @@ const ICONS = {
     meetup: wrap('<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.4-3 2.6-5 5.5-5s5.1 2 5.5 5"/><circle cx="17" cy="9.5" r="2.4"/><path d="M16.5 14.2c2.4 0 3.8 1.7 4 4.3"/>'),
     // Clippings：一支荧光笔压在一道划线上
     clippings: wrap('<path d="M14.5 4.5l5 5-8 8H6.5v-5z"/><path d="M12.5 6.5l5 5"/><path d="M4 21h16"/>'),
+    // Ideas：一只灯泡（外面几道小光线）
+    ideas: wrap('<path d="M9 17.5h6M10 20.5h4"/><path d="M12 3.5a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3.5Z"/><path d="M12 1v.8M4.2 4.2l.6.6M19.8 4.2l-.6.6M2 11h.8M21.2 11H22"/>'),
+    // Ideas 里「仅自己可见」条目上的小锁
+    'ideas-lock': wrap('<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>'),
     // 锁屏的假指纹：几圈不闭合的弧
     fingerprint: wrap('<path d="M6.5 9.5a6 6 0 0 1 11 0"/><path d="M5 13a7 7 0 0 1 .3-2.2M19 13c0 3-.6 5.2-1.6 7"/><path d="M8.5 20c.6-1.3 1-3 1-5a2.5 2.5 0 0 1 5 0c0 2.4-.4 4.4-1.2 6"/><path d="M12 13v.5c0 2-.3 3.6-.9 5.2"/><path d="M8.5 11.5A4 4 0 0 1 15.5 11"/>'),
     back: wrap('<path d="M15 5l-7 7 7 7"/>'),

@@ -5,8 +5,8 @@
 // 换图 / 恢复默认 / 恢复备份后它自己会更新），所以这里不用自己读图；没设这个变量时 var(…, none) 退成纯色底，也就是「跟随主题」的样子。
 
 import { h, toast } from '../../dom.js';
-import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, saveChatPreset } from '../phone-store.js';
-import { DEFAULT_PRESET_ID, resolvePreset, STICKER_HINT } from '../../../phone-data.js';
+import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, setChatRule } from '../phone-store.js';
+import { ruleOn, STICKER_HINT } from '../../../phone-data.js';
 import { TRANSFER_RULE } from '../../../phone-transfer.js';
 import { TAKEOUT_RULE } from '../../../phone-takeout.js';
 import { CALENDAR_RULE } from '../../../phone-calendar.js';
@@ -85,22 +85,24 @@ export function makeBackground() {
             h('span', { class: 'ph-me-hint' }, `超出的最老的帖子（连同它们的评论和配图）会被清掉。改小以后，下次有新动态时才会清掉更早的。（${MOMENTS_KEEP_MIN}–${MOMENTS_KEEP_MAX}）`)));
 
     // ── 规则（2026-12-03，docs/NOTES.md「手机：规则开关」）：程序认的写法，文字只读，每条一个开关。
-    // 前六条存在聊天预设的 rules 上（只写关掉的）；「发网上的图片」「发链接看网页」是预设原有的 webImage / webPage（关掉才写 false）。
+    // 2026-12-05 起九个开关都是全局设置 PhoneRecord.rules（只写关掉的；不在预设里，切预设不跟着变），读写走 phone-store.js setChatRule。
+    // key = 存储里的名字（phone-data.js ALL_RULE_IDS）；id = data-fk 里用的名字（沿用 2026-12-03 的，界面不变）
     // 文字都是从各自的常量现取的，和发给模型的一字不差（表情的清单、搜图的来源是发送时才填的，这里按占位 / 基础版显示）
     const RULES = [
-        { id: 'sticker', name: '表情', field: 'stickers', hint: '告诉对方有哪些表情可以发、怎么写。', text: () => STICKER_HINT },
+        { id: 'sticker', key: 'sticker', name: '表情', hint: '告诉对方有哪些表情可以发、怎么写。', text: () => STICKER_HINT },
         { id: 'transfer', name: '转账', hint: '对方可以给你转账、收你的转账。', text: () => TRANSFER_RULE },
         { id: 'takeout', name: '外卖', hint: '对方可以给你点外卖、确认收到外卖。', text: () => TAKEOUT_RULE },
         { id: 'appoint', name: '记日程', hint: '聊天里约好的事，对方可以记进日历。', text: () => CALENDAR_RULE },
-        { id: 'avatar', name: '换头像', hint: '对方可以按你的要求换自己的聊天头像。', text: p => avatarRule(p.webImage !== false) + '\n\n群聊里是这一版：\n' + groupAvatarRule(p.webImage !== false) },
+        { id: 'avatar', name: '换头像', hint: '对方可以按你的要求换自己的聊天头像。', text: rec => avatarRule(ruleOn(rec, 'webImage')) + '\n\n群聊里是这一版：\n' + groupAvatarRule(ruleOn(rec, 'webImage')) },
         { id: 'moment', name: '朋友圈点赞评论', hint: '你在聊天里让对方去点赞 / 评论朋友圈时，对方可以照做。', text: () => MOMENT_CHAT_RULE + '\n\n群聊里是这一版：\n' + GROUP_MOMENT_CHAT_RULE },
         { id: 'member', name: '出入群（仅群聊）', hint: '群里的成员可以在剧情里踢人、退群、拉人、申请进群。', text: () => MEMBER_RULE },
-        { id: 'webimage', name: '让对方可以发网上的图片', field: 'webImage', hint: '开着时，对方想分享图片会单独写一行 [图片:关键词]，浏览器会拿关键词去搜一张图来显示（会让第三方的网页转文字服务知道关键词）。',
+        { id: 'webimage', key: 'webImage', name: '让对方可以发网上的图片', hint: '开着时，对方想分享图片会单独写一行 [图片:关键词]，浏览器会拿关键词去搜一张图来显示（会让第三方的网页转文字服务知道关键词）。',
             text: () => webImageRule() + '\n\n（发送时会按你加的图片搜索接口补上可用的来源。）' },
-        { id: 'webpage', name: '发链接时让对方看网页内容', field: 'webPage', hint: '开着时，你发的网址（一次最多前 2 个）会发给第三方的网页转文字服务，抓到的正文只在这一次请求里给对方看。这一条没有给对方的规则文字。',
+        { id: 'webpage', key: 'webPage', name: '发链接时让对方看网页内容', hint: '开着时，你发的网址（一次最多前 2 个）会发给第三方的网页转文字服务，抓到的正文只在这一次请求里给对方看。这一条没有给对方的规则文字。',
             text: () => '（没有规则文字：开着时，网页正文会随这一次请求附在你的消息后面。）' },
     ];
     const ruleBoxes = {};
+    const keyOf = r => r.key ?? r.id;
     let ruleChain = Promise.resolve();   // 保存排队一个一个做：rules 是整个对象一起换，连着拨两个开关时后一个要读到前一个写完的值
     const ruleRows = RULES.map(r => {
         const cb = h('input', { type: 'checkbox', 'aria-label': r.name, 'data-w': '', 'data-fk': `rule-${r.id}-on` });
@@ -108,19 +110,16 @@ export function makeBackground() {
         cb.addEventListener('change', () => {
             const want = cb.checked;
             ruleChain = ruleChain.then(async () => {
-                await attempt(() => {
-                    const p = resolvePreset(phoneMem.record, DEFAULT_PRESET_ID).preset;
-                    return saveChatPreset({ id: DEFAULT_PRESET_ID, ...(r.field ? { [r.field]: want } : { rules: { ...(p.rules ?? {}), [r.id]: want } }) });
-                });
+                await attempt(() => setChatRule(keyOf(r), want));
                 syncRules();   // 被拒的退回显示
             });
         });
         return h('div', { class: 'ph-me-rule', 'data-fk': `rule-${r.id}` },
             h('label', { class: 'ph-me-field check' }, cb, h('span', { class: 'ph-me-label' }, r.name), h('span', { class: 'ph-me-hint' }, r.hint)),
             h('details', { class: 'ph-me-more' }, h('summary', null, '看规则原文'),
-                h('p', { class: 'ph-me-dim', style: 'white-space:pre-wrap', 'data-fk': `rule-${r.id}-text` }, r.text(resolvePreset(phoneMem.record, DEFAULT_PRESET_ID).preset))));
+                h('p', { class: 'ph-me-dim', style: 'white-space:pre-wrap', 'data-fk': `rule-${r.id}-text` }, r.text(phoneMem.record))));
     });
-    const ruleTexts = () => RULES.forEach(r => { const e = el.querySelector(`[data-fk="rule-${r.id}-text"]`); if (e) e.textContent = r.text(resolvePreset(phoneMem.record, DEFAULT_PRESET_ID).preset); });
+    const ruleTexts = () => RULES.forEach(r => { const e = el.querySelector(`[data-fk="rule-${r.id}-text"]`); if (e) e.textContent = r.text(phoneMem.record); });
     const rulesBox = h('section', { class: 'ph-me-autobox', 'data-fk': 'me-rules' },
         h('h3', { class: 'ph-me-label ph-me-sechead' }, '规则'),
         h('p', { class: 'ph-me-dim' }, '这些是程序认的写法，文字不能改。关掉一条 = 不再把这条告诉对方，对应的功能也不执行（已经在聊天里的转账、外卖、表情照常显示）。'),
@@ -134,8 +133,7 @@ export function makeBackground() {
 
     /** 规则的开关填回存下来的值（没写字段 = 开） */
     function syncRules() {
-        const p = resolvePreset(phoneMem.record, DEFAULT_PRESET_ID).preset;
-        for (const r of RULES) ruleBoxes[r.id].checked = r.field ? p[r.field] !== false : p.rules?.[r.id] !== false;
+        for (const r of RULES) ruleBoxes[r.id].checked = ruleOn(phoneMem.record, keyOf(r));
         ruleTexts();
     }
 
