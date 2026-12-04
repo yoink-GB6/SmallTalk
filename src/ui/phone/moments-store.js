@@ -29,6 +29,7 @@ import { isPrivateChat } from '../../phone-kind.js';
 import {
     MOMENTS_KEY, normalizeMoments, momentsEmpty, capMoments, momentsImageIds, droppedMomentImages, addUserPost, removePost, toggleLike, addComment, removeComment,
     reactionTargets, reactionRequestCount, replyTarget, momentsUnread, latestAt, momentEvents, bumpRound, applyMomentActions, normalizePending, momentsSettings, chatMomentActions,
+    commentMentionTargets, mentionJobs,
     MAX_POST_PHOTOS, PENDING_MAX,
 } from '../../phone-moments.js';
 
@@ -256,13 +257,32 @@ export async function toggleMyLike(postId) {
 }
 
 /**
- * 用户写一条评论（replyTo：回复的是哪条评论的 id）。写成功后：回复的是某个角色的评论 / 评论的是角色的帖子 → 给那个角色排一次回应请求
- * （反应开关开着、它是现在的好友、看得见这条帖子、在这条帖子下还没说满 2 次——满了就【不发请求】；一条评论最多 1 个请求）。评论和待发请求同一个事务。
- * @returns {Promise<{comment: Object, request: boolean}>}
+ * 「@名字」认人用的名单（2026-12-05）：现在的好友 + 每个好友的名字（卡名；有备注名的再加一条备注名——用户在界面上看到、照着打的是备注名，模型看到的是卡名）。
+ * @returns {Promise<{friends: string[], candidates: {cardId: string, name: string}[], names: Map<string, string>}>}   names：卡 id → 卡名
+ */
+export async function mentionRoster() {
+    const fr = await momentsFriends();
+    const friends = fr.map(f => f.cardId);
+    const names = await cardNames(friends);
+    const candidates = [];
+    for (const f of fr) {
+        if (names.get(f.cardId)) candidates.push({ cardId: f.cardId, name: names.get(f.cardId) });
+        const title = phoneMem.index.sessions?.[f.sessionId]?.title;
+        if (title && title !== names.get(f.cardId)) candidates.push({ cardId: f.cardId, name: title });
+    }
+    return { friends, candidates, names };
+}
+
+/**
+ * 用户写一条评论（replyTo：回复的是哪条评论的 id）。写成功后（反应开关开着才排；评论和待发请求同一个事务）：
+ *   - 回复的是某个角色的评论 / 评论的是角色的帖子 → 给那个角色排一次 'reply'（它是现在的好友、看得见、在这条帖子下还没说满 2 次——满了就【不发请求】）；
+ *   - 内容里 @ 到的好友（2026-12-05；合格的前 MENTION_MAX 个，和上面那个去重）→ 各排一次 'mention'（那一次的回复不再往下触发）。
+ * 所以同一个角色因同一条用户评论最多一次请求；一条用户评论最多 1 + MENTION_MAX 次。
+ * @returns {Promise<{comment: Object, request: boolean, requests: number}>}   request：有没有排请求（老字段）；requests：排了几个
  */
 export async function addMyComment(postId, text, { replyTo } = {}) {
     guard();
-    const friends = (await momentsFriends()).map(f => f.cardId);
+    const { friends, candidates } = await mentionRoster();
     const react = momentsSettingsNow().react;
     const id = uid();
     const res = await updateMoments(cur => {
@@ -271,15 +291,17 @@ export async function addMyComment(postId, text, { replyTo } = {}) {
         if (!r.comment) throw new Error('评论是空的');
         const post = r.rec.posts.find(x => x.id === postId);
         const who = react ? replyTarget(post, r.comment, friends) : null;
+        const ats = react ? commentMentionTargets(post, r.comment, { friends, candidates, exclude: who ? [who] : [] }) : [];
+        const jobs = [
+            ...(who ? [{ kind: 'reply', cardId: who, postId, commentId: r.comment.id }] : []),
+            ...ats.map(cardId => ({ kind: 'mention', cardId, postId, commentId: r.comment.id })),
+        ];
         const rec = { ...r.rec };
-        if (who) {
-            const pending = [...normalizePending(cur.pending), { kind: 'reply', cardId: who, postId, commentId: r.comment.id }].slice(0, PENDING_MAX);
-            rec.pending = pending;
-        }
-        return { rec, result: { comment: r.comment, request: !!who } };
+        if (jobs.length) rec.pending = [...normalizePending(cur.pending), ...jobs].slice(0, PENDING_MAX);
+        return { rec, result: { comment: r.comment, requests: jobs.length } };
     });
-    if (res?.request) kickReactions();
-    return { comment: structuredClone(res.comment), request: !!res.request };
+    if (res?.requests) kickReactions();
+    return { comment: structuredClone(res.comment), request: !!res.requests, requests: res.requests ?? 0 };
 }
 
 /** 删自己的一条评论（别人回复它的那几条留着，显示成普通评论） */
@@ -354,13 +376,21 @@ export async function bumpRoundCount(cardId, now) {
 
 /**
  * 一次朋友圈请求的回复解析出来的动作写进去（phone-moments.js applyMomentActions：在事务里按现读的记录再查一遍「同帖最多 2 次」「看得见」「点过赞」）。
- * 只读 / 被拒 = 抛错（这次花的额度就白花了，但不会写坏东西）。返回 {posts, comments, likes}
+ * 被点到的人（2026-12-05）：这次新写的评论里回复了另一个角色、或 @ 到了好友 → 在【同一个事务】里给那几个排 'mention'（phone-moments.js mentionJobs，整次最多 MENTION_MAX 个）。
+ *   【最多触发别人一次】就靠这里：kind 是 'mention'（这次请求本身就是被点到才来的）时根本不算；「让好友回应」关着也不算。排了就叫醒待发清单。
+ * 只读 / 被拒 = 抛错（这次花的额度就白花了，但不会写坏东西）。返回 {posts, comments, likes, mentions}（mentions：排了几个被点到的请求）
  */
 export async function applyActions(cardId, actions, { kind, now, rand }) {
-    return (await updateMoments(cur => {
+    const chain = kind !== 'mention' && momentsSettingsNow().react && Array.isArray(actions) && actions.some(a => a?.type === 'comment');
+    const roster = chain ? await mentionRoster() : null;
+    const res = (await updateMoments(cur => {
         const r = applyMomentActions(cur, cardId, actions, { kind, now, rand, newId: uid });
-        return { rec: r.rec, result: r.added };
-    })) ?? { posts: 0, comments: 0, likes: 0 };
+        const jobs = roster && r.made.length ? mentionJobs(r.rec, r.made, roster) : [];
+        const rec = jobs.length ? { ...r.rec, pending: [...normalizePending(r.rec.pending), ...jobs].slice(0, PENDING_MAX) } : r.rec;
+        return { rec, result: { ...r.added, mentions: jobs.length } };
+    })) ?? { posts: 0, comments: 0, likes: 0, mentions: 0 };
+    if (res.mentions) kickReactions();
+    return res;
 }
 
 /**

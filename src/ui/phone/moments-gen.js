@@ -1,9 +1,12 @@
 // 朋友圈的请求（2026-11-29；契约 types.js 末尾「朋友圈」一节，纯逻辑 src/phone-moments.js，数据 moments-store.js）。
 //
-// 只有三种请求，每一种都是「一次一个、发之前先落盘、失败不重试、不打扰」：
-//   - 'round'：每天的自动「刷朋友圈」（phone-auto.js runAutoCheck 里轮到谁之后调 runMomentsRound）。一轮 = 给一个角色发一次请求；它的回复不触发任何别的请求（不链式）。
+// 只有四种请求，每一种都是「一次一个、发之前先落盘、失败不重试、不打扰」：
+//   - 'round'：每天的自动「刷朋友圈」（phone-auto.js runAutoCheck 里轮到谁之后调 runMomentsRound）。一轮 = 给一个角色发一次请求。
 //   - 'react'：用户发了帖子，看得见的好友各一次（publishPost 写待发清单 → 这里的 drainReactions 一个一个发）。
 //   - 'reply'：用户评论了角色的帖子 / 回复了角色的评论，给那个角色一次（addMyComment 写待发清单 → drainReactions）。
+//   - 'mention'（2026-12-05）：被点名 / 被回复的好友一次——用户评论里 @ 到的（addMyComment），或者 round / react / reply 那次的回复里角色 @ 到 / 回复了另一个角色的
+//     （moments-store.js applyActions 在写动作的同一个事务里排，整次最多 2 个）。'mention' 的回复里再 @ 谁、再回复谁都只显示、不再排任何请求——最多触发别人一次。
+//   除此之外角色发帖 / 评论 / 点赞都不触发别的请求（不链式）。
 // 怎么发：和平时的手机聊天【同一条路】——phone-gen.js phonePromptFor（同一个手机模型、同一套 key 规矩、同样不带图不抓网页的「自动请求」拼法）+ buildPhonePrompt
 //   + llm.js generate（usageLog: false），说明放在最末尾（args.autoNote），前面的前缀和这个角色平时的请求一样（提示缓存）。忙碌标记也是同一个 phoneGen.busy：
 //   同一时间整个手机只有一个请求。朋友圈的请求进行时用户在手机聊天里发的消息照常显示、回复请求排队（2026-12-03，phone-gen.js replyQueue），
@@ -23,7 +26,7 @@ import { generate } from '../../llm.js';
 import { state, ui } from '../state.js';
 import { phoneGen, phonePromptFor, phoneModelProblem, armAutoTimeout, AUTO_TIMEOUT_ERROR, phoneQueued, phoneWentIdle } from './phone-gen.js';
 import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, phoneWriteBlocked, bumpAutoSent } from './phone-store.js';
-import { momMem, ensureMomentsLoaded, takePending, clearPending, applyActions, cardNames, authorsOf, requeuePending } from './moments-store.js';
+import { momMem, ensureMomentsLoaded, takePending, clearPending, applyActions, cardNames, authorsOf, requeuePending, mentionRoster } from './moments-store.js';
 import { searchWebImage } from './web-image.js';
 import { autoClock } from './phone-auto.js';
 import { endpointsLoading } from '../model-picker.js';
@@ -109,7 +112,10 @@ export async function momentsRequest(job, { clock, rand }) {
         const preset = resolvePreset(phoneMem.record, session.presetId).preset;
         const webImage = preset.webImage !== false;
         const now = clock();
-        const view = momentsView(momMem.record, job.cardId, { ...job, userName: persona.name, names: await cardNames(authorsOf(momMem.record)), now, webImage });
+        // friends：说明里点名那一句列出能 @ 的名字（2026-12-05），所以名字表要连好友一起查
+        const { friends } = await mentionRoster();
+        const names = await cardNames([...authorsOf(momMem.record), ...friends]);
+        const view = momentsView(momMem.record, job.cardId, { ...job, userName: persona.name, names, now, webImage, friends });
         if (!view) return { ...out, ok: true, skipped: true, error: '那条朋友圈已经不在了 / 看不见了' };   // 不发
         const ctx = await phonePromptFor(session, { auto: { note: view.note, now } });
         const prompt = buildPhonePrompt(ctx.args);

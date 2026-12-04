@@ -628,7 +628,7 @@
 .ph-asm-line { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ph-asm-line .ph-asm-who { font-weight: 600; color: var(--dim); }
 .ph-asm-line.user .ph-asm-who { color: var(--accent, var(--dim)); }
-/* 表情面板：输入框下方，格子 + 末尾一个「管理」 */
+/* 表情面板：输入框下方 */
 .ph-chat-stickers { max-height: 190px; overflow-y: auto; padding-top: 8px; }
 .ph-chat-st-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
 .ph-chat-st-tabs::-webkit-scrollbar { display: none; }
@@ -639,7 +639,6 @@
 #phone button.ph-chat-st:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .ph-chat-st img { width: 46px; height: 46px; object-fit: contain; }
 .ph-chat-st span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; color: var(--dim); }
-#phone button.ph-chat-st-manage { display: block; margin: 6px auto 2px; padding: 3px 14px; font-size: 12px; color: var(--accent); border: var(--border-width) solid var(--line); border-radius: var(--radius-pill); }
 
 /* 长按 / 右键的小菜单、标题栏「+」「⋯」的菜单：挂在 <body> 上（chat-ui.js popupMenu），z-index 23 高于手机、低于弹框和提示条 */
 .ph-chat-menu {
@@ -795,11 +794,15 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
 .ph-me-stk-img img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .ph-me-stk-img.lost { color: var(--dim); font-size: var(--font-size-sm); }
 .ph-me-stk .ph-me-input { width: 100%; }
-.ph-me-stk-folder { display: flex; width: 100%; align-items: center; gap: 6px; margin: 10px 0 0; padding: 6px 2px; background: none; border: 0; border-bottom: var(--border-width) solid var(--line); color: var(--dim); font: inherit; font-size: var(--font-size-sm); text-align: left; cursor: pointer; }
-.ph-me-stk-folder::before { content: '▾'; }
+/* 文件夹 = 一个带框的折叠栏：复用全站的 .card（style.css：边框 + 圆角 + 标题行 header + .body），标题行点一下折叠 */
+.ph-me-stk-section.card > header { padding: 0; }
+.ph-me-stk-section.card > .body { padding: 0 8px; }
+.ph-me-stk-folder { display: flex; width: 100%; align-items: center; gap: 6px; margin: 0; padding: 8px 10px; background: none; border: 0; color: var(--text); font: inherit; font-size: var(--font-size-sm); text-align: left; cursor: pointer; }
+.ph-me-stk-folder::before { content: '▾'; color: var(--dim); }
 .ph-me-stk-folder.closed::before { content: '▸'; }
-.ph-me-stk-folder[hidden], .ph-me-stk-grid[hidden] { display: none; }
-.ph-me-stk-sections.selecting .ph-me-stk { cursor: pointer; }
+.ph-me-stk-section .ph-me-stk-grid[hidden], .ph-me-stk-section > header[hidden] { display: none; }
+.ph-me-stk-section.card.plain { border: 0; box-shadow: none; background: none; margin: 0; }
+.ph-me-stk-section.card.plain > .body { padding: 0; border-top: 0; }.ph-me-stk-sections.selecting .ph-me-stk { cursor: pointer; }
 .ph-me-stk-sections.selecting .ph-me-stk .ph-me-input { pointer-events: none; }
 .ph-me-stk.picked { outline: 2px solid var(--accent); outline-offset: -2px; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
 .ph-me-stk-pickbody { display: flex; flex-direction: column; gap: 6px; }
@@ -1115,6 +1118,7 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
 .ph-mo-likes + .ph-mo-cm { margin-top: 3px; padding-top: 3px; border-top: var(--border-width) solid var(--line); }
 .ph-mo-cm { overflow-wrap: anywhere; cursor: pointer; }
 .ph-mo-cm b { color: var(--accent); font-weight: 600; }
+.ph-mo-at { color: var(--accent); }   /* 评论内容里的「@名字」（2026-12-05） */
 .ph-mo-cm:focus-visible { outline: 1px solid var(--accent); }
 #phone button.ph-mo-more { display: block; width: calc(100% - 24px); margin: 10px 12px; padding: 8px; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); color: var(--dim); font-size: 13px; }
 /* 评论输入条：在时间线下面，样子和聊天输入区一样 */
@@ -1193,7 +1197,7 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
    （浅色黑底白字、深色金底黑字）、禁用不用整体半透明（字会掉到对比度以下）而是换成禁用色 + 虚线底线；当前项浅色用黑、深色用金（--pr-current）。 */
 /* 各应用自己重画的按钮：只留底线 */
 :root[data-theme="princesse"] :is(#phone button.mu-btn, #phone button.rd-tbtn, #phone button.ph-cal-btn, #phone .ph-me button.ph-me-btn, #phone .ph-me button.ph-me-seg,
-  #phone button.rd-popbtn, #phone button.rd-rename, #phone button.ph-mo-more, #phone .ph-chat-notice button:not(.ph-chat-notice-x), #phone button.ph-chat-st-manage) {
+  #phone button.rd-popbtn, #phone button.rd-rename, #phone button.ph-mo-more, #phone .ph-chat-notice button:not(.ph-chat-notice-x)) {
   background: transparent; border-style: solid; border-color: var(--control-line); border-width: 0 0 var(--border-width); border-radius: 0; box-shadow: none;
 }
 :root[data-theme="princesse"] :is(#phone button.mu-btn, #phone button.rd-tbtn, #phone button.ph-cal-btn, #phone .ph-me button.ph-me-btn, #phone .ph-me button.ph-me-seg, #phone button.rd-popbtn, #phone button.rd-rename):hover:not(:disabled) {
@@ -1492,15 +1496,15 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
    弧顶的竖直位置用和锁屏时间【同一套定位基准】：.ph-view 上边留了 --ph-status-h，.ph-lock-clock 的 margin-top 是 14%（百分比按宽度算），时间字号 84px、行高 1。
    这里 margin-top 的百分比也按 .ph-wall 的宽度（= 屏幕宽）算，所以 calc(--ph-status-h + 14% + 34px) 就是时间数字的半腰——宽屏手机壳、窄屏铺满都对得上；
    再用 translateY(-4.545%)（= 30/660，按自身高度）把辉光留白提上去，让圆盘的边正好落在那条线上。用户定的：锁屏上星体的亮边从时间数字的半腰横穿过去。
-   桌面没有时间：弧顶放在屏幕高度的 39%（两排图标和名字都在盘面上方，亮边不切名字）；设置页里的壁纸小预览也走桌面这一档。 */
+   2026-12-05：桌面和锁屏【共用这一条定位】（以前桌面单独写 top: 39%，百分比按高度算，和锁屏按宽度算的公式不一样，切过去星体会跳）。34 而不是 42：时间行高 84px 的正中比数字笔画的视觉半腰低一点（截图量的），往上提 8px。
+   桌面没有时间，但星体的位置、大小和锁屏完全一致；设置页里的壁纸小预览也走这一条。 */
 :root[data-theme="senorita"] .ph-wall::after {
-  content: ""; position: absolute; z-index: 0; inset: auto; left: 50%; top: 39%; margin: 0; height: 143%; width: auto; aspect-ratio: 1;
+  content: ""; position: absolute; z-index: 0; inset: auto; left: 50%; top: 0; margin-top: calc(var(--ph-status-h) + 14% + 34px); height: 143%; width: auto; aspect-ratio: 1;
   transform: translate(-50%, -4.545%);
   border: 0; border-radius: 0; box-shadow: none; pointer-events: none;
   background: url("themes/senorita/planet-glow.svg") 0 0 / 100% 100% no-repeat, url("themes/senorita/planet.svg") 0 0 / 100% 100% no-repeat;
   animation: se-glow 7s ease-in-out infinite alternate;
 }
-:root[data-theme="senorita"] #phone[data-view="lock"] .ph-wall::after { top: 0; margin-top: calc(var(--ph-status-h) + 14% + 34px); }   /* 34 而不是 42：时间行高 84px 的正中比数字笔画的视觉半腰低一点（截图量的），往上提 8px */
 @media (prefers-color-scheme: light) {   /* 锁屏时间被星体的亮边从半腰穿过：给数字一圈很淡的深色描边 + 投影，亮边那一线也不吃笔画（只在没设锁屏壁纸时） */
   :root[data-theme="senorita"] #phone[data-view="lock"]:not([data-wall-lock]) .ph-lock-time { text-shadow: 0 0 1px rgb(4 10 36 / .7), 0 0 3px rgb(4 10 36 / .45), 0 2px 10px rgb(4 10 36 / .4); }
   :root[data-theme="senorita"] #phone[data-view="lock"]:not([data-wall-lock]) .ph-lock-date { color: var(--ph-ink); text-shadow: 0 1px 3px rgb(4 10 36 / .5); }   /* 日期整行落在盘面上：用满色的浅字（原来是 78%） */
@@ -2021,7 +2025,7 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
 .ph-chat-dlg .bk-head .ph-transfer-ico { width: 22px; height: 22px; margin-right: 2px; color: var(--accent); }
 .ph-chat-dlg .bk-head .ph-transfer-ico svg { width: 22px; height: 22px; }
 .ph-tk-rows { display: flex; flex-direction: column; gap: 6px; }
-.ph-tk-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px 56px 28px; gap: 6px; align-items: end; }
+.ph-tk-row { display: grid; grid-template-columns: minmax(0, 1fr) 58px 52px 28px; gap: 6px; align-items: end; }
 .ph-tk-f { display: flex; flex-direction: column; min-width: 0; font-size: 11px; color: var(--dim); }
 .ph-tk-f .ph-chat-dlg-input { margin-top: 2px; min-width: 0; font-size: 14px; }
 .ph-tk-act { display: grid; place-items: center; height: 100%; align-self: end; padding-bottom: 2px; }
@@ -2031,6 +2035,17 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
 .ph-tk-grow .ph-chat-dlg-input { flex: 1; width: auto; min-width: 0; }
 .ph-tk-sum { justify-content: flex-start; }
 .ph-tk-sum b { color: #e8590c; font-size: 16px; }
+.ph-tk-row .ph-chat-dlg-input { padding-left: 6px; padding-right: 4px; }
+.ph-tk-row input[type="number"] { -moz-appearance: textfield; appearance: textfield; }   /* 去掉上下小箭头，窄格里两位数才不被挡 */
+.ph-tk-row input[type="number"]::-webkit-inner-spin-button, .ph-tk-row input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.ph-takeout-amt > .ph-takeout-cod:first-child { margin-left: 0; }
+/* 多久送达：两个单选（闪送 / 常规），点选后圆点实心 */
+.ph-tk-speeds { flex-wrap: wrap; }
+button.ph-tk-speed { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; font-size: 14px; }
+button.ph-tk-speed small { font-size: 11px; color: var(--dim); }
+.ph-tk-dot { width: 14px; height: 14px; border: 1.5px solid currentColor; border-radius: 50%; display: inline-block; position: relative; flex: none; }
+button.ph-tk-speed[aria-checked="true"] { color: var(--accent); }
+button.ph-tk-speed[aria-checked="true"] .ph-tk-dot::after { content: ""; position: absolute; inset: 2.5px; border-radius: 50%; background: currentColor; }
 .ph-tk-err { margin: 8px 0 0; font-size: 12px; color: #d9363e; overflow-wrap: anywhere; }
 .ph-tk-err[hidden] { display: none; }
 button.ph-tk-cod { margin-right: auto; display: inline-flex; align-items: center; gap: 6px; }

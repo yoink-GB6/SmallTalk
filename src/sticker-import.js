@@ -90,11 +90,11 @@ function pairsFromJson(node, depth = 0, out = []) {
 }
 
 /** categories[]：每项 {name, content}，content 是「名字:网址」文本，或 [{name, url}] 数组（我们自己导出的，data URL 不能走文本切分） */
-function pairsFromCategories(cats) {
+function pairsFromCategories(cats, emptyFolder) {
     const out = [];
     for (const c of cats) {
         if (!c || typeof c !== 'object') continue;
-        const folder = cleanFolderName(c.name);
+        const folder = cleanFolderName(c.name) ?? emptyFolder;   // 空名分类：套文件名（自家导出的文件传 undefined = 仍是未分组）
         const got = typeof c.content === 'string' ? extractPairs(c.content) : pairsFromJson(c.content);
         for (const p of got) out.push(folder ? { ...p, folder } : p);
     }
@@ -113,13 +113,24 @@ function finish(pairs) {
     return { items: items.slice(0, IMPORT_MAX), truncated };
 }
 
+/** 导入文件名 → 文件夹名：去掉扩展名，过 cleanFolderName（清洗后为空 = undefined = 不分组）。 */
+export function folderFromFileName(fileName) {
+    const base = String(fileName ?? '').replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '');
+    return cleanFolderName(base);
+}
+
 /**
  * 解析一段文件文字（JSON 或纯文本）。永远不抛错。
+ * 文件夹的决定：条目自带分类名的用分类名；没有分类信息的（纯文本 / 无 categories 的 JSON / 空名分类）用文件名当文件夹；
+ * 只有我们自己导出的文件（type 'smalltalk-sticker-library'）里的空名分类仍是「未分组」，保证导出再导入原样往返。
  * @param {string} text
+ * @param {string} [fileName]  导入的文件名（不给 = 不套文件名）
  * @returns {{kind: 'own'|'list', items: {name: string, url: string}[], truncated: number, note: string, error?: string}}
  *   kind 'own' = 我们自己导出的格式（交回原来的导入路）；truncated = 因超过上限被截掉的条数；error 有值 = 没找到可导入的
  */
-export function parseStickerText(text) {
+export function parseStickerText(text, fileName) {
+    const fileFolder = folderFromFileName(fileName);
+    const withFile = ps => fileFolder ? ps.map(p => p.folder ? p : { ...p, folder: fileFolder }) : ps;
     const s = String(text ?? '').replace(/^﻿/, '');
     const none = { kind: 'list', items: [], truncated: 0, note: '', error: '没找到可导入的表情' };
     if (!s.trim()) return none;
@@ -131,11 +142,12 @@ export function parseStickerText(text) {
         if (obj && typeof obj === 'object') {
             if (!Array.isArray(obj) && obj.format === OWN_FORMAT) return { kind: 'own', items: [], truncated: 0, note: '' };
             // 带分类的（别的应用的 suibian-sticker-library，和我们自己导出选中项的格式）：每个分类 = 一个文件夹，没有名字的分类 = 未分组
-            if (!Array.isArray(obj) && Array.isArray(obj.categories)) pairs = pairsFromCategories(obj.categories);
-            if (!pairs?.length) pairs = pairsFromJson(obj);
+            const ownLib = !Array.isArray(obj) && obj.type === 'smalltalk-sticker-library';
+            if (!Array.isArray(obj) && Array.isArray(obj.categories)) pairs = pairsFromCategories(obj.categories, ownLib ? undefined : fileFolder);
+            if (!pairs?.length) pairs = withFile(pairsFromJson(obj));
         }
     }
-    if (!pairs?.length) pairs = extractPairs(s);   // 其它 JSON 认不出 / 不是 JSON：整个文件当文本
+    if (!pairs?.length) pairs = withFile(extractPairs(s));   // 其它 JSON 认不出 / 不是 JSON：整个文件当文本
     const { items, truncated } = finish(pairs);
     if (!items.length) return none;
     return { kind: 'list', items, truncated, note: truncated ? `一次最多导入 ${IMPORT_MAX} 个，多出的 ${truncated} 个没算` : '' };
@@ -190,6 +202,6 @@ export async function parseStickerFile(file) {
     let text;
     if (name.endsWith('.docx') || isZip) text = await docxToText(file);
     else text = await file.text();
-    const r = parseStickerText(text);
+    const r = parseStickerText(text, file?.name);
     return r.kind === 'own' ? { ...r, text } : r;
 }

@@ -33,7 +33,7 @@ import { h, toast } from '../../dom.js';
 import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩放 / 拖动 / 单击关 / 双击放大），和朋友圈共用
 import { icon, iconSvg } from '../icons.js';
 import {
-    phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, editBubble, deleteBubble, truncateBubbles,
+    phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites,
 } from '../phone-store.js';
 import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle } from '../phone-gen.js';
@@ -42,7 +42,7 @@ import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, resolvePre
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat } from '../../../phone-kind.js';
 import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX } from '../../../phone-transfer.js';
-import { parseTakeout, takeoutToken, takeoutDueAt, parseTakeoutMinutesInput, buildTakeoutOrder, TAKEOUT_ITEMS_MAX, TAKEOUT_NOTE_MAX, TAKEOUT_DEFAULT_MINUTES, TAKEOUT_MINUTES_MAX, TAKEOUT_ROWS_MAX, TAKEOUT_QTY_MAX } from '../../../phone-takeout.js';
+import { parseTakeout, takeoutToken, takeoutDueAt, pickTakeoutMinutes, buildTakeoutOrder, TAKEOUT_ITEMS_MAX, TAKEOUT_NOTE_MAX, TAKEOUT_ROWS_MAX, TAKEOUT_QTY_MAX } from '../../../phone-takeout.js';
 import { searchWebImage } from '../web-image.js';
 import { normalizeNotice, noticeText } from '../../../phone-group.js';
 import { openGroupSettings, openGroupMembers } from './group-dialogs.js';
@@ -1032,9 +1032,9 @@ function transferCard(tr, mine, received, msgId) {
 const TAKEOUT_SVG = iconSvg('chat-takeout');
 
 /**
- * 外卖表单（页内弹框，「欢迎下单狐偷吃外卖」）：物品行（购买物品 / 单价 / 个数，最多 8 行，第一行右边 + 加一行、后加的行右边 − 删掉）、合计（程序算，不能改）、
- * 多久送达（分钟，默认 30）、备注、最下面一排「到付」（可切换）+ 取消 + 下单。校验不过不关、在表单里就地写原因。
- * 返回 {items, amount, minutes, note, cod}；取消 = null。
+ * 外卖表单（页内弹框，「欢迎下单狐偷吃外卖」）：物品行（购买物品 / 单价 / 个数，最多 8 行，第一行右边 + 加一行、后加的行右边 − 删掉）、合计（程序按分算，只读）、
+ * 多久送达（两个单选：闪送 ＜10 分钟 / 常规 20–30 分钟，默认常规；下单时程序在范围里随机一个整数分钟）、备注、最下面一排「到付」（可切换）+ 取消 + 下单。校验不过不关、在表单里就地写原因。
+ * 返回 {items, amount, minutes, note, cod}（amount = 合计）；取消 = null。
  */
 function askTakeout() {
     const { overlay, panel, close, result } = openDialog('takeout-form', '欢迎下单狐偷吃外卖');
@@ -1058,7 +1058,15 @@ function askTakeout() {
         rows.push(r); rowsBox.append(r.row);
         for (const i of [r.name, r.price, r.qty]) i.addEventListener('input', sync);
     };
-    const minutes = inp('takeout-mins', { type: 'number', inputmode: 'numeric', min: '1', max: String(TAKEOUT_MINUTES_MAX), step: '1', value: String(TAKEOUT_DEFAULT_MINUTES), 'aria-label': '多久送达（分钟）' });
+    // 多久送达：两个单选（role=radio 的按钮）；默认「常规」
+    let speed = 'normal';
+    const speedBtn = (key, fk, label, range) => {
+        const b = h('button', { type: 'button', class: 'ph-tk-speed', role: 'radio', 'aria-checked': String(key === speed), 'data-fk': fk, 'data-speed': key,
+            onclick: () => { speed = key; for (const x of speedBtns) x.setAttribute('aria-checked', String(x.dataset.speed === speed)); } },
+            h('i', { class: 'ph-tk-dot', 'aria-hidden': 'true' }), label, h('small', null, range));
+        return b;
+    };
+    const speedBtns = [speedBtn('fast', 'takeout-speed-fast', '闪送', '＜10 分钟'), speedBtn('normal', 'takeout-speed-normal', '常规', '20–30 分钟')];
     const note = inp('takeout-note', { type: 'text', maxLength: TAKEOUT_NOTE_MAX, placeholder: `（可不写，最多 ${TAKEOUT_NOTE_MAX} 字）`, 'aria-label': '备注' });
     let cod = false;
     const codBtn = h('button', { type: 'button', class: 'ph-tk-cod', 'data-fk': 'takeout-cod', role: 'checkbox', 'aria-checked': 'false', title: '货到付款：由收的人付钱',
@@ -1068,20 +1076,18 @@ function askTakeout() {
     const sync = () => { total.textContent = order().total.toFixed(2); err.hidden = true; };   // 合计实时算；一改输入就把上次的提示收掉
     const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'takeout-ok', onclick: () => {
         const o = order();
-        const mins = parseTakeoutMinutesInput(minutes.value);
-        const why = o.error || (mins == null ? `多久送达要填 1–${TAKEOUT_MINUTES_MAX} 的整数（分钟）` : '');
-        if (why) { err.textContent = why; err.hidden = false; return; }
-        close({ items: o.items, amount: o.total, minutes: mins, note: note.value, cod });
+        if (o.error) { err.textContent = o.error; err.hidden = false; return; }
+        close({ items: o.items, amount: o.total, minutes: pickTakeoutMinutes(speed), note: note.value, cod });   // 下单这一刻才在档位范围里随机分钟
     } }, '下单');
     addRow();
     panel.append(h('div', { class: 'bk-body imp-body', 'data-fk': 'takeout-body' },
         rowsBox,
         h('div', { class: 'ph-tk-line ph-tk-sum' }, '合计：¥', total),
-        h('label', { class: 'ph-tk-line' }, '多久送达：', minutes, h('span', null, '分钟')),
+        h('div', { class: 'ph-tk-line ph-tk-speeds', role: 'radiogroup', 'aria-label': '多久送达' }, '多久送达：', ...speedBtns),
         h('label', { class: 'ph-tk-line ph-tk-grow' }, '备注：', note),
         err),
         h('div', { class: 'bk-foot' }, codBtn, cancel, ok));
-    for (const i of [minutes, note]) i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } });
+    note.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } });
     document.body.append(overlay);
     rows[0].name.focus();
     return result;
@@ -1110,18 +1116,21 @@ async function doTakeout() {
 
 /**
  * 外卖卡片的图：拿物品字符串里第一样东西的名字，走【角色搜图那条路】（web-image.js searchWebImage，必应 → 维基，用户加的图片搜索接口也算）。
- * 现搜不存（不写进消息、不进备份）；同一个关键词在页面这一次打开期间只搜一次（结果记在内存里，包括「没搜到」——整个会话每来一个新气泡都会重画，不能每画一次搜一次）。
- * 「让对方可以发网上的图片」（聊天预设 webImage）关着 = 不搜、一直是默认图标。永远不抛错：失败 = null。
+ * 2026-12-05 起搜到的【图片网址】会记在这条消息的 pic 上（phone-store.js setTakeoutPic，一条消息只写一次）：以后画卡片有 pic 就直接用、不再搜；
+ * pic 加载失败 = 默认图标（不重搜、不清字段）。没搜到的不写，下次进会话可以再搜一次。
+ * 同一个关键词在页面这一次打开期间只搜一次（结果记在内存里，包括「没搜到」——整个会话每来一个新气泡都会重画，不能每画一次搜一次）；缓存满了只丢最旧的。
+ * 「让对方可以发网上的图片」（聊天预设 webImage）关着 = 不搜（已有的 pic 照常显示）。永远不抛错：失败 = null。
  */
 const takeoutPics = new Map();   // 关键词 → Promise<{thumb, src?}|null>
 const takeoutPicDone = new Map();   // 关键词 → 已经有结果了的 {thumb, src?}|null（重画时同步用，免得默认图标闪一下）
 function takeoutPic(q) {
     if (!takeoutPics.has(q)) {
-        if (takeoutPics.size >= 200) { takeoutPics.clear(); takeoutPicDone.clear(); }
+        while (takeoutPics.size >= 200) { const old = takeoutPics.keys().next().value; takeoutPics.delete(old); takeoutPicDone.delete(old); }   // 满了只丢最旧的
         takeoutPics.set(q, searchWebImage(q).then(hit => { const v = hit?.thumb ? hit : null; takeoutPicDone.set(q, v); return v; }, () => { takeoutPicDone.set(q, null); return null; }));
     }
     return takeoutPics.get(q);
 }
+const takeoutPicWrote = new Set();   // 这次打开页面已经尝试过把 pic 写进去的消息 id（重画很多次，同一条只写一次；存储那边也会核对 m.pic）
 function takeoutImg(hit) {
     const img = h('img', { class: 'ph-takeout-img', alt: '', draggable: false, 'data-fk': 'bub-takeout-img' });
     img.referrerPolicy = 'no-referrer';
@@ -1153,18 +1162,26 @@ function takeoutCard(tk, m) {
             : `配送中，预计 ${clockText(dueAt)} 送达`;
     const pic = h('div', { class: 'ph-takeout-pic' }, svgNode(TAKEOUT_SVG));
     const sw = sessionNow();
-    if (!sw || resolvePreset(phoneMem.record, sw.presetId).preset.webImage !== false) {
+    if (m.pic) {
+        // 以前搜到过：直接用存下来的网址，不再搜。不知道它当时来自哪个来源，所以不加 crossorigin（<img> 只是显示，照样不带 referrer）
+        pic.replaceChildren(takeoutImg({ thumb: m.pic, src: 'custom' }));
+    } else if (!sw || resolvePreset(phoneMem.record, sw.presetId).preset.webImage !== false) {
+        const sidAtDraw = sid;
+        const found = hit => {
+            pic.replaceChildren(takeoutImg(hit));
+            if (sidAtDraw && !takeoutPicWrote.has(m.id)) { takeoutPicWrote.add(m.id); setTakeoutPic(sidAtDraw, m.id, hit.thumb); }   // 记下来；写不了（只读 / 会话没了）就算了
+        };
         const done = takeoutPicDone.get(tk.first);
-        if (done) pic.replaceChildren(takeoutImg(done));
-        else if (done === undefined) takeoutPic(tk.first).then(hit => { if (hit) pic.replaceChildren(takeoutImg(hit)); });   // 搜到才换，没搜到 = 一直是默认图标
+        if (done) found(done);
+        else if (done === undefined) takeoutPic(tk.first).then(hit => { if (hit) found(hit); });   // 搜到才换，没搜到 = 一直是默认图标
     }
     let downAt = 0;
-    const card = h('div', { class: `ph-takeout${state === 'received' ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-takeout', 'data-state': state, 'data-items': tk.items, 'data-amount': tk.text,
+    const card = h('div', { class: `ph-takeout${state === 'received' ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-takeout', 'data-state': state, 'data-items': tk.items, ...(tk.text ? { 'data-amount': tk.text } : {}),
         ...(canTake ? { role: 'button', 'aria-label': `确认收到外卖：${tk.items}` } : {}) },
         h('div', { class: 'ph-takeout-top' }, pic,
             h('div', { class: 'ph-takeout-txt' },
                 h('b', { class: 'ph-takeout-items', 'data-fk': 'bub-takeout-items' }, tk.items),
-                h('span', { class: 'ph-takeout-amt' }, `¥${tk.text}`, tk.cod ? h('em', { class: 'ph-takeout-cod', 'data-fk': 'bub-takeout-cod' }, '到付') : null),
+                (tk.text || tk.cod) ? h('span', { class: 'ph-takeout-amt' }, tk.text ? `¥${tk.text}` : null, tk.cod ? h('em', { class: 'ph-takeout-cod', 'data-fk': 'bub-takeout-cod' }, '到付') : null) : null,
                 tk.note ? h('span', { class: 'ph-takeout-note' }, tk.note) : null)),
         h('div', { class: 'ph-takeout-foot', 'data-fk': 'bub-takeout-status' }, status));
     if (canTake) {
@@ -1213,9 +1230,8 @@ function toggleStickers() {
 
 function renderStickers() {
     const list = phoneMem.record?.stickers ?? [];
-    const manage = h('button', { type: 'button', class: 'ph-chat-st-manage', 'data-fk': 'chat-stickers-manage', onclick: () => ctx.openStickerManager() }, '管理');
     if (!list.length) {
-        el.stickers.replaceChildren(h('p', { class: 'ph-chat-hint', 'data-fk': 'chat-stickers-empty' }, '表情库还是空的：在「Me」→「表情包」里上传图片，就能在这里点着用了。'), manage);
+        el.stickers.replaceChildren(h('p', { class: 'ph-chat-hint', 'data-fk': 'chat-stickers-empty' }, '表情库还是空的：在「Me」→「表情包」里上传图片，就能在这里点着用了。'));
         return;
     }
     // 文件夹页签：文件夹列表由表情现算（和表情包库同一套：没有 folder = 未分组）；一个文件夹都没有时不出页签条
@@ -1236,7 +1252,7 @@ function renderStickers() {
         return h('button', { type: 'button', class: 'ph-chat-st', 'data-fk': `chat-st:${st.name}`, title: st.name, 'aria-label': `表情：${st.name}`, onclick: () => insertSticker(st.name) },
             img, h('span', null, st.name));
     }));
-    el.stickers.replaceChildren(...(tabs ? [tabs] : []), grid, manage);
+    el.stickers.replaceChildren(...(tabs ? [tabs] : []), grid);
 }
 
 /** 往输入框里插入单独一行「[表情:名字]」（不直接发：和文字一起按行发） */

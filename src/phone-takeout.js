@@ -3,7 +3,7 @@
 // 表示方式：消息内容里【单独一行】的 [外卖:物品及数量|金额|多久送达（分钟）|备注]，例如 [外卖:奶茶x2、炸鸡x1|46.50|30|趁热吃]。
 //   - 竖线半角全角都认，括号半角 / 全角 / 【】都认，冒号半角全角都认；
 //   - 物品及数量是【一个字符串】（不一定是吃的，可以好几样），最多 40 字（多出来的截掉）；
-//   - 金额同转账的规则（>0、≤ 9999999、最多两位小数，可带 ¥ / ￥ / 元）；
+//   - 金额同转账的规则（>0、≤ 9999999、最多两位小数，可带 ¥ / ￥ / 元）；【可省】（2026-12-05）：那一段留空 = 没有金额，如 [外卖:奶茶x2||8|趁热吃]；写了不合法 = 整行不认；
 //   - 分钟可省（省掉 = 30；写成空的也算省）；写了就必须是 1–600 的整数（可带「分钟」两个字），否则整行不认、当普通文字；
 //   - 备注可无，最多 30 字（后面还有竖线的并起来）；
 //   - 【到付】（货到付款，由收的人付钱）：最后一段恰好是「到付」= 标志，解析结果多一个 cod: true（没写就【没有这个键】，旧消息的解析结果完全不变）。
@@ -60,8 +60,9 @@ export function firstItemName(items) {
 /**
  * 认一行文字是不是外卖标记。
  * @param {string} line
- * @returns {{items: string, first: string, amount: number, text: string, minutes: number, note: string, cod?: true} | null}
+ * @returns {{items: string, first: string, amount?: number, text?: string, minutes: number, note: string, cod?: true} | null}
  *   text = 固定两位小数的金额文字；first = 第一样东西的名字（搜图用）；note 已截到 30 字
+ *   金额可省（2026-12-05：用户发的外卖不带金额）：金额那一段是空的 = 解析结果【没有】amount / text 这两个键；写了但不合法仍然整行不认
  */
 export function parseTakeout(line) {
     const m = LINE.exec(String(line ?? ''));
@@ -70,23 +71,33 @@ export function parseTakeout(line) {
     if (parts.length < 2) return null;
     const items = clipChars(parts[0].trim(), TAKEOUT_ITEMS_MAX).trim();
     if (!items) return null;
-    const amount = amountOf(parts[1]);
-    if (amount == null) return null;
+    const hasAmount = parts[1].trim() !== '';
+    const amount = hasAmount ? amountOf(parts[1]) : null;
+    if (hasAmount && amount == null) return null;
     // 到付：最后一段（第三段起）恰好是「到付」；先摘掉，再按原规则认分钟 / 备注
     let cod = false;
     if (parts.length >= 3 && parts[parts.length - 1].trim() === '到付') { cod = true; parts.pop(); }
     const minutes = minutesOf(parts[2]);
     if (minutes == null) return null;
     const note = clipChars(parts.slice(3).join(' ').trim(), TAKEOUT_NOTE_MAX);
-    return { items, first: firstItemName(items), amount, text: amount.toFixed(2), minutes, note, ...(cod ? { cod: true } : {}) };
+    return { items, first: firstItemName(items), ...(amount != null ? { amount, text: amount.toFixed(2) } : {}), minutes, note, ...(cod ? { cod: true } : {}) };
 }
 
-/** 用户表单确认后拼标记行：[外卖:奶茶x2|46.50|30|趁热吃]（物品 / 备注里的竖线、括号、换行压成空格；备注空就不写那一段） */
+/** 用户表单确认后拼标记行：[外卖:奶茶x2||8|趁热吃]（金额 null / 空 = 不写那一段；物品 / 备注里的竖线、括号、换行压成空格；备注空就不写那一段） */
 export function takeoutToken(items, amount, minutes = TAKEOUT_DEFAULT_MINUTES, note = '', cod = false) {
     const clean = (s, n) => clipChars(String(s ?? '').replace(/[|｜\[\]［］【】\s]+/g, ' ').trim(), n);
     const min = Math.min(TAKEOUT_MINUTES_MAX, Math.max(1, Math.round(Number(minutes)) || TAKEOUT_DEFAULT_MINUTES));
     const n = clean(note, TAKEOUT_NOTE_MAX);
-    return `[外卖:${clean(items, TAKEOUT_ITEMS_MAX)}|${Number(amount).toFixed(2)}|${min}${n || cod ? `|${n}` : ''}${cod ? '|到付' : ''}]`;
+    const amt = amount == null || amount === '' || !Number.isFinite(Number(amount)) ? '' : Number(amount).toFixed(2);
+    return `[外卖:${clean(items, TAKEOUT_ITEMS_MAX)}|${amt}|${min}${n || cod ? `|${n}` : ''}${cod ? '|到付' : ''}]`;
+}
+
+/** 下单表单的两个送达档（用户定的）：闪送（＜10 分钟）、常规（20–30 分钟）；下单时在范围里随机取一个整数分钟 */
+export const TAKEOUT_SPEEDS = Object.freeze({ fast: Object.freeze({ min: 5, max: 9 }), normal: Object.freeze({ min: 20, max: 30 }) });
+/** 按档位随机一个整数分钟（rand 可换，测试用）；认不出的档位当「常规」 */
+export function pickTakeoutMinutes(speed, rand = Math.random) {
+    const r = TAKEOUT_SPEEDS[speed] ?? TAKEOUT_SPEEDS.normal;
+    return r.min + Math.min(r.max - r.min, Math.floor(rand() * (r.max - r.min + 1)));
 }
 
 export const TAKEOUT_ROWS_MAX = 8;
@@ -100,7 +111,7 @@ export function parseTakeoutQtyInput(v) {
     return n >= 1 && n <= TAKEOUT_QTY_MAX ? n : null;
 }
 /**
- * 下单表单的物品行 → 物品字符串和合计（纯函数，表单实时算合计也用它）。
+ * 下单表单的物品行 → 物品字符串和合计（纯函数，表单实时算合计也用它；2026-12-05 一度去掉单价、当天又恢复）。
  * rows: [{name, price, qty}]（都是输入框里的文字）；名字和单价都空的行忽略。
  * 返回 {items, total, error}：error 非空 = 不能下单（文字给用户看）；total 是已填好的行的合计（按分算，两位小数的数字），error 时也尽量给。
  * 物品串 = 「名字x个数、名字x个数」（名字里的竖线 / 括号 / 换行压成空格，和 takeoutToken 一致）；超过 40 字报错、不截断。

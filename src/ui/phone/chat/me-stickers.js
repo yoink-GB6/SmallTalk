@@ -38,7 +38,6 @@ export function makeStickers() {
         h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'me-stk-import-cancel', onclick: () => cancelImport?.() }, '取消'));
     const grid = h('div', { class: 'ph-me-stk-sections', 'data-fk': 'me-stk-grid' });   // 里面按文件夹分段，每段一个 .ph-me-stk-grid
     const empty = h('p', { class: 'ph-me-empty', hidden: true }, '还没有表情。点「上传」选几张图片，名字默认取文件名。');
-    const count = h('p', { class: 'ph-me-dim', 'data-fk': 'me-stk-count' });
     const impBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-stk-importbtn', title: '导入表情包文件，或别人分享的「名字:图片网址」列表（.json / .txt / .docx）', onclick: () => impInput.click() }, '导入');
     const selectBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'stk-select', onclick: () => setSelecting(true) }, '选择');
     const normalRow = h('div', { class: 'ph-me-btnrow' },
@@ -50,11 +49,11 @@ export function makeStickers() {
     const moveBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'stk-move', onclick: doMovePicked }, '移动');
     const exportPickedBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'stk-export', onclick: doExportPicked }, '导出');
     const cancelBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'stk-cancel', onclick: () => setSelecting(false) }, '取消');
-    const selectRow = h('div', { class: 'ph-me-btnrow', hidden: true }, pickedText, delBtn, moveBtn, exportPickedBtn, cancelBtn);
+    const allBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'stk-all', onclick: togglePickAll }, '全选');
+    const selectRow = h('div', { class: 'ph-me-btnrow', hidden: true }, pickedText, allBtn, delBtn, moveBtn, exportPickedBtn, cancelBtn);
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'stickers' }, note,
         normalRow, selectRow,
-        progress, count, empty, grid,
-        h('p', { class: 'ph-me-dim' }, '表情只有名字；模型只能看到表情的名字（文件夹只是方便你整理）。'));
+        progress, empty, grid);
 
     /** @type {Map<string, {el: HTMLElement, imgBox: HTMLElement, name: HTMLInputElement}>} */
     const cells = new Map();
@@ -121,9 +120,10 @@ export function makeStickers() {
         const hosts = [...new Set(links.map(i => { try { return new URL(i.url).hostname; } catch { return ''; } }).filter(Boolean))];
         const hostText = hosts.slice(0, 3).join('、') + (hosts.length > 3 ? ` 等 ${hosts.length} 个网站` : '');
         const folders = new Set(items.map(i => i.folder).filter(Boolean));
+        const folderText = [...folders].slice(0, 5).map(f => `「${f}」`).join('、') + (folders.size > 5 ? ` 等 ${folders.size} 个` : '');
         const ok = await askConfirm({
             title: '导入表情',
-            text: `找到 ${items.length} 个表情${folders.size ? `（分在 ${folders.size} 个文件夹里）` : ''}`
+            text: `找到 ${items.length} 个表情${folders.size ? `（放进文件夹：${folderText}）` : ''}`
                 + (links.length ? `。其中 ${links.length} 个图片不会保存到本机，显示时从这些网站加载：${hostText}。这些网站会知道你在用这些表情；它们打不开时表情就显示不出来。` : '，图片就在文件里，不用联网。')
                 + (inline.length && links.length ? `另外 ${inline.length} 个的图片就在文件里，会存到本机。` : '')
                 + (truncated ? `（一次最多导入 ${IMPORT_MAX} 个，多出的 ${truncated} 个没算）` : ''),
@@ -207,9 +207,18 @@ export function makeStickers() {
         if (picked.has(id)) picked.delete(id); else picked.add(id);
         paintPicks();
     }
+    /** 全选 / 全不选：含折叠着的文件夹里的（按数据里全部表情算，不看界面上露出来没有） */
+    function togglePickAll() {
+        const ids = (phoneMem.record?.stickers ?? []).map(s => s.id);
+        if (ids.length && ids.every(id => picked.has(id))) picked.clear();
+        else for (const id of ids) picked.add(id);
+        paintPicks();
+    }
     function paintPicks() {
         for (const [id, c] of cells) c.el.classList.toggle('picked', picked.has(id));
         pickedText.textContent = `已选 ${picked.size} 个`;
+        const all = (phoneMem.record?.stickers ?? []);
+        allBtn.textContent = all.length && all.every(s => picked.has(s.id)) ? '全不选' : '全选';
         exportPickedBtn.disabled = !picked.size;
         applyBlocked(el);
         if (!picked.size) { delBtn.disabled = true; moveBtn.disabled = true; }
@@ -292,14 +301,18 @@ export function makeStickers() {
         const label = h('span', null);
         const head = h('button', { type: 'button', class: 'ph-me-stk-folder', 'data-fk': 'stk-folder', 'data-folder': key,
             onclick: () => { if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key); paintSections(); } }, label);
-        const box = h('div', { class: 'ph-me-stk-grid' });
-        return { el: h('div', { class: 'ph-me-stk-section', 'data-folder': key }, head, box), head, label, box };
+        const box = h('div', { class: 'ph-me-stk-grid body' });
+        // .card = 全站通用的带框折叠栏（style.css）：<header> 是标题行，.body 是内容
+        const headWrap = h('header', null, head);
+        return { el: h('div', { class: 'card ph-me-stk-section', 'data-folder': key }, headWrap, box), head, headWrap, label, box };
     }
     function paintSections() {
         const several = sections.size > 1 || (sections.size === 1 && !sections.has(''));
         for (const [key, sec] of sections) {
             const n = sec.box.children.length;
             sec.head.hidden = !several;
+            sec.headWrap.hidden = !several;
+            sec.el.classList.toggle('plain', !several);   // 只有「未分组」时不画框，和以前一样平铺
             sec.label.textContent = `${key || NO_FOLDER_LABEL}（${n}）`;
             const closed = several && collapsed.has(key);
             sec.box.hidden = closed;
@@ -331,7 +344,6 @@ export function makeStickers() {
         for (const s of stickers) paintCell(s.id);
         paintSections();
         empty.hidden = stickers.length > 0;
-        count.textContent = stickers.length ? `共 ${stickers.length} 个表情` : '';
         if (selecting && !stickers.length) { selecting = false; picked.clear(); }
         grid.classList.toggle('selecting', selecting);
         normalRow.hidden = selecting;

@@ -688,7 +688,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -726,6 +726,8 @@ export function normalizeMessages(list) {
         if (m.role === 'assistant' && Array.isArray(m.unseen)) { const u = [...new Set(m.unseen.filter(isNonEmptyStr))]; if (u.length) e.unseen = u; }
         // 转账已领取（2026-12-03，phone-transfer.js）：只认转账气泡上的有限正数，坏了 = 当没领
         { const rc = cleanReceived(m.received); if (rc && (parseTransfer(m.content) || parseTakeout(m.content))) e.received = rc; }   // 外卖「已确认收到」复用同一个字段（phone-takeout.js）
+        // 外卖配图地址（2026-12-05，chat-room.js takeoutPic）：只认外卖气泡上的 http(s) 地址（同表情 url 的校验）；坏了 / 不是外卖气泡 = 丢掉。不进发给模型的提示
+        if (m.pic !== undefined && parseTakeout(m.content)) { const pu = cleanStickerUrl(m.pic); if (pu) e.pic = pu; }
         // 群通知（2026-12-03，phone-group.js「群通知条」）：只认 system 行上的 {kind, cards}；坏了 = 丢掉这个字段（这一行退回普通灰字）
         if (m.role === 'system') { const nt = normalizeNotice(m.notice); if (nt) e.notice = nt; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));

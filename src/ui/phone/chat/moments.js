@@ -27,6 +27,7 @@ import {
     markMomentsRead, onMomentsChange,
 } from '../moments-store.js';
 import { WEB_IMAGE_FAIL_TEXT } from '../../../phone-web.js';
+import { replyToOf, mentionSpans } from '../../../phone-moments.js';
 import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, popupMenu, onLongPress, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
 import { sayError } from './me-common.js';
 import { isPrivateChat } from '../../../phone-kind.js';
@@ -46,6 +47,7 @@ const el = {};
 let shown = BATCH;         // 现在画到第几条
 let posts = [];            // 最近一次读到的时间线（新的在前）
 let people = new Map();    // 卡 id → {name, avatar}
+let atNames = new Set();   // 「@名字」高亮认的名字（好友的备注名和卡名）
 let me = { name: '', avatar: '' };
 let drawing = 0;           // 防止旧的一次重画在新的一次之后才画完
 let comment = null;        // 评论输入条正对着谁：{postId, replyTo?: 评论 id, replyName?: 名字}
@@ -137,12 +139,16 @@ async function readPeople() {
     const cards = await cardInfo().catch(() => new Map());
     const sessions = await listSessions();
     const out = new Map();
+    out.atNames = new Set();
     for (const s of sessions) {
         const id = isPrivateChat(s) ? s.cards[0] : null;   // 群聊不是朋友圈里的角色（2026-11-30）
         if (!id || out.has(id)) continue;
         const c = cards.get(id);
         // 备注名（2026-11-30）优先于卡名：只影响显示
         out.set(id, { name: s.title || c?.name || '还不是好友', avatar: s.locked ? '' : await themAvatarUrl(s.avatar, c?.avatar ?? '') });
+        // 「@名字」高亮认的名字（2026-12-05）：备注名和卡名都认（用户照着显示名打、模型照着卡名写）
+        if (s.title) out.atNames.add(s.title);
+        if (c?.name) out.atNames.add(c.name);
     }
     return out;
 }
@@ -164,6 +170,7 @@ async function render({ top = false } = {}) {
     if (n !== drawing) return;
     posts = list;
     people = ppl;
+    atNames = ppl.atNames ?? new Set();
     me = { name: myName(), avatar: av };
     const st = el.scroll.scrollTop;
     paintList();
@@ -302,10 +309,11 @@ function reactsEl(p) {
     const byId = new Map(comments.map(c => [c.id, c]));
     const rows = comments.map(c => {
         const mine = c.by === 'me';
-        const re = c.re ? byId.get(c.re) : null;
+        // 回复谁（2026-12-05）：有 to 用 to（被回复的那条删了也还显示），旧评论按 re 现查。显示成「A 回复 B：内容」（微信朋友圈的样子）
+        const toBy = replyToOf(c, byId);
         const row = h('div', { class: `ph-mo-cm${mine ? ' mine' : ''}`, 'data-fk': 'mo-cm', 'data-cm': c.id, tabindex: 0, role: 'button',
             'aria-label': `回复 ${nameOf(c.by)} 的评论` },
-            h('b', null, nameOf(c.by)), re ? [' 回复 ', h('b', null, nameOf(re.by))] : null, '：', c.text);
+            h('b', null, nameOf(c.by)), toBy !== undefined ? [' 回复 ', h('b', { 'data-fk': 'mo-cm-to' }, nameOf(toBy))] : null, '：', ...withMentions(c.text));
         row.addEventListener('click', () => openBar({ postId: p.id, replyTo: c.id, replyName: nameOf(c.by) }));
         row.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); row.click(); } });
         // 自己的评论：长按 / 右键 = 删除
@@ -315,6 +323,24 @@ function reactsEl(p) {
     });
     return h('div', { class: 'ph-mo-reacts', 'data-fk': 'mo-reacts' },
         likes.length ? h('div', { class: 'ph-mo-likes', 'data-fk': 'mo-likes' }, '♡ ', likes.map(l => nameOf(l.by)).join('、')) : null, rows);
+}
+
+/**
+ * 评论内容 → 文字节点和高亮的「@名字」（2026-12-05）：名字认好友的显示名和卡名（mentionSpans，最长的优先）。
+ * 只是显示：这里高亮了不代表真的叫来了谁（触发与否由数据层按「看得见、没说满、不是自己」等规则算）。一律当文字放（h 的字符串子节点），不拼 innerHTML。
+ */
+function withMentions(text) {
+    const spans = mentionSpans(text, atNames);
+    if (!spans.length) return [text];
+    const out = [];
+    let k = 0;
+    for (const sp of spans) {
+        if (sp.start > k) out.push(text.slice(k, sp.start));
+        out.push(h('span', { class: 'ph-mo-at', 'data-fk': 'mo-at' }, text.slice(sp.start, sp.end)));
+        k = sp.end;
+    }
+    if (k < text.length) out.push(text.slice(k));
+    return out;
 }
 
 // ── 操作 ──
@@ -334,7 +360,7 @@ async function delPost(p) {
 function openBar(target) {
     comment = target;
     el.ta.value = '';
-    el.ta.placeholder = target.replyName ? `回复 ${target.replyName}` : '评论';
+    el.ta.placeholder = target.replyName ? `回复 ${target.replyName}：` : '评论';
     el.bar.hidden = false;
     fitBar();
     paintBar();

@@ -43,6 +43,7 @@ import {
 import { userParts } from '../../phone-reply.js';
 import { parseTransfer, markLatestReceived, cleanReceived } from '../../phone-transfer.js';
 import { parseTakeout, takeoutDelivered, markEarliestTakeoutReceived } from '../../phone-takeout.js';
+import { cleanStickerUrl } from '../../phone-data.js';
 import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
 import { adoptCalendar, reloadCalendarFromStore } from './calendar-store.js';   // 循环依赖（calendar-store 也 import 这里）：只在函数体里调用
@@ -753,6 +754,28 @@ export async function receiveTakeout(id, i) {
         done = true;
         return { ...s, messages: s.messages.map((x, k) => (k === i ? { ...x, received: Date.now() } : x)) };
     });
+    return done;
+}
+
+/**
+ * 把搜到的外卖配图地址记在这条外卖气泡上（2026-12-05，chat-room.js takeoutPic）：以后画卡片直接用，不再搜。
+ * 一条消息只写一次（已有 pic 就不动）；会话不在 / 卡不在 / 只读 / 消息不在 / 不是外卖 / 地址不合格 = 悄悄不写，永远不抛错。返回 true = 这次真的写了。
+ * 只改 pic 一个字段，不碰 received 等；pic 不进发给模型的提示。
+ */
+export async function setTakeoutPic(id, msgId, url) {
+    const pic = cleanStickerUrl(url);
+    if (!pic || phoneWriteBlocked()) return false;
+    let done = false;
+    try {
+        await requireUnlocked(id);
+        await updateSession(id, s => {
+            const k = s.messages.findIndex(m => m.id === msgId);
+            const m = s.messages[k];
+            if (!m || m.pic || !parseTakeout(m.content)) return s;
+            done = true;
+            return { ...s, messages: s.messages.map((x, j) => (j === k ? { ...x, pic } : x)) };
+        });
+    } catch { return false; }
     return done;
 }
 
