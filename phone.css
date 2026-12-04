@@ -2118,10 +2118,12 @@ button.ph-tk-cod[aria-checked="true"] .ph-tk-box::after { content: ""; position:
 .ideas-preview-text + .ideas-meta, .ideas-preview-area + .ideas-meta { margin-top: 8px; }
 .ideas-likes { margin-left: auto; }
 .ideas-foot { flex-wrap: wrap; }
+.ideas-foot > .ideas-foot-left { margin-right: auto; }   /* 编辑 / 删除在按钮行最左，其余靠右 */
 .ideas-field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
 .ideas-tagadd { display: flex; gap: 6px; margin-top: 4px; }
 .ideas-tagadd input { flex: 1; min-width: 0; margin: 0; }
 .ideas-edit-note { margin: 10px 0 0; }
+.ideas-badges { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .ideas-vis { display: flex; gap: 6px; }
 .ideas-vis > button { flex: 1; }
 .ideas-lock .ph-ico svg, .ideas-drawer-body .ph-ico svg { width: 13px; height: 13px; vertical-align: -2px; }

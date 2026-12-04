@@ -6,6 +6,13 @@
 export const PREVIEW_CHARS = 150;
 export const LIKED_MAX = 2000;
 
+/**
+ * 保存时的作者：去掉首尾空白后为空 → 'unknown'（和 Moon 那页一样；表里 author 是 not null，也不能发 null）。公开和私人条目都用它，格式统一。
+ * 只用在【写】的时候；读入时表里 / 本机已有的空作者不改写（显示时没有作者就不显示 by）。
+ */
+export const DEFAULT_AUTHOR = 'unknown';
+export const cleanAuthor = a => String(a ?? '').trim() || DEFAULT_AUTHOR;
+
 /** 卡片上显示的前 150 个字（按字符，不劈开代理对）；超出加「…」 */
 export function clip(text, n = PREVIEW_CHARS) {
     const chars = Array.from(String(text ?? ''));
@@ -140,7 +147,7 @@ export const mineKey = it => String(it?.content ?? '').trim();
 export function normalizeMine(raw, { newId, now }) {
     if (!isObjM(raw) || typeof raw.content !== 'string' || !raw.content.trim()) return null;
     const createdAt = isTimeM(raw.createdAt) ? raw.createdAt : now;
-    return {
+    const out = {
         id: typeof raw.id === 'string' && raw.id.startsWith(MINE_PREFIX) && raw.id.length > MINE_PREFIX.length ? raw.id : MINE_PREFIX + newId(),
         content: raw.content.slice(0, CONTENT_MAX),
         author: typeof raw.author === 'string' ? raw.author.trim().slice(0, 60) : '',
@@ -148,6 +155,10 @@ export function normalizeMine(raw, { newId, now }) {
         createdAt,
         updatedAt: isTimeM(raw.updatedAt) ? raw.updatedAt : createdAt,
     };
+    // unsent：「可能其实已经传上去了」的标记（上传失败 / 超时兜底转成私人的、或私人 → 公开传到一半的）。默认不写，只认 true；
+    // 之后任何一次列表加载成功时，带它的条目要是和某条公开条目 content.trim() 相同，就说明其实传上去了，本机这条悄悄删掉（settleUnsent）
+    if (raw.unsent === true) out.unsent = true;
+    return out;
 }
 
 /** 整个列表的容错：不是数组 → []；坏的丢掉；id 重复的后面那条换新 id（内容不丢） */
@@ -162,6 +173,16 @@ export function normalizeMineList(raw, deps) {
         out.push(n);
     }
     return out;
+}
+
+/**
+ * 列表加载成功后清理 unsent：带 unsent 标记、且和某条公开条目 content.trim() 相同的私人条目 = 其实已经传上去了（只是回包丢了 / 超时），删掉本机这条。
+ * @returns {{list: object[], removed: number}}
+ */
+export function settleUnsent(mine, publicItems) {
+    const have = new Set((publicItems ?? []).map(mineKey));
+    const list = (mine ?? []).filter(m => !(m.unsent === true && have.has(mineKey(m))));
+    return { list, removed: (mine ?? []).length - list.length };
 }
 
 /**

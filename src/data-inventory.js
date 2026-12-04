@@ -113,7 +113,7 @@ export const GLOBAL_FIELDS = {
             + '备份里没有 / 不是数组 = 没有便签，本机的不动',
     },
     ideasMine: {
-        what: '手机 Ideas（番外指令广场）里「仅自己可见」的条目 [{id: p-…, content, author, tags, createdAt, updatedAt}]（2026-12-05；和公开的统一格式，只是没有 likes）；【只存本机，从不上传】。一条都没有时不写（OPTIONAL_GLOBAL_KEYS）',
+        what: '手机 Ideas（番外指令广场）里「仅自己可见」的条目 [{id: p-…, content, author, tags, createdAt, updatedAt, unsent?}]（2026-12-05；unsent 是可选标记「可能其实已经传上去了」（上传失败 / 超时兜底转成私人的、或私人 → 公开传到一半的），默认不写、只认 true、备份往返保留，列表加载成功后若和某条公开条目内容相同就被清掉；和公开的统一格式，只是没有 likes）；【只存本机，从不上传】。一条都没有时不写（OPTIONAL_GLOBAL_KEYS）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
         how: '读入容错 ideas.js normalizeMineList：不是数组 = 空，坏项（不是对象 / 内容不是非空文字）丢掉，内容截到 20000 字，id 缺 / 不带 p- 前缀 / 重复就换新的；'
             + '恢复时 mergeMine 取并集：本机的原样在前不删不改，备份里 content.trim() 相同的跳过（作者 / 标签不同也算同一条，保留本机那份），id 撞了换新的；空浏览器直接用备份的（同样过容错）；'
