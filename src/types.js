@@ -614,6 +614,21 @@ export {};
 //   ChatRecord.greeting       {index, text, vars}：这个存档是用哪条开场白建的，用来判断它是否「没动过」
 //   MigrateV1 的返回值多一个 discarded: string[]（被丢弃内容的说明；非空时调用方要留备份）
 // 写入约束：同一个浏览器配置下同时只允许一个标签页写（Web Lock 'smalltalk-writer'），其余标签页只读。
+//   只读时手机里要自己说清楚（2026-12-02）：persist.readOnlyByLock = 只读的原因是「在别处也开着」；state.js readOnlyText() 给一句原因 + 办法，
+//   手机状态栏上有常驻的「只读」标记（phone.js addReadOnlyMark），不靠页面顶上的横幅（窄屏下被手机盖住）。
+//   只读页面等锁（archive.js waitForWriterLock，2026-12-02）：只有页面看得见时才排队（切后台 / 冻结 / 离开时撤掉，回前台再排），排到了立刻放锁再整页刷新接手；
+//   不在原页面里转可写（新页面先拿锁再从存储读，不带旧内存状态）。为什么：后台被冻结的只读页面排在队列里会拿走在写页面重载时放出的锁，前台新页面就一直只读。
+//   顶走写入权（steal，2026-12-02，用户定的；允许丢掉被顶页面正在保存 / 生成的东西）：
+//     · 只有两种情况 steal：点了「更新」的页面重新加载出来（pwa-ui.js startUpdate 打标记）、用户在只读提示里点「在这里用」并确认（writer-takeover.js）。
+//       标记在 sessionStorage 'smalltalk.stealOnBoot'（{at, why}，一分钟内有效），新页面启动时读到立刻清掉；ifAvailable 重试到时限还拿不到、页面又看得见，才用 {steal: true}。
+//       普通的打开 / 刷新不 steal；后台被重载的页面不 steal。两个页面不会自动互相顶（只有上面两种情况 steal，且每次加载最多一次）。
+//     · steal 来的、或正常拿到锁的页面，读数据之前先 store.js claimWriter：把自己的写者令牌写进键 'writer'（steal 时一定写；平时只在有旧值时换掉）。
+//     · 被顶的页面（archive.js writerLockLost；入口：持锁请求的 Promise 以 AbortError 拒绝，或存储层发现令牌对不上）同步地：
+//       store.js revokeWrites（之后任何写事务开不出来——检查和 db.transaction() 之间没有 await；进行中的写事务 abort）→ state.js loseWriteAccess
+//       （persist.readOnly / readOnlyByLock / writerLost = true，清防抖保存，abort RP 生成）→ 派发 window 事件 'smalltalk:writer-lost'（手机生成 abort、手机只读标记重画）
+//       → 横幅 + 提示条（带「在这里用」）→ 像普通只读页面一样等锁。
+//     · 存储层兜底：每个写事务第一步读 'writer'，有值且不是自己的令牌 = 中止整个事务并 revokeWrites（锁被 steal 的通知是跨进程异步的，兜住通知到之前那一小段）。
+//       写入权丢了之后 store.transact 改用 readonly 事务（只读用途照常能用，要写就以 WriterLostError 拒绝）；写失败的 WriterLostError 不当成「保存失败」报错。
 
 /**
  * @typedef {Object} StoreMeta
@@ -1064,7 +1079,7 @@ export {};
  * 加密的备份文件（src/backup-crypto.js）。解密后得到的是 BackupFile 的 JSON 文本（UTF-8）。
  * @typedef {Object} EncryptedBackupFile
  * @property {'smalltalk-backup-encrypted'} format
- * @property {1} version
+ * @property {1|2} version              1 = 加密的是 JSON 的 UTF-8；2（2026-12-02）= 加密的是 JSON 的 UTF-8 再 gzip（见「备份文件的压缩」）
  * @property {string} exportedAt          ISO 时间
  * @property {boolean} hasKeys            明文标记：里面有没有 API key。只用于提示（恢复时的密码框上说一句），不泄露内容
  * @property {{name: 'PBKDF2', hash: 'SHA-256', iterations: number, salt: string}} kdf
@@ -1139,6 +1154,86 @@ export {};
 //   书 = 书名 + 段的 SHA-256（切法也算：切法不同坐标就不同）。重复的不再存；划线取并集（highlight.js mergeHighlights：位置相同 = 同一条，本机那条不动，只给没备注的补上备注）；
 //        读到哪：本机读过就保留本机的，本机没读过才用备份里的。
 // 空浏览器判定（backup.js isEmptyForRestore 的 media）：有 music:* 或 book:* 的键就不是空浏览器（只有歌 / 书也是用户的内容）。
+//
+// ───────────────────────────── 备份文件的压缩（2026-12-02；src/backup-gzip.js，加密在 src/backup-crypto.js，流程 src/ui/backup.js） ─────────────────────────────
+//
+// 用浏览器自带的 CompressionStream / DecompressionStream('gzip')；不支持的浏览器（很旧的）导出时退回不压缩（和以前逐字节一样）。
+// 三种样子（导出）：
+//   · 明文单文件：备份 JSON 整个 gzip，文件名 smalltalk-备份-YYYYMMDD-HHMM.json.gz（压完不再是可读文本；任何解压工具解开就是原来的 .json）。
+//     下载前：自检（exportSelfCheck）对压缩前的原文做；压好的字节当场再解一遍，必须和原文一字不差才下载（backup-gzip.js gzipVerified）。
+//   · 加密单文件：先 gzip 再加密（密文不可压）。外面仍是 EncryptedBackupFile 那个 JSON 容器，区别只在 version：
+//       version 1 = 加密的是 JSON 的 UTF-8（以前的文件 / 不支持压缩的浏览器），version 2 = 加密的是 JSON 的 UTF-8 再 gzip。
+//       version 在 AAD 里（改了就解不开）；头部字段一个没加。文件名、警示词照旧（.json，含 key 时「含APIkey-谨慎传播」）。旧版本页面读到 version 2 = 「更新版本导出的」，不会乱解。
+//   · zip 形态（带音乐 / 书）：里面那份普通备份照旧叫 .json——明文的【不另外 gzip】，zip 自己对它用 deflate（zip.js buildZip 对文字条目先试 deflate），不双重压缩；
+//       加密的就是 version 2 的容器。音频照旧 stored、不加密。
+// 恢复（入口只看文件头，不看扩展名）：PK\3\4 = zip；1F 8B 08 = gzip（流式解压成文字）；否则当 JSON 文字。之后一律 parseBackup → （加密的）问密码 → 解密
+//   （version 2 在 decryptBackup 里解压）→ 再 parseBackup → 原来的恢复事务，一步都不绕。
+// 兼容矩阵（恢复）：旧的明文 .json、旧的加密 .json（version 1）、旧的 zip、新的 .json.gz、新的加密 .json（version 2）、新的 zip、用户自己解开的 .json.gz（= 明文 .json）全部能恢复。
+//   反过来，旧版本的页面：.json.gz 读不了（说「不是 JSON」），version 2 的加密文件说「更新版本导出的」，zip 里明文那份照样能读。
+// 防解压炸弹：解压是流式的，边解边数字节，超过 MAX_UNPACKED_BYTES（200 MiB）立刻取消并拒绝（不会先整个解出来再判断）；
+//   被截断 / 改坏的 gzip（尾部有 CRC32 和长度）、解出来不是 UTF-8 → 明白的中文错误（GzipError），什么都不写、本机内容不动。
+//   上限取 200 MiB（复核后从 500 MiB 降下来：解到 500 MB 时进程内存约 680 MB，手机上可能先撑崩标签页）：正常备份远到不了；再大 JSON.parse 也会把手机撑爆。
+// 酒馆互通的 zip 导入导出（src/tavern-*.js）不受影响。
+//
+// ───────────────────────────── 一键备份、提醒备份（2026-12-02；纯逻辑 src/backup-remind.js，读写 / 横幅 src/ui/backup-remind.js，流程 src/ui/backup.js） ─────────────────────────────
+//
+// 一键备份（手机 Settings →「备份」页最上面「一键备份」「完整备份…」两个按钮并排；提醒条上的「现在备份」也是它）：
+//   · 记住上次【完整备份】时的选择：localStorage 'smalltalk.backupPrefs' = {v: 1, keys, encrypt, music, books, stickers}（这台设备的偏好，
+//     不进备份，data-inventory.js LOCAL_STORAGE_PREFS 登记）。【绝不记密码】，任何形式都不存；encrypt 只记「上次设了密码」。
+//     完整对话框里没出现的勾（没有 key / 音乐 / 书 / 表情图时不显示）沿用上一次的记录（prefsAfterFull）。
+//     完整对话框新加一个勾「带上 API key（必须设密码加密）」：有 key 才出现、默认勾着（和以前一样）；取消 = 这次不带 key，密码可以留空。
+//   · 按记录走（quickPlan）：上次不带 key、没设密码 → 不弹框，直接生成并下载，只出一条完成提示（文件名、大小）。
+//     上次带 key（这次也有 key）或设过密码 → 弹一个只有两个密码框的小对话框（两遍一致；带 key 时至少 8 位），其它选项沿用上次；
+//     次要按钮「这次不带 key，直接备份」（带 key 时）/「这次不加密，直接备份」（只是设过密码时）= 去掉 key、不加密、直接下载，只管这一次、不改记录。
+//   · 第一次用（没有记录）：按「不带 key、不带音乐和书、带图片表情、不设密码」，提示里说「带 key / 音乐 / 书请用完整备份」；成功后把这个默认记下来。
+//   · 这次不带 key 时：接口和图片搜索接口里的 apiKey 去掉（名字、地址、模型名单照带），但下载前照样拿所有 key 在要下载的文本里搜一遍。
+//   · 安全规则一条不变：导出的文件里永远没有明文 key；带 key 必须加密；预设清洗和导出自检照旧；文件名规则照旧。
+//
+// 提醒备份：
+//   · localStorage 'smalltalk.backupState' = {v: 1, at?, sig?, firstAt?, snoozeUntil?}（毫秒时间戳；sig 是数据指纹，一串摘要，不是数据）。
+//     一键和完整备份成功下载后都更新 at（读快照之前那一刻）和 sig，并清掉 snoozeUntil。
+//   · 数据指纹（ui/backup-remind.js dataFingerprint → backup-remind.js fingerprintOf）：全部键名 + 每张卡的存档目录 index:*（条数 / 修改时间 / 划线数）
+//     + global 去掉当前选择（globalForBackup）+ 预设 + 'phone' / 'phoneindex' / 'phonemoments' / 'phonecal' / 'musicindex' / 'bookindex'。
+//     不读卡记录（带头像可能很大）：只改了卡、没聊天的那一下看不出来，下次聊天时目录会变。
+//   · 页面启动就绪后判断一次（app.js），全部满足才出（shouldRemind，「现在」由调用方传入；浏览器测试可设 globalThis.__smalltalkTestNow）：
+//       有卡或存档；浏览器没答应长期保留本站数据（navigator.storage.persisted() 不是 true，用户定的；不支持 / 被拒照常提醒）；
+//       不在「过几天再说」期限内；距上次备份超过 REMIND_DAYS = 7 天（从没备份过 = 从第一次看到有内容那天 firstAt 起算；第一次看到时只记下 firstAt、不提醒）；
+//       这期间数据有变化（备份过：指纹和记下的不同；从没备份过：有内容就算）。
+//     只读标签页、停止保存时不出；正在恢复 / 正在生成（RP 或手机）时过 1 分钟再看（最多 10 次）。
+//   · 样子：手机锁屏（时间 / 日期下面）和桌面（图标格子上面）各一条小横幅，在文档流里，挡不到时间和指纹；颜色用主题变量。
+//     「已经 N 天没备份了」+「现在备份」（= 一键备份；成功后横幅消失）+「过几天再说」（SNOOZE_DAYS = 3 天内不再提醒）。不用原生弹框、不挡操作。
+//     首次指引弹窗（first-run-guide.js 的 .fr-guide）开着时横幅藏着，关了再露出来。
+//
+// ───────────────────────────── 备份的去处：固定文件夹、系统分享（2026-12-02；纯逻辑 src/backup-dest.js，读写 / 界面 src/ui/backup-dest.js，流程 src/ui/backup.js） ─────────────────────────────
+//
+// 为什么：手机上找下载的文件很难。只做本机的两条路，文件不经过任何我们的服务器；备份的内容、加密、压缩、zip、自检一点不变，只改「放到哪」。
+// 固定文件名（两条路都用）：下载时的名字去掉日期那一段（undatedName），警示词和扩展名不变——
+//   smalltalk-备份.json.gz / smalltalk-备份-已加密.json / smalltalk-备份-含APIkey-谨慎传播.json / 同样三种 .zip。普通下载照旧带日期。
+//
+// A. 备份文件夹（File System Access API；有 showDirectoryPicker 才出现这一节，否则整节不显示——iPhone、Firefox、Via 这类系统 WebView 都没有）：
+//   · 「备份」页里「备份文件夹」一节：没连 → 「选择备份文件夹」；连了 → 「备份存到：「名字」」+「从备份文件夹恢复」「换一个」「断开」（断开只忘掉句柄，文件不动）。
+//   · 句柄（FileSystemDirectoryHandle）结构化克隆存在单独的小库 IndexedDB 'smalltalk-backupdest' / kv / 'dir'（不放主库：主库有写入闸门、
+//     提醒备份的指纹含主库全部键名）。属于当前选择：不进备份、恢复时不动；「清空所有数据」时删掉（data-inventory.js STORE_KEYS.backupDir）。
+//   · 连着时：一键备份（含提醒条上的「现在备份」）写进文件夹；完整备份的对话框里多一个默认勾着的「存到备份文件夹「名字」」，取消 = 这次照常下载。「发送到…」不写文件夹。
+//   · 权限：每次写之前 queryPermission({mode: 'readwrite'})，不是 granted 就 requestPermission——要在用户点击的激活有效期里，
+//     所以一键备份在点击一开始先要、对话框流程在确认那一下先要（之后才加密 / 压缩），写的时候再查一次。
+//   · 写（writeToDir）：同名文件在 → 先 handle.move() 改名成「<名字>-上一份<扩展名>」（更早的上一份先删掉；move 不可用就跳过，不整份复制）→
+//     getFileHandle(create) + createWritable()，Blob 用 stream().pipeTo() 流式写。createWritable 写的是临时文件，close 时才原子替换：写到一半失败不会弄坏目标文件。
+//     （改名在写之前：写失败时固定名字那份暂时没有，但它就在「上一份」里，下次成功备份照常补上。）
+//   · 被拒 / 文件夹没了 / 写失败 → 提示原因（destErrorText，不带 key / 密码）并【退回普通下载】（带日期的名字），算备份成功（更新 backupState）。
+//   · 成功：提示「已存到 <文件夹名>/<文件名>（大小）」，照旧更新 smalltalk.backupState、smalltalk.backupPrefs（完整备份才记选择，规则不变）。
+//   · 从备份文件夹恢复：要读权限（没有就问）→ 列出名字以 smalltalk-备份 开头的 .json / .json.gz / .zip（带日期的下载文件、上一份都算；recognizeBackupName），
+//     新的在前，每行名字、修改时间、大小 → 选一个 → getFile() 得到的 File 交给 importBackupFile（现有恢复流程一步不改）。只读标签页按钮是灰的（恢复照旧不行），备份照常可以。
+//
+// B. 系统分享面板（「发送到…」）：navigator.share 存在且 canShare({files: [一个小的 smalltalk-备份.json]}) 为真才在一键备份 / 完整备份旁边出现。
+//   · 选项和密码流程同一键备份（runExport('share')），生成好后不下载，弹「备份准备好了」框：点「发送」时（这次点击里）navigator.share({files: [固定文件名的 File]})。
+//     生成（加密、压缩）是异步的，等做完原来那次点击的激活多半过期了，所以要再点一下。
+//   · 发送前对【实际那个文件】再 canShare 一次：为假 → 不弹框，直接下载（带日期的名字）并说明。
+//   · share 成功 → 'done'，记备份时间；分享面板里取消（AbortError）→ 框还在、说「没有发送」，再点或取消；框里取消 / Esc → 'cancelled'，不记备份时间、不下载；
+//     别的错误 → 框里说原因，「改为下载」= 下载并记备份时间。
+//
+// 测试钩子：globalThis.__smalltalkTestDest = {pick?, permission?, failWrite?}（见 ui/backup-dest.js 文件头）；浏览器测试用 OPFS 的子目录当文件夹，
+//   用假的 navigator.share / canShare 测分享（browser-tests/backup-dest-ui.mjs）。
 //
 // ───────────────────────────── 和酒馆整体互通（手机 Settings；src/tavern-convert.js、src/ui/tavern-ui.js） ─────────────────────────────
 //
@@ -1433,16 +1528,31 @@ export {};
 // ───────────────────────────── 手机壳（src/ui/phone/，第一版：空壳）─────────────────────────────
 
 /**
- * 手机壳只有外观和导航，**不存任何数据**（不写 IndexedDB / localStorage，不进备份）：状态全在内存里，刷新后回到锁屏（2026-11-29 起：打开 / 刷新页面时手机自动打开、停在锁屏，phone.js openPhoneAtBoot；浏览器测试用 cookie smalltalk_test_phone_closed=1 关掉这一下）。从桌面点应用 = 回到那个应用的首页（phone.js onAppHome）；收起再打开（没回桌面）= 回到原位；带目标的跳转（通知、收藏、openSettings(选择器)）照旧去目标。
+ * 手机壳只有外观和导航，**不存任何数据**（不写 IndexedDB / localStorage，不进备份；唯一例外是桌面图标的摆放，存 localStorage，见本节末尾）：状态全在内存里，刷新后回到锁屏（2026-11-29 起：打开 / 刷新页面时手机自动打开、停在锁屏，phone.js openPhoneAtBoot；浏览器测试用 cookie smalltalk_test_phone_closed=1 关掉这一下）。从桌面点应用 = 回到那个应用的首页（phone.js onAppHome）；收起再打开（没回桌面）= 回到原位；带目标的跳转（通知、收藏、openSettings(选择器)）照旧去目标。
  * （这里说的是壳本身。手机第一步起，Chat 应用、聊天预设、壁纸、表情包有了自己的数据，契约见文件末尾「手机第一步」一节；壳的导航状态仍只在内存里。）
  * Settings 里装着原来右侧面板的「杂项」页（src/ui/tab-misc.js；index.html 的 #tab-misc 节点在启动时被挪进来），所以备份、主题、手动模式等的存储行为和以前完全一样，手机壳自己仍不存任何东西。
  *
  * phone.js：initPhone()（app.js 启动时调一次；建好 #phone 挂在 body 末尾，接上顶栏 #phone-toggle）、
- *           openPhone() / closePhone() / togglePhone()、isPhoneOpen()、phoneView()（'lock' | 'home' | 应用 id）。
+ *           openPhone() / closePhone() / togglePhone()（顶栏手机图标）、homebarTap()（底部 home 条：应用里 → 桌面，桌面 → 锁屏，锁屏 → 不动；不收起手机，2026-12-02）、isPhoneOpen()、phoneView()（'lock' | 'home' | 应用 id）。
  *           #phone 一直在 DOM 里，收起只是 data-open="0"；里面的 .ph-persist 是给以后的音乐播放器留的常驻层。
- * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单）、buildAppView(app, goHome)（一个应用的画面）。
+ * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单，顺序即桌面的默认排列：Settings、Reading、Music、Clippings、Meetup、Chat，2026-12-02；用户可以拖动改，见下）、buildAppView(app, goHome)（一个应用的画面）。
  * statusbar.js：createStatusBar({lockTime, lockDate})（时间 / 信号 / 电量，都只读浏览器当下的状态）。
  * icons.js：icon(name) → <span class="ph-ico">（内联 SVG 线条图标）。
+ *
+ * 桌面图标的摆放（2026-12-02，第二版；纯逻辑 src/phone-desk.js，拖动 / 渲染 / 存储 src/ui/phone/desk.js）：
+ *   · 桌面是一张看不见的格子，列数 / 行数按屏幕算（gridSize）：列数 = 可用宽度 ÷ MIN_CELL_W(88px) 向下取整、至少 4；行数 = 可用高度 ÷ MIN_ROW_H(96px)、至少 5
+ *     （高度先让出底部「正在播放」小条）。ResizeObserver 盯着桌面容器，尺寸一变就重算。每个应用占一格，格子可以空着。
+ *   · 位置 = [行, 列]（从 0 起）。DeskLayout = { [应用 id]: [行, 列] }，是某个列数下的布局；默认排列 = APPS 的顺序按当前列数从左上起行优先排。
+ *   · 存储 DeskStore = localStorage['smalltalk.deskLayout'] = { "<列数>": DeskLayout }，按列数分别记（这台设备的界面偏好，见 data-inventory.js LOCAL_STORAGE_PREFS；
+ *     不进整体备份、恢复时不动）。在某个列数下拖过一次就记下这个列数的整份布局；没记录的列数从最接近的列数推（一样近取少的；行列原样搬，
+ *     超出列数或撞格的放进第一个空格），都没有 = 默认排列。旧格式（第一版的 { 应用 id: 格子序号 }）读入时按 4 列转换（parseStore）。
+ *     读入一律 parseStore + layoutFor/normalizeLayout：坏数据回默认，位置必须是 [整数行, 0..列数-1] 且没被前面的应用占（先到先得），缺的应用放第一个空格。
+ *   · 行数不够、存着的位置在可见行之外：显示时挪进第一个空格（visibleLayout），存储不改；拖动后只有显示位置变了的应用记新位置（applyVisibleMove）。
+ *   · 长按（450ms，期间移动不超过 8px）图标进入拖动：松手落在空格 = 移过去，落在别的图标上 = 交换，落在格子外 = 回原位；普通点按照旧打开应用；拖动不是后退键的层。
+ *   · DOM 顺序 = 视觉顺序（行优先）：Tab 顺序、打开手机时焦点落在"第一个应用"都按位置。Settings →「桌面」页的「恢复默认排列」删掉整个键（所有列数）。
+ *   · 连片装饰（只在对应主题下）：
+ *       bubble gum：groups8 按八个方向相邻分组，每组一块全息面板 = 外接矩形（deskPanels）；矩形可以重叠，叠放次序 stackOrder：越靠右下（r2+c2，再比 r1+c1……）越在上面。
+ *       mi vida：joinsH 同一行左右紧挨着的图标标 data-join-l / data-join-r，方包向那一侧延伸到格子边、边对边相接（共用一条撕口虚线）；上下挨着不相连。
  */
 
 // ───────────────────────────── 手机第一步：单聊、聊天预设、壁纸、表情包（契约，2026-11-28；用户已回答全部 8 个问题） ─────────────────────────────
@@ -2599,17 +2709,23 @@ export {};
 // ■ 登记方式（nav-history.js 不导入任何模块，别人来调它）：
 //   pushLayer(close, {id}) → {done()}：开的时候登记、自己关的时候 done()。窄屏抽屉（drawer.js）、手机里的小菜单（chat-ui.js popupMenu）。
 //   defineLayerGroup(名字, derive) → refresh()：一组层由状态算出来（[{id, close}]，从下到上），状态变了调 refresh()，按 id 比、只增删变了的。
-//     'phone'（phone.js navLayers）：phone → app:<应用> → settings:<页> / 各应用 onAppLayers 登记的下一级 → <应用>:photo（看大图）；
+//     'phone'（phone.js navLayers）：app:<应用> → settings:<页> / 各应用 onAppLayers 登记的下一级 → <应用>:photo（看大图）；手机开着本身不算层；
 //     'overlay'（app.js initBackKey）：<body> 下每个 .bk-overlay（恢复遮罩除外）一层，MutationObserver 盯着增删。
 //   某层的 close 没关成时，后退之后各组重算一遍会把它补回来（历史也补回来）。
 //
 // ■ 哪些算一层、后退做什么（close 都是现成的「返回 / 取消」处理函数，不另写一套）：
-//   窄屏抽屉 → 收起；手机 → 收起（启动时自动打开到锁屏的那一次不算，收起过一次之后再打开才算；锁屏 → 桌面也不算）；
+//   窄屏抽屉 → 收起；手机开着本身不算层：锁屏、桌面都是根，停在那里按后退 = 离开页面（2026-12-02 用户定的；启动锁屏也就不算层）；
 //   应用 → 回桌面；Settings 下一页 → 回菜单；Chat：会话 / 发朋友圈页 / 日历编辑页 / Me 子页 → 标题栏返回（各一层），看大图 → 关；
 //   Reading：阅读 / 摘抄页 → 回书架，目录 → 关目录；Music：不在曲库首页 → 那一屏的返回（连着进几屏也只算一层），选择模式 → 取消；
 //   Meetup：写卡页 → 返回，挑对比 / 对比视图 → 回写卡页；手机小菜单 → 关（什么都不选）；页内弹框 → 在遮罩上按一下 = 取消（绝不是确认）。
 //   Clippings 没有下一级。
 //
+// ■ 'rp' 层（2026-12-02，用户真机试过后定的；phone.js closePhoneToHome）：在 Meetup 里选了存档（点存档——含点的就是当前存档、「新对话」、
+//   导入聊天记录切到新存档）收起手机之后，RP 聊天页上后退 = 打开手机回到 Meetup 的卡 / 存档列表（展开状态保留，写卡页不停留；
+//   走现成的带目标打开，没解锁也直接进）。只有真从 Meetup 里进的才压（拖文件导入等别的路径进 RP 不压，刷新后也没有，后退照旧离开页面）。
+//   手机这一组层随收起退掉、rp 压上，所以历史不会越堆越多；连着进不同存档也一样（回到 Meetup 时 rp 已出栈，再进再压）。
+//   之后叠在 RP 页上的抽屉、弹框在它上面，后退先关它们。用户以别的方式回到手机（点手机图标仍是桌面 / 锁屏、通知、跳转）时 rp 作废：
+//   它退掉（停在桌面 / 锁屏就是 0 层，再后退离开页面），不会被弹回 Meetup。rp 的后退打开 Meetup 后层栈只有 app:meetup：再后退回桌面，再后退离开。
 // ■ 拦截（setBackBlocker，app.js）：恢复备份的遮罩、正在干活的弹框（aria-busy）、首次指引开着时，后退不关任何东西，把历史补回去。
 // ■ 根层（没有任何层）时后退 = 浏览器默认（离开页面 / 退出主屏幕应用），不拦。
 // ■ 前进：被关掉的层不重开；前进到一条已经没有对应层的条目时直接退回去（看起来什么都没发生）。

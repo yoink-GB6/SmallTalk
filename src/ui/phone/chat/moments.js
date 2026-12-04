@@ -7,10 +7,10 @@
 // 画面结构（pane = chat-app.js 放进 Moments 栏的节点）：
 //   div.ph-chat-pane.ph-mo-pane[data-pane=moments]
 //     div.ph-mo-scroll              时间线（自己滚）：一条一条的帖子 + 「加载更多」（2026-11-30：顶上那条「好友正在看你的朋友圈 · 停止」小条去掉了；
-//                                   好友的回应在这一批全部结束后一次出现，压着的逻辑在 moments-store.js「回应一次出现」）
+//                                   2026-12-03 起好友的回应到一个显示一个，见 moments-store.js「回应到一个显示一个」）
 //     div.ph-mo-bar                 评论输入条（点「评论」或点某条评论后出现，平时藏着）
 //     div.ph-mo-compose             发帖页（盖在时间线上面，moments-compose.js 建）
-//     div.ph-photo-view             看大图的层（点一下关）
+//     div.ph-photo-view             看大图的层（点一下关；双指 / 滚轮缩放、拖动平移、双击放大，见 image-zoom.js）
 //
 // 几个规矩：
 //   - 时间线很长时不一次画完：先画 BATCH 条，滚到底（或点「加载更多」）再加 BATCH 条；图片用 IntersectionObserver 懒加载（滚到附近才去读存储）。
@@ -27,10 +27,12 @@ import {
     markMomentsRead, onMomentsChange,
 } from '../moments-store.js';
 import { WEB_IMAGE_FAIL_TEXT } from '../../../phone-web.js';
+import { replyToOf, mentionSpans } from '../../../phone-moments.js';
 import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, popupMenu, onLongPress, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
 import { sayError } from './me-common.js';
 import { isPrivateChat } from '../../../phone-kind.js';
 import { buildCompose } from './moments-compose.js';
+import { attachImageZoom } from './image-zoom.js';
 import { phoneNavChanged } from '../phone.js';   // 后退键：看大图开 / 关时让手机重算层（循环依赖：只在函数体里调用）
 
 /** 一批画几条帖子（滚到底再加一批） */
@@ -45,11 +47,13 @@ const el = {};
 let shown = BATCH;         // 现在画到第几条
 let posts = [];            // 最近一次读到的时间线（新的在前）
 let people = new Map();    // 卡 id → {name, avatar}
+let atNames = new Set();   // 「@名字」高亮认的名字（好友的备注名和卡名）
 let me = { name: '', avatar: '' };
 let drawing = 0;           // 防止旧的一次重画在新的一次之后才画完
 let comment = null;        // 评论输入条正对着谁：{postId, replyTo?: 评论 id, replyName?: 名字}
 let compose = null;        // moments-compose.js 的 {el, open, close, isOpen, refresh}
 let io = null;             // 图片懒加载
+let zoom = null;           // 看大图层的手势（image-zoom.js 的 {reset}）
 
 /** 用户的网名（没起 = 占位 nickname，和 Me 页一致） */
 const myName = () => phoneMem.record?.profile?.name || 'nickname';
@@ -83,8 +87,10 @@ export function buildMoments(c) {
 
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';
-    el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'mo-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true, onclick: closeViewer,
+    el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'mo-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true,
         onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg);
+    // 缩放 / 平移 / 单击关闭 / 双击放大都在 image-zoom.js（点击不再直接绑 onclick：单击要等一下看是不是双击）
+    zoom = attachImageZoom(el.viewer, el.viewImg, { onClose: closeViewer });
 
     pane = h('div', { class: 'ph-chat-pane ph-mo-pane', 'data-pane': 'moments' }, el.scroll, el.bar, compose.el, el.viewer);
 
@@ -133,12 +139,16 @@ async function readPeople() {
     const cards = await cardInfo().catch(() => new Map());
     const sessions = await listSessions();
     const out = new Map();
+    out.atNames = new Set();
     for (const s of sessions) {
         const id = isPrivateChat(s) ? s.cards[0] : null;   // 群聊不是朋友圈里的角色（2026-11-30）
         if (!id || out.has(id)) continue;
         const c = cards.get(id);
         // 备注名（2026-11-30）优先于卡名：只影响显示
         out.set(id, { name: s.title || c?.name || '还不是好友', avatar: s.locked ? '' : await themAvatarUrl(s.avatar, c?.avatar ?? '') });
+        // 「@名字」高亮认的名字（2026-12-05）：备注名和卡名都认（用户照着显示名打、模型照着卡名写）
+        if (s.title) out.atNames.add(s.title);
+        if (c?.name) out.atNames.add(c.name);
     }
     return out;
 }
@@ -160,6 +170,7 @@ async function render({ top = false } = {}) {
     if (n !== drawing) return;
     posts = list;
     people = ppl;
+    atNames = ppl.atNames ?? new Set();
     me = { name: myName(), avatar: av };
     const st = el.scroll.scrollTop;
     paintList();
@@ -276,6 +287,7 @@ function webImg(wi) {
 
 function openViewer(src, { cors = true } = {}) {
     if (cors) el.viewImg.crossOrigin = 'anonymous'; else el.viewImg.removeAttribute('crossorigin');
+    zoom?.reset();
     el.viewImg.src = src;
     el.viewer.hidden = false;
     el.viewer.focus({ preventScroll: true });
@@ -283,6 +295,7 @@ function openViewer(src, { cors = true } = {}) {
 }
 function closeViewer() {
     if (!el.viewer || el.viewer.hidden) return;
+    zoom?.reset();
     el.viewer.hidden = true;
     el.viewImg.removeAttribute('src');
     phoneNavChanged();
@@ -296,10 +309,11 @@ function reactsEl(p) {
     const byId = new Map(comments.map(c => [c.id, c]));
     const rows = comments.map(c => {
         const mine = c.by === 'me';
-        const re = c.re ? byId.get(c.re) : null;
+        // 回复谁（2026-12-05）：有 to 用 to（被回复的那条删了也还显示），旧评论按 re 现查。显示成「A 回复 B：内容」（微信朋友圈的样子）
+        const toBy = replyToOf(c, byId);
         const row = h('div', { class: `ph-mo-cm${mine ? ' mine' : ''}`, 'data-fk': 'mo-cm', 'data-cm': c.id, tabindex: 0, role: 'button',
             'aria-label': `回复 ${nameOf(c.by)} 的评论` },
-            h('b', null, nameOf(c.by)), re ? [' 回复 ', h('b', null, nameOf(re.by))] : null, '：', c.text);
+            h('b', null, nameOf(c.by)), toBy !== undefined ? [' 回复 ', h('b', { 'data-fk': 'mo-cm-to' }, nameOf(toBy))] : null, '：', ...withMentions(c.text));
         row.addEventListener('click', () => openBar({ postId: p.id, replyTo: c.id, replyName: nameOf(c.by) }));
         row.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); row.click(); } });
         // 自己的评论：长按 / 右键 = 删除
@@ -311,6 +325,24 @@ function reactsEl(p) {
         likes.length ? h('div', { class: 'ph-mo-likes', 'data-fk': 'mo-likes' }, '♡ ', likes.map(l => nameOf(l.by)).join('、')) : null, rows);
 }
 
+/**
+ * 评论内容 → 文字节点和高亮的「@名字」（2026-12-05）：名字认好友的显示名和卡名（mentionSpans，最长的优先）。
+ * 只是显示：这里高亮了不代表真的叫来了谁（触发与否由数据层按「看得见、没说满、不是自己」等规则算）。一律当文字放（h 的字符串子节点），不拼 innerHTML。
+ */
+function withMentions(text) {
+    const spans = mentionSpans(text, atNames);
+    if (!spans.length) return [text];
+    const out = [];
+    let k = 0;
+    for (const sp of spans) {
+        if (sp.start > k) out.push(text.slice(k, sp.start));
+        out.push(h('span', { class: 'ph-mo-at', 'data-fk': 'mo-at' }, text.slice(sp.start, sp.end)));
+        k = sp.end;
+    }
+    if (k < text.length) out.push(text.slice(k));
+    return out;
+}
+
 // ── 操作 ──
 
 /** 跑一个会写数据的动作：被拒 / 出错就把原因弹出来 */
@@ -319,7 +351,7 @@ async function attemptDo(fn) {
 }
 
 async function delPost(p) {
-    const ok = await askConfirm({ title: '删除这条朋友圈？', text: '连同下面的赞和评论一起删掉，配的图也会从这台设备上删掉。', ok: '删除' });
+    const ok = await askConfirm({ title: '确定删除这条朋友圈？', ok: '删除' });
     if (ok) await attemptDo(() => deleteMyPost(p.id));
 }
 
@@ -328,7 +360,7 @@ async function delPost(p) {
 function openBar(target) {
     comment = target;
     el.ta.value = '';
-    el.ta.placeholder = target.replyName ? `回复 ${target.replyName}` : '评论';
+    el.ta.placeholder = target.replyName ? `回复 ${target.replyName}：` : '评论';
     el.bar.hidden = false;
     fitBar();
     paintBar();

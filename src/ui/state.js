@@ -9,10 +9,11 @@
 //   其余字段 + state.variables.global    → 'global'（预设只记 activePresetId）
 // 启动、切换卡 / 存档由 archive.js 负责（它调用这里的 applyCardChat / flushNow）；切换预设在这里（switchPreset 等）。
 
-import { store } from '../store.js';
+import { store, isWriterLost } from '../store.js';
 import { toast, uid } from './dom.js';
 import { alignPersonas } from '../personas.js';
 import { normalizeNotes } from '../notes.js';
+import { normalizeMineList } from '../ideas.js';
 import {
     defaultGlobal, emptyCard, normalizeGlobal, globalFromState, newChatName, cardKey, chatKey, indexKey, indexEntry, SCHEMA_VERSION,
     PRESET_PREFIX, presetKey, isLegacyGlobal, toGlobalV2, uniquePresetName, planPresetMigration, isPresetRecord,
@@ -111,6 +112,8 @@ export const persist = {
     meta: { version: SCHEMA_VERSION, activeCardId: null },
     epoch: 0,           // 每换一次「state 指向的存档」就 +1。异步回来的操作拿它判断「还是不是当初那个存档」
     readOnly: false,    // 迁移失败 / 另一个标签页在写：只在内存里用，不往存储写任何东西
+    writerLost: false,  // 写入权被别的页面顶走了（steal，2026-12-02）：同时 readOnly / readOnlyByLock 也是 true（archive.js writerLockLost → loseWriteAccess）
+    readOnlyByLock: false,   // readOnly 的原因是「同一个网站在别处（另一个标签页 / 主屏幕应用）开着、写入锁在它手里」（archive.js initArchive 设）；别的只读原因（迁移失败、版本不对）为 false
     stopped: false,     // 「清空所有数据」之后：再也不写
     paused: false,      // 备份导入正在写它的事务（ui/backup.js）：这期间 flushNow 什么都不做，导入完成后它会补一次保存。
                         // 不然这期间排出去的保存可能带着旧的 global / 目录，排在导入的事务后面把刚导入的盖掉
@@ -242,6 +245,15 @@ export function setNotesField(list) {
 }
 
 /**
+ * Ideas 里「仅自己可见」的条目（state.ideasMine，只存本机，从不上传）写进 state：一条都没有时把键【删掉】（和便签同理，不用的人存储形状不变）。
+ * list 应该已经是规范化过的（ideas.js normalizeMineList 的结果）。调用方自己 save()。
+ */
+export function setIdeasMineField(list) {
+    if (Array.isArray(list) && list.length) state.ideasMine = list;
+    else delete state.ideasMine;
+}
+
+/**
  * 「便签」页的「隐藏已完成」（界面偏好，跟着全局记录存，types.js GlobalRecord.notesHideDone）。
  * 默认值（不隐藏）时把键【删掉】：和 setNotesField 同理，没动过这个开关的人存储里看不出区别。调用方自己 save()。
  */
@@ -258,6 +270,12 @@ export function setNotesHideDone(on) {
 function applyNotesFrom(rec) {
     if (!Object.hasOwn(rec, 'notes')) { delete state.notes; return; }
     setNotesField(normalizeNotes(state.notes, { newId: uid, now: Date.now() }));
+}
+
+/** 读档时：存储里没有 ideasMine → state 上也不能有；有就过一遍容错（和 applyNotesFrom 同理） */
+function applyIdeasMineFrom(rec) {
+    if (!Object.hasOwn(rec, 'ideasMine')) { delete state.ideasMine; return; }
+    setIdeasMineField(normalizeMineList(state.ideasMine, { newId: uid, now: Date.now() }));
 }
 
 /**
@@ -307,6 +325,7 @@ export function applyGlobal(stored) {
     assignGlobalFields(rest);
     setPersonaFields(alignPersonas(state));   // 多人设：和 persona 对齐；没有多人设时什么字段都不加
     applyNotesFrom(rest);                     // 便签：存储里没有就不要有；有就过一遍容错
+    applyIdeasMineFrom(rest);                 // Ideas 仅自己可见的条目：同上
     state.variables = { local: state.variables.local, global: globalVariables };
     snap.global = stored ? JSON.stringify(stored) : null;
     applyPresetLayer(stored, activePresetId);
@@ -663,6 +682,8 @@ export function flushNow() {
         persist.onFlushed?.();
         return true;
     }, e => {
+        // 写入权被顶走（store.js 拒绝 / 中止了这笔）：页面已经切成只读、横幅说明了，不再当成「保存失败」报错
+        if (isWriterLost(e) || persist.writerLost) return false;
         console.error('保存失败', e);
         // 作废这次写的那些快照——只在快照还是这次的值、而且还是同一条记录时（之后排队的写入已经覆盖的不动）
         for (const [k, v] of Object.entries(snaps)) {
@@ -697,6 +718,31 @@ let firstPending = 0;
  * 直接写存储的操作（删卡、删 / 改名存档）又会绕过停止——两种都不对，所以在各自的统一拦截点先挡掉（archive.js canSwitch、importer.js 等）。
  */
 export const STOPPED_TEXT = '已停止保存，请刷新页面';
+
+/**
+ * 只读时给手机里看的一句原因（2026-12-02）：窄屏上手机铺满全屏，页面顶上的只读横幅（#store-error）被盖住了，
+ * 所以手机里的提示不能再说「见页面顶上的说明」，要自己说清原因和怎么办。不是只读 = null。
+ */
+export function readOnlyText() {
+    if (!persist.readOnly) return null;
+    if (persist.writerLost) return '已在另一个页面继续使用，这里变成只读：这里的改动不会保存。要在这里接着用，点「在这里用」';
+    return persist.readOnlyByLock
+        ? '这里是只读的：这个网站在另一个标签页或主屏幕应用里也开着，这里只能看、不能改。关掉另一个就行（这里会自动刷新接手），到那边去用，或者点「在这里用」'
+        : '存储现在是只读的（升级存储失败或版本不对，详细原因见收起手机后页面顶上的红色说明），这里的改动不会保存';
+}
+
+/**
+ * 写入权被别的页面顶走（archive.js writerLockLost 调，2026-12-02）：同步地把这个页面切成只读。
+ * 存储层的闸门（store.js revokeWrites）已经先关上了；这里管内存这一侧：标志、防抖定时器、正在生成的 RP 回复（abort，收到的部分不再落盘）。
+ * 手机的生成、自动请求、记忆队列等各自查 persist.readOnly / 听 'smalltalk:writer-lost' 事件（archive.js 派发）。
+ */
+export function loseWriteAccess() {
+    persist.readOnly = true;
+    persist.readOnlyByLock = true;
+    persist.writerLost = true;
+    clearTimeout(timer); timer = null;
+    try { ui.abort?.abort(); } catch { /* 已经停了 */ }
+}
 
 /** 「清空所有数据」用：之后不再写任何东西（包括关页面时的那次保存） */
 export function stopSaving() {
@@ -801,7 +847,7 @@ export function writeStoredHighlights(edits) {
  * @returns {Promise<boolean>} 是否写了东西
  */
 export function patchPhone(keys, fn) {
-    const why = () => (persist.readOnly ? '这个标签页是只读的（见页面顶上的说明），手机里的改动不能保存'
+    const why = () => (persist.readOnly ? readOnlyText()
         : persist.stopped ? STOPPED_TEXT : persist.paused ? '正在恢复备份，请稍等' : null);
     if (why()) return Promise.reject(new Error(why()));
     const prev = writing;

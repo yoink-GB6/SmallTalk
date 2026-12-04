@@ -78,6 +78,8 @@ export function buildReader(c) {
     // 点按钮不能让选区塌掉（鼠标 / 触摸的「按下」默认会清选区）：拦掉，真正的动作在 click 里、用存下的选区副本
     el.bar.addEventListener('mousedown', e => e.preventDefault());
     el.bar.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
+    // 触屏：touchstart 被拦掉后浏览器不再补发 click（安卓 Chrome / Via），在 touchend 里替它点一下
+    el.bar.addEventListener('touchend', e => { e.preventDefault(); e.target.closest?.('button')?.click(); });
     el.pop = null;
     el.pane = h('div', { class: 'rd-reader', 'data-fk': 'rd-reader', hidden: true }, el.box, el.pct, el.toc, el.bar);
 

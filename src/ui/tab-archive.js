@@ -23,8 +23,7 @@ import { importFiles, importBlockedReason } from './importer.js';   // 循环依
 import { importChatFiles } from './import-chats.js';   // 同上：只在函数体里调用
 import { openImportMenu } from './import-menu.js';
 import { sessionsUsingCard } from './phone/phone-store.js';   // 只在函数体里调用（和 archive.js 同样的循环依赖顾虑）
-import { openSearch } from './chat-search.js';   // 「搜索聊天记录」按钮用（只在函数体里调用）
-import { closePhone, closePhoneToHome, isMeetupShown } from './phone/phone.js';   // 这一页现在住在手机的 Meetup 里；进入 RP = 收起手机（规则见 enterRp）
+import { closePhoneToHome, isMeetupShown } from './phone/phone.js';   // 这一页现在住在手机的 Meetup 里；进入 RP = 收起手机（规则见 enterRp）
 import { writerOwnsTab, drawWriter, openWriter, editCard } from './card-writer.js';   // 循环依赖：只在函数体里调用
 
 // ───────────────────────────── 运行期界面状态（不持久化，刷新页面就没了） ─────────────────────────────
@@ -37,7 +36,7 @@ let dirty = true;           // 存储里的东西变了，下次画之前要重�
 let loadSeq = 0;            // 防止慢的读取把新的结果盖掉
 const fetching = new Set(); // 正在读目录的卡 id
 
-const RO_TIP = '存储处于只读状态（另一个标签页正在写，见页面顶上的说明），不能操作';
+const RO_TIP = '这里是只读的（这个网站在别处也开着，或存储出了问题），不能操作';
 const timeText = iso => (iso ? new Date(iso).toLocaleString() : '—');
 /** 年-月-日（本地时间）；没有或不是合法时间返回 '' */
 function dayText(iso) {
@@ -219,9 +218,6 @@ function draw() {
         onclick: e => openImportMenu(e.currentTarget, [
             { label: '导入角色', fk: 'import-menu-card', title: '角色卡（PNG / JSON），作为新卡添加；同名卡会问是否更新', onSelect: () => importPicker.click() },
             { label: '导入聊天记录', fk: 'import-menu-chat', title: '酒馆的聊天记录（.jsonl），按角色名自动放进对应角色卡的新存档', onSelect: () => chatPicker.click() }]) }, '导入');
-    // 聊天内搜索的入口（原来在手机 Settings）：排在这一行最后。窄屏下检查器是盖住聊天区的抽屉，先收起才看得到搜索栏
-    const searchBtn = h('button', { id: 'misc-search-btn', 'data-fk': 'misc-search', type: 'button', title: '在当前存档里搜索',
-        onclick: () => { closePhone(); openSearch(); } }, '搜索聊天记录');   // 搜的是当前聊天：先收起手机让聊天区和搜索条露出来
     // 「写卡」（card-writer.js）：排在这一行最前面。新建一张空白卡（已经有一张没动过的空白卡就打开它）并进写卡页；
     // 改已有的卡：「选择」里只勾一张卡时工具条上出现的「编辑」（每行的「编辑」按钮 2026-11-29 去掉了）。
     // 只读标签页里禁用（写卡页里全是写操作），和这一页别的操作按钮一样
@@ -232,7 +228,7 @@ function draw() {
     if (!cards.length) {
         kids.push(h('div', { class: 'empty' }, '还没有角色卡。导入一张 PNG / JSON 角色卡后，它和它的聊天存档会按卡列在这里；'
             + '也可以不导入，直接和 Assistant 聊（发出第一条消息后会自动建一张占位卡），或者点「写卡」从零写一张。'),
-        h('div', { class: 'row', style: 'justify-content:center' }, writeBtn, importCard, searchBtn));
+        h('div', { class: 'row', style: 'justify-content:center' }, writeBtn, importCard));
     } else {
         // 顶上的「新对话」去掉了：每张卡那一行自己有「新对话」（当前卡的那个和以前顶上的一样，读同一个开场白下拉框）
         // 「全选」只管卡（用户定的，和以前一样）；单独勾的存档不受它影响
@@ -254,8 +250,7 @@ function draw() {
             h('button', { 'data-fk': 'batch-cancel', disabled: batchBusy, onclick: () => { exitBatch(); draw(); } }, '取消'),
             h('span', { class: 'dim', 'data-fk': 'batch-count' }, `已选 ${picked.size} 张卡${chatN ? `、${chatN} 个存档` : ''}`)]
             : [writeBtn, importCard,
-                h('button', { 'data-fk': 'batch', title: '选择模式：勾选角色卡或存档，一次导出、删除；只勾一张卡时可以编辑它', onclick: () => { batch = true; draw(); } }, '选择'),
-                searchBtn];
+                h('button', { 'data-fk': 'batch', title: '选择模式：勾选角色卡或存档，一次导出、删除；只勾一张卡时可以编辑它', onclick: () => { batch = true; draw(); } }, '选择')];
         // 以前这一行右边有「N 张卡 · M 个存档」的统计，用户定的去掉
         kids.push(h('div', { class: 'summary' }, ...bar));
         kids.push(...cards.map(c => cardBlock(c, ro)));

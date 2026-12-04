@@ -105,7 +105,7 @@ export function buildCompose(c) {
         try { k = await reactionCountFor(visibleTo()); } catch { k = 0; }
         if (n !== counting) return;
         const react = momentsSettingsNow().react;
-        count.textContent = !react ? '不会发请求（「让好友回应」关着）' : k > 0 ? `会发 ${k} 次请求` : '不会发请求';
+        count.textContent = !react ? '不会发请求（「让好友回应」关着）' : k > 0 ? `会发 ${k} 次请求（被 @ 到的另算）` : '不会发请求';
         count.dataset.n = react ? String(k) : '0';
     }
 

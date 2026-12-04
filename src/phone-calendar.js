@@ -14,6 +14,7 @@
 
 import { phoneTimeText, lastActivityAt, autoSettings, friendAutoOn, SKIP_TOKEN, unansweredAutoBatches, AUTO_MAX_UNANSWERED, liveChat } from './phone-auto.js';
 import { isPrivateChat, isGroupTarget, sessionTarget } from './phone-kind.js';
+import { PACE_LEAD_MAX, PACE_SPAN_MAX } from './phone-pace.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -199,7 +200,29 @@ const createdMs = s => { const t = Date.parse(s?.createdAt ?? ''); return Number
  * 时间 ≤ 它的各次都算已结束。新加的好友从加好友那一刻起（建会话的时间）：「所有好友」的旧事项不会对它补触发。
  */
 export function handledAt(session) {
-    return Math.max(lastActivityAt(session), normalizeHandledUntil(session?.handledUntil) ?? 0, createdMs(session));
+    return Math.max(realCap(lastActivityAt(session), session, lastTalk(session)), normalizeHandledUntil(session?.handledUntil) ?? 0, createdMs(session));
+}
+
+/**
+ * 气泡时间错开之后（2026-12-03，phone-pace.js）：一批回复的时间可能比它真正写下的那一刻超前几分钟。「已处理到」要的是【真的聊到了什么时候】，
+ * 不能让超前的时间把那几分钟里到点的事悄悄算成「已经提过」。会话的 updatedAt 是最后一次改消息时的真实时间（写回复 / 发消息 / 编辑 / 删除都会更新），
+ * 所以拿它给消息时间封个顶：min(消息时间, updatedAt)。以前的数据消息时间本来就 ≤ updatedAt，结果和原来一模一样；读不出 updatedAt = 不封顶。
+ * 只会让「已处理到」比原来晚（≥ 错开之前的写入时刻），不会更早——不会因此多触发。
+ */
+function realCap(msgAt, session, msg) {
+    // 只给「被错开过的」那种消息封顶：主动消息 / 日历到点的气泡（auto）用的是给定的时间（模拟的 / 事项的时间），本来就不超前，不动；
+    // 往前挪最多 PACE_LEAD_MAX + PACE_SPAN_MAX（错开最多能攒出来的超前量，8 分钟）——别的原因（时钟出过问题、测试里造的将来时间）造成的差距不在这里补，
+    // 免得「已处理到」往前挪太多、把早就处理过的事又算成没提过（多花钱）
+    if (msg?.auto === true) return msgAt;
+    const u = Date.parse(session?.updatedAt ?? '');
+    return Number.isFinite(u) ? Math.max(Math.min(msgAt, u), msgAt - PACE_LEAD_MAX - PACE_SPAN_MAX) : msgAt;
+}
+
+/** 最后一条不是 system 的消息（realCap 要看它是不是 auto） */
+function lastTalk(session) {
+    const msgs = Array.isArray(session?.messages) ? session.messages : [];
+    for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i]?.role !== 'system' && isNum(msgs[i]?.at)) return msgs[i];
+    return null;
 }
 
 /**
@@ -211,9 +234,9 @@ export function promptHandledAt(session) {
     const msgs = Array.isArray(session?.messages) ? session.messages : [];
     let i = msgs.length - 1;
     while (i >= 0 && (msgs[i]?.role === 'user' || msgs[i]?.role === 'system')) i--;
-    let last = 0;
-    for (; i >= 0; i--) if (msgs[i]?.role !== 'system' && isNum(msgs[i]?.at)) { last = msgs[i].at; break; }
-    return Math.max(last, normalizeHandledUntil(session?.handledUntil) ?? 0, createdMs(session));
+    let last = 0, lastMsg = null;
+    for (; i >= 0; i--) if (msgs[i]?.role !== 'system' && isNum(msgs[i]?.at)) { last = msgs[i].at; lastMsg = msgs[i]; break; }
+    return Math.max(realCap(last, session, lastMsg), normalizeHandledUntil(session?.handledUntil) ?? 0, createdMs(session));
 }
 
 /** 一个事项对「已处理到 = floor」的这个好友来说，(floor, now] 里到点的各次；早于 since 的不算 */

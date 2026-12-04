@@ -778,7 +778,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
 }
 /* 聊天区每楼的小按钮（几百个）：不要蒙版、圈、拉丝，只留上下压纹和底色 */
-:root[data-theme="mivida"] #chat .mes button:not(#mv-x):not(#mv-y) {
+:root[data-theme="mivida"] :is(#chat, .clip-look) .mes button:not(#mv-x):not(#mv-y) {
   -webkit-mask-box-image: none;
   background:
     repeating-linear-gradient(90deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top left / 100% 3px no-repeat,
@@ -1089,32 +1089,31 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 :root[data-theme="senorita"] ::selection { background: rgb(209 16 95 / .2); }
 
 /* ── señorita：右侧面板左下角的装饰（和 Princesse 的装饰图同一处）：雪山 ──
-   山是用户找的照片描成的色块图（VTracer 描完再清理：只留山体和前景山坡、去掉天空 / 星星 / 星体、抽稀成折线，见 themes/senorita/），
-   深浅两色共用同一份图形，颜色全由下面的变量给（用 CSS mask 取形状）：
-     ::before = 山体的剪影（themes/senorita/ridge-body.svg），涂「雪面」色；
-     ::after  = 岩面 + 轮廓 + 前景山坡（themes/senorita/ridge-rock.svg），涂「岩面」色，叠在雪面上。
-   天上的东西画在 #inspector 自己的背景层里（在两层山的后面）：浅色是巨大的星体（themes/senorita/planet.svg：程序生成的岩石星球表面：分形的海和高地、几百个环形山、放射纹和山脉细线，2026-11-30 第三轮；第四轮叠了光影：左上来光的明暗渐变 + 交界弧、大片柔和高光、亮边、外圈一层薄辉光；大到装不下，压得很低），深色是稀疏几颗星；
-   深色（夜）山顶有一个很小的玫红色光点（像观测站亮着的灯；2026-11-30 用户定：白天不要它，所以它写在深色的 --se-sky 里）。都在面板内容后面（z-index:-1 + isolation），浅色里卡片有底色，图只在空白处露出来。
-   深色里没有星体，浅色里没有星星（用户定的）。窄屏抽屉里整体缩小。 */
+   山是用户找的照片描成的色块图（VTracer 描完再清理，见 themes/senorita/）。2026-12-02 第十二轮重做成上好色、带纹理的整张图（背景图，不再是两层 mask 上色）：
+     · 锯齿的来源：原来的剪影是描图描出来的折线，边上全是 1–2 个单位的横竖小台阶（像素台阶），缩放后就是一排锯齿；岩面那层另描了一圈轮廓，和剪影的边错开一点。
+       现在剪影取原图每一列的最高点、用 Douglas–Peucker 抽稀（台阶被拉成斜线，硬朗的岩石折线保留），岩面色块也抽稀、去碎屑，并且裁在剪影里面（不会再探出去）。
+     · 纹理全烘在 SVG 里（不用运行时滤镜）：沿坡向的细刻线（左坡往左下、右坡往右下，40×40 的贴片）、颗粒（17×17 的贴片）、雪面很淡的冷暖渐变、
+       主峰和右峰背光面的阴影层次、山脊受光一侧的细亮边、山体下部淡进雾里、前景山坡上深下淡。
+     · 第十三轮（2026-12-02，用户嫌"太光明"）：手机里的场景改成深蓝的天下发亮的蓝白雪山（phone.css）；空气透视：一条从峰顶到山脚连续的雾渐变（上面实、往下越来越浅）+ 山脚一团薄雾。
+     · 四份配色：ridge-day.svg / ridge-night.svg = 手机浅色 / 深色；ridge-soft.svg / ridge-soft-night.svg = 面板浅色 / 深色。
+       面板是可读的界面，只在角落放一座很淡的山：浅色那份每个像素的相对亮度 ≥ 0.72、深色那份 ≤ 0.04，所以 .dim 小字压在山上任何位置都 ≥ 4.5:1（逐像素量过：浅 4.57、深 4.78）。
+     ::before = 整座山（--se-ridge），右端淡出；
+     ::after  = 深色山顶的玫红信号灯（和山同一个框，位置是山那张图里峰顶的百分比，跟着山走），慢慢"亮一下、灭较久"地闪；浅色没有它。
+   天上的东西画在 #inspector 自己的背景层里（在山的后面）：浅色是巨大的星体（themes/senorita/planet.svg：第十三轮改成蓝色单色系的半透明圆盘，很淡的斑驳纹理（沿用第三轮程序生成的表面），细的浅蓝亮边，同色系的薄辉光；大到装不下，压得很低），深色是稀疏几颗星。
+   都在面板内容后面（z-index:-1 + isolation），浅色里卡片有底色，图只在空白处露出来。
+   深色里没有星体，浅色里没有星星、也没有信号灯（用户定的；面板和手机四处都是）。窄屏抽屉里整体缩小。 */
 :root[data-theme="senorita"] {
   --se-mtn-w: 440px;               /* 山的宽度（图是 1080 × 372，高度按比例） */
   --se-mtn-left: -8px;
-  --se-snow: #fbfdff;              /* 雪面：浅色里是比面板略亮的白 */
-  --se-snow-op: 1;
-  --se-rock: #b8c5d7;              /* 岩面 / 山坡：灰蓝（不透明：后面的巨大星体要被山挡住，不能透出来；颜色 ≈ 原来 #8ea1bd 半透明压在天色上的样子） */
-  --se-rock-op: 1;
-  --se-veil: linear-gradient(rgb(233 239 247 / .72), rgb(233 239 247 / .72));   /* 面板里给星体蒙一层半透明的面板底色：形状照样清楚，但 .dim 小字压在最深的"海"+ 背光渐暗最深处也有 4.5:1（第三轮星体更密更深，从 .5 提到 .68；第四轮叠了明暗渐变、背光一侧更暗，再提到 .72；手机锁屏 / 桌面不蒙） */
+  --se-ridge: url("themes/senorita/ridge-soft.svg");   /* 整座山（不透明：后面的星体要被山挡住）。面板浅色是很淡的蓝白那份 */
+  --se-veil: linear-gradient(rgb(233 239 247 / .9), rgb(233 239 247 / .9));   /* 面板里给星体蒙一层半透明的面板底色：形状照样看得出，.dim 小字压在星体最暗处也 ≥ 4.5:1（第十三轮蓝色星体蒙 .82；第十四轮星体压深压实，逐像素量过要蒙 .9，最差 4.65；手机锁屏 / 桌面不蒙） */
   --se-sky: url("themes/senorita/planet.svg") left -231px bottom -211px / 902px 902px no-repeat;   /* 大到装不下：压得很低、左边和底边被裁掉，占掉山后面大半个天空。星体本身直径 820px：图四周各留了 1/22 给外圈辉光（660 里的 30），所以图是 902、位置各往外挪 41 */
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] {
-    --se-snow: #e6edf7;            /* 雪面：雪白，压暗一点免得抢字 */
-    --se-snow-op: .5;
-    --se-rock: #02040a;            /* 岩面 / 山坡：比面板更黑，挡住后面的星星 */
-    --se-rock-op: .92;
+    --se-ridge: url("themes/senorita/ridge-soft-night.svg");   /* 面板深色：很暗的蓝，不透明，挡住后面的星星 */
     --se-veil: linear-gradient(transparent, transparent);
     --se-sky:
-      radial-gradient(circle, var(--se-rose) 0 1.6px, rgb(209 16 95 / .35) 2.4px, transparent 6px) left var(--se-dot-x, 124px) bottom var(--se-dot-y, 138px) / 12px 12px no-repeat,   /* 山顶的玫红小点（只在夜里） */
       radial-gradient(circle, var(--se-star) 0 1.4px, transparent 2px) left 46px bottom 300px / 6px 6px no-repeat,
       radial-gradient(circle, var(--se-star) 0 1px, transparent 1.5px) left 170px bottom 236px / 6px 6px no-repeat,
       radial-gradient(circle, rgb(242 245 250 / .8) 0 1.8px, transparent 2.6px) left 268px bottom 340px / 8px 8px no-repeat,
@@ -1135,26 +1134,40 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   left: var(--se-mtn-left); bottom: 0; width: var(--se-mtn-w); aspect-ratio: 1080 / 372;
 }
 :root[data-theme="senorita"] #inspector::before {
-  background: var(--se-snow); opacity: var(--se-snow-op);
-  -webkit-mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat, linear-gradient(to right, #000 72%, transparent);
-  -webkit-mask-composite: source-in;
-  mask: url("themes/senorita/ridge-body.svg") 0 0 / 100% 100% no-repeat intersect, linear-gradient(to right, #000 72%, transparent);   /* 右端淡出，不留一条硬边 */
+  background: var(--se-ridge) 0 0 / 100% 100% no-repeat;
+  -webkit-mask: linear-gradient(to right, #000 72%, transparent); mask: linear-gradient(to right, #000 72%, transparent);   /* 右端淡出，不留一条硬边 */
 }
-:root[data-theme="senorita"] #inspector::after {
-  background: var(--se-rock); opacity: var(--se-rock-op);
-  -webkit-mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat, linear-gradient(to right, #000 72%, transparent);
-  -webkit-mask-composite: source-in;
-  mask: url("themes/senorita/ridge-rock.svg") 0 0 / 100% 100% no-repeat intersect, linear-gradient(to right, #000 72%, transparent);   /* 右端淡出，不留一条硬边 */
+:root[data-theme="senorita"] #inspector::after { content: none; }   /* 浅色没有信号灯 */
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] #inspector::after { content: ""; background: var(--se-beacon); animation: se-beacon 3.2s ease-in-out infinite; }
+}
+/* 山顶的玫红信号灯（只在夜里；面板和手机共用）：像山顶的航标灯——亮一下、灭得久一点，灭的时候留一点余烬，不完全看不见；
+   一圈很小的红色辉光画在同一个渐变里。只动 opacity（那一层自己合成，不重排、不重画面板）。
+   位置是山那张图里峰顶的百分比（峰顶在 1080 × 372 里的 (341, 23)，灯心再往上一点）。系统要求减少动态时常亮不闪。 */
+:root[data-theme="senorita"] {
+  --se-beacon: radial-gradient(circle at 31.57% 3.4%, #ff5c9e 0 1.2px, #ff2e7a 1.9px, rgb(255 46 122 / .5) 2.7px, rgb(209 16 95 / .2) 5px, transparent 9.5px) no-repeat;
+}
+@keyframes se-beacon {
+  0%, 100% { opacity: .16; }
+  7% { opacity: 1; }
+  17% { opacity: 1; }
+  36% { opacity: .16; }
+}
+@keyframes se-glow {               /* 手机里星体（连同外圈辉光）的小幅慢呼吸（phone.css 用） */
+  from { opacity: .9; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="senorita"] #inspector::after { animation: none; opacity: 1; }
 }
 @media (max-width: 900px) {
-  /* 窄屏抽屉：山缩小，星体 / 星星跟着往下挪（玫红小点照新宽度算：-6 + 339/1080×320 ≈ 94，高 110 − 6） */
-  :root[data-theme="senorita"] { --se-mtn-w: 320px; --se-mtn-left: -6px; --se-dot-x: 88px; --se-dot-y: 98px; }
+  /* 窄屏抽屉：山缩小，星体 / 星星跟着往下挪（信号灯跟着山那一层的百分比走，不用另算） */
+  :root[data-theme="senorita"] { --se-mtn-w: 320px; --se-mtn-left: -6px; }
   :root[data-theme="senorita"] { --se-sky: url("themes/senorita/planet.svg") left -169px bottom -149px / 638px 638px no-repeat; }   /* 星体直径 580px，同上加辉光的留白 */
 }
 @media (max-width: 900px) and (prefers-color-scheme: dark) {
   :root[data-theme="senorita"] {
     --se-sky:
-      radial-gradient(circle, var(--se-rose) 0 1.6px, rgb(209 16 95 / .35) 2.4px, transparent 6px) left var(--se-dot-x) bottom var(--se-dot-y) / 12px 12px no-repeat,
       radial-gradient(circle, var(--se-star) 0 1.4px, transparent 2px) left 34px bottom 220px / 6px 6px no-repeat,
       radial-gradient(circle, var(--se-star) 0 1px, transparent 1.5px) left 124px bottom 172px / 6px 6px no-repeat,
       radial-gradient(circle, rgb(242 245 250 / .8) 0 1.8px, transparent 2.6px) left 196px bottom 248px / 8px 8px no-repeat,
@@ -1547,48 +1560,49 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
      浅色 底 ≈ #dbf3fd：正文 #1b1530 15.6:1、次要字 #554d76 7.3:1、强调 #6d28d9 6.6:1；卡片层（再叠一层 --gum-holo-card）≈ #d0eefb：正文 14.7:1、次要 6.9:1；
      深色 底 ≈ #0f2c42：正文 #e9ecff 12.4:1、次要 #a5a1c9 6.3:1、强调 #c792ff 6.4:1；卡片层 ≈ #163a54：正文 10.6:1、次要 5.4:1。 */
 :root[data-theme="bubblegum"] {
-  --gum-holo-bg: rgb(214 241 253 / .9);          /* 没有 backdrop-filter 时的底，下面 @supports 里换成更透的 */
-  --gum-holo-card: rgb(160 220 245 / .22);        /* 面板里的卡片 / 条目 / 页签栏 */
-  --gum-holo-card-2: rgb(160 220 245 / .32);
-  --gum-holo-line: rgb(8 120 170 / .3);
-  --gum-holo-edge: rgb(14 165 233 / .85);
-  --gum-holo-glow: rgb(56 189 248 / .5);
-  --gum-holo-hi: rgb(255 255 255 / .8);
-  --gum-holo-inner: rgb(56 189 248 / .12);
+  --gum-holo-bg: rgb(232 246 255 / .82);          /* 没有 backdrop-filter 时的底，下面 @supports 里换成更透的 */
+  --gum-holo-card: rgb(170 222 245 / .16);        /* 面板里的卡片 / 条目 / 页签栏 */
+  --gum-holo-card-2: rgb(170 222 245 / .24);
+  --gum-holo-line: rgb(8 120 170 / .22);
+  --gum-holo-edge: rgb(14 165 233 / .55);
+  --gum-holo-glow: rgb(56 189 248 / .26);
+  --gum-holo-hi: rgb(255 255 255 / .7);
+  --gum-holo-inner: rgb(56 189 248 / .05);
   --gum-holo-corner: #0284c7;
-  --gum-holo-scan: rgb(8 120 170 / .045);
-  --gum-holo-blur: blur(12px) saturate(1.4);
+  --gum-holo-scan: rgb(8 120 170 / .012);
+  --gum-holo-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.08'/%3E%3C/svg%3E");   /* 亚克力的细颗粒：内联 SVG 噪点，约 4% 浓度，不是素材文件 */
+  --gum-holo-blur: blur(18px) saturate(1.2);
   /* 第八轮：面板内部的渐变（叠在 --gum-holo-bg 上面）：上亮青 → 下蓝紫、左上角一团光斑、一条很慢的斜向流光 */
-  --gum-holo-top: rgb(190 242 255 / .5);
-  --gum-holo-bottom: rgb(132 120 230 / .22);
-  --gum-holo-spot: rgb(255 255 255 / .5);
-  --gum-holo-sheen: rgb(255 255 255 / .3);
+  --gum-holo-top: rgb(230 249 255 / .45);
+  --gum-holo-bottom: rgb(175 195 245 / .12);
+  --gum-holo-spot: rgb(255 255 255 / .4);
+  --gum-holo-sheen: rgb(255 255 255 / .25);
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="bubblegum"] {
-    --gum-holo-bg: rgb(13 42 64 / .96);
-    --gum-holo-card: rgb(90 190 240 / .1);
-    --gum-holo-card-2: rgb(90 190 240 / .16);
-    --gum-holo-line: rgb(110 220 255 / .24);
-    --gum-holo-edge: rgb(110 220 255 / .85);
-    --gum-holo-glow: rgb(61 200 255 / .42);
-    --gum-holo-hi: rgb(200 245 255 / .28);
-    --gum-holo-inner: rgb(61 200 255 / .1);
+    --gum-holo-bg: rgb(13 42 64 / .88);
+    --gum-holo-card: rgb(90 190 240 / .07);
+    --gum-holo-card-2: rgb(90 190 240 / .12);
+    --gum-holo-line: rgb(110 220 255 / .18);
+    --gum-holo-edge: rgb(110 220 255 / .55);
+    --gum-holo-glow: rgb(61 200 255 / .24);
+    --gum-holo-hi: rgb(200 245 255 / .2);
+    --gum-holo-inner: rgb(61 200 255 / .05);
     --gum-holo-corner: #7ee8ff;
-    --gum-holo-scan: rgb(140 230 255 / .035);
+    --gum-holo-scan: rgb(140 230 255 / .01);
     /* 深色的"亮青"只能提一点点（再亮次要字就不够 4.5:1），渐变主要靠往下沉进深蓝紫 */
     --gum-holo-top: rgb(20 110 150 / .07);
-    --gum-holo-bottom: rgb(70 30 140 / .42);
+    --gum-holo-bottom: rgb(60 50 150 / .24);
     --gum-holo-spot: rgb(90 220 255 / .035);
     --gum-holo-sheen: rgb(160 235 255 / .03);
   }
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(214 241 253 / .8); }
-  @media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(13 42 64 / .8); } }
+  :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(232 246 255 / .45); --gum-holo-blur: blur(28px) saturate(1.6); --gum-holo-top: rgb(230 249 255 / .3); --gum-holo-bottom: rgb(175 195 245 / .08); --gum-holo-glow: rgb(56 189 248 / .22); }
+  @media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(13 42 64 / .43); --gum-holo-bottom: rgb(60 50 150 / .16); --gum-holo-top: rgb(20 110 150 / .05); --gum-holo-glow: rgb(61 200 255 / .2); } }
 }
-/* 第八轮起手机桌面那一大块（.ph-home .ph-grid，所有应用图标都在里面）也是一块全息面板，同一条规则；它自己的边距 / 图标样子在 phone.css 的 bubble gum 段 */
-:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-grid):not(#gm-x) {
+/* 手机桌面上相邻图标共用的全息面板（2026-12-02 起每组一块 .ph-desk-panel，由 src/ui/phone/desk.js 按图标的摆放生成）也是同一条规则；位置 / 偏移投影 / 图标样子在 phone.css 的 bubble gum 段 */
+:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) {
   /* 渐变三层：写在面板自己身上（不是 :root），里面的 var(--gum-sheen) 才取得到这块面板正在动的值 */
   --gum-holo-layers:
     linear-gradient(115deg, transparent calc(var(--gum-sheen, -40%) - 9%), var(--gum-holo-sheen) var(--gum-sheen, -40%), transparent calc(var(--gum-sheen, -40%) + 9%)),
@@ -1605,6 +1619,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
     linear-gradient(var(--gum-holo-corner) 0 0) left 3px bottom 3px / 2px 12px no-repeat,
     linear-gradient(var(--gum-holo-corner) 0 0) right 3px bottom 3px / 12px 2px no-repeat,
     linear-gradient(var(--gum-holo-corner) 0 0) right 3px bottom 3px / 2px 12px no-repeat,
+    var(--gum-holo-noise),
     repeating-linear-gradient(0deg, var(--gum-holo-scan) 0 1px, transparent 1px 3px),
     var(--gum-holo-layers),
     var(--gum-holo-bg);
@@ -1627,13 +1642,13 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 @keyframes gum-holo-sheen { 0% { --gum-sheen: -40%; } 30% { --gum-sheen: 140%; } 100% { --gum-sheen: 140%; } }
 /* 小的几种（菜单、提示条、工具条、小条）：角标短一点（尺寸列表要和上面的层数一一对上：8 条角标、扫描线、渐变三层、底色） */
 :root[data-theme="bubblegum"] :is(.mp-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .mu-bar):not(#gm-x) {
-  background-size: 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, auto, auto, auto, auto, auto;
+  background-size: 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, auto, auto, auto, auto, auto, auto;
 }
 /* 右侧面板（宽屏）是贴着页面边的一整列：不要圆角；光晕往里收（往外的那半被页面边裁掉），左边那条描边就是它和聊天区的分界。
    不加 backdrop-filter：宽屏下它后面只有页面底色，磨糊没意义；而且 backdrop-filter 会让面板里 position:fixed 的东西以面板为参照。 */
 /* 也因此它的底要几乎不透明（窄屏抽屉下面就是聊天区，透出来的字会和面板里的字打架）：在它自己身上把 --gum-holo-bg 换成 97% 的 */
-:root[data-theme="bubblegum"] #inspector:not(#gm-x) { border-radius: 0; border-width: 0 0 0 1px; -webkit-backdrop-filter: none; backdrop-filter: none; --gum-holo-bg: rgb(214 241 253 / .97); }
-@media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector:not(#gm-x) { --gum-holo-bg: rgb(13 42 64 / .97); } }
+:root[data-theme="bubblegum"] #inspector:not(#gm-x) { border-radius: 0; border-width: 0 0 0 1px; -webkit-backdrop-filter: none; backdrop-filter: none; --gum-holo-bg: rgb(228 245 254 / .95); }
+@media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector:not(#gm-x) { --gum-holo-bg: rgb(13 42 64 / .95); } }
 /* 弹框的标题栏 / 底栏：一条淡的分隔，标题栏淡淡一层青 */
 :root[data-theme="bubblegum"] .bk-head { background: linear-gradient(90deg, var(--gum-holo-card-2), transparent 80%); }
 /* 提示条：左边那条状态色加粗留着（出错红 / 成功绿 / 普通是霓虹紫），其余三边是全息的发光边 */
@@ -1677,7 +1692,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   :root[data-theme="bubblegum"] :is(button, .ph-tile):hover:not(:disabled) { animation: none; }
   :root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):not(#gm-x):not(#gm-y):focus { animation: none; }
   /* 全息面板的流光不扫（--gum-sheen 停在初始值 -40%，在面板外面） */
-  :root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-grid):not(#gm-x) { animation: none; }
+  :root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) { animation: none; }
 }
 /* ⟦/bubblegum⟧ */
 
@@ -1689,11 +1704,11 @@ body {
   background-image: var(--bg-image-page);
   background-repeat: var(--bg-image-repeat);
   background-size: var(--bg-image-size);
-  color: var(--text);
-  font: var(--font-size-base)/var(--line-height-base) var(--font-ui);
   display: flex;
   flex-direction: column;
 }
+/* 文字的继承起点。Clippings 的「原貌」窗口（src/ui/clip-look.js）在手机里，手机会改字号 / 字色，所以它从这里重新起算，和聊天区一样 */
+body, .clip-look { color: var(--text); font: var(--font-size-base)/var(--line-height-base) var(--font-ui); }
 button, input, select, textarea { font: inherit; color: inherit; }
 button, select, input[type="text"], input:not([type]), input[type="number"], textarea {
   background: var(--control-bg);
@@ -1755,8 +1770,8 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; color: var(-
   .arch-card > header.arch-head > .arch-main { flex: 1 1 9em; }
   .arch-card > header.arch-head > .arch-last { display: none; }
 }
-#chat { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px;
-  background-color: var(--bg-chat); background-image: var(--bg-image-chat); background-repeat: var(--bg-image-repeat); background-size: var(--bg-image-size); }
+#chat { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+#chat, .clip-look { background-color: var(--bg-chat); background-image: var(--bg-image-chat); background-repeat: var(--bg-image-repeat); background-size: var(--bg-image-size); }   /* .clip-look：Clippings 的原貌窗口，底色同聊天区 */
 .mes { border: var(--border-width) solid var(--line); border-radius: var(--radius-message); background: var(--bot-bg); padding: 8px 12px; box-shadow: var(--shadow-card); }
 .mes:where([data-role="user"]) { background: var(--user-bg); }   /* :where：和 .mes 同优先级，美化脚本塞的 `.mes { background: … }` 对用户楼也生效 */
 .mes_head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
@@ -1875,6 +1890,7 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 
 /* ── 多卡多存档 ── */
 #store-error { padding: 8px 14px; background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border-bottom: var(--border-width) solid var(--bad); }
+#store-error .ro-takeover { margin-left: 6px; }   /* 只读横幅里的「在这里用」（writer-takeover.js，2026-12-02） */
 
 /* ── 接口 / 模型选择器 ── */
 .model-picker { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
@@ -2024,7 +2040,7 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
   body.drawer-open #drawer-mask { opacity: 1; visibility: visible; }
   /* 页签一行放不下就横向滚动，不换行 */
   #tabs { overflow-x: auto; flex: none; scrollbar-width: none; }
-  #tabs button { flex: none; white-space: nowrap; min-height: 36px; }
+  #tabs button { flex: none; white-space: nowrap; min-height: 36px; padding: 6px 8px; }   /* 六个页签：收紧左右内边距，约 360px 宽的抽屉里正好一行放下 */
 }
 
 /* ── 导入弹窗 ── */
@@ -2148,20 +2164,22 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .note-item textarea { font-family: inherit; font-size: inherit; min-height: 80px; }
 .note-meta { font-size: var(--font-size-sm); }
 
-/* ───────── 聊天内搜索（src/ui/chat-search.js） ───────── */
-#chat-search { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 14px; border-bottom: var(--border-width) solid var(--line); background: var(--panel-2); }
-#chat-search[hidden] { display: none; }
-#chat-search-input { flex: 1 1 180px; min-width: 0; }
-#chat-search-count { white-space: nowrap; min-width: 5.5em; }
-/* 当前这一处所在的楼：用主题色描边（深色模式下 --accent 也是亮色，看得清） */
+/* ───────── 聊天内搜索（src/ui/chat-search.js）：搜索框 + 结果列表放在右侧面板「记忆」页最上面 ───────── */
+#mem-search { margin-bottom: 10px; }
+#chat-search-input { width: 100%; box-sizing: border-box; }
+#chat-search-results { margin-top: 6px; }
+#chat-search-results[hidden] { display: none; }
+#chat-search-count { margin-bottom: 4px; font-size: var(--font-size-sm); }
+.cs-list { max-height: 40vh; overflow-y: auto; border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); }
+.cs-item { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 6px 10px; border: 0; border-bottom: var(--border-width) solid var(--line); border-radius: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; }
+.cs-item:last-child { border-bottom: 0; }
+.cs-item:hover, .cs-item:focus-visible { background: var(--panel-2); }
+.cs-meta { font-size: var(--font-size-sm); color: var(--dim); }
+.cs-snip { overflow-wrap: anywhere; }
+.cs-snip b { background: var(--warn); color: var(--accent-text); border-radius: var(--radius-tiny); padding: 0 1px; font-weight: 700; }
+/* 点了结果的那一楼：主题色描边（深色模式下 --accent 也是亮色，看得清） */
 .mes.search-hit { outline: 2px solid var(--accent); outline-offset: -1px; }
 mark.st-search-mark { background: var(--warn); color: var(--accent-text); border-radius: var(--radius-tiny); padding: 0 1px; }
-@media (max-width: 900px) {
-  /* 窄屏：输入框独占一行，计数和按钮在下一行 */
-  #chat-search { padding: 6px 10px; }
-  #chat-search-input { flex-basis: 100%; }
-  #chat-search button, #chat-search input { min-height: 36px; }
-}
 /* 「拼装」页：不稳定内容检查的明细（缓存可见性这一步新增） */
 .hint-list { margin: 4px 0 8px; display: flex; flex-direction: column; gap: 6px; }
 .hint-item { border-left: var(--bar-width-thin) solid var(--hint-neutral); padding: 2px 8px; font-size: var(--font-size-sm); }
@@ -2419,6 +2437,27 @@ details[open] > .scr-head::before { content: '▾'; }
 .exc-pick { flex: none; margin: 0; }
 .exc-floor { flex: none; font-size: var(--font-size-xs); }
 .exc-item > button.ghost { flex: none; }
+/* 摘抄的「原貌」（src/ui/clip-look.js）：那一楼在聊天区里的样子，限高小窗口里滚动；点窗口 = 点那一行。
+   窗口里是和聊天区一样的 .mes > .mes_block > .mes_text 结构，所以 .mes / .mes_text 的基础排版和主题规则原样生效（不另抄数值）；
+   窗口的底色、文字的继承起点分别和 #chat、body 共用规则（见上面那两处），主题变量由 clip-look.js 照 :root 的值写回窗口上。
+   卡的 <style> 前缀是 .mes_text:where(.clip-look *)（render.js LOOK_STYLE_PREFIX），只作用在窗口里。整楼 inert（只读），这里再把指针关掉，只留窗口自己滚动 */
+/* 有原貌的一条（tab-excerpts.js rowOf）：原貌窗口 + 下面一小行备注；那行划线原文藏起来（节点留着给双击改备注、悬停、搜索用），有备注才露出来 */
+.exc-item.exc-has-look { align-items: flex-start; padding: 6px 4px; }
+.exc-look-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.exc-item.exc-has-look:not(.exc-has-note) .exc-look-col > .exc-name { display: none; }
+.exc-item.exc-has-look .exc-look-col > .exc-name { font-size: var(--font-size-sm); white-space: normal; }
+.exc-item.exc-has-look > .exc-pick, .exc-item.exc-has-look > .exc-floor { margin-top: 4px; }
+.clip-look { margin: 0; max-height: 220px; overflow: auto; overscroll-behavior: contain; padding: 8px; box-sizing: border-box;
+  border: var(--border-width) solid var(--line); border-radius: var(--radius-control); cursor: pointer; touch-action: manipulation; user-select: none; }
+.clip-look[aria-busy="true"] { min-height: 2.5em; }
+/* 窗口取到了底色（clip-look.js：data-bg = floor 本楼卡的层 / chat 聊天区的底）时，窗口本身就是这一楼的"面"：
+   主题给楼层画的气泡底 / 边框 / 阴影 / 内边距（.mes 等，各主题规则优先级不一，所以用 !important）不再盖在上面，取来的颜色铺满，文字直接落在它上面。
+   卡的 <style> 只能作用在 .mes_text 里面的元素上（前缀要求是后代），碰不到这三层本身，所以这里不会压掉卡的样子。data-bg = default 时保持聊天区的样子 */
+.clip-look:is([data-bg="floor"], [data-bg="chat"]) :is(.mes, .mes_block, .mes_text) { background: transparent !important; }
+.clip-look:is([data-bg="floor"], [data-bg="chat"]) .mes { padding: 0 !important; border: 0 !important; box-shadow: none !important; outline: 0 !important; }
+.clip-look .mes, .clip-look .mes * { pointer-events: none !important; }
+.clip-look-frontend { padding: 6px 8px; margin: 4px 0; background: var(--panel-2); color: var(--dim); border-radius: var(--radius-control); font-size: var(--font-size-xs); }
+::highlight(st-hl-look) { background-color: var(--hl-bg); }
 /* ───── 首次打开的小指引（src/ui/first-run-guide.js）：居中的卡片 + 半透明底；z-index 24，低于页内弹框的遮罩（25）和更新提示条（31）。点底不关 ───── */
 .fr-guide { position: fixed; inset: 0; z-index: 24; background: var(--scrim); display: grid; place-items: center; padding: 16px; }
 .fr-guide[hidden] { display: none; }
@@ -2473,7 +2512,7 @@ details[open] > .scr-head::before { content: '▾'; }
    上下各一条 6px 的深色片边，片边上一排 5×3 的齿孔（背景层，不占地方）；内边距上下各加 3px 给片边让位（宽度不变）。
    规则用 :where 包住主题前缀（只剩 .mes 的优先级）：卡的美化 `.mes { background: … }` 排在后面照样压得过；
    「允许直接操作页面」的美化动了配色（#sheld 带 data-theme-linked）时不画片边，让美化自己的样子露出来。 */
-:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked])) .mes {
+:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked]), :root[data-theme="mivida"] .clip-look) .mes {
   --mv-band: 6px;
   background:
     linear-gradient(90deg, var(--mv-hole) 0 5px, transparent 5px) 5px 1.5px / 12px 3px repeat-x,
@@ -2485,7 +2524,7 @@ details[open] > .scr-head::before { content: '▾'; }
   padding-top: 11px; padding-bottom: 11px;
 }
 /* 用户的楼 = 胶片片基：半透明琥珀 + 左上角斜着一道细高光 + 顶边一条亮线；没有片边 */
-:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked])) .mes:where([data-role="user"]) {
+:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked]), :root[data-theme="mivida"] .clip-look) .mes:where([data-role="user"]) {
   background:
     linear-gradient(112deg, transparent 0 18px, var(--mv-sheen) 18px 20px, transparent 20px 26px, var(--mv-sheen) 26px 27px, transparent 27px) top left / 90px 100% no-repeat,
     var(--user-bg);
@@ -2503,8 +2542,8 @@ details[open] > .scr-head::before { content: '▾'; }
    · 角色的楼 = 素的方框（直角、1px 细线）；
    · 用户的楼 = 游戏对话框：直角、双层边（外面 1px 紫线 + 隔 2px 一道淡紫的里线，都是 inset 阴影画在内边距里，宽度不变）。
    字多，所以不放滤镜、动画、渐变，几百楼也只是几条阴影。 */
-:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked])) .mes { border-color: var(--line); }
-:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked])) .mes:where([data-role="user"]) {
+:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked]), :root[data-theme="bubblegum"] .clip-look) .mes { border-color: var(--line); }
+:where(:root[data-theme="bubblegum"] #sheld:not([data-theme-linked]), :root[data-theme="bubblegum"] .clip-look) .mes:where([data-role="user"]) {
   border-color: var(--gum-me-edge);
   box-shadow: inset 0 0 0 2px var(--user-bg), inset 0 0 0 3px var(--gum-me-inner);
 }

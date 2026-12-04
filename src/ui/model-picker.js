@@ -130,7 +130,11 @@ function openModelPop({ container, anchor, models, current, onPick, labels = {} 
         const r = anchor.getBoundingClientRect();
         const vw = document.documentElement.clientWidth, vh = window.innerHeight;
         const width = Math.min(360, vw - 16);
-        const below = vh - r.bottom - 12, above = r.top - 12;
+        // 手机上软键盘弹起时，看得见的只是 visualViewport 那一块（布局视口的下半截被键盘盖住）：上下的空间按它算，
+        // 否则浮层会照样往下开、整个藏在键盘后面
+        const vv = window.visualViewport;
+        const visTop = vv ? vv.offsetTop : 0, visBottom = vv ? vv.offsetTop + vv.height : vh;
+        const below = visBottom - r.bottom - 12, above = r.top - visTop - 12;
         const up = below < 220 && above > below;
         const room = Math.max(120, (up ? above : below) - 52);   // 52 = 筛选框和提示占的高度
         list.style.maxHeight = Math.min(320, room) + 'px';
@@ -142,14 +146,29 @@ function openModelPop({ container, anchor, models, current, onPick, labels = {} 
 
     const onDown = (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) close(); };
     const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); anchor.focus(); } };
-    const onScroll = (e) => { if (!pop.contains(e.target)) close(); };   // 页面在别处滚动：位置对不上了，直接关
+    // 窗口变了 / 别处滚动了：以前一律直接关。2026-12-02 查出这就是安卓上「点开模型下拉，闪一下就没了」的原因：
+    // 浮层一打开就聚焦筛选框 → 软键盘弹起 → 视口变矮（resize / visualViewport resize），浏览器还会滚动页面把输入框露出来（scroll）
+    // → 浮层被当成「位置对不上了」关掉，键盘也跟着收回。现在改成跟着重新定位；按钮已经不在页面上 / 滚出看得见的范围了才关。
+    // （窗口真的变了，比如转屏，重新定位也是对的。）
+    const follow = (e) => {
+        if (e?.type === 'scroll' && pop.contains(e.target)) return;   // 浮层自己的列表在滚
+        if (!anchor.isConnected) return close();
+        const r = anchor.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) return close();          // 按钮被藏起来了（所在的页切走了）
+        // 按钮滚出了视口：用户在别处滚走了，关掉。焦点在筛选框里（正在打字、键盘开着）时不关——键盘把视口顶矮时按钮可能暂时落在外面
+        if ((r.bottom < 0 || r.top > window.innerHeight) && !pop.contains(document.activeElement)) return close();
+        place();
+    };
+    const vv = window.visualViewport;
     function close() {
         if (openPop?.close !== close) return;
         openPop = null;
         document.removeEventListener('mousedown', onDown, true);
         document.removeEventListener('keydown', onKey, true);
-        window.removeEventListener('resize', close);
-        window.removeEventListener('scroll', onScroll, true);
+        window.removeEventListener('resize', follow);
+        window.removeEventListener('scroll', follow, true);
+        vv?.removeEventListener('resize', follow);
+        vv?.removeEventListener('scroll', follow);
         pop.remove();
         anchor.setAttribute('aria-expanded', 'false');
     }
@@ -170,8 +189,10 @@ function openModelPop({ container, anchor, models, current, onPick, labels = {} 
     document.body.append(pop);
     document.addEventListener('mousedown', onDown, true);
     document.addEventListener('keydown', onKey, true);
-    window.addEventListener('resize', close);
-    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', follow);
+    window.addEventListener('scroll', follow, true);
+    vv?.addEventListener('resize', follow);
+    vv?.addEventListener('scroll', follow);
     active = Math.max(0, models.indexOf(current));   // 打开时高亮并滚到当前选中的那个
     place();   // 先定位再画：画的时候会 scrollIntoView，浮层还没 fixed 到位的话可能带着整页滚动
     draw();
@@ -187,8 +208,10 @@ const memoOf = (c) => { let m = lastModels.get(c); if (!m) lastModels.set(c, m =
  * 把选择器画进 container。value 是 ModelRef；onChange(ref) 在用户改了接口或模型后调用。
  * 重复调用是廉价的：value 和接口缓存都没变就什么也不做（所以可以放心在 renderTopbar 里每次都调，不会打断浮层）。
  */
-export function renderModelPicker(container, { value, onChange, compact = false }) {
-    const opts = { value, onChange, compact };
+export function renderModelPicker(container, { value, onChange, compact = false, fixAt = '#chat-model-section' }) {
+    // fixAt：告警按钮跳去 Settings「接口」页的哪个位置。默认是页顶的「聊天用的模型」（RP 的选择器）；
+    // 手机 Me 页的选择器传 '#tab-provider'（2026-12-02：它的问题和 RP 的选择器无关，跳去 RP 那一行会让人以为得先配 RP）
+    const opts = { value, onChange, compact, fixAt };
     pickers.set(container, opts);
     const sig = `${version}|${value.endpoint}|${value.model}|${compact}`;
     if (container.__sig === sig && container.childNodes.length) return;
@@ -240,9 +263,12 @@ export function renderModelPicker(container, { value, onChange, compact = false 
         modelCtl = btn;
     }
 
-    const warn = problem && h('button', { type: 'button', class: 'mp-warn', title: `${problem}：点这里去手机 Settings 的「接口」页处理`,
-        onclick: () => openSettings('#chat-model-section') },   // 「接口」页已经搬进手机的 Settings：打开手机、进那一页
-        compact ? `⚠ ${problem}` : `⚠ ${problem}，请到手机 Settings 的「接口」页处理`);
+    const inPlace = problem === '还没选接口' || problem === '还没选模型';
+    const warn = problem && h('button', { type: 'button', class: 'mp-warn', title: inPlace ? `${problem}：在左边选` : `${problem}：点这里去手机 Settings 的「接口」页处理`,
+        onclick: () => openSettings(fixAt) },   // 「接口」页已经搬进手机的 Settings：打开手机、进那一页
+        // 「还没选接口 / 还没选模型」就在这个选择器上选，不用去别处，所以不带后半句；
+        // 一个接口都没有、接口没配全、接口被删了，才要去「接口」页（加接口、填地址和 key 只有那里能做）
+        compact || inPlace ? `⚠ ${problem}` : `⚠ ${problem}，请到手机 Settings 的「接口」页处理`);
     container.classList.toggle('compact', compact);
     container.classList.toggle('bad', !!problem);
     // 「接口」页顶上那个（#chat-model，带 data-sentence）嵌在一句话里：「使用 [接口] 的 [模型]」，所以两个控件之间补一个「的」

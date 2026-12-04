@@ -1,8 +1,9 @@
 // 群聊的几个弹框（2026-11-30；契约 types.js「群聊」，数据层 ../phone-store.js 的 createGroup / setGroupOptions / addGroupMembersTo / removeGroupMemberFrom）：
-//   openNewGroup()          「+」→「新建群聊」：第一步从已经加过的好友里勾（2–9 个），第二步是一页设定（群名、我的介绍、每个成员的描述、世界书条目）
+//   openNewGroup()          「+」→「新建群聊」：第一步从全部角色卡里勾（2–9 个；好友在前，没加好友的在后带「未加好友」，2026-12-03），第二步是一页设定（群名、我的介绍、每个成员的描述、世界书条目）
 //   openGroupSettings(id)   群聊右上角菜单「群设定」：同一页设定（不含我的介绍——那个和私聊一样走「我的介绍」菜单）
-//   openGroupMembers(id)    群聊右上角菜单「成员」：移除成员 / 从好友里加人
-// 这里不发任何请求：建群后要不要让大家先说一句（我的介绍不空时）是 chat-room.js startReply 的事，和加好友一样。
+//   openGroupMembers(id)    群聊右上角菜单「成员」：移除成员 / 加人（候选同建群）
+// 这里不发任何请求：建群后要不要让大家先说一句（我的介绍不空时）是 chat-room.js startReply 的事，和加好友一样；
+// 加人 / 移人成功后让成员接话的那一次请求是 chat-room.js startMemberReply 的事（2026-12-03，群通知条在数据层写）。
 // 名字、条目标题都是不可信内容：一律经 h() 当文字放。UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
 import { h, toast } from '../../dom.js';
@@ -13,7 +14,7 @@ import { INTRO_MAX } from '../../../phone-data.js';
 import { GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, GROUP_NAME_MAX, mergeOffKeys } from '../../../phone-group.js';
 import { avatarEl, cardInfo, openDialog, askConfirm, memberAvatarUrl } from './chat-ui.js';
 import { openChatSession } from './chat-app.js';
-import { startReply, roomSessionId, roomLeftAndBack } from './chat-room.js';
+import { startReply, startMemberReply, roomSessionId, roomLeftAndBack } from './chat-room.js';
 
 /**
  * 一页群设定（建群的第二步、「群设定」共用）。返回 {node, read}：read() = {name, noDesc, noWi}（没勾的成员描述 / 世界书条目）。
@@ -29,6 +30,7 @@ async function settingsForm({ cardIds, cards, name = '', noDesc = [], noWi = [],
     const nameIn = h('input', { type: 'text', class: 'ph-me-input ph-grp-name', 'data-fk': 'grp-name', maxLength: GROUP_NAME_MAX, value: name,
         placeholder: cardIds.map(id => cards.get(id)?.name ?? '').filter(Boolean).join('、') });
     const intro = withIntro ? h('textarea', { class: 'ph-chat-dlg-text', 'data-fk': 'grp-intro', rows: 3, maxLength: INTRO_MAX, placeholder: '你在这个群里是谁、和大家什么关系，再打个招呼（可以空着）' }) : null;
+    const myName = withIntro ? h('input', { type: 'text', class: 'ph-me-input', 'data-fk': 'group-myname', maxLength: 30, placeholder: '对方知道的你的名字，留空就只用网名' }) : null;
     const descBoxes = cardIds.map(id => {
         const cb = h('input', { type: 'checkbox', 'data-fk': `grp-desc:${id}`, value: id });
         cb.checked = !noD.has(id);
@@ -42,6 +44,7 @@ async function settingsForm({ cardIds, cards, name = '', noDesc = [], noWi = [],
     });
     const node = h('div', { class: 'ph-grp-form' },
         h('label', { class: 'ph-chat-add-label' }, '群名（可以空着：显示成员的名字）', nameIn),
+        myName ? h('label', { class: 'ph-chat-add-label' }, '姓名', myName) : null,
         intro ? h('label', { class: 'ph-chat-add-label' }, '我的介绍（会作为第一条消息发进群里，之后每次聊天大家都记得）', intro) : null,
         h('p', { class: 'imp-lead' }, '每个成员的角色描述（取消 = 只告诉模型名字）：'),
         h('div', { class: 'ph-grp-list', 'data-fk': 'grp-desc-list' }, descBoxes),
@@ -52,16 +55,30 @@ async function settingsForm({ cardIds, cards, name = '', noDesc = [], noWi = [],
     const read = () => ({
         name: nameIn.value,
         ...(intro ? { intro: intro.value } : {}),
+        ...(myName ? { myName: myName.value } : {}),
         noDesc: mergeOffKeys(noDesc, cardIds, descBoxes.map(l => l.querySelector('input')).filter(cb => !cb.checked).map(cb => cb.value)),
         ...(wiFailed ? {} : { noWi: mergeOffKeys(noWi, choices.flatMap(it => it.keys), wiBoxes.map(l => l.querySelector('input')).filter(cb => !cb.checked).flatMap(cb => cb.dataset.keys.split('\n'))) }),
     });
     return { node, read };
 }
 
+/**
+ * 候选名单（phone-store.js groupCandidates：好友在前、没加好友的在后）再按界面上的卡顺序排一下没加好友的那部分
+ * （groupCandidates 给的是存储里卡 id 的顺序，和「添加朋友」里看到的顺序不一样）。只列 cardInfo 里有名字的卡。
+ */
+function orderedCandidates(list, cards) {
+    const rank = new Map([...cards.keys()].map((id, i) => [id, i]));
+    const known = list.filter(f => cards.has(f.cardId));
+    return [...known.filter(f => f.friend), ...known.filter(f => !f.friend).sort((a, b) => rank.get(a.cardId) - rank.get(b.cardId))];
+}
+
+/** 没加好友的候选后面的小标记（2026-12-03：没加好友的也能拉进群，只存在于群里） */
+const notFriendTag = f => (f.friend ? null : h('small', { class: 'ph-grp-tag', 'data-fk': `grp-notfriend:${f.cardId}` }, '未加好友'));
+
 /** 「+」→「新建群聊」 */
 export async function openNewGroup() {
     let friends, cards;
-    try { [friends, cards] = await Promise.all([groupCandidates(), cardInfo({ fresh: true })]); }
+    try { [friends, cards] = await Promise.all([groupCandidates(), cardInfo({ fresh: true })]); friends = orderedCandidates(friends, cards); }
     catch (e) { toast(e?.message ?? String(e), 'error'); return; }
     const blocked = phoneWriteBlocked();
     const { overlay, panel, close, result } = openDialog('chat-group-dialog', '新建群聊');
@@ -71,7 +88,7 @@ export async function openNewGroup() {
     panel.append(body, foot);
     document.body.append(overlay);
     if (friends.length < GROUP_MIN_MEMBERS) {
-        body.append(h('p', { 'data-fk': 'grp-too-few' }, `建群至少要有 ${GROUP_MIN_MEMBERS} 个好友（现在有 ${friends.length} 个）。先去「添加朋友」。`));
+        body.append(h('p', { 'data-fk': 'grp-too-few' }, `建群至少要有 ${GROUP_MIN_MEMBERS} 张角色卡（现在有 ${friends.length} 张）。先去 Meetup 导入或写一张卡。`));
         foot.append(cancel);
         cancel.focus();
         return;
@@ -83,7 +100,7 @@ export async function openNewGroup() {
     const paintCount = () => { count.textContent = `已选 ${picked.length} 个（${GROUP_MIN_MEMBERS}–${GROUP_MAX_MEMBERS} 个）`; next.disabled = picked.length < GROUP_MIN_MEMBERS; };
     const picks = friends.map(f => {
         const c = cards.get(f.cardId);
-        const b = h('button', { type: 'button', class: 'ph-chat-pick', 'data-fk': `grp-pick:${f.cardId}`, role: 'checkbox', 'aria-checked': 'false',
+        const b = h('button', { type: 'button', class: 'ph-chat-pick', 'data-fk': `grp-pick:${f.cardId}`, 'data-friend': f.friend ? '1' : '0', role: 'checkbox', 'aria-checked': 'false',
             onclick: () => {
                 const i = picked.indexOf(f.cardId);
                 if (i >= 0) picked.splice(i, 1);
@@ -91,11 +108,11 @@ export async function openNewGroup() {
                 else picked.push(f.cardId);
                 b.setAttribute('aria-checked', String(picked.includes(f.cardId)));
                 paintCount();
-            } }, avatarEl('', c?.name ?? '?'), h('span', null, c?.name ?? '好友'));
+            } }, avatarEl('', c?.name ?? '?'), h('span', null, c?.name ?? '角色'), notFriendTag(f));
         memberAvatarUrl(f.cardId, cards).then(u => { if (u) b.firstChild.replaceWith(avatarEl(u, c?.name ?? '?')); }).catch(() => {});
         return b;
     });
-    body.append(h('p', { class: 'imp-lead' }, '从好友里选几个拉进群：'), h('div', { class: 'ph-chat-picks', role: 'group', 'aria-label': '好友' }, picks), count);
+    body.append(h('p', { class: 'imp-lead' }, '选几个拉进群（没加好友的也行：TA 只在群里出现，不会有私聊）：'), h('div', { class: 'ph-chat-picks', role: 'group', 'aria-label': '群成员候选' }, picks), count);
     foot.append(cancel, next);
     paintCount();
     picks[0]?.focus();
@@ -115,8 +132,8 @@ export async function openNewGroup() {
     let s;
     try { s = await createGroup(spec); } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
     await openChatSession(s.id);
-    // 我的介绍不空：它已经作为第一条消息发进群了，紧接着让大家回一次（同加好友）
-    if (s.messages.length) startReply(s.id);
+    // 我的介绍不空：它已经作为第一条消息发进群了，紧接着让大家回一次（同加好友）。开头那条「A、B加入了群聊」的通知不算（建群只写通知、不发请求）
+    if (s.messages.some(m => m.role === 'user')) startReply(s.id);
 }
 
 /** 群聊右上角「群设定」：群名、每个成员的描述、世界书条目。改完之后的请求就按新的来 */
@@ -150,22 +167,25 @@ export async function openGroupMembers(id) {
         const rows = s.cards.map(cid => h('div', { class: 'ph-grp-member', 'data-fk': `grp-member:${cid}` },
             avatarEl('', cards.get(cid)?.name ?? '?'), h('span', { class: 'ph-grp-grow' }, cards.get(cid)?.name ?? '（角色卡已删除）'),
             h('button', { type: 'button', class: 'danger', 'data-fk': `grp-remove:${cid}`, disabled: !!blocked, title: blocked || null, onclick: () => removeOne(s, cid, cards) }, '移除')));
-        const free = friends.filter(f => !s.cards.includes(f.cardId));
+        const free = orderedCandidates(friends, cards).filter(f => !s.cards.includes(f.cardId));
         const addPicked = new Set();
         const addBtn = h('button', { type: 'button', class: 'primary', 'data-fk': 'grp-add-ok', disabled: true }, '加进群');
         const adds = free.map(f => {
             const cb = h('input', { type: 'checkbox', 'data-fk': `grp-add:${f.cardId}`, disabled: !!blocked,
                 onchange: () => { if (cb.checked) addPicked.add(f.cardId); else addPicked.delete(f.cardId); addBtn.disabled = !addPicked.size; } });
-            return h('label', { class: 'ph-grp-check' }, cb, cards.get(f.cardId)?.name ?? '好友');
+            return h('label', { class: 'ph-grp-check', 'data-friend': f.friend ? '1' : '0' }, cb, cards.get(f.cardId)?.name ?? '角色', notFriendTag(f));
         });
         addBtn.addEventListener('click', async () => {
-            try { await addGroupMembersTo(id, [...addPicked]); toast('已加进群'); } catch (e) { toast(e?.message ?? String(e), 'error'); }
+            let ok = false;
+            try { await addGroupMembersTo(id, [...addPicked]); toast('已加进群'); ok = true; } catch (e) { toast(e?.message ?? String(e), 'error'); }
+            // 群通知已经写进聊天了；再发【一次】请求让成员接话（不能发就不发，见 chat-room.js startMemberReply）
+            if (ok) startMemberReply(id).catch(e => console.warn(e));
             paint();
         });
         body.replaceChildren(
             h('p', { class: 'imp-lead' }, `成员（${s.cards.length} / ${GROUP_MAX_MEMBERS}）：`), h('div', { class: 'ph-grp-list' }, rows),
-            h('p', { class: 'imp-lead' }, '从好友里加人：'),
-            free.length ? h('div', { class: 'ph-grp-list' }, adds) : h('p', { class: 'dim', 'data-fk': 'grp-add-none' }, '好友都已经在群里了。'),
+            h('p', { class: 'imp-lead' }, '加人（没加好友的也行）：'),
+            free.length ? h('div', { class: 'ph-grp-list' }, adds) : h('p', { class: 'dim', 'data-fk': 'grp-add-none' }, '所有角色都已经在群里了。'),
             ...(free.length ? [addBtn] : []),
             ...(blocked ? [h('p', { class: 'ph-chat-blocked' }, blocked)] : []));
         for (const [k, row] of rows.entries()) memberAvatarUrl(s.cards[k], cards).then(u => { if (u) row.firstChild.replaceWith(avatarEl(u, cards.get(s.cards[k])?.name ?? '?')); }).catch(() => {});
@@ -180,7 +200,9 @@ export async function openGroupMembers(id) {
             return;
         }
         if (!await askConfirm({ title: `把「${name}」移出群？`, text: 'TA 以前在群里说过的话会留着。', ok: '移除' })) return;
-        try { await removeGroupMemberFrom(id, cid); } catch (e) { toast(e?.message ?? String(e), 'error'); }
+        let ok = false;
+        try { await removeGroupMemberFrom(id, cid); ok = true; } catch (e) { toast(e?.message ?? String(e), 'error'); }
+        if (ok) startMemberReply(id).catch(e => console.warn(e));
         paint();
     };
     paint();

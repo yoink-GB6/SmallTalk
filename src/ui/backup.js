@@ -6,11 +6,19 @@
 //
 // ── 导出（exportAll）──
 //   1. 先落盘（只读标签页不落盘，导出存储里已经保存的内容），一个事务里读出 global / card:* / chat:* / preset:*（同一时刻的快照）
-//   2. 问接口层要接口列表：exportEndpointsForBackup()（llm.js，key 离开接口层的唯一通道），以及两个模型引用指向的接口地址
+//   2. 问接口层要接口列表：exportEndpointsForBackup()（llm.js，key 离开接口层的唯一通道）；网页版再记下聊天 / 记忆 / 手机用的「接口地址 + 模型名」（selection，backup-selection.js，不含 key）
 //   3. 弹导出对话框：小计、密码（含 key 时必填且至少 8 位）、各种提醒。确认后在对话框里显示「正在加密…」
 //   4. 含 key 或设了密码 → 整个备份 JSON 用密码加密（encryptBackup）→ 下载；否则下载明文 JSON
 //   5. （2026-11-30）有音乐 / 书、导出框里勾着「带上音乐」「带上书」：第 4 步的结果不直接下载，而是原样放进一个 zip，
 //      音乐和书放在旁边的文件夹里（不加密），下载 .zip（ui/media-backup.js buildMediaZip；不加密的部分里再搜一遍 key）。都没勾 = 和以前一模一样
+//
+//   6. （2026-12-02）压缩（types.js「备份文件的压缩」）：明文单文件 = 整个 gzip 成 .json.gz（压完当场解一遍核对，gzipVerified）；
+//      加密的 = 先 gzip 再加密（容器 version 2，外面照旧 .json）；zip 里那份明文不另外 gzip（zip 自己 deflate）。浏览器不支持压缩就和以前一样
+//   「一键备份」（quickBackup，2026-12-02）和「完整备份…」（exportAll）走同一个 runExport：一键按上次完整备份记下的选择（ui/backup-remind.js loadPrefs，
+//      【不记密码】），上次不带 key、没设密码就不弹框直接下载；否则只弹一个密码框。两种成功后都记下备份时间和数据指纹（提醒备份用，noteBackupDone）
+//   去处（2026-12-02，ui/backup-dest.js）：最后一步「下载」换成 deliver——连着备份文件夹时写进文件夹（固定文件名、覆盖写、上一份改名留着；
+//      完整备份的对话框里有个可取消的勾），写不进去就提示原因并照常下载；「发送到…」（shareBackup）按一键备份的选项生成，生成好了弹「准备好了」框，
+//      在用户那次点击里调 navigator.share。备份的内容、加密、压缩、自检一点不变
 //
 // ── 恢复（importBackupFile）── 任何一步取消都是什么都不写；所有弹框都在拿锁、暂停保存之前问完
 //   1. 读文件、校验整体形状（parseBackup）。加密的：弹密码框（可重试），解密后再 parseBackup 一次
@@ -26,6 +34,8 @@
 //   7. 内存跟上：预设列表、当前卡的目录、（写了 global 时）重读全局层；恢复保存，补一次保存，刷新界面
 //   8. 接口：逐个新建 / 补 key（失败只影响接口这一项）。聊天 / 记忆用的模型【不】自动指到新建的接口上（当前选择不从备份拿）
 //   9. 原来一张卡都没有：切到备份里原来的当前卡 / 存档
+//   gzip（.json.gz，2026-12-02，按文件头 1F 8B 认）：第 1 步之前先流式解压成文字（backup-gzip.js gunzipText：边解边数，超过 200 MB 就停、坏了 / 截断了说清楚），
+//   之后照旧 parseBackup。加密容器 version 2 的解压在 decryptBackup 里（同一个上限）。
 //   zip（带音乐 / 书，按文件头认）：第 1 步之前先从 zip 里读出那份普通备份（ui/media-backup.js openMediaZip；酒馆的 zip 认出来就说该去哪导入），
 //   之后 1–8 照旧；普通那份成功之后，再在遮罩下一首一首 / 一本一本并入音乐和书（importMedia），结果并进同一条提示
 //
@@ -45,16 +55,17 @@ import { cardKey, chatKey, indexKey, presetKey, indexEntry } from '../migrate.js
 import { buildBackup, backupFileName, parseBackup, planBackupImport, mergeIndex, mergeChatHighlights, summaryText, countBackup, isEmptyForRestore,
     endpointsForExport, planEndpointImport, endpointSummaryText, settingsInBackup, exportSelfCheck, apiKeyFieldPlace, presetSensitivePlace, endpointHost } from '../backup.js';
 import { encryptBackup, decryptBackup, cryptoAvailable, BackupCryptoError } from '../backup-crypto.js';
+import { selectionForBackup, planSelectionFill } from '../backup-selection.js';
 import { listEndpoints, createEndpoint, updateEndpoint, exportEndpointsForBackup, backendKind } from '../llm.js';
 import { h, toast, uid, download } from './dom.js';
-import { ui, persist, presets, flushNow, presetBlocked, reloadGlobalFromStore, reloadCardVars, stopSaving, STOPPED_TEXT, adoptRestoredHighlights } from './state.js';
+import { ui, persist, presets, flushNow, presetBlocked, reloadGlobalFromStore, reloadCardVars, stopSaving, STOPPED_TEXT, adoptRestoredHighlights, readOnlyText } from './state.js';
 import { runArchiveOp, openChat, showStoreError } from './archive.js';
 import { renderAll } from './shell.js';
 import { stopScripts, reconcileScripts } from './script-host.js';   // 循环依赖：只在函数体里调用
 import { CARDVARS_PREFIX, cardVarsKey, unionCardVars } from '../cardvars.js';
 import { invalidateArchiveTab } from './tab-archive.js';
-import { refreshEndpoints } from './tab-provider.js';   // 循环依赖：只在函数体里调用
-import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, profileChanged, countPhone, stickersBytes, photosBytes,
+import { refreshEndpoints, refreshHealth } from './tab-provider.js';   // 循环依赖：只在函数体里调用
+import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planPhoneImport, wallpaperChanges, profileChanged, chatSettingsChanged, countPhone, stickersBytes, photosBytes,
     PHONE_KEY, PHONE_INDEX_KEY, sessionKey, imageKey } from '../phone-backup.js';
 import { MOMENTS_KEY } from '../phone-moments.js';
 import { CAL_KEY } from '../phone-calendar.js';
@@ -66,6 +77,13 @@ import { imgSearchSummaryText } from '../phone-imgsearch.js';
 // 带音乐 / 书时的 zip 形态（2026-11-30，types.js「整体备份的 zip 形态」）：打包、打开、并入都在 ui/media-backup.js，纯逻辑在 src/media-backup.js
 import { mediaInfo, buildMediaZip, fileIsZip, openMediaZip, importMedia } from './media-backup.js';   // 循环依赖：只在函数体里调用
 import { hasMediaData, zipNameFor, mediaSummaryText } from '../media-backup.js';
+// 压缩（2026-12-02）和一键备份 / 提醒备份（2026-12-02，types.js「一键备份、提醒备份」）
+import { compressionAvailable, gzipVerified, gunzipText, isGzipHead, GzipError } from '../backup-gzip.js';
+import { quickPlan, prefsAfterFull } from '../backup-remind.js';
+import { loadPrefs, savePrefs, noteBackupDone, dataFingerprint } from './backup-remind.js';   // 循环依赖：只在函数体里调用
+// 备份的去处（2026-12-02，types.js「备份的去处：固定文件夹、系统分享」）：备份文件夹、「发送到…」。只管放到哪，备份内容一点不变
+import { dirAvailable, getDir, dirPermission, writeToDir, destSection, shareAvailable, canShareFile, askShare } from './backup-dest.js';   // 循环依赖：只在函数体里调用
+import { undatedName, mimeOf } from '../backup-dest.js';
 
 let exporting = false;
 let importing = false;
@@ -118,9 +136,10 @@ function askDialog({ label, fk, lead, body = [], buttons, getValue }) {
  *   validate()：点确认时先检查输入，返回给人看的原因就不继续
  *   run()：真正干活，期间显示 busyText、禁用所有按钮和输入框、Esc / 点遮罩不响应；
  *          返回 {error} = 失败，留在对话框里显示原因（可以改了再试）；返回 {value} = 成功，对话框关闭并把 value 交出去
+ *   alt（可选，2026-12-02）：{text, fk, run} 一个次要按钮，点了【不经 validate】直接跑 alt.run（同样的忙碌 / 出错 / 成功处理）
  * 关闭时清空所有输入框（密码不留在 DOM 里）。取消返回 null。
  */
-function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, busyText, focusEl }) {
+function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, busyText, focusEl, alt }) {
     return new Promise(resolve => {
         let busy = false, closed = false;
         const errEl = h('p', { class: 'bkx-error', 'data-fk': `${fk}-error`, role: 'alert', hidden: true });
@@ -128,11 +147,12 @@ function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, bu
         const showErr = t => { errEl.textContent = t || ''; errEl.hidden = !t; };
         const okBtn = h('button', { type: 'button', class: 'primary', 'data-fk': okFk }, okText);
         const cancelBtn = h('button', { type: 'button', 'data-fk': cancelFk }, '取消');
+        const altBtn = alt ? h('button', { type: 'button', 'data-fk': alt.fk }, alt.text) : null;
         const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': fk, onmousedown: e => { if (e.target === overlay && !busy) close(null); } },
             h('div', { class: 'bk-panel imp-panel bkx-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': label },
                 h('div', { class: 'bk-head' }, h('b', null, label)),
                 h('div', { class: 'bk-body imp-body' }, ...body, errEl, busyEl),
-                h('div', { class: 'bk-foot' }, cancelBtn, okBtn)));
+                h('div', { class: 'bk-foot' }, cancelBtn, altBtn, okBtn)));
         const setBusy = on => {
             busy = on;
             busyEl.hidden = !on;
@@ -147,9 +167,9 @@ function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, bu
             overlay.remove();
             resolve(result);
         };
-        const submit = async () => {
+        const submit = async (useAlt = false) => {
             if (busy || closed) return;
-            const why = validate ? validate() : null;
+            const why = !useAlt && validate ? validate() : null;
             if (why) { showErr(why); return; }
             showErr('');
             setBusy(true);
@@ -157,7 +177,7 @@ function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, bu
             await new Promise(r => setTimeout(r, 30));
             let r;
             // run 可以改「正在…」那一行的字（带音乐打 zip 时报进度）
-            try { r = await run({ setBusyText: t => { busyEl.textContent = t; } }); } catch (e) { r = { error: e instanceof BackupCryptoError ? e.message : `出错了：${e?.message ?? e}` }; }
+            try { r = await (useAlt ? alt.run : run)({ setBusyText: t => { busyEl.textContent = t; } }); } catch (e) { r = { error: e instanceof BackupCryptoError || e instanceof GzipError ? e.message : `出错了：${e?.message ?? e}` }; }
             if (closed) return;
             busyEl.textContent = busyText;
             setBusy(false);
@@ -169,7 +189,8 @@ function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, bu
             if (e.key === 'Escape') { e.stopPropagation(); close(null); }
             else if (e.key === 'Enter' && e.target instanceof HTMLInputElement && e.target.type !== 'checkbox' && overlay.contains(e.target)) { e.preventDefault(); submit(); }
         };
-        okBtn.addEventListener('click', submit);
+        okBtn.addEventListener('click', () => submit(false));
+        altBtn?.addEventListener('click', () => submit(true));
         cancelBtn.addEventListener('click', () => { if (!busy) close(null); });
         document.addEventListener('keydown', onKey, true);
         document.body.append(overlay);
@@ -190,21 +211,60 @@ function passwordInputs(specs) {
 // ───────────────────────────── 导出 ─────────────────────────────
 
 /**
- * 「备份全部数据」
+ * 「完整备份…」（原来的「备份全部数据」）：弹完整的导出对话框。
  * 返回这次的结果（「清空所有数据」页的「先备份再清空」要知道备份是不是真的做完了；别的调用方不看返回值，行为不变）：
  *   'done' = 文件已经交给浏览器下载；'cancelled' = 用户在对话框里取消了；'failed' = 没能导出（保存失败、不能加密、出错……，原因已经提示过）；
  *   'busy' = 上一次备份还没结束，这次什么都没做
  * @returns {Promise<'done'|'cancelled'|'failed'|'busy'>}
  */
-export async function exportAll() {
+export function exportAll() { return runExport('full'); }
+
+/**
+ * 「一键备份」（2026-12-02，types.js「一键备份、提醒备份」）：按上次完整备份时的选择直接备份（src/backup-remind.js quickPlan）。
+ *   · 上次不带 key、没设密码（或第一次用）：不弹框，直接生成并下载，只出一条完成提示（文件名、大小）。
+ *   · 上次带了 key 或设了密码：弹一个只有密码框的小对话框（两遍、带 key 时至少 8 位），其它选项沿用上次；
+ *     次要按钮「这次不带 key，直接备份」/「这次不加密，直接备份」= 去掉 key、不加密，直接下载（只管这一次，不改记下的选择）。
+ * 密码从不记：每次都要重新输。返回值同 exportAll。
+ * @returns {Promise<'done'|'cancelled'|'failed'|'busy'>}
+ */
+export function quickBackup() { return runExport('quick'); }
+
+/**
+ * 「发送到…」（2026-12-02，ui/backup-dest.js）：选项和密码流程同一键备份，只是最后不下载，而是弹「准备好了」框、
+ * 用户点「发送」时 navigator.share({files})。文件名固定不带日期。分享面板里取消 = 'cancelled'（不记备份时间）。
+ * @returns {Promise<'done'|'cancelled'|'failed'|'busy'>}
+ */
+export function shareBackup() { return runExport('share'); }
+
+/** 字节数 → 给人看的大小 */
+function sizeText(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${Math.round(bytes / 1024 / 1024 * 10) / 10} MB`;
+}
+
+/**
+ * 导出的整个流程（完整 / 一键共用）：读快照 → 拼备份对象 → （完整：弹对话框；一键：按上次的选择，必要时只问密码）→ run 生成并下载 → 提示 → 记下时间和指纹。
+ * @param {'full'|'quick'|'share'} mode   share = 「发送到…」：选项同 quick，最后交给系统分享面板
+ */
+async function runExport(mode) {
     if (exporting) return 'busy';
     exporting = true;
     // 这几个变量里会有明文的备份和 key：只在这个函数里、只活到下载完成
     let full = null, secrets = [];
     try {
+        // 备份文件夹（ui/backup-dest.js）：连着就往里写（「发送到…」除外）。一键备份不一定弹框：写文件夹要的权限必须趁这次点击的激活还在时要
+        // （后面读快照、加密、压缩都是异步的，等做完激活可能已经过期）。结果这里不用：写之前 writeToDir 会再查一次，没有就退回下载
+        const dir = mode !== 'share' && dirAvailable() ? await getDir() : null;
+        if (dir && mode === 'quick') await dirPermission(dir, 'readwrite');
+        const quickLike = mode === 'quick' || mode === 'share';
         const ro = persist.readOnly || persist.stopped;
         if (!ro && !await flushNow()) { toast('当前内容没能保存，已取消备份（不然备份的不是最新的）', 'error'); return 'failed'; }
         const keys = await store.keys('');
+        // 提醒备份用（ui/backup-remind.js）：读快照之前的时间和数据指纹。读不出指纹不挡备份（下次提醒最多多提醒一次）
+        const startedAt = Date.now();
+        let sig = '';
+        try { sig = await dataFingerprint(keys); } catch (e) { console.warn('算数据指纹失败（不影响备份）', e?.message ?? e); }
         const entries = await readSnapshot(keys.filter(isBackupKey));
         // 旧版本的数据只看在不在，不读（可能很大），也不导出
         for (const k of keys.filter(isLegacyKey)) entries[k] = null;
@@ -220,9 +280,19 @@ export async function exportAll() {
             // 不再记 refEndpoints（「聊天 / 记忆用的模型指向哪个接口地址」）：接口和模型是当前在用的选择，不进备份
             const eps = endpointsForExport(await exportEndpointsForBackup());
             if (eps.length) full.endpoints = eps;
+            // 正在用的接口 + 模型（2026-12-03，backup-selection.js）：只记地址和模型名，不记 id、不含 key；
+            // 只在网页版、带了接口列表时写。读不到接口列表就不写这一块（不影响别的）
+            if (kind === 'direct' && eps.length) {
+                try {
+                    const sel = selectionForBackup({ chat: entries.global?.chatModel, memory: entries.global?.memory?.modelRef, phone: entries[PHONE_KEY]?.modelRef },
+                        await listEndpoints(), eps);
+                    if (sel) full.selection = sel;
+                } catch (e) { console.warn('没记下正在用的接口和模型（不影响备份）', e?.message ?? e); }
+            }
         } catch (e) {
             epError = `读不到接口列表（${e?.message ?? e}），这次备份不含接口`;
             delete full.endpoints;
+            delete full.selection;
         }
         // 用户自己加的图片搜索接口（2026-11-29，types.js「图片搜索接口」）：key 存在这个浏览器里（两种版本都是），跟着「接口和 key」这一套走——
         // 带 key 就算进 secrets（hasKeys → 必须设密码、整个文件加密），不加密时把 key 去掉。读不到就不带，在对话框里说一句
@@ -233,6 +303,7 @@ export async function exportAll() {
             epError = (epError ? epError + '；' : '') + '读不到图片搜索接口，这次备份不含它们';
             delete full.imgSearch;
         }
+        // secrets：备份对象里所有的 key。就算这次选了「不带 key」（下面 run 里去掉），也照样拿它们在要下载的文本里搜一遍
         secrets = [...(full.endpoints ?? []), ...(full.imgSearch ?? [])].map(e => e.apiKey).filter(k => typeof k === 'string' && k);
         const n = countBackup(full);
         // 表情包：导出框里一个勾（默认勾着，用户定的）。取消勾选时 run 里把 phone 字段换成不带表情的那份。
@@ -240,53 +311,85 @@ export async function exportAll() {
         const stickerInfo = { count: n.phone.stickers + n.phone.photos, stickers: n.phone.stickers, photos: n.phone.photos, bytes: stickersBytes(full.phone) + photosBytes(full.phone) };
         const hasKeys = secrets.length > 0;
         const canEncrypt = cryptoAvailable();
+        // 压缩（2026-12-02，types.js「备份文件的压缩」）：浏览器有 CompressionStream 就压；没有就和以前一样不压
+        const canGzip = compressionAvailable();
         // 音乐和书（2026-11-30）：导出框里各一个勾（默认勾着、可以取消；没有就不显示）。勾了任何一个 = 导出的是 zip（ui/media-backup.js）
         const media = await mediaInfo();
-        if (hasKeys && !canEncrypt) {
+        if (mode === 'full' && hasKeys && !canEncrypt) {
             toast('这个浏览器现在不能加密（需要用 https:// 或 localhost / 127.0.0.1 打开页面）。备份里有 API key，不加密不能导出，所以没有导出。', 'error');
             return 'failed';
         }
 
-        const result = await askExport({ n, hasKeys, server: kind === 'server', epError, canEncrypt, readOnly: persist.readOnly, stickers: stickerInfo, media,
-            run: async (password, { withStickers = true, withMusic = false, withBooks = false, setBusyText } = {}) => {
+        /**
+         * 生成并下载。不改 full（对话框里出错可以改了选项再试，每次都从 full 重新拼）。
+         * withKeys：带不带 key（没有 key 时无所谓）。不带 = 接口和图片搜索接口里的 apiKey 去掉，文件照样可以加密或不加密。
+         * toDir：写进备份文件夹（dir）而不是下载。
+         * 返回 {error} = 没下载（留在对话框里 / 提示出来）；{value} = 已交给浏览器下载 / 已写进文件夹 / （share）已生成、等着发送
+         */
+        const run = async (password, { withStickers = true, withMusic = false, withBooks = false, withKeys = true, toDir = false, setBusyText } = {}) => {
+            /**
+             * 最后一步：把生成好的文件放到该去的地方（2026-12-02 之前这里就是 download）。返回 value 里和去处有关的几项：
+             *   name / bytes：最终的文件名和大小；dir：写进了哪个文件夹（名字）；kept：上一份改名留着了；dirFailed：没写进文件夹的原因（已改为下载）；
+             *   share：等着发送的 File（固定文件名）、dlName：要改为下载时用的带日期的名字
+             */
+            const deliver = async (name, blob) => {
+                if (mode === 'share') {
+                    const fixed = undatedName(name);
+                    return { name: fixed, bytes: blob.size, dlName: name, share: new File([blob], fixed, { type: mimeOf(fixed) }) };
+                }
+                if (toDir && dir) {
+                    const w = await writeToDir(dir, undatedName(name), blob);
+                    if (w.ok) return { name: w.name, bytes: w.bytes, dir: w.dir, kept: w.kept };
+                    download(name, blob);
+                    return { name, bytes: blob.size, dirFailed: w.why };
+                }
+                download(name, blob);
+                return { name, bytes: blob.size };
+            };
+            // 写文件夹要的权限趁这次点击（对话框的确认 / 次要按钮）的激活还在时先要：下面加密、压缩完再要可能已经过期
+            if (toDir && dir) await dirPermission(dir, 'readwrite');
+            const keysIn = hasKeys && withKeys;
+            const b = { ...full };
             if (!withStickers && stickerInfo.count) {
                 const phone = phoneForBackup(entries, { stickers: false });
-                if (phone) full.phone = phone; else delete full.phone;
+                if (phone) b.phone = phone; else delete b.phone;
             }
-            // 没设密码 = 明文文件：只有不含 key 时才允许走到这里（对话框已经拦过，这里再拦一次）
-            if (!password && hasKeys) return { error: '这个备份里有 API key，必须设密码' };
-            if (!password && full.endpoints) full.endpoints = full.endpoints.map(({ apiKey: _k, ...rest }) => rest);
-            if (!password && full.imgSearch) full.imgSearch = full.imgSearch.map(({ apiKey: _k, ...rest }) => rest);
-            let text = JSON.stringify(full);
+            // 没设密码 = 明文文件：只有不带 key 时才允许走到这里（对话框已经拦过，这里再拦一次）
+            if (!password && keysIn) return { error: '这个备份里有 API key，必须设密码' };
+            if (!keysIn && b.endpoints) b.endpoints = b.endpoints.map(({ apiKey: _k, ...rest }) => rest);
+            if (!keysIn && b.imgSearch) b.imgSearch = b.imgSearch.map(({ apiKey: _k, ...rest }) => rest);
+            let text = JSON.stringify(b);
             let out;
             if (password) {
-                const file = await encryptBackup(text, password, { hasKeys, now });
+                // 先压缩再加密（version 2）；浏览器不支持压缩时 encryptBackup 自己退回不压缩（version 1）
+                const file = await encryptBackup(text, password, { hasKeys: keysIn, now, compress: canGzip });
                 out = JSON.stringify(file);
             } else {
                 out = text;
             }
             text = null;
             // 最后一道检查（规则见 backup.js exportSelfCheck：结构断言为主，只在非密文部分搜 key）。
-            // 控制台只记原因代号，不记 key、不记文件内容
-            const why = exportSelfCheck(out, { encrypted: !!password, hasKeys, secrets, plain: full });
+            // 控制台只记原因代号，不记 key、不记文件内容。明文要压缩的：检查的是压缩前的原文，压完再当场解一遍核对（gzipVerified）
+            const why = exportSelfCheck(out, { encrypted: !!password, hasKeys: keysIn, secrets, plain: b });
             if (why) {
                 console.error('备份下载前自检没通过：', why);
                 // 明文备份里有名为 apiKey 的字段：多半是用户的内容里恰好有这么个字段（比如一个叫 apiKey 的全局变量，
                 // 或导入的卡 / 世界书里带着），不是接口的 key 漏了出来。说清楚是哪一类内容、怎么办；自检本身不放宽
                 if (why === 'apikey-field') {
-                    const place = apiKeyFieldPlace(full) ?? '备份的内容';
+                    const place = apiKeyFieldPlace(b) ?? '备份的内容';
                     return { error: `为了安全没有下载：${place}里有一个名叫 apiKey 的字段，看起来像 API key，不能放进不加密的文件。`
                         + `可以设一个密码加密导出；或者到对应的地方把它改个名字（或删掉）再导出。` };
                 }
                 // 预设里还带着酒馆的连接信息（buildBackup 已经去掉了，走到这里说明哪条路漏了）：只说预设名和类别，不说值
                 if (why === 'preset-sensitive') {
-                    const p = presetSensitivePlace(full);
+                    const p = presetSensitivePlace(b);
                     return { error: `为了安全没有下载：预设${p ? `「${p.name}」` : ''}里还带着酒馆的连接信息（${p ? p.categories.join('、') : '反代地址 / 密码等'}），不应该出现在备份里。这是程序的问题，请反馈` };
                 }
                 return { error: '为了安全没有下载：检查发现要下载的内容里可能带有未加密的 key。这是程序的问题，请反馈' };
             }
-            const innerName = backupFileName(now, { hasKeys, encrypted: !!password });
-            // 带音乐 / 书：zip（里面那份普通备份就是上面自检过的 out，一字不改）；都没勾 = 和以前一模一样的单个文件
+            const np = countPhone(b.phone);
+            const innerName = backupFileName(now, { hasKeys: keysIn, encrypted: !!password });
+            // 带音乐 / 书：zip（里面那份普通备份就是上面自检过的 out，一字不改；明文不另外 gzip，zip 自己对它用 deflate）；都没勾 = 单个文件
             if ((withMusic && media.tracks) || (withBooks && media.books)) {
                 let z;
                 try {
@@ -297,19 +400,105 @@ export async function exportAll() {
                     throw e;
                 }
                 out = null;
-                download(zipNameFor(innerName), z.blob);
-                return { value: { encrypted: !!password, zip: true, tracks: z.tracks, books: z.books, missing: z.missing } };
+                const d = await deliver(zipNameFor(innerName), z.blob);
+                return { value: { encrypted: !!password, keysIn, np, ...d, zip: true, tracks: z.tracks, books: z.books, missing: z.missing } };
             }
-            download(innerName, out);
-            return { value: { encrypted: !!password } };
-        } });
-        if (!result) return 'cancelled';   // 取消：什么都不下载（对话框里导出出错时用户只能改了再试或取消，所以出错没下载也落到这里）
+            // 明文单文件：gzip（.json.gz）。加密的已经在里面压过了，外面照旧是 JSON 容器（.json）
+            if (!password && canGzip) {
+                const bytes = await gzipVerified(out);
+                out = null;
+                const name = backupFileName(now, { hasKeys: false, encrypted: false, gzip: true });
+                const d = await deliver(name, new Blob([bytes], { type: 'application/gzip' }));
+                return { value: { encrypted: false, keysIn, np, ...d } };
+            }
+            const blob = new Blob([out], { type: 'application/json' });
+            out = null;
+            const d = await deliver(innerName, blob);
+            return { value: { encrypted: !!password, keysIn, np, ...d } };
+        };
 
-        const np = countPhone(full.phone);
+        let result;
+        const prev = loadPrefs();
+        let plan = null;
+        if (mode === 'full') {
+            result = await askExport({ n, hasKeys, server: kind === 'server', epError, canEncrypt, readOnly: persist.readOnly, stickers: stickerInfo, media, dirName: dir?.name ?? '',
+                run: async (password, o) => {
+                    const r = await run(password, { ...o, toDir: !!dir && o.toDir });
+                    // 记下这次的选择（一键备份按它走）：只记勾选项和「设没设密码」，【不记密码】；对话框里没出现的勾沿用上一次
+                    if (r?.value) savePrefs(prefsAfterFull({ encrypt: !!password, keys: hasKeys ? r.value.keysIn : undefined,
+                        music: media.tracks ? o.withMusic : undefined, books: media.books ? o.withBooks : undefined, stickers: stickerInfo.count ? o.withStickers : undefined }, prev));
+                    return r;
+                } });
+            if (!result) return 'cancelled';   // 取消：什么都不下载（对话框里导出出错时用户只能改了再试或取消，所以出错没下载也落到这里）
+        } else {
+            plan = quickPlan(prev, { hasKeys, tracks: media.tracks, books: media.books, stickers: stickerInfo.count });
+            const opts = { withStickers: plan.withStickers, withMusic: plan.withMusic, withBooks: plan.withBooks, toDir: !!dir };
+            if (plan.password && !canEncrypt) {
+                toast('这个浏览器现在不能加密（需要用 https:// 或 localhost / 127.0.0.1 打开页面），按上次的选择这次要加密，所以没有备份。可以用「完整备份…」选不加密。', 'error');
+                return 'failed';
+            }
+            if (!plan.password) {
+                if (opts.withMusic || opts.withBooks) toast(`正在${mode === 'share' ? '准备备份' : '一键备份'}…（带着音乐 / 书，要一会儿）`);
+                const r = await run('', { ...opts, withKeys: false });
+                if (r?.error) { toast(r.error, 'error'); return 'failed'; }
+                result = r.value;
+                // 第一次用：把默认的选择记下来（之后就不再说「带 key / 音乐 / 书请用完整备份」）
+                if (plan.first) savePrefs(prefsAfterFull({ encrypt: false }, null));
+            } else {
+                result = await askQuickPassword({ withKeys: plan.withKeys, n, where: mode === 'share' ? 'share' : dir ? 'dir' : 'download', busyText: opts.withMusic || opts.withBooks ? '正在加密、打包…（音乐多时要一会儿）' : '正在加密…（手机上可能要一两秒）',
+                    run: (password, { setBusyText } = {}) => run(password, { ...opts, withKeys: plan.withKeys, setBusyText }),
+                    runPlain: ({ setBusyText } = {}) => run('', { ...opts, withKeys: false, setBusyText }) });
+                if (!result) return 'cancelled';
+            }
+        }
+        // 「发送到…」：文件已经生成好了（result.share）。先对【实际这个文件】问 canShare（.json.gz / .zip 在有的平台不让分享）——不行就直接下载并说明；
+        // 行就弹「准备好了」框，在用户那次点击里调 navigator.share（生成是异步的，原来那次点击的激活多半已经过期）。
+        // 分享面板里取消 / 框里点取消 = 'cancelled'，不记备份时间；「改为下载」= 下载（带日期的名字），算备份过
+        let shareHow = '';
+        if (mode === 'share') {
+            const file = result.share;
+            result.share = null;
+            if (!canShareFile(file)) {
+                download(result.dlName, file);
+                shareHow = 'unsupported';
+            } else {
+                const a = await askShare(file);
+                if (a === 'cancelled') return 'cancelled';
+                if (a === 'download') download(result.dlName, file);
+                shareHow = a;
+            }
+            if (shareHow !== 'shared') result.name = result.dlName;
+        }
+        noteBackupDone({ at: startedAt, sig });
+
+        const np = result.np;
+        const size = sizeText(result.bytes);
+        // 去处那一句（2026-12-02）：写进了文件夹 / 没写进去改为下载 / 发送了 / 普通下载
+        const fileBit = result.dir ? `已存到 ${result.dir}/${result.name}（${size}）${result.kept ? '，上一次的那份改名留着（…-上一份）' : ''}`
+            : shareHow === 'shared' ? `已交给「发送到…」：${result.name}（${size}），请确认它存好了`
+            : `文件：${result.name}（${size}）`;
+        const whereBits = [];
+        if (result.dirFailed) whereBits.push(`没能存进备份文件夹（${result.dirFailed}），已改为普通下载`);
+        if (shareHow === 'unsupported') whereBits.push('这个浏览器不让「发送到…」这种文件，已改为普通下载');
+        if (quickLike) {
+            const head = mode === 'share' ? '备份完成。' : '一键备份完成。';
+            const bits = [`${head}${fileBit}${result.encrypted ? '，已用你的密码加密' : ''}`, ...whereBits];
+            if (hasKeys && !result.keysIn) bits.push('没有带 API key');
+            if (result.zip) bits.push(`${[result.tracks ? `${result.tracks} 首歌` : '', result.books ? `${result.books} 本书` : ''].filter(Boolean).join('、') || '音乐和书'}在 .zip 里，不加密`);
+            else if (media.tracks || media.books) bits.push('没有带音乐和书');
+            if (np.stickersOmitted || np.photosOmitted) bits.push('没有带表情包和聊天图片');
+            if (plan?.first) bits.push('这是按默认（不带 key、不带音乐和书、不加密）备份的；带 key / 音乐 / 书请用「完整备份…」，之后一键备份会按那次的选择来');
+            if (built.orphanChats) bits.push(`${built.orphanChats} 个存档找不到所属的角色卡（界面上也看不到），没有备份`);
+            if (epError) bits.push(epError);
+            if (persist.readOnly) bits.push('这个标签页是只读的：备份的是存储里已经保存的内容');
+            toast(bits.join('；'), 'ok');
+            return 'done';
+        }
         const phoneBit = np.sessions || np.presets || np.stickers || np.wallpapers || np.profile
             ? `、手机里的 ${np.sessions} 个会话${np.presets ? `、${np.presets} 个聊天预设` : ''}${np.stickers ? `、${np.stickers} 个表情` : ''}${np.wallpapers ? '、壁纸' : ''}${np.profile ? '、个人资料' : ''}` : '';
-        const bits = [`已备份 ${n.cards} 张卡、${n.chats} 个存档、${n.presets} 个预设${n.global ? '、全局设置' : ''}${phoneBit}${n.endpoints ? `、${n.endpoints} 个接口${hasKeys ? `（${n.keys} 个带 API key）` : kind === 'server' ? '（不含 API key）' : ''}` : ''}`
-            + (n.imgSearch ? `、${n.imgSearch} 个图片搜索接口${n.searchKeys ? (result.encrypted ? `（${n.searchKeys} 个带 key）` : '') : ''}` : '')
+        const keysShown = hasKeys && result.keysIn;
+        const bits = [`已备份 ${n.cards} 张卡、${n.chats} 个存档、${n.presets} 个预设${n.global ? '、全局设置' : ''}${phoneBit}${n.endpoints ? `、${n.endpoints} 个接口${keysShown ? `（${n.keys} 个带 API key）` : hasKeys ? '（这次没带 API key）' : kind === 'server' ? '（不含 API key）' : ''}` : ''}`
+            + (n.imgSearch ? `、${n.imgSearch} 个图片搜索接口${n.searchKeys ? (keysShown ? `（${n.searchKeys} 个带 key）` : '') : ''}` : '')
             + (result.encrypted ? '，文件已用你的密码加密' : '，文件没有加密')];
         if (result.zip) {
             bits.push(`下载的是一个 .zip：${[result.tracks ? `${result.tracks} 首歌` : '', result.books ? `${result.books} 本书` : ''].filter(Boolean).join('、') || '音乐和书'}放在里面，不加密`
@@ -323,11 +512,12 @@ export async function exportAll() {
         if (built.orphanChats) bits.push(`${built.orphanChats} 个存档找不到所属的角色卡（界面上也看不到），没有备份`);
         if (epError) bits.push(epError);
         if (persist.readOnly) bits.push('这个标签页是只读的：备份的是存储里已经保存的内容，这个页面上没保存的改动不在里面');
+        bits.push(...whereBits, fileBit);
         toast(bits.join('；'), 'ok');
         return 'done';
     } catch (e) {
         console.error('备份失败', e?.message ?? e);
-        toast(`备份失败：${e instanceof BackupCryptoError ? e.message : (e?.message ?? e)}`, 'error');
+        toast(`备份失败：${e instanceof BackupCryptoError || e instanceof GzipError ? e.message : (e?.message ?? e)}`, 'error');
         return 'failed';
     } finally {
         full = null; secrets = [];
@@ -336,12 +526,46 @@ export async function exportAll() {
 }
 
 /**
+ * 一键备份的密码框（上次带了 key / 设了密码时）：只有两个密码框，规则和完整对话框一样（两遍一致；带 key 时至少 8 位）。
+ * 次要按钮：带 key 时「这次不带 key，直接备份」，否则「这次不加密，直接备份」——都是去掉 key、不加密、直接下载。
+ * 返回 run 的 value，取消返回 null。密码只在输入框里，关框时清空（workDialog）。
+ */
+function askQuickPassword({ withKeys, n, busyText, run, runPlain, where = 'download' }) {
+    const { inputs: [pw1, pw2], toggle } = passwordInputs([
+        { fk: 'bkq-pw1', label: '密码', autocomplete: 'new-password' },
+        { fk: 'bkq-pw2', label: '再输一遍密码', autocomplete: 'new-password' },
+    ]);
+    const what = withKeys ? `上次的备份带着 API key（${[n.keys ? `${n.keys} 个接口` : '', n.searchKeys ? `${n.searchKeys} 个图片搜索接口` : ''].filter(Boolean).join('、')}），所以要设密码加密，密码至少 ${MIN_PW_WITH_KEYS} 位。`
+        : '上次的备份设了密码，这次也加密。';
+    return workDialog({
+        label: where === 'share' ? '发送到…' : '一键备份', fk: 'bkq-dialog', okFk: 'bkq-confirm', cancelFk: 'bkq-cancel',
+        okText: where === 'share' ? '加密' : where === 'dir' ? '加密并存到文件夹' : '加密并下载',
+        body: [
+            h('p', { class: 'imp-lead', 'data-fk': 'bkq-lead' }, `${what}其它选项和上次一样（要改请用「完整备份…」）。`),
+            h('div', { class: 'bkx-pwrow' }, h('label', null, h('span', null, '密码'), pw1), h('label', null, h('span', null, '再输一遍'), pw2), toggle),
+            h('p', { class: 'bkx-warn' }, '忘了密码，这个备份就打不开，没有任何找回办法。密码不会保存在任何地方。'),
+        ],
+        busyText, focusEl: pw1,
+        alt: { text: withKeys ? '这次不带 key，直接备份' : '这次不加密，直接备份', fk: 'bkq-plain', run: runPlain },
+        validate: () => {
+            const a = pw1.value, b = pw2.value;
+            if (!a) return '请输入密码';
+            if (a !== b) return '两次输入的密码不一样';
+            if (withKeys && pwLen(a) < MIN_PW_WITH_KEYS) return `密码太短：含 API key 的备份，密码至少 ${MIN_PW_WITH_KEYS} 位`;
+            return null;
+        },
+        run: ({ setBusyText } = {}) => run(pw1.value, { setBusyText }),
+    });
+}
+
+/**
  * 导出对话框。返回 run 的 value（成功下载），取消返回 null。
  * @param {{n: ReturnType<typeof countBackup>, hasKeys: boolean, server: boolean, epError: string, canEncrypt: boolean, readOnly: boolean,
  *          stickers: {count: number, stickers?: number, photos?: number, bytes: number},   count = 表情 + 聊天图片（2026-11-29，同一个勾）
- *          run: (password: string, opts: {withStickers: boolean}) => Promise<{error?: string, value?: any}>}} o
+ *          run: (password: string, opts: {withStickers: boolean, withMusic: boolean, withBooks: boolean, withKeys: boolean}) => Promise<{error?: string, value?: any}>}} o
+ * 「带上 API key」的勾（2026-12-02）：有 key 时才出现，默认勾着（和以前一样：带 key、必须设密码）；取消 = 这次不带 key，密码可以留空。
  */
-function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers, media = { tracks: 0, trackBytes: 0, books: 0, bookBytes: 0 }, run }) {
+function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers, media = { tracks: 0, trackBytes: 0, books: 0, bookBytes: 0 }, dirName = '', run }) {
     const { inputs: [pw1, pw2], toggle } = passwordInputs([
         { fk: 'bkx-pw1', label: '密码', autocomplete: 'new-password' },
         { fk: 'bkx-pw2', label: '再输一遍密码', autocomplete: 'new-password' },
@@ -355,6 +579,10 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
     const mb = Math.max(0.1, Math.round(stickers.bytes / 1024 / 1024 * 10) / 10);
     const stickerBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-stickers', checked: true });
     stickerBox.checked = true;
+    // 带不带 key 的勾（有 key 才显示，默认勾着）
+    const keyBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-keys', checked: true });
+    keyBox.checked = true;
+    const keysOn = () => hasKeys && keyBox.checked;
     // 音乐和书的两个勾（2026-11-30，默认勾着、可以取消；没有就不显示）。勾了任何一个，导出的就是 zip，下面那句说明跟着显示
     const toMb = b => Math.max(0.1, Math.round(b / 1024 / 1024 * 10) / 10);
     const musicBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-music', checked: true });
@@ -368,6 +596,7 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
     syncZipNote();
     const body = [
         h('p', { class: 'imp-sum', 'data-fk': 'bkx-sum' }, sum),
+        hasKeys ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-keys-row' }, keyBox, h('span', null, '带上 API key（必须设密码加密）')) : null,
         stickers.count ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-stickers-row' }, stickerBox, h('span', null, !stickers.photos
             ? `带上表情包（${stickers.count} 个，约 ${mb} MB）`
             : `带上表情包和聊天图片（${stickers.stickers ? `${stickers.stickers} 个表情、` : ''}${stickers.photos} 张图片，约 ${mb} MB）`)) : null,
@@ -376,42 +605,57 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
         media.tracks || media.books ? zipNote : null,
         h('p', { class: 'dim imp-note' }, '用来换设备（电脑 ↔ 手机、换浏览器、从本地版搬到网页版）。文件只保存在你自己的设备上，SmallTalk 不会上传到任何地方。'),
     ];
+    // 连着备份文件夹（2026-12-02，ui/backup-dest.js）：一个勾，默认勾着 = 存进文件夹（固定文件名、覆盖写）；取消 = 这次照常下载
+    const dirBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-to-dir', checked: true });
+    dirBox.checked = true;
+    if (dirName) body.splice(1, 0, h('label', { class: 'bkx-show', 'data-fk': 'bkx-to-dir-row' }, dirBox, h('span', null, `存到备份文件夹「${dirName}」（覆盖上次的，上次的改名留着）`)));
     if (readOnly) body.push(h('p', { class: 'dim imp-note' }, '这个标签页是只读的：备份的是存储里已经保存的内容。'));
     if (epError) body.push(h('p', { class: 'bkx-warn' }, epError));
+    // 有 key 时的两句：勾着「带上 API key」= 必须设密码的警告；取消勾 = 说明这次不带
+    const keysWarn = hasKeys ? h('p', { class: 'bkx-warn', 'data-fk': 'bkx-keys-warn' },
+        `这个备份里有 ${[n.keys ? `${n.keys} 个接口的 API key` : '', n.searchKeys ? `${n.searchKeys} 个图片搜索接口的 key` : ''].filter(Boolean).join('、')}，所以必须设密码：整个文件（卡、聊天、预设、设置、接口和 key）都会用这个密码加密。密码至少 ${MIN_PW_WITH_KEYS} 位。`) : null;
+    const keysOffNote = hasKeys ? h('p', { class: 'dim imp-note', 'data-fk': 'bkx-keys-off-note' }, '这次不带 API key：备份里的接口只有名字、地址和模型名单，换设备后要重新填 key。') : null;
     if (hasKeys) {
-        body.push(h('p', { class: 'bkx-warn', 'data-fk': 'bkx-keys-warn' },
-            `这个备份里有 ${[n.keys ? `${n.keys} 个接口的 API key` : '', n.searchKeys ? `${n.searchKeys} 个图片搜索接口的 key` : ''].filter(Boolean).join('、')}，所以必须设密码：整个文件（卡、聊天、预设、设置、接口和 key）都会用这个密码加密。密码至少 ${MIN_PW_WITH_KEYS} 位。`));
+        body.push(keysWarn, keysOffNote);
     } else if (server) {
         body.push(h('p', { class: 'bkx-note', 'data-fk': 'bkx-server-note' },
             '这个版本（本地服务版）的 API key 保存在本机程序里，不会进备份；换设备后需要到手机 Settings 的「接口」页重新填。备份里的接口只有名字、地址和模型名单。'));
     } else if (n.endpoints) {
         body.push(h('p', { class: 'dim imp-note' }, '这些接口都没有填 API key，备份里只有名字、地址和模型名单。'));
     }
+    const blankNote = h('p', { class: 'dim imp-note', 'data-fk': 'bkx-blank-note' }, '密码可以留空：留空就是不加密的普通备份文件（压缩过，但任何拿到它的人都能解开、直接看到里面的聊天记录）。');
+    const forget = h('p', { class: 'bkx-warn', 'data-fk': 'bkx-forget' });
+    const syncKeys = () => {
+        if (keysWarn) keysWarn.hidden = !keysOn();
+        if (keysOffNote) keysOffNote.hidden = keysOn();
+        blankNote.hidden = keysOn();
+        forget.textContent = '忘了密码，这个备份就打不开，没有任何找回办法。密码不会保存在任何地方（这个页面、浏览器、文件里都没有）。'
+            + (keysOn() ? '含 API key 的文件即使加密了，也不要发给别人。' : '');
+    };
+    keyBox.addEventListener('change', syncKeys);
+    syncKeys();
     if (canEncrypt) {
         body.push(
             h('div', { class: 'bkx-pwrow' }, h('label', null, h('span', null, '密码'), pw1), h('label', null, h('span', null, '再输一遍'), pw2), toggle),
-            hasKeys ? null : h('p', { class: 'dim imp-note' }, '密码可以留空：留空就是不加密的普通 JSON 文件，任何拿到它的人都能直接看到里面的聊天记录。'),
-            h('p', { class: 'bkx-warn', 'data-fk': 'bkx-forget' },
-                '忘了密码，这个备份就打不开，没有任何找回办法。密码不会保存在任何地方（这个页面、浏览器、文件里都没有）。'
-                + (hasKeys ? '含 API key 的文件即使加密了，也不要发给别人。' : '')));
+            blankNote, forget);
     } else {
         // 不含 key 才会走到这里（含 key 又不能加密时 exportAll 已经拒绝了）
-        body.push(h('p', { class: 'bkx-note' }, '这个浏览器现在不能加密（页面不是用 https:// 或 localhost / 127.0.0.1 打开的），只能导出不加密的普通 JSON 文件。'));
+        body.push(h('p', { class: 'bkx-note' }, '这个浏览器现在不能加密（页面不是用 https:// 或 localhost / 127.0.0.1 打开的），只能导出不加密的普通备份文件。'));
     }
     return workDialog({
-        label: '备份全部数据', fk: 'bkx-export-dialog', body, okText: '备份并下载', okFk: 'bkx-confirm', cancelFk: 'bkx-cancel',
+        label: '完整备份', fk: 'bkx-export-dialog', body, okText: dirName ? '备份' : '备份并下载', okFk: 'bkx-confirm', cancelFk: 'bkx-cancel',
         busyText: media.tracks || media.books ? '正在加密、打包…（音乐多时要一会儿）' : '正在加密…（手机上可能要一两秒）',
         focusEl: canEncrypt ? pw1 : null,
         validate: () => {
             if (!canEncrypt) return null;
             const a = pw1.value, b = pw2.value;
-            if (hasKeys && !a) return '这个备份里有 API key，必须设密码';
+            if (keysOn() && !a) return '这个备份里有 API key，必须设密码';
             if (a !== b) return '两次输入的密码不一样';
-            if (hasKeys && pwLen(a) < MIN_PW_WITH_KEYS) return `密码太短：含 API key 的备份，密码至少 ${MIN_PW_WITH_KEYS} 位`;
+            if (keysOn() && pwLen(a) < MIN_PW_WITH_KEYS) return `密码太短：含 API key 的备份，密码至少 ${MIN_PW_WITH_KEYS} 位`;
             return null;
         },
         run: ({ setBusyText } = {}) => run(canEncrypt ? pw1.value : '', { withStickers: !stickers.count || stickerBox.checked,
-            withMusic: !!media.tracks && musicBox.checked, withBooks: !!media.books && booksBox.checked, setBusyText }),
+            withMusic: !!media.tracks && musicBox.checked, withBooks: !!media.books && booksBox.checked, withKeys: keysOn(), toDir: !!dirName && dirBox.checked, setBusyText }),
     });
 }
 
@@ -420,7 +664,7 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
 /** 现在能不能恢复：和存档操作、预设操作的拒绝条件一致 */
 function importBlocked() {
     if (persist.stopped) return STOPPED_TEXT;
-    if (persist.readOnly) return '存储处于只读状态（见页面顶上的说明），不能恢复';
+    if (persist.readOnly) return readOnlyText();
     if (ui.busy) return '正在生成回复，等它结束（或点「停止」）再恢复';
     // 手机里正在回复：它结束时要写回会话，不能和恢复的写入事务交错（RP 和手机的生成是分开的两个标记）
     if (isPhoneBusy()) return '手机里正在回复，等它结束再恢复';
@@ -462,7 +706,8 @@ async function localPhoneSettings() {
 /** 三样设置在弹框里的叫法（顺序和 backup.js SETTING_KEYS 一致） */
 // phoneWallpaper：手机的三张壁纸（不在 global 里，在 'phone' 记录里；也是「设置」，并进同一句问话，用户 2026-11-28 定的）
 // phoneProfile：手机里的个人资料（网名、签名、头像；同样并进这句问话，用户 2026-11-29 定的）
-const SETTING_TEXT = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸', phoneProfile: '手机个人资料' };
+// phoneChat：手机「规则」一节的九个开关 + 全局默认的聊天预设（2026-12-05，同样并进这句问话）
+const SETTING_TEXT = { memory: '外置记忆设置', contextLimit: '上下文上限', wi: '世界书扫描设置', phoneWallpaper: '手机壁纸', phoneProfile: '手机个人资料', phoneChat: '手机聊天规则和默认聊天预设' };
 
 /**
  * 弹框：恢复到已有数据的浏览器、备份里有可应用的设置时，只问一句「是否应用备份中的……」。
@@ -586,7 +831,15 @@ export async function importBackupFile(file) {
     let media = null;
     try {
         let text;
-        if (await fileIsZip(file)) {
+        // 认文件头（不看扩展名）：PK = zip、1F 8B = gzip（2026-12-02 起的明文备份 .json.gz）、否则当 JSON 文字
+        let fileHead = new Uint8Array(0);
+        try { fileHead = new Uint8Array(await file.slice(0, 4).arrayBuffer()); } catch { /* 读不了：下面 file.text() 会报同样的错 */ }
+        if (isGzipHead(fileHead)) {
+            // 流式解压，边解边数（上限 backup-gzip.js MAX_UNPACKED_BYTES）；坏了 / 截断了 / 太大都说清楚，什么都不写
+            try { text = await gunzipText(file); } catch (e) {
+                return void toast(`没有恢复「${file.name}」：${e instanceof GzipError ? e.message : `解压失败（${e?.message ?? e}）`}。什么都没有写入。`, 'error');
+            }
+        } else if (await fileIsZip(file)) {
             const z = await openMediaZip(file);
             if (!z.ok) return void toast(`没有恢复「${file.name}」：${z.error}。什么都没有写入。`, 'error');
             media = z;
@@ -620,7 +873,7 @@ export async function importBackupFile(file) {
             // 手机的壁纸和个人资料也是设置：备份里有、而且和这里的不一样，才算「一样可以应用的设置」
             const localPhone = await localPhoneSettings();
             const keys = [...settingsInBackup(backup.global), ...(wallpaperChanges(backup.phone, localPhone).length ? ['phoneWallpaper'] : []),
-                ...(profileChanged(backup.phone, localPhone) ? ['phoneProfile'] : [])];
+                ...(profileChanged(backup.phone, localPhone) ? ['phoneProfile'] : []), ...(chatSettingsChanged(backup.phone, localPhone) ? ['phoneChat'] : [])];
             if (keys.length) {
                 const choice = await askSettings(backup, keys);
                 if (!choice) return;
@@ -639,7 +892,7 @@ export async function importBackupFile(file) {
         }
         const { plan, switchTo } = result;
         // 接口：和卡 / 存档的写入互不相干，放在它们成功之后；失败只影响接口这一项。
-        // 聊天 / 记忆用的模型不会因此改指到新建的接口上（当前选择不从备份拿）
+        // 聊天 / 记忆 / 手机用的模型只在本机那一处还空着、备份里记了 selection 时才指到（新建的或同地址的）接口上（applyBackupSelection）
         const ep = backup.endpoints ? await importEndpoints(backup.endpoints) : null;
         delete backup.endpoints;   // 里面可能有 key：用完就丢
         // 图片搜索接口（2026-11-29）：同接口，放在内容写成之后、失败只影响它这一项；新加的先关着（开关是当前选择，不从备份拿）
@@ -647,11 +900,17 @@ export async function importBackupFile(file) {
         delete backup.imgSearch;   // 同上
         const isText = isr ? imgSearchSummaryText(isr) : '';
         // 选择器、顶栏告警用的是接口列表的缓存（model-picker.js）：新建了接口要重读一次，不然要刷新页面才选得到它们，
-        // 顶栏还会说「还没添加接口」——而恢复后聊天用的接口和模型正是要用户自己去选的
+        // 顶栏还会说「还没添加接口」——而备份里没记 selection 时，恢复后聊天用的接口和模型正是要用户自己去选的
         if (ep) { try { await refreshEndpoints(); } catch (e) { console.warn('重读接口列表失败', e?.message ?? e); } }
+        // 正在用的接口 + 模型（2026-12-03，backup-selection.js）：接口合并完之后，只给本机还空着的那几处按地址补上
+        const selFilled = backup.selection ? await applyBackupSelection(backup.selection) : [];
+        delete backup.selection;
         plan.summary.notes.push(...parsed.notes);
-        if (fresh) plan.summary.notes.push('当前用的预设、人设、接口和模型没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；'
+        if (fresh) plan.summary.notes.push(selFilled.includes('chat')
+            ? '当前用的预设、人设没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；聊天用的接口和模型已按备份选好'
+            : '当前用的预设、人设、接口和模型没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；'
             + '聊天用的接口和模型请在页面顶部选一下（外置记忆压缩用的在「记忆」页选）');
+        else if (selFilled.length) plan.summary.notes.push('本机还没选的接口和模型按备份补上了');
         if (plan.summary.skipped.length || plan.summary.renamed.length) console.warn('从备份恢复：', { 跳过: plan.summary.skipped, 改名: plan.summary.renamed });
         // 音乐和书：普通那份成功之后才并（一首 / 一本一个事务；失败只记原因、接着下一个；存储满了停下）。同样盖着遮罩、保存照常（它们不经过 state）
         let mediaText = '', mediaBad = false;
@@ -705,6 +964,44 @@ export async function importBackupObject(backup) {
         importing = false;
         reconcileScripts();   // 同 importBackupFile
     }
+}
+
+/**
+ * 备份里的 selection（正在用的接口 + 模型，规则见 backup-selection.js）→ 给本机还空着的那几处补上引用。
+ * 在接口合并（importEndpoints）之后调：新建的接口这时才有 id。主体恢复（doImport）失败时根本走不到这里，所以不会留下半份。
+ * 'global' 和 'phone' 两条记录在【一个事务】里现读、现算、一起写（要么都补上要么都不动）；之后重读进内存。
+ * 和 doImport 一样拿存档锁、暂停普通保存（免得一次带着旧 global 的保存排在后面把它盖掉）。
+ * 失败只记一句（报错文字来自存储层，不含 key；这一块本来也没有 key），不影响已经恢复好的东西。
+ * @returns {Promise<string[]>} 补上了哪几处（'chat' / 'memory' / 'phone'）
+ */
+async function applyBackupSelection(sel) {
+    if (persist.readOnly || persist.stopped) return [];
+    let filled = [];
+    await runArchiveOp(async () => {
+        let endpoints;
+        try { endpoints = await listEndpoints(); } catch (e) { console.warn('读不到接口列表，没有按备份补上正在用的接口和模型', e?.message ?? e); return; }
+        persist.paused = true;
+        try {
+            await flushNow();   // 暂停期间只是等已经在路上的那次写完
+            let fill = null;
+            await store.transact(['global', PHONE_KEY], ([g, rec]) => {
+                fill = planSelectionFill(sel, { global: g, phone: rec }, endpoints);   // transact 可能重跑：每次从头算
+                return [...(fill.global ? [{ set: 'global', value: fill.global }] : []), ...(fill.phone ? [{ set: PHONE_KEY, value: fill.phone }] : [])];
+            });
+            if (fill?.global) await reloadGlobalFromStore();
+            if (fill?.phone) await reloadPhoneFromStore();
+            filled = fill?.filled ?? [];
+        } catch (e) {
+            console.warn('按备份补上正在用的接口和模型失败（别的都已恢复）', e?.message ?? e);
+        } finally {
+            persist.paused = false;
+        }
+    });
+    if (filled.length) {
+        try { await refreshHealth(); } catch { /* 只是顶栏的灯 */ }
+        renderAll();
+    }
+    return filled;
 }
 
 /**
@@ -787,12 +1084,13 @@ async function doImport(backup, { applySettings, fresh }) {
         // 快照里的手机数据就是本机的（恢复期间手机的写入一律被拒：patchPhone 看 persist.paused，phone-store.js 看 restoreActive）
         const phoneLocal = phoneEntriesFrom(snapshot);
         const pp = planPhoneImport(backup.phone, phoneLocal, { newId: uid, now: new Date(), fresh, applyWallpaper: applySettings,
-            applyProfile: applySettings, cardIdMap: plan.maps.cards });
+            applyProfile: applySettings, applyChatSettings: applySettings, cardIdMap: plan.maps.cards });
         plan.summary.phone = pp.summary;
         plan.summary.renamed.push(...pp.summary.renamed);
         plan.summary.skipped.push(...pp.summary.skipped);
         if (pp.wallpaperApplied.length) plan.summary.settingsApplied.push('phoneWallpaper');
         if (pp.profileApplied) plan.summary.settingsApplied.push('phoneProfile');
+        if (pp.summary.chatSettingsApplied) plan.summary.settingsApplied.push('phoneChat');
         const phoneTouched = !!(pp.record || pp.index || pp.sessions.length || pp.images.length || pp.favMerges.length || pp.dropImages.length || pp.moments || pp.calendar);
 
         const sets = [
@@ -982,8 +1280,8 @@ let picker = null;
 /** 备份文件的选择框（第一次用到时才建；放在手机 Settings 的整体备份一节里，测试脚本用 #backup-file-input 找它） */
 function backupPicker() {
     if (!picker) {
-        // .zip：带音乐 / 书的备份（2026-11-30）。是哪一种按文件头认（importBackupFile），这里的 accept 只是选文件框的筛选
-        picker = h('input', { type: 'file', id: 'backup-file-input', accept: '.json,application/json,.zip,application/zip,application/x-zip-compressed', hidden: true });
+        // .zip：带音乐 / 书的备份（2026-11-30）；.gz：压缩的明文备份（2026-12-02）。是哪一种按文件头认（importBackupFile），这里的 accept 只是选文件框的筛选
+        picker = h('input', { type: 'file', id: 'backup-file-input', accept: '.json,application/json,.zip,application/zip,application/x-zip-compressed,.gz,application/gzip,application/x-gzip', hidden: true });
         picker.addEventListener('change', () => {
             const file = picker.files[0];
             picker.value = '';
@@ -993,21 +1291,47 @@ function backupPicker() {
     return picker;
 }
 
+/** 一键备份会怎么做（「备份」页按钮下面那一行小字；按记下的选择算，和 quickBackup 的规矩一致） */
+function quickDesc() {
+    const p = loadPrefs();
+    if (!p) return '一键备份：不带 key、不带音乐和书、不加密，点一下就下载。要带这些请用「完整备份…」，之后一键备份按那次的选择来。';
+    const bits = [p.keys ? '带 key（每次要输密码）' : '不带 key', p.encrypt || p.keys ? '加密' : '不加密',
+        p.music || p.books ? `带${[p.music ? '音乐' : '', p.books ? '书' : ''].filter(Boolean).join('和')}` : '不带音乐和书', p.stickers ? '带表情和图片' : '不带表情和图片'];
+    return `一键备份按上次完整备份的选择：${bits.join('、')}。`;
+}
+
 /** 手机 Settings 的「整体备份」一节（tab-misc.js 每次重画时调用） */
 export function backupSection() {
     const ro = persist.readOnly;
-    const roTip = '存储处于只读状态（另一个标签页正在写，见页面顶上的说明），不能恢复';
+    const roTip = readOnlyText() ?? '这个标签页是只读的，不能恢复';
+    const roBit = ro ? '。这个标签页是只读的：备份的是存储里已经保存的内容' : '';
     return h('div', { class: 'bkx-section', 'data-fk': 'backup-section' },
         h('div', { class: 'section-title' }, '整体备份'),
+        // 最上面两个按钮并排（2026-12-02）：一键备份 = 按上次的选择直接下载；完整备份… = 原来的完整对话框
+        h('div', { class: 'row' },
+            h('button', { class: 'primary', 'data-fk': 'backup-quick', title: '按上次完整备份的选择直接备份（上次设过密码 / 带了 key 时只问密码）' + roBit,
+                onclick: async () => { await quickBackup(); renderQuickDesc(); } }, '一键备份'),
+            h('button', { 'data-fk': 'backup-export', title: '打开完整的备份对话框：选带不带 key、音乐、书、表情图片，设密码' + roBit,
+                onclick: async () => { await exportAll(); renderQuickDesc(); } }, '完整备份…'),
+            // 「发送到…」（2026-12-02）：浏览器能分享备份文件才出现（多半只有 iPhone；ui/backup-dest.js shareAvailable）
+            shareAvailable() ? h('button', { 'data-fk': 'backup-share', title: '按一键备份的选项生成备份，再交给系统的分享面板（iPhone「存储到文件」、安卓的网盘 / 文件管理器）' + roBit,
+                onclick: async () => { await shareBackup(); renderQuickDesc(); } }, '发送到…') : null),
+        h('div', { class: 'dim bkx-quick-desc', 'data-fk': 'backup-quick-desc' }, quickDesc()),
+        // 备份文件夹（2026-12-02）：浏览器不支持时整节不显示
+        destSection(),
         h('div', { class: 'dim bkx-desc' },
             // 说明只留一句「包含什么」（2026-11-23 用户定）；恢复的规矩在恢复时的确认框和结果里说，README 有全文
-            h('div', null, '打包内容包含：角色卡和存档、预设、人设、额外世界书、全局正则、便签、全局变量、接口列表（网页版连 API key 一起，须设密码加密），'
+            h('div', null, '打包内容包含：角色卡和存档、预设、人设、额外世界书、全局正则、便签、全局变量、接口列表（网页版可以连 API key 一起，须设密码加密），'
                 + '以及外置记忆设置、上下文上限、世界书扫描深度。不含当前选用的预设、人设和模型。'
-                + '带上音乐或书时导出的是一个 .zip（音乐和书在里面不加密），否则是一个 .json 文件。')),
+                + '不加密时是一个压缩过的 .json.gz，加密时是 .json；带上音乐或书时导出的是一个 .zip（音乐和书在里面不加密）。')),
         h('div', { class: 'row' },
-            h('button', { 'data-fk': 'backup-export', title: '把全部数据备份成一个 .json 文件（带上音乐或书时是 .zip）' + (ro ? '。这个标签页是只读的：备份的是存储里已经保存的内容' : ''),
-                onclick: () => exportAll() }, '备份全部数据'),
-            h('button', { 'data-fk': 'backup-import', disabled: ro, title: ro ? roTip : '从「备份全部数据」得到的文件恢复（加密的会先问密码）',
+            h('button', { 'data-fk': 'backup-import', disabled: ro, title: ro ? roTip : '从整体备份得到的文件恢复（.json / .json.gz / .zip；加密的会先问密码）',
                 onclick: () => backupPicker().click() }, '从备份恢复'),
             backupPicker()));
+}
+
+/** 备份完之后把那行小字更新成新的选择 */
+function renderQuickDesc() {
+    const el = document.querySelector('[data-fk="backup-quick-desc"]');
+    if (el) el.textContent = quickDesc();
 }

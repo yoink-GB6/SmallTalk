@@ -9,7 +9,6 @@
 //         .ph-statusbar           假状态栏（statusbar.js）；电脑上也是拖动手机的把手
 //         .ph-views               可切换的子视图，同一时间只有一个没有 hidden：
 //           lock / home / settings / chat / music / reading（应用画面见 apps.js）
-//         button.ph-homebar       底部的 home 指示条
 //         .ph-persist             ★ 常驻层（见下）
 //
 // ★ 给音乐留的约定：.ph-persist 是"不随应用切换、也不随手机收起而销毁"的一层。以后的音乐播放器（<audio> 和它的控制逻辑）
@@ -21,7 +20,8 @@
 //   打开页面时手机自动打开、停在锁屏（openPhoneAtBoot，2026-11-29；测试开关见那个函数上面）。
 //   从桌面点应用 = 回到那个应用的首页（openFromHome）；带目标的跳转不受影响。
 //   顶栏的手机图标 = togglePhone()：收起时 → 打开（没解过锁看锁屏，解过锁回到收起前的画面）；开着且在某个应用里 → 回桌面；开着且在桌面 / 锁屏 → 收起。
-//   底部的 home 指示条做同一件事（窄屏上手机铺满全屏、盖住了顶栏，所以手机里要有个等价的出口）。
+//   没有底部 home 条（2026-12-03 去掉：手机上太容易误触）：回桌面靠各应用标题栏的返回按钮、后退键、顶栏图标；窄屏上（手机铺满全屏）进 RP 聊天页只走 Meetup 里点存档（用户要的「RP 从 Meetup 进」）。
+//   锁屏、桌面都是后退键的根：停在锁屏 / 桌面按后退 = 离开页面。
 //   Esc = 收起（不抢输入框和别的弹框的 Esc）。
 //   Meetup 现在是个应用（原来「存档」页整页搬进来）：点了进它的页；在里面选卡 / 存档才收起手机进 RP（规则见 tab-archive.js enterRp）。
 //   Clippings 是原来的「摘抄」页，同样整页搬进来；单击跳转后收起手机（tab-excerpts.js jump）。
@@ -29,11 +29,14 @@
 // 锁屏：按一下假指纹解锁（点一下就行，不用按住——按住半秒在鼠标上不顺手，也不便于键盘 / 读屏用户）；有一段描圈 + 上滑的动效，
 //   prefers-reduced-motion 时直接切换。"解过锁"只记在这个模块的变量里，刷新页面就没了（回到锁屏）；不写 localStorage / IndexedDB。
 //
+// 桌面（2026-12-02）：图标可以长按拖到任意格子（列数 / 行数按屏幕算，至少 4 × 5，可以空格），位置按列数分别记在这台设备的 localStorage；
+//   bubble gum 下相邻图标共用全息面板、mi vida 下相邻图标连成"连包"。全在 desk.js（纯逻辑 src/phone-desk.js），这里只调 initDesk。
+//
 // 拖动（只在宽屏，> 900px）：抓状态栏拖，位置限制在视口里；位置只在内存里，刷新回到默认（右上角、顶栏下面）。窄屏没有拖动。
 //
 // Settings（两级菜单；原来右侧面板的「杂项」页拆成了几个下一页，见 apps.js 的 SETTINGS_PAGES 和 index.html 的 #tab-misc）：
 //   · settingsPage 是当前在哪一页：null = 菜单页，否则是页的 id（'rp'、'data'……）。菜单点一项 → setSettingsPage(id)；标题栏返回在下一页里回菜单，在菜单页回桌面。
-//   · 顶栏图标 / home 条在下一页里点：直接回桌面；离开 Settings 时 settingsPage 清回 null，所以下次进来永远是菜单页（简单可预期）。
+//   · 顶栏图标在下一页里点：直接回桌面；离开 Settings 时 settingsPage 清回 null，所以下次进来永远是菜单页（简单可预期）。
 //   · 进入某一页时通过 onSettingsPage 通知 app.js 重画那一页的内容（renderMiscTab(页)），所以菜单 → 下一页 → 返回 → 再进，看到的都是最新的；
 //   · Settings 开着时状态变了（切存档、恢复备份……）由 shell.js 的 renderInspector 用 isSettingsShown() 判断要不要重画（只画当前那一页，菜单页没有动态内容），不可见时不白画；
 //   · openSettings(选择器?)：给「点顶栏的"手动"徽标」这类跳转用——手机收着就打开，没解过锁直接当作解锁（不为一个跳转再点一次指纹），
@@ -47,12 +50,15 @@
 //   · openPhoneApp(id) / onPhoneShown(fn)：给 chat-app.js 的 openChatSession（通知、收藏页跳进来）和「每次进 Chat 重画」用。
 //
 // 后退键（2026-12-01，nav-history.js；规则见 types.js「后退键（层栈）」）：手机这一组层由状态算出来（navLayers），从下到上：
-//   'phone'（手机开着；启动时自动打开到锁屏的那一次不算——刚打开页面按后退应当离开页面，收起过一次之后再打开才算）
-//   → 'app:<应用>'（不在锁屏 / 桌面时；后退 = 回桌面，和标题栏的返回一样）
+//   手机「开着」本身不算一层：锁屏、桌面都是根，停在那里按后退 = 浏览器默认（离开页面）（2026-12-02 用户定的；启动锁屏也就自然不算层）。
+//   'app:<应用>'（不在锁屏 / 桌面时；后退 = 回桌面，和标题栏的返回一样）
 //   → Settings 的下一页 'settings:<页>'（后退 = 回菜单）→ 各应用自己登记的下一级（onAppLayers，id 前面加应用名）
 //   → 当前应用里开着的看大图层（.ph-photo-view，后退 = 点它一下 = 关）。
 //   导航状态一变就调 phoneNavChanged() 重算（showView / setSettingsPage / 开合手机在这里调；各应用在自己画标题栏的地方调）。
 //   带目标的跳转（openSettings(选择器)、通知进会话）一次换好几层，也只是重算：之后后退照样一层层退。
+//   另有一层 'rp'（2026-12-02）：在 Meetup 里选了存档（closePhoneToHome）之后，RP 聊天页上后退 = 回到 Meetup；
+//   它下面垫着一层占位的 'app:meetup'（2026-12-03，手机收着也算，rpHold），回 Meetup 时不用在 popstate 里补压历史；
+//   手机以别的方式重新打开时两层一起作废（见 closePhoneToHome / openPhoneImpl）。
 //
 // 层级：z-index 19，高于窄屏抽屉（16），低于拖放提示（20）、页内弹框（25，含恢复备份的遮罩和各种确认框）、提示条（30）。
 //
@@ -67,7 +73,10 @@ import { initWallpaper } from './wallpaper.js';
 import { onPhoneChange, unreadTotal, ensurePhoneLoaded } from './phone-store.js';
 import { initPlayer } from './music/player.js';       // Music 的 <audio> 放进常驻层（initPhone 里）
 import { createNowBar } from './music/now-bar.js';    // 桌面 / 锁屏上的「正在播放」小条
-import { defineLayerGroup } from '../nav-history.js';  // 后退键（见文件头）
+import { defineLayerGroup, pushLayer } from '../nav-history.js';  // 后退键（见文件头）
+import { readOnlyText, persist } from '../state.js';   // 只读标记（addReadOnlyMark）；state.js 不导入本模块，只在函数体里调用
+import { takeOverButton, canTakeOver } from '../writer-takeover.js';   // 只读说明里的「在这里用」（它只导入 dom.js）
+import { initDesk } from './desk.js';         // 桌面图标自由摆放 + 连片装饰（desk.js 不导入本模块）
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -82,7 +91,6 @@ let toggleBtn = null;
 let settingsPage = null;               // Settings 当前在哪一页：null = 菜单页
 const badgePages = new Set();          // 有红点的菜单项 id
 let unread = 0;                        // Chat 里的未读总数（phone-store.js unreadTotal；桌面 Chat 图标上的数字、顶栏图标的红点）
-let bootOpen = false;                  // 这次开着是启动时自动打开的（不算一层，见文件头「后退键」）；收起一次就清掉
 let refreshNav = null;                 // nav-history.js 给的 refresh（initPhone 里登记）
 const appLayers = new Map();           // 应用 id → 它自己的下一级层（onAppLayers）
 
@@ -94,9 +102,13 @@ export function onAppLayers(id, fn) { appLayers.set(id, fn); }
 
 /** 手机这一组层现在应当是什么（见文件头「后退键」） */
 function navLayers() {
-    if (!open) return [];
-    const out = bootOpen ? [] : [{ id: 'phone', close: closePhone }];
-    if (view === 'lock' || view === 'home') return out;
+    const out = [];   // 手机开着本身不算层：锁屏 / 桌面是根
+    // 从 Meetup 进了 RP（rpHold，见 closePhoneToHome）：手机收着 / 回了桌面也留一层「占位」的 app:meetup 垫在 'rp' 下面，
+    // 后退回 Meetup 时这一层原样还在（id 相同，refresh 视为没变），不用在 popstate 里补压历史
+    if (!open || view === 'lock' || view === 'home') {
+        if (rpHold) out.push({ id: 'app:' + rpFrom, close: () => { rpHold = false; } });
+        return out;
+    }
     out.push({ id: 'app:' + view, close: () => showView('home') });
     if (view === 'settings' && settingsPage !== null) out.push({ id: 'settings:' + settingsPage, close: () => setSettingsPage(null) });
     for (const l of appLayers.get(view)?.() ?? []) out.push({ id: view + ':' + l.id, close: l.close });
@@ -275,14 +287,10 @@ export const openClippings = () => openAppView('clippings');
 /** 窄屏上手机是铺满全屏的：从手机里跳去右侧面板的某一页（抽屉）之前要先收起它，不然抽屉开在手机后面看不到。宽屏手机是浮着的，不用收 */
 export function closePhoneIfNarrow() { if (isNarrow()) closePhone(); }
 
-/** 顶栏图标 / home 条的提示文字、aria 状态跟着当前情形走 */
+/** 顶栏图标的提示文字、aria 状态跟着当前情形走 */
 function syncChrome() {
     root.dataset.open = open ? '1' : '0';
     const atTop = view === 'lock' || view === 'home';
-    const homeLabel = atTop ? '收起手机' : '回到桌面';
-    const bar = root.querySelector('.ph-homebar');
-    bar.setAttribute('aria-label', homeLabel);
-    bar.title = homeLabel;
     if (toggleBtn) {
         toggleBtn.setAttribute('aria-expanded', String(open));
         const why = [unread ? `Chat 里有 ${unread} 条未读` : '', badgePages.size ? 'Settings 里有需要处理的事' : ''].filter(Boolean).join('；');
@@ -319,6 +327,10 @@ export function openPhone() { openPhoneImpl(true); }
 function openPhoneImpl(focus) {
     if (open) return;
     if (isNarrow()) closeDrawer();      // 窄屏：抽屉和手机都是铺满的，别叠着
+    // 后退键：用户自己回到了手机里（点手机图标、通知、跳转……），「从 Meetup 进了 RP」那一层作废，历史跟着退掉；
+    // 走 backToMeetup 打开时它已经出栈，这里是空操作
+    // 垫在下面的占位层（rpHold）也一起作废：下面 showView 重算时它跟着退掉，历史对账一次退两条
+    if (rpNav) { const n = rpNav; rpNav = null; rpHold = false; n.done(); }
     open = true;
     showView(unlocked ? (view === 'lock' ? 'home' : view) : 'lock');
     // 回到 Settings 的某一页：收着的时候状态可能变了（shell.js 只在看得见时重画），进来补画一次
@@ -332,8 +344,8 @@ function openPhoneImpl(focus) {
 export function closePhone() {
     if (!open) return;
     open = false;
+    root.removeAttribute('data-boot');   // 启动那一下的「不播打开动画」只管第一次（openPhoneAtBoot）；收起后再打开照常有动画
     unlocking = false;
-    bootOpen = false;     // 收起过一次：之后再打开就算一层了
     syncChrome();
     phoneNavChanged();
     // 只有焦点还在手机里时才把它还给顶栏的图标，免得抢走用户已经点去别处的焦点
@@ -346,11 +358,41 @@ export function closePhone() {
  * 别的收起（Esc、Clippings 跳转、搜索）仍然是 closePhone：再打开回到原位。
  */
 export function closePhoneToHome() {
+    // 真的是从手机里的 Meetup / Clippings 进的（拖文件导入等别的路径进 RP 不算）。
+    // Clippings（2026-12-05 用户定的统一规则）：单击摘抄跳到聊天后，点手机图标 = 桌面（和 Meetup 选存档一样），后退 = 回 Clippings；
+    // 层栈同下面那套，只是占位层是 'app:clippings'（rpFrom 记来源）
+    const from = open && unlocked && (view === 'meetup' || view === 'clippings') && !rpNav ? view : null;
+    const fromMeetup = !!from;
+    rpFrom = from ?? 'meetup';
+    // 后退键（2026-12-02 用户真机试过后定的；2026-12-03 改成「占位 + rp」两层）：从 Meetup 进了 RP——在聊天页按后退 = 回到 Meetup 的卡 / 存档列表。
+    // 层栈变成 [app:meetup（占位：手机已收起，navLayers 在 rpHold 时照样给出这一层）, rp]。占位层就是用户在 Meetup 里时那一条历史，
+    // rp 在用户点存档的这次点击里压上（有用户操作）。在 RP 页后退 → 退到占位那条，backToMeetup 打开手机进 Meetup，
+    // 层数刚好对上，不在 popstate 里 pushState（以前是 rp 出栈后重开 Meetup 再补压一条：Chrome 会把没有用户操作就被压过的
+    // 那条历史标成可跳过，用户在 Meetup 里再按后退就直接离开了网站）。再后退 = 回桌面，再后退 = 离开页面。
+    // 连着进不同存档不会越堆越多（回到 Meetup 时 rp 已出栈，再进再压，最多两条）。叠在 RP 页上的抽屉、弹框在 rp 上面，后退先关它们。
+    // 手机以别的方式重新打开（点手机图标……）时 rp 和占位一起作废（openPhoneImpl）。rpHold 要在 showView / closePhone 重算之前设好。
+    if (fromMeetup) rpHold = true;
     if (unlocked && view !== 'lock' && view !== 'home') showView('home');
     closePhone();
+    if (fromMeetup) rpNav = pushLayer(backToMeetup, { id: 'rp' });
 }
 
-/** 顶栏图标和 home 条共用的那一下：见文件头「导航」 */
+let rpNav = null;    // 'rp' 这一层的句柄（见 closePhoneToHome）
+let rpHold = false;  // rp 下面垫着占位的 app:<rpFrom>（navLayers）；rp 出栈回到来源、或 rp 作废时清掉
+let rpFrom = 'meetup';   // 从哪个应用进的 RP：'meetup' | 'clippings'
+/**
+ * 'rp' 层的后退：打开手机回到来源应用（现成的带目标打开：没解锁也直接进，防御）。
+ * Meetup：写卡页不停留（app.js 登记的 Meetup「回首页」只关写卡页，展开状态保留）；Clippings：展开状态本来就在内存里，回去还是那张卡 / 那个存档展开着
+ */
+function backToMeetup() {
+    rpNav = null;
+    const to = rpFrom;
+    if (to === 'meetup') { try { homeResets.get('meetup')?.(); } catch (e) { console.error(e); } }
+    // rpHold 留到打开之后再清：打开途中手机先停在桌面那一下，占位层也一直在，进到来源应用时 id 相同、层栈不动
+    try { openAppView(to); } finally { rpHold = false; phoneNavChanged(); }
+}
+
+/** 顶栏的手机图标：见文件头「导航」 */
 export function togglePhone() {
     if (!open) openPhone();
     else if (view === 'lock' || view === 'home') closePhone();
@@ -406,20 +448,31 @@ const testNoBoot = () => { try { return document.cookie.split(/;\s*/).includes(T
 
 /** app.js 启动画完页面后调一次：打开手机、停在锁屏（测试开关见上） */
 export function openPhoneAtBoot() {
+    const lift = () => document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）
+    let opened = false;
     try {
         if (!root || testNoBoot() || open) return;
-        bootOpen = true;        // 后退键：启动这一下不算一层（见文件头），不往历史里压条目
+        // 启动这一下手机直接「在那里」：关掉 .ph-frame 的打开动画（ph-in 从 opacity 0 淡入，遮盖一撤那一两帧手机壳是透明的，RP 页就透出来了）；
+        // 之后用户手动开合手机的动画照旧（遮盖撤掉后把标记去掉）
+        root.setAttribute('data-boot', '');
         openPhoneImpl(false);   // 启动这一下不放焦点（见 openPhoneImpl）
+        opened = true;
     } finally {
-        document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）：任何分支都要撤
+        if (!opened) { lift(); root?.removeAttribute('data-boot'); }   // 没打开手机的分支：遮盖马上撤
     }
+    // 打开了：等手机壳真的画出来（两次 rAF = 至少一帧已经以不透明的状态上屏）再撤遮盖。
+    // 页面不可见时 rAF 不跑，所以另有 500ms 的定时器兜底；index.html 里还有 8 秒的总兜底
+    let done = false;
+    const finish = () => { if (done) return; done = true; lift(); };   // data-boot 不能在这里去：去掉 = animation 从 none 变回 ph-in，动画会从头播一遍；留到收起手机时去（closePhone）
+    requestAnimationFrame(() => requestAnimationFrame(finish));
+    setTimeout(finish, 500);
 }
 
 /** 电脑上抓状态栏拖动 */
 function bindDrag(handle) {
     let start = null;
     handle.addEventListener('pointerdown', e => {
-        if (e.button !== 0 || isNarrow()) return;
+        if (e.button !== 0 || isNarrow() || e.target.closest?.('button')) return;   // 状态栏上的按钮（只读标记）照常点，不当拖动
         start = { dx: e.clientX - root.offsetLeft, dy: e.clientY - root.offsetTop };
         handle.setPointerCapture(e.pointerId);
         root.classList.add('ph-dragging');
@@ -433,6 +486,32 @@ function bindDrag(handle) {
     const end = () => { start = null; root.classList.remove('ph-dragging'); };
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
+}
+
+/**
+ * 只读标签页的常驻标记（2026-12-02）：状态栏时间右边一个小字「只读」，点一下在状态栏下面出一条说明（原因 + 怎么办，state.js readOnlyText），
+ * 再点标记或点说明收起。只读是因为「在别处也开着 / 被别的页面顶走」时，说明里有「在这里用」按钮（writer-takeover.js）。
+ * 启动时按当时的状态画一次；写入权被顶走时（archive.js 派发 'smalltalk:writer-lost'）重画一次——不刷新页面也会出现。
+ * 只读不会在原页面里变回可写（锁空出来时整页刷新接手），所以只有「从可写变只读」这一个方向要跟。
+ */
+function addReadOnlyMark(status, screen) {
+    const note = h('div', { class: 'ph-ro-note', role: 'status', hidden: true, 'data-fk': 'ph-ro-note' });
+    const btn = h('button', { class: 'ph-ro', type: 'button', 'data-fk': 'ph-ro', 'aria-expanded': 'false', 'aria-label': '只读：点这里看原因', hidden: true }, '只读');
+    const toggle = () => { note.hidden = !note.hidden; btn.setAttribute('aria-expanded', String(!note.hidden)); };
+    btn.addEventListener('click', toggle);
+    note.addEventListener('click', e => { if (!e.target.closest('button')) toggle(); });
+    const paint = () => {
+        const why = readOnlyText();
+        btn.hidden = !why;
+        if (!why) { note.hidden = true; return; }
+        btn.title = why;
+        note.replaceChildren(h('span', { 'data-fk': 'ph-ro-text' }, why),
+            ...(persist.readOnlyByLock && canTakeOver() ? [' ', takeOverButton({ 'data-fk': 'ph-ro-takeover' })] : []));
+    };
+    status.querySelector('.ph-time')?.after(btn);
+    screen.append(note);
+    paint();
+    addEventListener('smalltalk:writer-lost', () => { paint(); note.hidden = false; btn.setAttribute('aria-expanded', 'true'); });   // 被顶走：说明直接展开一次，让人看见
 }
 
 function buildLock(extra) {
@@ -453,6 +532,7 @@ function buildHome() {
     }, h('span', { class: 'ph-tile-plate' }, icon(app.icon), h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }),   // 红点见 setSettingsBadge
         app.id === 'chat' ? h('span', { class: 'ph-count', hidden: true, 'aria-hidden': 'true' }) : null),   // Chat 的未读数，见 syncBadges
         h('span', { class: 'ph-tile-name' }, app.name)));
+    // 图标在格子里的位置、长按拖动、bubble gum / mi vida 的连片装饰都归 desk.js（initPhone 里 initDesk）；这里只按清单建出图标
     return h('section', { class: 'ph-view ph-home', 'data-view': 'home', hidden: true }, h('div', { class: 'ph-grid' }, tiles), createNowBar({ where: 'home' }));
 }
 
@@ -471,9 +551,10 @@ export function initPhone() {
                 h('div', { class: 'ph-wall' }),
                 status,
                 h('div', { class: 'ph-views' }, lock, buildHome(), appViews),
-                h('button', { class: 'ph-homebar', type: 'button', onclick: togglePhone }, h('span', { class: 'ph-homebar-line' })),
                 h('div', { class: 'ph-persist', 'aria-hidden': 'true' }))));   // ★ 常驻层：见文件头
     document.body.append(root);
+    initDesk(root.querySelector('.ph-home .ph-grid'), APPS.map(a => a.id));   // 桌面图标的摆放（desk.js）：在焦点 / 红点之前摆好，DOM 顺序 = 视觉顺序
+    addReadOnlyMark(status, root.querySelector('.ph-screen'));
     initPlayer(root.querySelector('.ph-persist'));   // ★ 音乐的 <audio> 住在常驻层里，收起手机 / 切应用都不会停
     initWallpaper(root);   // 三张壁纸接到 #phone 的 CSS 变量上（wallpaper.js）
     bindDrag(status);

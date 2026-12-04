@@ -17,7 +17,9 @@ import { normalizeAutoSettings, normalizeAutoUsage } from './phone-auto.js';
 import { normalizeLegacyAppointments, normalizeHandledUntil } from './phone-calendar.js';
 import { cleanAvatarDesc, normalizeChatAvatar, normalizeAvatarSeen, userAvatarLine } from './phone-avatar.js';
 import { isGroupChat, isPrivateChat } from './phone-kind.js';
-import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS } from './phone-group.js';
+import { parseTransfer, cleanReceived } from './phone-transfer.js';
+import { parseTakeout } from './phone-takeout.js';
+import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, normalizeNotice } from './phone-group.js';
 export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -74,8 +76,10 @@ export const LEGACY_CONTEXT_TOKENS = 16000;
 export const DEFAULT_REPLY_TOKENS = 400;
 
 /**
- * 旧版本内置默认预设的 system 原文（没有「按设定判断自己懂多少」那一句）。存下来的默认预设里 system 恰好等于其中之一 = 用户没改过它
- * （存的是整份拷贝，所以光靠「有没有存」分不出来），读入时换成现在的默认，这样没改过的人自动拿到新加的话；改过的（哪怕只改一个字）原样不动。
+ * 以前出过厂的默认 system 原文。存下来的默认预设里 system 恰好等于其中之一 = 用户没改过它
+ * （存的是整份拷贝，所以光靠「有没有存」分不出来），读入时换成现在的默认；改过的（哪怕只改一个字）原样不动。
+ * 三版：最早的（和现在的默认相同）、加了「懂多少」一句的、再加「脾气」「留意时间」的。
+ * 后两版里那几句现在归 traits（性子和习惯），所以换成新默认 = system 回到只有框架，traits 另拿默认。
  */
 const LEGACY_SYSTEMS = Object.freeze([[
     '你是{{char}}，正在用手机和{{user}}发消息聊天。',
@@ -88,7 +92,95 @@ const LEGACY_SYSTEMS = Object.freeze([[
     '',
     '关于{{user}}：',
     '{{persona}}',
+].join('\n'), [
+    // 2026-12-03 以前的默认（只有「懂多少」那句）
+    '你是{{char}}，正在用手机和{{user}}发消息聊天。',
+    '按{{char}}的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
+    '',
+    '关于{{char}}：',
+    '{{description}}',
+    '{{personality}}',
+    '',
+    '{{scenario}}',
+    '',
+    '关于{{user}}：',
+    '{{persona}}',
+].join('\n'), [
+    // 2026-12-03 白天的默认（「懂多少」「脾气」「留意时间」三句都写在 system 里）
+    '你是{{char}}，正在用手机和{{user}}发消息聊天。',
+    '按{{char}}的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
+    '{{char}}有自己的脾气和底线：{{user}}提的要求（比如让换个丢人的形象、交代自己的糗事）不必有求必应，按性格决定是答应、拒绝、讨价还价还是打岔糊弄过去；被说服了、被哄好了、被拿住把柄了再松口也可以。没有真的答应，就不要照做。',
+    '留意时间：每次最后会告诉你现在几点、对方这次隔了多久才回；聊天记录里隔得久的地方有一行「—— 过了多久 · 日期时间 ——」（那是记录里的分隔，不是消息，不要照着写）。可以像真人一样自然地对时间有反应——隔了很久才回、秒回、深夜还没睡、一大早就来找你——但不要每次都提时间。',
+    '',
+    '关于{{char}}：',
+    '{{description}}',
+    '{{personality}}',
+    '',
+    '{{scenario}}',
+    '',
+    '关于{{user}}：',
+    '{{persona}}',
 ].join('\n')]);
+
+/**
+ * 以前出过厂的默认 format 原文（和 LEGACY_SYSTEMS 同一套机制：存下来的 format 恰好等于其中之一 = 没改过，读入时换成现在的默认；改过一个字都原样不动）。
+ * 2026-12-03 以前说的是「一次发 1 到 {{maxBubbles}} 条」——模型把上限当目标、每次都发满，所以改成按需的说法。
+ */
+const LEGACY_FORMATS = Object.freeze([
+    '像真人用手机发消息那样回：口语、简短、自然。一次发 1 到 {{maxBubbles}} 条，每条单独占一行。\n'
+        + '不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。\n'
+        + '只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。',
+]);
+
+/** 「性子和习惯」的默认（2026-12-03）：私聊和群聊都拼在开头那段后面（群里是多个角色，所以不用 {{char}} / {{user}}，说「你」和「对方」） */
+export const DEFAULT_TRAITS = [
+    '按角色的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
+    '你有自己的脾气和底线：对方提的要求（比如让你换个丢人的形象、交代自己的糗事）不必有求必应，按性格决定是答应、拒绝、讨价还价还是打岔糊弄过去；被说服了、被哄好了、被拿住把柄了再松口也可以。没有真的答应，就不要照做。',
+    '留意时间：每次最后会告诉你现在几点、对方这次隔了多久才回；聊天记录里隔得久的地方有一行「—— 过了多久 · 日期时间 ——」（那是记录里的分隔，不是消息，不要照着写）。可以像真人一样自然地对时间有反应——隔了很久才回、秒回、深夜还没睡、一大早就来找你——但不要每次都提时间。',
+].join('\n');
+
+/**
+ * 表情的提示（2026-12-03 起是固定的字，不再存在预设里：以前的预设字段 stickerHint 读到就丢）。只认 {{stickers}}：换成表情名字用顿号连起来的列表。
+ * 「规则」一节里的「表情」行只读展示它（phone-prompt.js 拼的时候才换占位符）。
+ */
+export const STICKER_HINT = '可以发表情包：单独一行写 [表情:名字]，名字只能从这些里选：{{stickers}}。偶尔发就好，别每次都发。';
+
+/**
+ * 「规则」一节的开关（2026-12-03，docs/NOTES.md「手机：规则开关」）：程序认的写法，每条一个开关，默认全开。
+ * 2026-12-05 起【不在预设里了】，是手机的全局设置 PhoneRecord.rules = {transfer: false, …}：只写关掉的；全开 = 没有这个字段。
+ *   为什么搬出来：有了多套聊天预设后，切预设不该让这些开关跟着变（它们是「程序认不认这种写法」，和角色的说话方式无关）。
+ * RULE_IDS：程序规则那六条；ALL_RULE_IDS：再加表情（sticker）和两个网络开关（webImage / webPage），一共九个，全在 PhoneRecord.rules 上。
+ * 旧数据（开关在 'default' 预设上：stickers / webImage / webPage 为 false、rules.<id> 为 false、更旧的 rules.sticker）读入时搬过来，见 legacyRulesFrom。
+ */
+export const RULE_IDS = Object.freeze(['transfer', 'takeout', 'appoint', 'avatar', 'moment', 'member']);
+export const ALL_RULE_IDS = Object.freeze(['sticker', ...RULE_IDS, 'webImage', 'webPage']);
+/** 这条规则开着吗。holder = PhoneRecord（看它的 rules；没有 rules / 没写这一项 = 开） */
+export const ruleOn = (holder, id) => holder?.rules?.[id] !== false;
+
+/** PhoneRecord.rules 的规范化：只留 ALL_RULE_IDS 里值恰好是 false 的；一项都没关 / 不是对象 = null（不写字段） */
+export function normalizeChatRules(v) {
+    if (!isObj(v)) return null;
+    const off = {};
+    for (const id of ALL_RULE_IDS) if (v[id] === false) off[id] = false;
+    return Object.keys(off).length ? off : null;
+}
+
+/**
+ * 旧数据里开关存在预设上（2026-12-05 以前）：从【没规范化过的】预设列表里 id 'default' 那一份读出来（界面只改过默认那一份）。
+ * stickers:false / rules.sticker:false → sticker；rules.<六条> → 同名；webImage / webPage:false → 同名。一项都没关 = null。
+ * @param {any} presets   存储 / 备份里原样的 presets 数组
+ */
+export function legacyRulesFrom(presets) {
+    const p = Array.isArray(presets) ? presets.find(x => isObj(x) && x.id === DEFAULT_PRESET_ID) : null;
+    if (!p) return null;
+    const r = isObj(p.rules) ? p.rules : {};
+    const off = {};
+    if (p.stickers === false || r.sticker === false) off.sticker = false;
+    for (const id of RULE_IDS) if (r[id] === false) off[id] = false;
+    if (p.webImage === false) off.webImage = false;
+    if (p.webPage === false) off.webPage = false;
+    return normalizeChatRules(off);
+}
 
 /** 内置默认预设（草稿，暂定；见 types.js ChatPreset 下面的原文）。冻结，不要原地改它 */
 export const DEFAULT_CHAT_PRESET = Object.freeze({
@@ -98,8 +190,6 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
     updatedAt: '',
     system: [
         '你是{{char}}，正在用手机和{{user}}发消息聊天。',
-        // 2026-11-29 用户要的：角色不该全知全能。按设定判断自己懂多少，不懂的就像真人一样说不知道
-        '按{{char}}的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。',
         '',
         '关于{{char}}：',
         '{{description}}',
@@ -110,14 +200,13 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
         '关于{{user}}：',
         '{{persona}}',
     ].join('\n'),
-    format: '像真人用手机发消息那样回：口语、简短、自然。一次发 1 到 {{maxBubbles}} 条，每条单独占一行。\n'
+    traits: DEFAULT_TRAITS,
+    format: '像真人用手机发消息那样回：口语、简短、自然。每条消息单独占一行。发几条看这次想说多少：很多时候一两条就够，话多的时候才多发几条，最多 {{maxBubbles}} 条；不要为了凑数把一句话拆开，也不要每次都发满。\n'
         + '不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。\n'
         // 2026-11-29 用户要求「只输出模仿真实聊天软件里会出现的消息」：RP 卡的设定常要求带状态栏 / 折叠块 / 固定格式，
         // 这里明说「即使设定要求也不要」，切气泡（phone-reply.js）那边另有兜底去掉 <details> 之类
         + '只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。',
     maxBubbles: PRESET_NUMBERS.maxBubbles.def,
-    stickers: true,
-    stickerHint: '可以发表情包：单独一行写 [表情:名字]，名字只能从这些里选：{{stickers}}。偶尔发就好，别每次都发。',
     history: PRESET_NUMBERS.history.def,
     contextTokens: PRESET_NUMBERS.contextTokens.def,
     timeHint: true,
@@ -127,8 +216,12 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
 // 以后加的字段（现在不做，读到就原样保留——keepUnknown）：
 //   memory：手机聊天的外置记忆（用户的想法：复用 RP 那套，改成「每 10 轮对话压一段」，大概 {enabled, every: 10}）；
 //   proactive / moments / group：主动消息、朋友圈、拉群
-// webImage / webPage（2026-11-29，types.js「角色搜图」「发网址」）：两个开关，默认开；只在关掉时才写 false（默认值不写字段，没动过它们的人存储形状不变）
-const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'format', 'maxBubbles', 'stickers', 'stickerHint', 'history', 'contextTokens', 'timeHint', 'params', 'webImage', 'webPage']);
+// stickers / webImage / webPage / rules（2026-12-05 搬到 PhoneRecord.rules）：预设上读到就丢，不当未知字段保留（搬家在 normalizePhoneRecord 里做）
+const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'traits', 'format', 'maxBubbles', 'history', 'contextTokens', 'timeHint', 'params',
+    'stickers', 'webImage', 'webPage', 'rules',
+    'stickerHint' /* 已废弃：读到就丢，不当未知字段保留（表情提示现在是固定文字 STICKER_HINT） */]);
+/** 预设的「正文」字段（导出文件里只带这些；也是「编辑器」能改的全部）。文字 + 数字 + 一个开关 + 采样参数，没有任何连接信息 */
+export const PRESET_BODY_KEYS = Object.freeze(['system', 'traits', 'format', 'maxBubbles', 'history', 'contextTokens', 'timeHint', 'params']);
 
 /** 数字字段：不是有限数 = 默认值；有小数的取整；超范围夹回来 */
 function clampInt(v, { min, max, def }) {
@@ -151,18 +244,16 @@ export function normalizeChatPreset(p) {
         createdAt: isStr(p.createdAt) ? p.createdAt : '',
         updatedAt: isStr(p.updatedAt) ? p.updatedAt : '',
         system: isStr(p.system) && !LEGACY_SYSTEMS.includes(p.system) ? p.system : d.system,
-        format: isStr(p.format) ? p.format : d.format,
+        // traits：空字符串 = 用户清空了，尊重；缺了 / 不是字符串 = 默认
+        traits: isStr(p.traits) ? p.traits : d.traits,
+        format: isStr(p.format) && !LEGACY_FORMATS.includes(p.format) ? p.format : d.format,
         maxBubbles: clampInt(p.maxBubbles, PRESET_NUMBERS.maxBubbles),
-        stickers: typeof p.stickers === 'boolean' ? p.stickers : d.stickers,
-        stickerHint: isStr(p.stickerHint) ? p.stickerHint : d.stickerHint,
         history: clampInt(p.history, PRESET_NUMBERS.history),
         contextTokens: p.contextTokens === LEGACY_CONTEXT_TOKENS ? PRESET_NUMBERS.contextTokens.def : clampInt(p.contextTokens, PRESET_NUMBERS.contextTokens),
         timeHint: typeof p.timeHint === 'boolean' ? p.timeHint : d.timeHint,
         // params 缺了 = 默认那份；给了就以给的为准（用户删掉温度 = 让接口用它自己的默认，这是允许的）
         params: isObj(p.params) ? pickParams(p.params) : { ...d.params },
     };
-    if (p.webImage === false) out.webImage = false;
-    if (p.webPage === false) out.webPage = false;
     // 不认识的字段原样保留，但酒馆的连接信息（反代地址 / 密码、凭据类字段名，清单见 preset-sanitize.js）一律不留：
     // 手改的 / 别人给的备份里带着它们，存下来再随导出带走就泄露了（和 RP 预设同一条规矩，复用同一份清单）
     const kept = keepUnknown({}, p, PRESET_KNOWN);
@@ -189,19 +280,49 @@ export function normalizeChatPresets(list, { newId }) {
 }
 
 /**
- * 一个会话实际用哪份预设（presetId 不写 = 'default'）。
- * 指向的预设不在了 → 用默认，missing = true（界面提示「原来的预设已删除」）。默认：存下来的 'default'，没有就是内置常量的一份拷贝。
- * @param {{presets?: any[]}|null} record   PhoneRecord（规范化过的）
+ * 全局默认的聊天预设 id（2026-12-05，PhoneRecord.defaultPresetId；不写 = 'default'）。指向的预设不在了 = 'default'。
+ * 没选过预设的会话都用它。
+ */
+export function globalPresetId(record) {
+    const want = record?.defaultPresetId;
+    if (!isNonEmptyStr(want) || want === DEFAULT_PRESET_ID) return DEFAULT_PRESET_ID;
+    return (Array.isArray(record?.presets) ? record.presets : []).some(p => p?.id === want) ? want : DEFAULT_PRESET_ID;
+}
+
+/**
+ * 一个会话实际用哪套预设的 id：会话的 presetId（在库里 / 是 'default'）→ 全局默认 → 'default'。
+ * 'default' 永远「在」（没存过就是内置那份）。指向的预设不在了 = 当作没写（跟全局默认）。
+ */
+export function effectivePresetId(record, presetId) {
+    if (presetId === DEFAULT_PRESET_ID) return DEFAULT_PRESET_ID;
+    if (isNonEmptyStr(presetId) && (Array.isArray(record?.presets) ? record.presets : []).some(p => p?.id === presetId)) return presetId;
+    return globalPresetId(record);
+}
+
+/**
+ * 一个会话实际用哪份预设（presetId = 会话上的 presetId；不写 = 全局默认）。解析链见 effectivePresetId。
+ * 同一个会话的平时请求和各种自动请求都经 phone-gen.js phonePromptFor 走这里，拿到的是同一套（第一条 system 逐字节一致，提示缓存才中）。
+ * missing：会话上写了 presetId 但那套已经不在了（当作没写，只是告诉调用方一声）。'default'：存下来的那份，没有就是内置常量的一份拷贝。
+ * @param {{presets?: any[], defaultPresetId?: string}|null} record   PhoneRecord（规范化过的）
  * @param {string|undefined} presetId
- * @returns {{preset: import('./types.js').ChatPreset, missing: boolean}}
+ * @returns {{preset: import('./types.js').ChatPreset, id: string, missing: boolean}}
  */
 export function resolvePreset(record, presetId) {
     const list = Array.isArray(record?.presets) ? record.presets : [];
-    const want = isNonEmptyStr(presetId) ? presetId : DEFAULT_PRESET_ID;
-    const hit = list.find(p => p?.id === want);
-    if (hit) return { preset: normalizeChatPreset(hit) ?? builtinPreset(), missing: false };
+    const id = effectivePresetId(record, presetId);
+    const hit = list.find(p => p?.id === id);
+    const preset = (hit && normalizeChatPreset(hit)) || builtinPreset();
+    return { preset, id, missing: isNonEmptyStr(presetId) && presetId !== id };
+}
+
+/**
+ * 预设库（界面列表用）：'default' 永远在第一个（没存过就是内置那份的拷贝），其余按存的顺序。都是规范化过的新对象。
+ * @returns {import('./types.js').ChatPreset[]}
+ */
+export function presetLibrary(record) {
+    const list = Array.isArray(record?.presets) ? record.presets : [];
     const def = list.find(p => p?.id === DEFAULT_PRESET_ID);
-    return { preset: (def && normalizeChatPreset(def)) || builtinPreset(), missing: want !== DEFAULT_PRESET_ID };
+    return [(def && normalizeChatPreset(def)) || builtinPreset(), ...list.filter(p => p?.id !== DEFAULT_PRESET_ID).map(p => normalizeChatPreset(p)).filter(Boolean)];
 }
 
 /** 内置默认的一份可以改的拷贝（params 也拷一份） */
@@ -210,7 +331,6 @@ export const builtinPreset = () => ({ ...DEFAULT_CHAT_PRESET, params: { ...DEFAU
 // ═══════════════════════════ 表情库、图片 ═══════════════════════════
 
 export const STICKER_NAME_MAX = 40;
-export const STICKER_DESC_MAX = 200;
 export const MAX_STICKERS = 500;
 /** 表情上传时的尺寸规则：静态图长边超过 512 缩到 512 存 PNG（留透明）；动图（GIF、动态 WebP）原样；原样存的超过 1 MB 拒收 */
 export const STICKER_MAX_SIDE = 512;
@@ -311,14 +431,32 @@ export function cleanStickerName(v) {
     return Array.from(t).slice(0, STICKER_NAME_MAX).join('').trim();
 }
 
-/** 描述：去首尾空白、压成一行、最长 STICKER_DESC_MAX 字；空 = undefined（不写这个键） */
-export function cleanStickerDesc(v) {
+/** 文件夹名最长多少字 */
+export const FOLDER_NAME_MAX = 30;
+/** 界面上「没有文件夹」的叫法；不能当文件夹名用（输入它 = 移出文件夹） */
+export const NO_FOLDER_LABEL = '未分组';
+
+/** 文件夹名：压成一行、去首尾空白、最长 FOLDER_NAME_MAX 字；空 / 不是字符串 / 恰好是「未分组」→ undefined（= 没有文件夹，不写这个键） */
+export function cleanFolderName(v) {
     if (!isStr(v)) return undefined;
-    const t = v.replace(LINE_BREAKS, ' ').trim();
-    return t ? Array.from(t).slice(0, STICKER_DESC_MAX).join('') : undefined;
+    const t = Array.from(v.replace(LINE_BREAKS, ' ').replace(/\s+/g, ' ').trim()).slice(0, FOLDER_NAME_MAX).join('').trim();
+    return t && t !== NO_FOLDER_LABEL ? t : undefined;
 }
 
-const STICKER_KNOWN = new Set(['id', 'name', 'desc', 'at']);
+// 'desc' 留在已知键里：旧数据里的描述（2026-12 起表情只留名字）读入时丢掉，不会被当成「不认识的字段」原样保留
+const STICKER_KNOWN = new Set(['id', 'name', 'desc', 'folder', 'at', 'url']);
+
+/** 表情链接最长多少字（防手改的数据塞巨大字符串） */
+export const STICKER_URL_MAX = 2000;
+/**
+ * 表情的图片链接（2026-12，「名字:网址」列表导入不下载图片，只记链接）：只认 http(s)、去首尾空白、不含空白 / 引号 / 尖括号、不超 STICKER_URL_MAX。
+ * 不合格 → undefined（= 没有链接，这个表情就是本机图）。
+ */
+export function cleanStickerUrl(v) {
+    if (!isStr(v)) return undefined;
+    const t = v.trim();
+    return t.length <= STICKER_URL_MAX && /^https?:\/\/[^\s"'<>`\\]+$/i.test(t) ? t : undefined;
+}
 
 /**
  * 表情目录的规范化：不是数组 = []；不是对象、没有 id、名字规范化后空了 → 丢掉；id 重复的只留第一个；
@@ -336,8 +474,10 @@ export function normalizeStickers(list) {
         if (!name) continue;
         ids.add(s.id);
         const e = { id: s.id, name: nameFor(name) };
-        const desc = cleanStickerDesc(s.desc);
-        if (desc !== undefined) e.desc = desc;
+        const folder = cleanFolderName(s.folder);
+        if (folder !== undefined) e.folder = folder;
+        const url = cleanStickerUrl(s.url);   // 有链接 = 图不在本机（没有 phoneimg:<id>）
+        if (url !== undefined) e.url = url;
         e.at = typeof s.at === 'number' && Number.isFinite(s.at) ? s.at : 0;
         out.push(keepUnknown(e, s, STICKER_KNOWN));
     }
@@ -365,17 +505,51 @@ export function findSticker(stickers, name) {
  * 名字撞了【拒绝】（用户自己起的名字，悄悄改成「 (2)」会让他以为是原来那个）；导入 / 恢复时撞名才加序号（uniqueStickerName）。
  * @returns {{list: import('./types.js').PhoneStickerMeta[], sticker?: import('./types.js').PhoneStickerMeta, error?: string}}
  */
-export function addSticker(list, { id, name, desc, at }) {
+export function addSticker(list, { id, name, folder, at, url }) {
     const cur = Array.isArray(list) ? list : [];
     const n = cleanStickerName(name);
     if (!n) return { list: cur, error: '表情要有个名字（不能只有符号）' };
     if (cur.length >= MAX_STICKERS) return { list: cur, error: `表情库最多 ${MAX_STICKERS} 个` };
     if (cur.some(s => s.name === n)) return { list: cur, error: `已经有一个叫「${n}」的表情了` };
     const s = { id, name: n };
-    const d = cleanStickerDesc(desc);
-    if (d !== undefined) s.desc = d;
+    const f = cleanFolderName(folder);
+    if (f !== undefined) s.folder = f;
+    const u = cleanStickerUrl(url);
+    if (u !== undefined) s.url = u;
     s.at = typeof at === 'number' ? at : 0;
     return { list: [...cur, s], sticker: s };
+}
+
+/**
+ * 一批「名字 + 链接」一次加进目录（从列表导入，不下载图）。库里已有同名 / 已有同一个链接的跳过（dup，重复导入同一份列表时很常见）；
+ * 同一批里撞到的同名加「 (2)」序号（renamed）；链接不合格 / 名字空了 / 库满了的跳过（skipped）。
+ * @param {import('./types.js').PhoneStickerMeta[]} list
+ * @param {{name: string, url: string, folder?: string}[]} items
+ * @param {{newId: () => string, now: number}} deps
+ * @returns {{list: Object[], added: number, dup: number, skipped: number, renamed: number}}
+ */
+export function addStickerLinks(list, items, { newId, now }) {
+    const out = [...(Array.isArray(list) ? list : [])];
+    const haveNames = new Set(out.map(s => s.name)), haveUrls = new Set(out.map(s => s.url).filter(Boolean));
+    const nameFor = stickerNamer(out);
+    let added = 0, dup = 0, skipped = 0, renamed = 0;
+    for (const t of Array.isArray(items) ? items : []) {
+        const url = isObj(t) ? cleanStickerUrl(t.url) : undefined, want = isObj(t) ? cleanStickerName(t.name) : '';
+        if (url === undefined || !want) { skipped++; continue; }
+        if (haveNames.has(want) || haveUrls.has(url)) { dup++; continue; }   // haveNames 只有导入前库里的名字：同一批里的同名走下面的加序号
+        if (out.length >= MAX_STICKERS) { skipped++; continue; }
+        const name = nameFor(want);
+        if (name !== want) renamed++;
+        const s = { id: newId(), name };
+        const folder = cleanFolderName(t.folder);
+        if (folder !== undefined) s.folder = folder;
+        s.url = url;
+        s.at = now;
+        out.push(s);
+        haveUrls.add(url);
+        added++;
+    }
+    return { list: out, added, dup, skipped, renamed };
 }
 
 /** 改名（撞名拒绝）。id 不存在：原样返回、带 error */
@@ -391,18 +565,20 @@ export function renameSticker(list, id, name) {
     return { list: out };
 }
 
-/** 改描述（空 = 去掉） */
-export function setStickerDesc(list, id, desc) {
-    const d = cleanStickerDesc(desc);
+/** 把一批表情挪进文件夹（folder 空 / 「未分组」= 移出文件夹）。ids 里不存在的忽略；返回新数组 */
+export function setStickersFolder(list, ids, folder) {
+    const want = new Set(ids), f = cleanFolderName(folder);
     return (Array.isArray(list) ? list : []).map(s => {
-        if (s.id !== id) return s;
-        const { desc: _old, ...rest } = s;
-        return d === undefined ? rest : { ...rest, desc: d };
+        if (!want.has(s.id)) return s;
+        const { folder: _old, ...rest } = s;
+        return f === undefined ? rest : { ...rest, folder: f };
     });
 }
 
 /** 删一个（界面在同一个事务里把 'phoneimg:<id>' 也删掉） */
 export const removeSticker = (list, id) => (Array.isArray(list) ? list.filter(s => s.id !== id) : []);
+/** 删一批 */
+export const removeStickers = (list, ids) => { const del = new Set(ids); return Array.isArray(list) ? list.filter(s => !del.has(s.id)) : []; };
 
 /** 导入 / 恢复时起名：撞了加「 (2)」「 (3)」（和 RP 预设、世界书同一个起名函数）。返回一个起名函数，每起一个记进「已用」 */
 export const stickerNamer = list => makeUniqueNamer((Array.isArray(list) ? list : []).map(s => s?.name).filter(isStr));
@@ -434,7 +610,7 @@ export function dataUrlBytes(dataUrl) {
 
 // ═══════════════════════════ 'phone' 记录 ═══════════════════════════
 
-const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage']);
+const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'rules', 'defaultPresetId']);
 
 /**
  * 'phone' 记录的规范化。不是对象 = null（还没有这条记录）。可选字段规范化后是空的就不写（没用过某个功能的人记录上没有那个键）。
@@ -448,6 +624,12 @@ export function normalizePhoneRecord(v, { newId }) {
     const out = { v: 1 };
     const presets = normalizeChatPresets(v.presets, { newId });
     if (presets.length) out.presets = presets;
+    // 规则开关（2026-12-05 起是全局设置 rules）：记录上还没有 rules 时，从旧数据的 'default' 预设上搬过来（legacyRulesFrom）；
+    // 搬完预设上不再有这些键（normalizeChatPreset 丢掉它们），所以下次读到的是 rules（或全开 = 没有字段），搬家只发生一次、往返稳定
+    const rules = isObj(v.rules) ? normalizeChatRules(v.rules) : legacyRulesFrom(v.presets);
+    if (rules) out.rules = rules;
+    // 全局默认预设（2026-12-05）：不是 'default'、而且库里真有这一套才写（指向不在了 = 当作没写）
+    if (isNonEmptyStr(v.defaultPresetId) && v.defaultPresetId !== DEFAULT_PRESET_ID && presets.some(p => p.id === v.defaultPresetId)) out.defaultPresetId = v.defaultPresetId;
     const stickers = normalizeStickers(v.stickers);
     if (stickers.length) out.stickers = stickers;
     const wp = normalizeWallpaper(v.wallpaper);
@@ -527,7 +709,7 @@ export function normalizeProfile(p) {
  */
 export const phoneRecordHasContent = rec => isObj(rec)
     && ((Array.isArray(rec.presets) && rec.presets.length > 0) || (Array.isArray(rec.stickers) && rec.stickers.length > 0)
-        || !!normalizeWallpaper(rec.wallpaper) || !!normalizeProfile(rec.profile));
+        || !!normalizeWallpaper(rec.wallpaper) || !!normalizeProfile(rec.profile) || !!normalizeChatRules(rec.rules));
 
 /** 被表情目录、壁纸或个人头像指着的图片 id（换图 / 删表情时「旧图还有没有人用」就看它） */
 export function usedImageIds(rec) {
@@ -562,7 +744,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -596,6 +778,14 @@ export function normalizeMessages(list) {
         if (m.role === 'assistant') { const wi = cleanWebImg(m.webimg); if (wi) e.webimg = wi; }
         // 主动发来的气泡（2026-11-29）：只认 assistant 上的 true（数「连着主动发了几批没回」用）
         if (m.role === 'assistant' && m.auto === true) e.auto = true;
+        // 请求没看到的用户消息（2026-12-03，phone-queue.js freshUserMessages）：只认 assistant 上的非空字符串数组（去重）；坏了 / 空的 = 不写（= 前面的都看到了）
+        if (m.role === 'assistant' && Array.isArray(m.unseen)) { const u = [...new Set(m.unseen.filter(isNonEmptyStr))]; if (u.length) e.unseen = u; }
+        // 转账已领取（2026-12-03，phone-transfer.js）：只认转账气泡上的有限正数，坏了 = 当没领
+        { const rc = cleanReceived(m.received); if (rc && (parseTransfer(m.content) || parseTakeout(m.content))) e.received = rc; }   // 外卖「已确认收到」复用同一个字段（phone-takeout.js）
+        // 外卖配图地址（2026-12-05，chat-room.js takeoutPic）：只认外卖气泡上的 http(s) 地址（同表情 url 的校验）；坏了 / 不是外卖气泡 = 丢掉。不进发给模型的提示
+        if (m.pic !== undefined && parseTakeout(m.content)) { const pu = cleanStickerUrl(m.pic); if (pu) e.pic = pu; }
+        // 群通知（2026-12-03，phone-group.js「群通知条」）：只认 system 行上的 {kind, cards}；坏了 = 丢掉这个字段（这一行退回普通灰字）
+        if (m.role === 'system') { const nt = normalizeNotice(m.notice); if (nt) e.notice = nt; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -610,7 +800,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /** 好友验证消息最长几个字（按码点） */
@@ -622,6 +812,16 @@ export const INTRO_MAX = 500;
 export function cleanIntro(v) {
     if (!isStr(v)) return undefined;
     const t = Array.from(v.trim()).slice(0, INTRO_MAX).join('').trim();
+    return t || undefined;
+}
+
+/** 「我的姓名」最长几个字（按码点） */
+export const MY_NAME_MAX = 30;
+
+/** 会话的「我的姓名」（PhoneSession.myName，2026-12-03）：非字符串当没有；去首尾空白、最长 MY_NAME_MAX 字；空 = undefined（不写这个键） */
+export function cleanMyName(v) {
+    if (!isStr(v)) return undefined;
+    const t = Array.from(v.trim()).slice(0, MY_NAME_MAX).join('').trim();
     return t || undefined;
 }
 
@@ -640,7 +840,11 @@ export function normalizeSession(s) {
     if (group) out.group = group;
     const intro = cleanIntro(s.intro);
     if (intro) out.intro = intro;
-    if (isNonEmptyStr(s.presetId) && s.presetId !== DEFAULT_PRESET_ID) out.presetId = s.presetId;
+    const myName = cleanMyName(s.myName);
+    if (myName) out.myName = myName;
+    // presetId（2026-12-05）：'default' 也是一个明确的选择（全局默认换成别的套之后，会话可以单独选回「默认」），所以任何非空字符串都留着；
+    // 指向的预设不在了也不改它（resolvePreset 当作没写），不在读档时清别的数据
+    if (isNonEmptyStr(s.presetId)) out.presetId = s.presetId;
     if (isNonEmptyStr(s.title)) out.title = s.title;
     out.createdAt = isStr(s.createdAt) ? s.createdAt : '';
     out.updatedAt = isStr(s.updatedAt) ? s.updatedAt : out.createdAt;
@@ -675,11 +879,13 @@ export function normalizeSession(s) {
  * 之后那个气泡就是普通消息（能删能改），intro 字段另外留着、每次发送都进提示（phonePersona）。
  * @param {{id: string, cardId: string, intro?: string, presetId?: string, now: Date, newId?: () => string}} spec   newId：intro 非空时要用
  */
-export function newSession({ id, cardId, intro, presetId, now, newId }) {
+export function newSession({ id, cardId, intro, presetId, myName, now, newId }) {
     const iso = now.toISOString();
     const s = { id, cards: [cardId] };
     const text = cleanIntro(intro);
     if (text) s.intro = text;
+    const real = cleanMyName(myName);
+    if (real) s.myName = real;   // 「我的姓名」（2026-12-03），字段顺序同 normalizeSession
     if (isNonEmptyStr(presetId) && presetId !== DEFAULT_PRESET_ID) s.presetId = presetId;
     const messages = text ? [{ id: newId ? newId() : 'm-0', role: 'user', content: text, at: now.getTime() }] : [];
     // readAt = now：用户自己的气泡本来就不算未读，这里只是让「已读到哪」从建会话那一刻起算
@@ -688,15 +894,15 @@ export function newSession({ id, cardId, intro, presetId, now, newId }) {
 }
 
 /**
- * 建群（2026-11-30，types.js「群聊」）：成员 = 选的好友（卡 id，按选的顺序，去重；GROUP_MIN_MEMBERS–GROUP_MAX_MEMBERS 个，不对 = 抛错）；
+ * 建群（2026-11-30，types.js「群聊」）：成员 = 选的卡（好友或没加好友的都行，2026-12-03；卡 id，按选的顺序，去重；GROUP_MIN_MEMBERS–GROUP_MAX_MEMBERS 个，不对 = 抛错）；
  * group = {name?, noDesc?, noWi?}（勾选页的结果，默认值不写）；intro（我的介绍，和私聊的好友验证消息同一个字段）非空时同样作为第一个用户气泡。
  * @param {{id: string, cardIds: string[], name?: string, intro?: string, noDesc?: string[], noWi?: string[], presetId?: string, now: Date, newId?: () => string}} spec
  */
-export function newGroupSession({ id, cardIds, name, intro, noDesc, noWi, presetId, now, newId }) {
+export function newGroupSession({ id, cardIds, name, intro, myName, noDesc, noWi, presetId, now, newId }) {
     const cards = [...new Set((Array.isArray(cardIds) ? cardIds : []).filter(isNonEmptyStr))];
-    if (cards.length < GROUP_MIN_MEMBERS) throw new Error(`建群至少要选 ${GROUP_MIN_MEMBERS} 个好友`);
+    if (cards.length < GROUP_MIN_MEMBERS) throw new Error(`建群至少要选 ${GROUP_MIN_MEMBERS} 个成员`);
     if (cards.length > GROUP_MAX_MEMBERS) throw new Error(`一个群最多 ${GROUP_MAX_MEMBERS} 个成员`);
-    const s = newSession({ id, cardId: cards[0], intro, presetId, now, newId });
+    const s = newSession({ id, cardId: cards[0], intro, presetId, myName, now, newId });
     s.cards = cards;
     // 字段顺序和 normalizeSession 一样（id、cards、group、……），读回来再写不会无谓地变
     const { id: _i, cards: _c, ...rest } = s;
@@ -742,18 +948,22 @@ export const PHONE_USER_FALLBACK = '对方';
  * profile.name 是【网名 / 昵称】，不是真名（用户 2026-11-29 补充的）：真名由用户写在加好友的验证消息（intro）里，所以「网名：」单独一行告诉模型这是昵称。
  * @param {any} profile      PhoneRecord.profile（会再规范化一遍，坏的当没有）
  * @param {any} intro        PhoneSession.intro
+ * @param {{myName?: any}} [opt]   myName = PhoneSession.myName（有 = name 用它，「网名：」那行换成说明）
  * @returns {{name: string, description: string}}
  */
-export function phonePersona(profile, intro) {
+export function phonePersona(profile, intro, { myName } = {}) {   // 第三个参数必须是对象（以前传过字符串的 RP 人设名，那个要被忽略）
     const p = normalizeProfile(profile);
+    const real = cleanMyName(myName);
     const parts = [];
-    if (p?.name) parts.push(`网名：${p.name}`);
+    // 设了「我的姓名」（会话的 myName，2026-12-03）：{{user}} 和所有指代用户的地方改用姓名，「网名：…」那行换成一句稳定的说明（网名只是显示名，怎么称呼由角色按关系定）。没设 = 和以前逐字节一致
+    if (real) parts.push(p?.name ? `对方的网名是${p.name}（只是聊天软件里显示的名字），姓名是${real}。怎么称呼对方由你按你们的关系决定，一般不会用网名叫人。` : `对方的姓名是${real}。怎么称呼对方由你按你们的关系决定。`);
+    else if (p?.name) parts.push(`网名：${p.name}`);
     if (p?.signature) parts.push(`个性签名：${p.signature}`);
     // 头像的描述（2026-11-29，types.js「头像」）：换头像时自动让模型看过一眼写下的；有才加。位置固定，头像不变时这段前缀不变
     if (p?.avatar && p.avatarDesc) parts.push(userAvatarLine(p.avatarDesc));
     const i = cleanIntro(intro);
     if (i) parts.push(i);
-    return { name: p?.name || PHONE_USER_FALLBACK, description: parts.join('\n') };
+    return { name: real || p?.name || PHONE_USER_FALLBACK, description: parts.join('\n') };
 }
 
 /** 未读条数：assistant 的气泡里 at > readAt 的 */
@@ -773,6 +983,8 @@ export const PREVIEW_MAX = 40;
 export function previewOf(m) {
     if (!m) return '';
     if (m.image || m.webimg) return PHOTO_TOKEN;
+    { const t = parseTransfer(m.content); if (t) return `[转账] ¥${t.text}`; }
+    if (parseTakeout(m.content)) return '[外卖]';
     if (m.sticker || /^\[表情[:：][^\]]*\]$/.test(m.content)) return '[表情]';
     const flat = String(m.content).replace(/\s+/g, ' ').trim();
     const chars = Array.from(flat);
@@ -785,7 +997,8 @@ export function previewOf(m) {
  */
 export function sessionIndexEntry(s) {
     const msgs = Array.isArray(s.messages) ? s.messages : [];
-    const last = [...msgs].reverse().find(m => m.role !== 'system');
+    // 群通知（2026-12-03）算「最后一条」：列表上显示「阿明加入了群聊」、会话排到前面（像微信）。预览用写入时拼好的 content（目录里没有卡名可现拼）
+    const last = [...msgs].reverse().find(m => m.role !== 'system' || normalizeNotice(m.notice));
     const e = { cards: [...(s.cards ?? [])] };
     // 群聊（2026-11-30）：目录条目上记 group: true（「一张卡一个私聊」、朋友圈的好友列表都按目录认）和群名 gname（列表显示用）。私聊的条目一个字不变
     if (isGroupChat(s)) { e.group = true; if (s.group.name) e.gname = s.group.name; }

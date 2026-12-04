@@ -116,7 +116,7 @@ export const NON_GLOBAL_KEYS = ['card', 'avatar', 'chat', 'variables'];
  * 以后再加这种字段，要加在这里，并到 src/data-inventory.js 登记。
  */
 //   stableRandom（只认 true）、promptCache（只认 false，没有 = 开）：「拼装」页里和提示缓存有关的两个开关，见 types.js GlobalRecord。
-export const OPTIONAL_GLOBAL_KEYS = Object.freeze(['personas', 'activePersonaId', 'notes', 'notesHideDone', 'stableRandom', 'promptCache']);
+export const OPTIONAL_GLOBAL_KEYS = Object.freeze(['personas', 'activePersonaId', 'notes', 'ideasMine', 'notesHideDone', 'stableRandom', 'promptCache']);
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 

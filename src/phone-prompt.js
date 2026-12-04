@@ -23,16 +23,20 @@ import { substitute } from './macros.js';
 import { scanWorldInfo, effectiveWiSettings } from './worldinfo.js';
 import { messageTokens } from './assemble.js';
 import { estimateTokens as defaultEstimate } from './tokens.js';
-import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES } from './phone-data.js';
-import { freshPhotoIds, PHOTO_TOKENS } from './phone-photo.js';
+import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES, STICKER_HINT } from './phone-data.js';
+import { PHOTO_TOKENS } from './phone-photo.js';
+import { freshUserMessages } from './phone-queue.js';
 import { webImageRule, pagesBlock } from './phone-web.js';
 import { phoneTimeText } from './phone-auto.js';
+import { TRANSFER_RULE, transferHistoryText } from './phone-transfer.js';
+import { TAKEOUT_RULE, takeoutHistoryText } from './phone-takeout.js';
 import { charAvatarLine, cleanAvatarDesc, avatarRule, groupAvatarRule } from './phone-avatar.js';
-import { mergeTimeline } from './phone-moments.js';
+import { mergeTimeline, MOMENT_CHAT_RULE, GROUP_MOMENT_CHAT_RULE } from './phone-moments.js';
 import { CALENDAR_RULE } from './phone-calendar.js';
-import { groupIntroText, groupAvatarLine, groupFormatText, groupMaxBubbles } from './phone-group.js';
+import { groupIntroText, groupAvatarLine, groupFormatText, groupMaxBubbles, normalizeNotice, noticePromptLine, MEMBER_RULE } from './phone-group.js';
+import { TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pace.js';
 
-const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
+const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
 /**
  * 第一条 system 里那两段固定规则（日历规则 appointRule、换头像规则 avatarRule）：【平时的请求和自动请求（主动消息、日历到点、朋友圈三种）一律照拼】。
@@ -41,15 +45,45 @@ const NL2 = '\n\n';   // 空一行（网页内容块和用户原文之间）
  * @param {{appoint: boolean, webImage: boolean}} o   appoint：这个会话的日历功能开着（phone-auto.js appointOn）；webImage：「让对方可以发网上的图片」开着
  * @returns {{appointRule?: string, avatarRule: string}}
  */
-export function fixedRules({ appoint, webImage, group = false }) {
+export function fixedRules({ appoint, webImage, group = false, rules = null }) {
+    // rules（2026-12-03「规则」一节的开关；2026-12-05 起是 PhoneRecord.rules，不在预设里）：某条被关 = 这一条不拼（平时 / 自动请求一致，前缀照旧相同）；不给 / 全开 = 和以前逐字节一致
+    const on = id => rules?.[id] !== false;
     // 群聊（2026-11-30）：换头像的标记换的是【群头像】，规则换成群的那一版（groupAvatarRule）；同样平时 / 自动都拼
-    return { ...(appoint ? { appointRule: CALENDAR_RULE } : {}), avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage) };
+    // 群聊（2026-12-03）：再加一段演绎里成员变动的标记规则（MEMBER_RULE），同样平时 / 自动都拼（执行只在用户亲手发消息的那次回复里，phone-gen.js）
+    // 聊天里让角色去给朋友圈点赞 / 评论（2026-12-03，phone-moments.js MOMENT_CHAT_RULE）：私聊、群聊各一版，平时 / 自动都拼（执行只在用户亲手发消息的那次回复和重新生成里，phone-gen.js）
+    return { ...(appoint && on('appoint') ? { appointRule: CALENDAR_RULE } : {}),
+        ...(on('avatar') ? { avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage) } : {}),
+        ...(on('transfer') ? { transferRule: TRANSFER_RULE } : {}), ...(on('takeout') ? { takeoutRule: TAKEOUT_RULE } : {}),
+        ...(group && on('member') ? { memberRule: MEMBER_RULE } : {}),
+        ...(on('moment') ? { momentRule: group ? GROUP_MOMENT_CHAT_RULE : MOMENT_CHAT_RULE } : {}) };
 }
 
 /** 「对方正在听歌」进请求时的长度上限（按码点）：歌名、歌手各 80，当前那句歌词 100（歌词文件是用户导入的，一行可能很长） */
 export const NOW_PLAYING_TITLE_MAX = 80;
 export const NOW_PLAYING_LYRIC_MAX = 100;
 const clip = (s, n) => Array.from(String(s ?? '')).slice(0, n).join('');
+
+/**
+ * 「你上一批回复发出时对方又发了这些」（2026-12-03，回复中也能发，docs/NOTES.md「手机：发送排队」）：
+ * 还没被回过的用户消息（freshMsgs = phone-queue.js freshUserMessages 的结果）里，排在最后一条回复【前面】的那些 = 在途那次没看到、回复却写在它们后面的。
+ * 有这种消息才返回一句（放进最后一条 system；第一条 system 和历史不动），没有 = ''。图片写「[图片]」，每条截到 LATE_MSG_MAX 个字，最多列 LATE_MSG_LIST 条。
+ * @param {Object[]} messages   会话消息（args.messages）
+ * @param {Object[]} freshMsgs
+ */
+export const LATE_MSG_MAX = 60, LATE_MSG_LIST = 10;
+export function lateMessagesNote(messages, freshMsgs) {
+    const list = Array.isArray(messages) ? messages : [];
+    let lastReply = -1;
+    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === 'assistant') { lastReply = i; break; }
+    if (lastReply < 0 || !freshMsgs?.length) return '';
+    const before = new Set(list.slice(0, lastReply));
+    const late = freshMsgs.filter(m => before.has(m));
+    if (!late.length) return '';
+    const one = m => (typeof m.image === 'string' && m.image ? '[图片]' : (() => { const t = String(m.content ?? '').replace(/\s+/g, ' ').trim(); return Array.from(t).length > LATE_MSG_MAX ? clip(t, LATE_MSG_MAX) + '……' : t; })());
+    const shown = late.slice(-LATE_MSG_LIST).map(m => `「${one(m)}」`);
+    const more = late.length > LATE_MSG_LIST ? `（前面还有 ${late.length - LATE_MSG_LIST} 条没列）` : '';
+    return `你上一批回复发出时，对方又发了这些你当时没看到的消息：${more}${shown.join('、')}。现在回应它们。`;
+}
 
 /** 「2026年11月28日 星期六 21:03」：写法搬到了 phone-auto.js（主动消息 / 约定的说明也用它），这里照旧导出，别处的 import 不用改 */
 export { phoneTimeText };
@@ -103,12 +137,26 @@ export function withCharAvatar(description, desc) {
  * 朋友圈事件（role 'moment'，phone-moments.js mergeTimeline 并进来的，2026-11-29）：变成 role 'system' 的一条（另带 moment: true），相邻的几件事合成一条；
  *   和气泡一起算进最后 n 条。
  */
-export function historyMessages(messages, n, { stickers, userName, charName, speakerLabel = null, extraEvents = null }) {
+export function historyMessages(messages, n, { stickers, userName, charName, speakerLabel = null, extraEvents = null, gaps = false }) {
     const byId = new Map(stickers.map(s => [s.id, s]));
     const list = (Array.isArray(messages) ? messages : []).filter(m => m.role === 'user' || m.role === 'assistant' || m.role === 'moment');
     let recent = n > 0 ? list.slice(-n) : [];
     // 群消息（2026-11-30，types.js「群聊」：成员私聊时知道群里聊了什么）：和私聊自己的气泡【分开计数】——私聊照旧取最后 n 条，群消息另取最后 n 条，再按时间并进来
     if (Array.isArray(extraEvents) && extraEvents.length && n > 0) recent = mergeTimeline(recent, extraEvents.slice(-n));
+    // 时间分隔（2026-12-03，gaps = 预设开着 timeHint）：相邻两个气泡（user / assistant）隔了 ≥ 1 小时，中间插一行「—— 过了 5 小时 · 12月3日 星期三 21:05 ——」，
+    // 当 system 行（和朋友圈事件一样，相邻的合成一条）。只由两个气泡自己的时间决定，发过一次之后不再变（提示缓存）；不算进「保留气泡数」（先取最后 n 条再插）
+    if (gaps) {
+        const withGaps = [];
+        let prevAt = null;
+        for (const m of recent) {
+            if ((m.role === 'user' || m.role === 'assistant') && Number.isFinite(m.at)) {
+                if (prevAt !== null && m.at - prevAt >= TIME_GAP_MIN) withGaps.push({ role: 'moment', content: gapLineText(prevAt, m.at), at: m.at, gap: true });
+                prevAt = m.at;
+            }
+            withGaps.push(m);
+        }
+        recent = withGaps;
+    }
     const out = [];
     for (const m of recent) {
         if (m.role === 'moment') {
@@ -118,10 +166,11 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
             continue;
         }
         const st = m.sticker ? byId.get(m.sticker) : null;
-        const raw = st ? stickerToken(st.name) : m.content;
+        const raw = st ? stickerToken(st.name) : takeoutHistoryText(transferHistoryText(m.content, m.received), m.received);   // 已领取的转账带「（已收款）」，已确认的外卖带「（已收到）」
         // 群聊：成员说的每一行写成「名字：内容」（和要它输出的格式一样，示范比说明管用）；用户的照旧
         const text = speakerLabel && m.role === 'assistant' ? `${speakerLabel(m.from)}：${raw}` : raw;
         const piece = m.image ? { text, image: m.image } : { text };
+        piece.src = m;   // 原来那条消息（buildPhonePrompt 找「还没被回过的最后一条用户消息」在哪条历史里，网页正文贴那儿）
         const prev = out[out.length - 1];
         if (prev && prev.role === m.role && !prev.moment) { prev.content += '\n' + text; prev.bubbles++; prev.pieces.push(piece); continue; }
         out.push({ role: m.role, name: m.role === 'user' ? userName : charName, content: text, bubbles: 1, pieces: [piece] });
@@ -176,11 +225,19 @@ export function buildPhonePrompt(args) {
     const info = message => log.push({ level: 'info', message });
 
     // 2. 历史（先做，宏的 chat 和世界书扫描都要它）。朋友圈动态（args.momentEvents）按时间并进来；没有 = 和以前一样
-    const timeline = mergeTimeline(args.messages, args.momentEvents);
-    const hist = historyMessages(timeline, preset.history, { stickers, userName, charName, speakerLabel, extraEvents: args.groupEvents });
-    // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（freshPhotoIds）
+    // 群通知（2026-12-03，phone-group.js「群通知条」）：群聊里每条通知变成历史里的一行「[群通知] 阿明加入了群聊」（名字用提示里的称呼现拼），
+    // 按它在会话里的位置，和朋友圈事件一样当 system 行（相邻的合成一条、算进「保留气泡数」、不参与世界书扫描）。私聊里没有通知；没有通知时和以前逐字节一致
+    const noticeName = id => group?.labels?.get(id) || group?.members.find(m => m.id === id)?.label || '一位前成员';
+    const withNotices = group && Array.isArray(args.messages) && args.messages.some(m => m?.role === 'system' && m.notice)
+        ? args.messages.map(m => { const nt = m?.role === 'system' ? normalizeNotice(m.notice) : null; return nt ? { role: 'moment', at: m.at, content: noticePromptLine(nt, noticeName) } : m; })
+        : args.messages;
+    const timeline = mergeTimeline(withNotices, args.momentEvents);
+    const hist = historyMessages(timeline, preset.history, { stickers, userName, charName, speakerLabel, extraEvents: args.groupEvents, gaps: preset.timeHint });
+    // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（phone-queue.js freshUserMessages，2026-12-03：认回复上的 unseen——
+    // 回复中用户又发的消息排在那批回复前面，但那次请求没看到它们，仍算新的）
     const given = args.images instanceof Map ? args.images : new Map(Object.entries(args.images ?? {}));
-    const fresh = freshPhotoIds(args.messages);
+    const freshMsgs = freshUserMessages(args.messages);
+    const fresh = new Set(freshMsgs.filter(m => typeof m?.image === 'string' && m.image).map(m => m.image));
     const send = new Map([...given].filter(([id, url]) => fresh.has(id) && typeof url === 'string' && url));
     const photoOf = hist.map(e => photoContent(e, send));
 
@@ -205,8 +262,10 @@ export function buildPhonePrompt(args) {
     // 放在世界书扫描【之后】：网页正文是别人写的东西，不该去触发世界书条目；放在上限估算之前：它要算进 token
     // 2026-11-30：贴到【最后一条用户消息】上，不要求它是历史的最后一条——群消息 / 朋友圈事件按时间可能排在用户那条后面（历史末尾是 system 灰字），
     // 以前要求「最后一条是 user」会让网页白抓一次、模型没看到正文。（发的图不受影响：photoOf 是按每条里的图片气泡算的，和位置无关）
-    let lastUser = -1;
-    for (let i = hist.length - 1; i >= 0; i--) { if (hist[i].role === 'assistant') break; if (hist[i].role === 'user') { lastUser = i; break; } }   // 它后面已经有回复 = 没有新用户消息，不附
+    // 2026-12-03：贴到「还没被回过的最后一条用户消息」所在的那条历史上（freshUserMessages）。平时它就是末尾那条用户消息；
+    // 回复中又发的消息排在在途那批回复【前面】，所以不能再要求「它后面没有回复」。一条新的用户消息都没有 = 不附
+    const lastFresh = freshMsgs[freshMsgs.length - 1];
+    const lastUser = lastFresh ? hist.findLastIndex(e => e.role === 'user' && e.pieces?.some(p => p.src === lastFresh)) : -1;
     if (Array.isArray(args.webPages) && args.webPages.length && lastUser >= 0) {
         const block = pagesBlock(args.webPages);
         if (block) {
@@ -223,6 +282,8 @@ export function buildPhonePrompt(args) {
 
     // 4. 第一条 system。我们自己的占位符先换掉，再交给宏（宏不认识它们）
     const parts = [group ? groupHeadText(group, { ctx, persona, userName }) : squeezeBlankLines(sub(preset.system))];
+    // 性子和习惯（2026-12-03，预设的 traits）：私聊群聊都紧跟在开头那段后面；空 = 用户清空了，不拼。私聊过宏，群里是多个角色，原样
+    if (typeof preset.traits === 'string' && preset.traits.trim()) parts.push(group ? preset.traits.trim() : squeezeBlankLines(sub(preset.traits)));
     if (wiText) parts.push(wiText);
     // 群里「怎么回」：固定的群格式（每行「名字：内容」），不用预设的 format（那段写着「不在前面写名字」）。条数上限 = groupMaxBubbles(预设的 maxBubbles)
     if (group) parts.push(groupFormatText(groupMaxBubbles(preset.maxBubbles), memberNames[0], userName));
@@ -234,9 +295,19 @@ export function buildPhonePrompt(args) {
     if (typeof args.appointRule === 'string' && args.appointRule) parts.push(args.appointRule);
     // 换头像的规则（args.avatarRule，phone-avatar.js avatarRule；2026-11-30 起平时的请求和自动请求都传，见 fixedRules）：同样是固定的字、固定的位置
     if (typeof args.avatarRule === 'string' && args.avatarRule) parts.push(args.avatarRule);
-    if (preset.stickers && stickers.length) {
+    // 转账的规则（args.transferRule，2026-12-03，fixedRules 平时 / 自动都传）：固定的字、固定的位置（换头像规则后面）
+    if (typeof args.transferRule === 'string' && args.transferRule) parts.push(args.transferRule);
+    // 外卖的规则（args.takeoutRule，2026-12-03，phone-takeout.js；fixedRules 平时 / 自动都传）：紧跟转账规则
+    if (typeof args.takeoutRule === 'string' && args.takeoutRule) parts.push(args.takeoutRule);
+    // 群里演绎的成员变动标记（args.memberRule，2026-12-03，fixedRules 只给群）：固定的字、固定的位置
+    if (typeof args.memberRule === 'string' && args.memberRule) parts.push(args.memberRule);
+    // 聊天里让角色去给朋友圈点赞 / 评论（args.momentRule，2026-12-03，fixedRules 平时 / 自动都传）：固定的字、固定的位置（最后一段固定规则）
+    if (typeof args.momentRule === 'string' && args.momentRule) parts.push(args.momentRule);
+    // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
+    // args.preset.stickers === false 是旧的写法（开关还在预设上时），照旧认
+    if (args.preset?.stickers !== false && stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
-        parts.push(squeezeBlankLines(sub(preset.stickerHint.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));
+        parts.push(squeezeBlankLines(sub(STICKER_HINT.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));
     }
     const head = { role: 'system', content: parts.filter(Boolean).join('\n\n') };
 
@@ -244,7 +315,12 @@ export function buildPhonePrompt(args) {
     const tailLines = [];
     // forceTime（2026-11-29）：约定功能开着时角色要靠这一句算「明天」是几号，预设关了 timeHint 也照样带。有日程（args.calendarNote）时也带：日程里写的是绝对时间
     const calNote = typeof args.calendarNote === 'string' ? args.calendarNote : '';
-    if (preset.timeHint || args.forceTime || calNote) tailLines.push(`现在是 ${phoneTimeText(now)}。`);
+    if (preset.timeHint || args.forceTime || calNote) {
+        tailLines.push(`现在是 ${phoneTimeText(now)}。`);
+        // 这次对方隔了多久才回（2026-12-03）：末尾是用户的话时才有（自动请求、空发送接着说没有）；每次都变，所以只放在这最后一条里
+        const gap = replyGapMs(args.messages);
+        if (gap !== null) tailLines.push(replyGapText(gap));
+    }
     // 日历（2026-11-30，types.js「Calendar」）：这个好友接下来的事项 / 已经到点还没提过的（phone-calendar.js calendarPromptNote，phone-gen.js 只在平时的请求里给）。
     // 放在时间那句后面、最后那条 system 里，前缀不动；一个事项都没有 = 不放，请求和以前逐字节一致
     if (calNote) tailLines.push(calNote);
@@ -260,6 +336,9 @@ export function buildPhonePrompt(args) {
         const song = `《${clip(np.title, NOW_PLAYING_TITLE_MAX)}》` + (artist ? ` - ${artist}` : '');
         tailLines.push(`（对方正在听歌：${song}` + (lyric ? `，现在唱到：「${lyric}」` : '') + '。）');
     }
+    // 上一批回复没看到的用户消息（2026-12-03，lateMessagesNote）：有才放，放在末尾这条里，前缀不动；自动请求里出现这种情况同样带
+    const late = lateMessagesNote(args.messages, freshMsgs);
+    if (late) tailLines.push(late);
     // 主动消息 / 约定到点的那次请求的说明（args.autoNote，phone-auto.js proactiveNote / appointNote）：放在整个提示的最末尾，前面的前缀一个字都不动
     if (typeof args.autoNote === 'string' && args.autoNote) tailLines.push(args.autoNote);
     const tail = tailLines.length ? { role: 'system', content: tailLines.join('\n') } : null;

@@ -1,16 +1,20 @@
-// 「Me」→「聊天预设」：只有一份（id 'default'），所有好友共用。不做新建 / 复制 / 多份 / 导入导出（用户定的）。
+// 「Me」→「聊天预设」：手机聊天预设库（2026-12-05，docs/NOTES.md「手机：聊天预设库」）。
+//   列出所有预设，每套可以展开 / 折叠看内容和编辑；新建、复制、改名、删除、导入、导出、设为全局默认。样子照 RP 的预设页（列表 + 展开编辑），但不和 RP 预设互通。
+//   「默认聊天预设」（id 'default'）永远在第一个，不能删（只能「恢复出厂」）。每个会话用哪套在聊天右上角菜单「聊天预设」里选（chat-room.js 的面板），
+//   面板里展开编辑用的是这里导出的同一个编辑器（makePresetEditor）：改的是库里那一份，所有用它的会话一起变。
 //
-// 保存 = saveChatPreset({id: 'default', 改了的那几个字段})：数据层把它和现在的（存下来的，或内置的）合并后规范化再整份存。
-// 所以这里只交「改了的字段」，不用自己拼整份；超范围的数字、非法的采样参数由数据层夹回去，保存完我们再读回来显示。
-// 文本框用 change 事件（改完离开输入框才触发）保存，不是每敲一个字写一次。
+// 编辑器：保存 = saveChatPreset({id, 改了的那几个字段})：数据层把它和现在的合并后规范化再整份存。所以这里只交「改了的字段」；
+// 超范围的数字、非法的采样参数由数据层夹回去，保存完我们再读回来显示。文本框用 change 事件（改完离开输入框才触发）保存，不是每敲一个字写一次。
 //
-// 和别的页一样，不整页重画：数据层写完会通知「变了」，如果这时重画，用户正点向下一个框，新框会被弄没。
-// 所以框是一次建好的，sync() 只把数据填回没有焦点的框。
+// 和别的页一样，不整页重画：数据层写完会通知「变了」，这时如果重画，用户正点向下一个框，新框会被弄没。
+// 所以列表只在「结构」变了（增删、改名、全局默认、展开、在用的会话数）时才重画，否则只让各编辑器把数据填回没有焦点的框。
 
-import { h } from '../../dom.js';
-import { DEFAULT_PRESET_ID, PRESET_NUMBERS, resolvePreset } from '../../../phone-data.js';
-import { phoneMem, saveChatPreset, deleteChatPreset, chatPresets } from '../phone-store.js';
+import { h, toast, download } from '../../dom.js';
+import { PRESET_NUMBERS, DEFAULT_PRESET_ID, presetLibrary, globalPresetId, effectivePresetId } from '../../../phone-data.js';
+import { sessionsUsing, PRESET_FILE_MAX_BYTES } from '../../../phone-presets.js';
+import { phoneMem, saveChatPreset, deleteChatPreset, resetDefaultPreset, createChatPreset, setGlobalPreset, exportChatPreset, importChatPresetText, sessionsUsingPreset, chatPresets } from '../phone-store.js';
 import { applyBlocked, attempt, blockNote } from './me-common.js';
+import { askConfirm, askText } from './chat-ui.js';
 
 /** 采样参数：key → [显示名, 说明, 最小, 最大, 步长]。temperature / max_tokens 常用，放外面；其余放「更多」里 */
 const PARAMS_MAIN = [
@@ -23,18 +27,26 @@ const PARAMS_MORE = [
     ['presence_penalty', '存在惩罚', '越高越爱换新话题。留空 = 默认。', -2, 2, 0.1],
 ];
 
-export function makePreset() {
-    const note = blockNote();
+/** 库里的某一套（规范化过）；不在了 = null */
+const presetById = id => presetLibrary(phoneMem.record).find(p => p.id === id) ?? null;
+
+/**
+ * 一套预设的编辑器（Me 的预设库和会话菜单的「聊天预设」面板共用）。id 固定：改的永远是库里这一份。
+ * @param {string} id
+ * @returns {{el: HTMLElement, sync: (forceKeys?: string[]) => void}}
+ */
+export function makePresetEditor(id) {
     /** key → {sync(preset, force)}。sync 把数据填回框里 */
     const fields = {};
-    const current = () => resolvePreset(phoneMem.record, DEFAULT_PRESET_ID).preset;
+    const current = () => presetById(id);
 
     // 保存排队一个一个做：params 是整个对象一起换，改它要先读「现在的」，连着改两项时后一项得等前一项写完再读，不然会把前一项盖掉。
     // patch 可以是函数：轮到它时才现算（读到的才是最新的）
     let chain = Promise.resolve();
     function save(patch, forceKeys = []) {
         chain = chain.then(async () => {
-            await attempt(() => saveChatPreset({ id: DEFAULT_PRESET_ID, ...(typeof patch === 'function' ? patch() : patch) }));
+            if (!current()) return;   // 这套已经被删了：不再存（不然会以同一个 id 复活）
+            await attempt(() => saveChatPreset({ id, ...(typeof patch === 'function' ? patch() : patch) }));
             sync(forceKeys);   // 被夹回范围 / 被拒的值要退回显示：即使框里还有焦点也改
         });
         return chain;
@@ -42,7 +54,7 @@ export function makePreset() {
 
     // ── 三段文字 ──
     function textField(key, label, hint) {
-        const ta = h('textarea', { class: 'ph-me-textarea', rows: key === 'system' ? 9 : 5, spellcheck: false, 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
+        const ta = h('textarea', { class: 'ph-me-textarea', rows: key === 'system' ? 9 : key === 'traits' ? 7 : 5, spellcheck: false, 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
         ta.addEventListener('change', () => save({ [key]: ta.value }, [key]));
         fields[key] = { sync: (p, force) => { if (force || document.activeElement !== ta) ta.value = p[key]; } };
         return h('label', { class: 'ph-me-field' }, h('span', { class: 'ph-me-label' }, label), ta, h('span', { class: 'ph-me-hint' }, hint));
@@ -68,8 +80,7 @@ export function makePreset() {
         return h('label', { class: 'ph-me-field check' }, cb, h('span', { class: 'ph-me-label' }, label), h('span', { class: 'ph-me-hint' }, hint));
     }
 
-    // ── 「每次带上最近的气泡数」（history；2026-11-29 从 Me 首页挪到这里，用户定的）：和别的数字框一样改完离开才存，清空 = 不改 ──
-    // data-fk 沿用 Me 首页时的 'me-history'（它还是同一个值），说明文字也照搬
+    // ── 「每次带上最近的气泡数」（history）：data-fk 沿用 Me 首页时的 'me-history' ──
     function historyField() {
         const r = PRESET_NUMBERS.history;
         const input = h('input', { type: 'number', class: 'ph-me-input ph-me-histnum', min: r.min, max: r.max, step: 1, 'aria-label': '每次带上最近的气泡数', 'data-w': '', 'data-fk': 'me-history' });
@@ -84,21 +95,13 @@ export function makePreset() {
             h('span', { class: 'ph-me-hint' }, '发给对方的最近聊天条数，越多越费额度；不会删除聊天记录。'));
     }
 
-    // ── 默认开的开关（2026-11-29：角色搜图、发链接看网页）：没写这个字段 = 开；关掉才写 false（数据层 normalizeChatPreset），所以这里按「不是 false」读 ──
-    function onByDefault(key, label, hint) {
-        const cb = h('input', { type: 'checkbox', 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
-        cb.addEventListener('change', () => save({ [key]: cb.checked }, [key]));
-        fields[key] = { sync: p => { cb.checked = p[key] !== false; } };
-        return h('label', { class: 'ph-me-field check' }, cb, h('span', { class: 'ph-me-label' }, label), h('span', { class: 'ph-me-hint' }, hint));
-    }
-
     // ── 采样参数（params 是整个对象一起换，所以先拷现在的、改一项、整个交过去；留空 = 去掉这一项） ──
     function paramField([key, label, hint, min, max, step]) {
         const input = h('input', { type: 'number', class: 'ph-me-input', min, max, step, placeholder: '默认', 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-p-${key}` });
         input.addEventListener('change', () => {
             const v = input.value.trim();
             save(() => {
-                const params = { ...(current().params ?? {}) };
+                const params = { ...(current()?.params ?? {}) };
                 if (v === '' || !Number.isFinite(Number(v))) delete params[key]; else params[key] = Number(v);
                 return { params };
             }, [`p-${key}`]);
@@ -107,36 +110,130 @@ export function makePreset() {
         return h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, label), input, h('span', { class: 'ph-me-hint' }, hint));
     }
 
-    const resetBtn = h('button', { class: 'ph-me-btn danger', type: 'button', 'data-w': '', 'data-fk': 'me-preset-reset', onclick: async () => {
-        if (!confirm('把聊天预设恢复成默认？\n你改过的内容会丢掉，所有好友都会用回默认的。')) return;
-        await attempt(() => deleteChatPreset(DEFAULT_PRESET_ID));
-        sync([...Object.keys(fields)]);
-    } }, '恢复默认');
-
-    const el = h('div', { class: 'ph-me-sub', 'data-sub': 'preset' }, note,
-        h('p', { class: 'ph-me-dim' }, '这一份预设对所有好友生效。改完离开输入框就保存。'),
+    const el = h('div', { class: 'ph-me-preset-editor', 'data-fk': 'me-preset-editor', 'data-id': id },
         textField('system', '系统提示', '给模型的开场设定：它是谁、对方是谁。可用占位符：{{char}}（角色名）、{{user}}（你的名字）、{{description}}、{{personality}}、{{scenario}}、{{persona}}；其他酒馆宏也照常替换。'),
+        textField('traits', '性子和习惯', '私聊和群聊都会带上，紧跟在上面那段后面：角色懂多少、有没有脾气、留不留意时间之类。群里是好几个角色，所以这里写「你」和「对方」，不要用 {{char}}、{{user}}。留空 = 不带。'),
         textField('format', '怎么回', '告诉模型怎么回：发短消息、一行一条。只认一个占位符：{{maxBubbles}}（换成下面「一次最多几条」的数字）。'),
-        boolField('stickers', '让对方发表情', '打开且表情库里有表情时，才会附上下面那段表情提示。'),
-        textField('stickerHint', '表情提示', '告诉模型有哪些表情可以发。只认一个占位符：{{stickers}}（换成表情名字的列表；只发名字，不发描述）。'),
-        // 总长度上限（contextTokens）没有输入框了（2026-11-29 用户定的）：它只是个很大的保险丝，和上面的「气泡数」不该一起管
-        h('div', { class: 'ph-me-group' },
-            intField('maxBubbles', '一次最多几条', '对方一次最多回几条短消息')),
+        // 总长度上限（contextTokens）没有输入框（2026-11-29 用户定的）：它只是个很大的保险丝，和上面的「气泡数」不该一起管
+        h('div', { class: 'ph-me-group' }, intField('maxBubbles', '一次最多几条', '对方一次最多回几条短消息')),
         boolField('timeHint', '带上现在的时间', '在最后加一句现在是几月几日几点（放在最后，不会让接口的缓存失效）。'),
-        onByDefault('webImage', '让对方可以发网上的图片', '开着时，对方想分享图片会单独写一行 [图片:关键词]，你的浏览器会拿关键词去搜一张图来显示（不会存到本机）：先让第三方的网页转文字服务（r.jina.ai，它会知道关键词）去读必应图片搜索页、挑一张必应的缩略图；搜不到再向维基共享资源（commons.wikimedia.org）搜。这条规则每次发送时自动加进提示，不在上面的文字里。关掉就不加规则，也不会去搜。'),
-        onByDefault('webPage', '发链接时让对方看网页内容', '开着时，你发的网址（一次最多前 2 个）会发给第三方的网页转文字服务（r.jina.ai，它会知道这个网址），抓到的正文只在这一次请求里给对方看。关掉后网址只是普通文字。'),
         h('div', { class: 'ph-me-group' }, historyField()),
         h('div', { class: 'ph-me-group' }, PARAMS_MAIN.map(paramField)),
-        h('details', { class: 'ph-me-more' }, h('summary', null, '更多'), h('div', { class: 'ph-me-group' }, PARAMS_MORE.map(paramField))),
-        h('div', { class: 'ph-me-btnrow' }, resetBtn));
+        h('details', { class: 'ph-me-more' }, h('summary', null, '更多'), h('div', { class: 'ph-me-group' }, PARAMS_MORE.map(paramField))));
 
     /** 把数据填回各个框。forceKeys：这几个框即使有焦点也改 */
     function sync(forceKeys = []) {
         const p = current();
+        if (!p) return;
         for (const [key, f] of Object.entries(fields)) f.sync(p, forceKeys.includes(key));
         applyBlocked(el);
-        if (!chatPresets().some(x => x.id === DEFAULT_PRESET_ID)) resetBtn.disabled = true;   // 没改过：没有可恢复的
+    }
+    sync();
+    return { el, sync };
+}
+
+/** 有几个会话实际在用这套（按会话目录同步算，列表上显示用） */
+const usingCount = id => sessionsUsing(phoneMem.index.sessions, id, p => effectivePresetId(phoneMem.record, p)).length;
+
+/** Me →「聊天预设」整页 */
+export function makePreset() {
+    const note = blockNote();
+    const open = new Set();          // 展开着的预设 id（只在内存里）
+    const editors = new Map();       // id → 编辑器（展开过就留着，不重建：重建会把正在输入的框弄没）
+    const list = h('div', { class: 'ph-me-presetlist', 'data-fk': 'me-preset-list' });
+    const fileInput = h('input', { type: 'file', accept: '.json,application/json', hidden: true, 'data-fk': 'me-preset-file' });
+    let shape = '';
+
+    fileInput.addEventListener('change', async () => {
+        const file = fileInput.files?.[0];
+        fileInput.value = '';
+        if (!file) return;
+        // 大文件先拦下，不读进内存（parsePresetFile 里也按文字再查一遍）
+        if (file.size > PRESET_FILE_MAX_BYTES) { toast('文件太大了（手机聊天预设文件不会超过 1 MB），没有导入', 'error'); return; }
+        const r = await attempt(async () => importChatPresetText(await file.text()));
+        if (!r) return;
+        if (r.dup) toast(`已经有一样的「${r.name}」了，没有重复导入`);
+        else { open.add(r.preset.id); toast(r.renamed ? `已导入，名字撞了，叫「${r.preset.name}」` : `已导入「${r.preset.name}」`); }
+        sync();
+    });
+
+    const newBtn = h('button', { class: 'ph-me-btn primary', type: 'button', 'data-w': '', 'data-fk': 'me-preset-new', onclick: async () => {
+        const p = await attempt(() => createChatPreset());
+        if (p) { open.add(p.id); sync(); }
+    } }, '新建');
+    const importBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-preset-import', title: '导入从 SmallTalk 手机里导出的聊天预设文件（.json）；酒馆 / RP 预设不认', onclick: () => fileInput.click() }, '导入');
+
+    const el = h('div', { class: 'ph-me-sub', 'data-sub': 'preset' }, note,
+        h('p', { class: 'ph-me-dim' }, '每个会话用哪套，在聊天右上角菜单的「聊天预设」里选；没单独选过的会话用标着「全局默认」的那套。改完离开输入框就保存，改的是那一套本身，所有用它的会话一起变。'),
+        h('div', { class: 'ph-me-btnrow' }, newBtn, importBtn, fileInput),
+        list);
+
+    function row(p, gid) {
+        const isOpen = open.has(p.id);
+        const n = usingCount(p.id);
+        const toggle = () => { if (open.has(p.id)) open.delete(p.id); else open.add(p.id); sync(); };
+        const head = h('button', { class: 'ph-me-preset-head', type: 'button', 'data-fk': 'me-preset-toggle', 'aria-expanded': String(isOpen), onclick: toggle },
+            h('span', { class: 'ph-me-preset-name', 'data-fk': 'me-preset-name' }, p.name),
+            p.id === gid ? h('span', { class: 'ph-me-badge', 'data-fk': 'me-preset-isglobal' }, '全局默认') : null,
+            h('span', { class: 'ph-me-preset-count' }, n ? `${n} 个会话在用` : '没有会话在用'),
+            h('span', { class: 'ph-me-preset-caret', 'aria-hidden': 'true' }, isOpen ? '▾' : '▸'));
+        const box = h('div', { class: 'ph-me-preset' + (isOpen ? ' open' : ''), 'data-fk': 'me-preset-item', 'data-id': p.id }, head);
+        if (!isOpen) return box;
+        const isDefault = p.id === DEFAULT_PRESET_ID;
+        // o.disabled：这一项本身现在没意义（灰掉）；标 data-off，applyBlocked 把 data-w 的按钮都放开之后再灰回去（见 sync）
+        const btn = (fk, label, fn, o = {}) => h('button', { class: 'ph-me-btn' + (o.danger ? ' danger' : ''), type: 'button', 'data-fk': fk, ...(o.ro ? {} : { 'data-w': '' }), ...(o.disabled ? { 'data-off': '' } : {}), disabled: !!o.disabled, onclick: fn }, label);
+        const actions = h('div', { class: 'ph-me-btnrow' },
+            btn('me-preset-rename', '改名', async () => {
+                const name = await askText({ title: '给这套预设改名', value: p.name, rows: 1, maxLength: 40 });
+                if (name == null || !name.trim() || name.trim() === p.name) return;
+                const r = await attempt(() => saveChatPreset({ id: p.id, name }));
+                if (r && r.name !== name.trim()) toast(`已经有叫「${name.trim()}」的了，改成「${r.name}」`);
+                sync();
+            }),
+            btn('me-preset-copy', '复制', async () => { const c = await attempt(() => createChatPreset({ from: p.id })); if (c) { open.add(c.id); sync(); } }),
+            btn('me-preset-export', '导出', () => { const x = exportChatPreset(p.id); if (x) download(x.fileName, JSON.stringify(x.file, null, 2)); }, { ro: true }),
+            // 只改全局默认 id：没单独选过预设的会话改用它，单独选过的不变（风险小，不弹确认）
+            btn('me-preset-global', '设为全局默认', async () => {
+                await attempt(() => setGlobalPreset(p.id));
+                toast('没有单独选过预设的会话都会改用它；单独选过的不变。');
+                sync();
+            }, { disabled: p.id === gid }),
+            isDefault
+                ? btn('me-preset-reset', '恢复出厂', async () => {
+                    if (!await askConfirm({ title: '把默认聊天预设恢复成出厂的样子？', text: '你改过的内容会丢掉，用它的会话都会跟着回到出厂的文字。', ok: '恢复出厂' })) return;
+                    await attempt(() => resetDefaultPreset());
+                    editors.get(p.id)?.sync(['system', 'traits', 'format', 'maxBubbles', 'timeHint', 'history', ...[...PARAMS_MAIN, ...PARAMS_MORE].map(x => `p-${x[0]}`)]);
+                    sync();
+                }, { danger: true, disabled: !chatPresets().some(x => x.id === DEFAULT_PRESET_ID) })
+                : btn('me-preset-delete', '删除', async () => {
+                    const used = await sessionsUsingPreset(p.id);
+                    const text = (used ? `现在有 ${used} 个会话在用它，删掉后它们改用全局默认。` : '现在没有会话在用它。')
+                        + (p.id === gid ? '它是全局默认：删掉后全局默认会改回「默认聊天预设」。' : '') + '删掉就找不回来了（可以先导出留一份）。';
+                    if (!await askConfirm({ title: `删除聊天预设「${p.name}」？`, text, ok: '删除' })) return;
+                    const ok = await attempt(async () => { await deleteChatPreset(p.id); return true; });
+                    if (ok) { open.delete(p.id); editors.delete(p.id); }
+                    sync();
+                }, { danger: true }));
+        let ed = editors.get(p.id);
+        if (!ed) { ed = makePresetEditor(p.id); editors.set(p.id, ed); }
+        box.append(h('div', { class: 'ph-me-preset-body' }, actions, ed.el));
+        return box;
     }
 
-    return { el, render: async () => sync(), sync: () => sync() };
+    function sync() {
+        const lib = presetLibrary(phoneMem.record);
+        const gid = globalPresetId(phoneMem.record);
+        for (const id of [...open]) if (!lib.some(p => p.id === id)) { open.delete(id); editors.delete(id); }
+        // 列表的「结构」：没变就不重画（不打断正在输入的框），只把数据填回各编辑器
+        const next = JSON.stringify([gid, [...open], chatPresets().some(x => x.id === DEFAULT_PRESET_ID), Object.values(phoneMem.index.sessions ?? {}).some(e => e?.presetId),
+            lib.map(p => [p.id, p.name, usingCount(p.id)])]);
+        if (next !== shape) { shape = next; list.replaceChildren(...lib.map(p => row(p, gid))); }
+        for (const [id, ed] of editors) if (open.has(id)) ed.sync();
+        applyBlocked(el);
+        for (const b of el.querySelectorAll('[data-off]')) b.disabled = true;
+    }
+
+    // 第一次进来：全局默认那套展开着（最常改的就是它）；之后展开 / 折叠由用户决定（只在内存里）
+    let first = true;
+    return { el, render: async () => { if (first) { first = false; open.add(globalPresetId(phoneMem.record)); } shape = ''; sync(); }, sync: () => sync() };
 }

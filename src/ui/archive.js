@@ -8,7 +8,8 @@
 //   3. state 一换，旧存档的 DOM 和前端卡 iframe 就在同一个同步块里拆掉（state.js applyCardChat → onSwap），
 //      旧楼层上的按钮、旧 iframe 的调用碰不到新存档。
 
-import { store } from '../store.js';
+import { store, claimWriter, revokeWrites, setOnWritesRevoked } from '../store.js';
+import { takeStealMark, canTakeOver, takeOverButton } from './writer-takeover.js';   // 只导入 dom.js，没有循环
 import {
     migrateV1, fingerprint, normalizeCard, cardKey, chatKey, chatPrefix, indexKey, buildIndex, isPristineGlobal,
     V1_BACKUP_KEY, SCHEMA_VERSION,
@@ -19,7 +20,8 @@ import { setHidden } from '../memory-fold.js';
 import { $, toast, uid, download } from './dom.js';
 import {
     state, ui, card, persist, save, flushNow, applyGlobal, applyCardChat, applyIndex, markMetaSaved, ensureCardRecord,
-    newChatRecord, queueDelete, STOPPED_TEXT, globalWriteOp, editChatHighlights, restoreChatHighlights, writeStoredHighlights,
+    newChatRecord, queueDelete, STOPPED_TEXT, globalWriteOp, editChatHighlights, restoreChatHighlights, writeStoredHighlights, readOnlyText,
+    loseWriteAccess,
 } from './state.js';
 import { unbindCardFromBooks } from '../books.js';
 import { startChat, scrollChatToEnd } from './chat.js';
@@ -94,27 +96,63 @@ export function liveChats() {
 const LOCK_NAME = 'smalltalk-writer';
 const LOCK_RETRY_MS = 2500, LOCK_RETRY_STEP = 250;   // 抢锁失败后的重试窗口（见 acquireWriterLock）
 
-/** @returns {Promise<'held'|'busy'|'none'>} none = 浏览器什么协调手段都没有（降级：照常写，可能互相覆盖） */
-function acquireWriterLock() {
+/** 这个页面现在是不是拿着写入锁（拿到后被 steal 走了、或自己放掉了会回到 false） */
+let lockHeld = false;
+/** 拿着的锁的放手开关（持锁回调返回的那个 Promise 的 resolve）：只在 releaseOwnLock 里用 */
+let releaseHeld = null;
+/** 自己把拿着的锁放掉（见 writerLockLost 里「令牌对不上但锁还在自己手里」那一支、claimWriter 失败）。闸门要先关上再调 */
+function releaseOwnLock() {
+    if (!lockHeld) return;
+    lockHeld = false;
+    const r = releaseHeld; releaseHeld = null;
+    try { r?.(); } catch { /* 已经放了 */ }
+}
+
+/**
+ * 发一次锁请求；拿到了就一直拿着（回调返回永不 resolve 的 Promise：页面关掉 / 刷新时浏览器自动释放）。
+ * 被别的页面 steal 走时，request() 返回的 Promise 以 AbortError 拒绝——这里接住，调 writerLockLost（见下）。
+ * @param {LockOptions} opts  {ifAvailable: true} 或 {steal: true}
+ * @returns {Promise<'held'|'busy'|'none'>}
+ */
+function lockRequest(opts) {
+    return new Promise(resolve => {
+        let mine = false;
+        navigator.locks.request(LOCK_NAME, opts, lock => {
+            if (!lock) { resolve('busy'); return undefined; }
+            mine = true; lockHeld = true;
+            resolve('held');
+            return new Promise(r => { releaseHeld = r; });   // 不主动 resolve 就一直拿着；releaseOwnLock 才放
+        }).catch(err => {
+            if (mine) { lockHeld = false; writerLockLost('stolen', err); }   // 拿着的锁被顶走了
+            else resolve('none');
+        });
+    });
+}
+
+/**
+ * @param {boolean} [steal]  这次加载是「更新」或「在这里用」触发的（writer-takeover.js 的标记）：重试到时限还拿不到、页面又看得见时，steal 过来
+ * @returns {Promise<{lock: 'held'|'busy'|'none', stole: boolean}>} none = 浏览器什么协调手段都没有（降级：照常写，可能互相覆盖）
+ */
+async function acquireWriterLock(steal = false) {
     if (globalThis.navigator?.locks?.request) {
         // 抢不到不立刻判只读，先重试一小会儿（LOCK_RETRY_MS 内每 LOCK_RETRY_STEP 一次）：刷新 / 「点这里更新」重载时，
         // 自己上一次加载的文档可能还没来得及放锁，新页面就已经开始跑了；这时直接判只读会让唯一的标签页误以为有「另一个标签页」。
         // 真正的第二个标签页：锁一直被占着，重试到时限后照样变成只读；这段时间里 initArchive 还没往下走，不会读写任何数据。
-        const tryOnce = () => new Promise(resolve => {
-            navigator.locks.request(LOCK_NAME, { ifAvailable: true }, lock => {
-                if (!lock) { resolve('busy'); return undefined; }
-                resolve('held');
-                return new Promise(() => {});   // 一直不释放：页面关掉 / 刷新时浏览器自动释放
-            }).catch(() => resolve('none'));
-        });
-        return (async () => {
-            const until = Date.now() + LOCK_RETRY_MS;
-            for (;;) {
-                const r = await tryOnce();
-                if (r !== 'busy' || Date.now() >= until) return r;
-                await new Promise(res => setTimeout(res, LOCK_RETRY_STEP));
-            }
-        })();
+        const until = Date.now() + LOCK_RETRY_MS;
+        for (;;) {
+            const r = await lockRequest({ ifAvailable: true });
+            if (r !== 'busy') return { lock: r, stole: false };
+            if (Date.now() >= until) break;
+            await new Promise(res => setTimeout(res, LOCK_RETRY_STEP));
+        }
+        // 2026-12-02（用户定的）：更新 / 「在这里用」出来的新页面，锁在别人手里（另一个标签页、后台活着的只读页面抢到了……）就顶过来。
+        // 只在看得见时 steal：后台被重载的页面照旧只读，等用户切回来再说（不和前台的页面抢）。普通的打开 / 刷新不 steal
+        if (steal && document.visibilityState === 'visible') {
+            const r = await lockRequest({ steal: true });
+            // steal 请求本身出错（'none'）不能当成「没有锁机制、照常写」——对方还拿着锁，那样就成了两个人同时写：按只读处理
+            return { lock: r === 'held' ? 'held' : 'busy', stole: r === 'held' };
+        }
+        return { lock: 'busy', stole: false };
     }
     // 退路：BroadcastChannel 问一声「有人在写吗」。两个标签页恰好同时打开时可能都以为自己是唯一的（竞态），只能尽力而为
     if (typeof BroadcastChannel === 'function') {
@@ -127,17 +165,95 @@ function acquireWriterLock() {
                 if (busy) { bc.close(); resolve('busy'); return; }
                 bc.onmessage = e => { if (e.data === 'probe') bc.postMessage('here'); };
                 addEventListener('pagehide', () => bc.postMessage('bye'));
-                resolve('held');
+                resolve({ lock: 'held', stole: false });
             }, 300);
-        });
+        }).then(r => (typeof r === 'string' ? { lock: r, stole: false } : r));
     }
-    return Promise.resolve('none');
+    return { lock: 'none', stole: false };
 }
 
-/** 只读的标签页：等锁空出来就刷新（见上面的说明） */
+/**
+ * 写入权被别的页面顶走了（2026-12-02，types.js「写入约束」）：当场变只读、停止一切写入。两个入口：
+ *   - 拿着的锁的 request() 以 AbortError 拒绝（lockRequest）；
+ *   - 存储层发现写者令牌对不上（store.js fence → revokeWrites → setOnWritesRevoked 登记的回调）：锁被 steal 的通知是跨进程异步到的，
+ *     这条兜住通知到之前的那一小段。
+ * 同步地（同一个回调里、没有 await）：存储层闸门关上（之后任何写事务开不出来，进行中的 abort）→ persist.readOnly / readOnlyByLock / writerLost、
+ * 清掉防抖保存、abort 正在生成的 RP 回复（state.js loseWriteAccess）→ 派发 'smalltalk:writer-lost'（手机的生成 abort、手机的只读标记、
+ * 「接口」页等各自听它）→ 横幅 + 提示条 →  像普通只读页面一样等锁（看得见时排队，排到了整页刷新接手；对方不放锁就一直只读）。
+ */
+let writerLost = false;
+function writerLockLost(why, err) {
+    if (writerLost) return;
+    writerLost = true;
+    revokeWrites(why);
+    loseWriteAccess();
+    try { dispatchEvent(new Event('smalltalk:writer-lost')); } catch (e) { console.error(e); }
+    // 2026-12-02 复核：存储层的令牌对不上（'fenced'），但锁其实还在自己手里（没收到被 steal 的通知）。
+    // 可能是真被顶了、通知还没到；也可能是两个页面换令牌的先后反了（自己的令牌把抢锁那位的盖掉了）——后一种情况下锁不会被抢走，
+    // 要是照旧排队等锁，就是在等自己手里那把锁，永远等不到，别的标签页也只读：所有页面都只读的死局。
+    // 所以主动把锁放掉（闸门上面已经关了，放锁之后不会有写漏出去），再像普通只读页面一样排队：
+    // 没有别人的话马上又拿到 → 整页刷新 → 重新走「拿锁 → 换令牌 → 读数据」；真被顶了的话排在抢锁那位后面，和平时一样
+    const own = why === 'fenced' && lockHeld;
+    if (own) releaseOwnLock();
+    console.info('写入权已被另一个页面接走（' + why + (err?.name ? '：' + err.name : '') + (own ? '；锁还在自己手里，先放掉再重新排队' : '') + '），这个页面切成只读');
+    showStoreError(own ? '写入权核对没对上（可能另一个页面刚接手过），这里先变成只读：这里的改动不会保存。没有别的页面在用的话，这里会自动刷新接手。'
+        : readOnlyText(), { takeover: true });
+    toast(own ? '写入权核对没对上，这里先变成只读' : '已在另一个页面继续使用，这里变成只读', 'error');
+    waitForWriterLock();
+}
+
+/**
+ * 拿到了锁，但换写者令牌（claimWriter）失败了（存储写不进去：满了、坏了……）。不能「记日志、照旧当可写页面」：
+ * 之后每笔写都可能因令牌对不上被静默拒绝。所以当作没拿到写入权：闸门关上、锁放掉（别的标签页能拿到）、页面只读并说明是存储出了问题。
+ * 不排队等锁（存储写不进去的话拿到也一样，会一直刷新）；用户刷新页面会再试一次。
+ */
+function claimFailed(e) {
+    if (writerLost) return;
+    writerLost = true;   // 先置上：revokeWrites 会回调 writerLockLost，那里直接返回
+    revokeWrites('claim-failed');
+    releaseOwnLock();
+    persist.readOnly = true;
+    console.error('写者令牌没写成，这次只读', e);
+    showStoreError(`没能确认写入权（浏览器存储写不进去：${e?.message ?? e}）。为了不和别的页面互相覆盖，这个页面这次是只读的，改动不会保存。刷新页面会再试一次。`);
+}
+
+/**
+ * 只读的标签页：等锁空出来就刷新（见上面的说明）。
+ *
+ * 2026-12-02 查出的 bug（用户：网页版每次点「有新版本 → 更新」后，新页面都说「另一个标签页开着」、一直只读，关掉重开才好）：
+ *   以前这里一直挂着一个排队的 locks.request，排到了就 reload、并且【拿着锁直到页面卸载】。锁是先来先得的队列，
+ *   而写入的那个标签页重载（点更新 / 刷新）后，新页面用的是 ifAvailable（不排队）：旧页面一放锁，锁先给了队列里排着的那个后台只读标签页。
+ *   手机上后台标签页 / 另一个主屏幕应用实例常被系统冻结，回调根本跑不起来，锁就一直攥在它手里——前台这个刚重载的页面重试 2.5 秒后判成只读，
+ *   一直等到那个后台页面被解冻或被杀掉（用户「关掉重开」正好把它杀掉了）。实测：无头 Edge 里让后台只读页面的主线程卡住来模拟冻结，必现。
+ * 现在：
+ *   1. 只有页面【看得见】时才排队；切到后台 / 被冻结前（visibilitychange hidden、freeze、pagehide）撤掉排队，回到前台再排。
+ *      看不见的页面不需要接手，接手也没人看；轮到它时它很可能正被冻结着。
+ *   2. 排到了立刻放锁（回调不返回挂起的 Promise）再刷新：锁不在这个马上要卸载的旧页面手里多攥一刻，
+ *      刷新出来的新页面（或别的正在重试的页面）用 ifAvailable 就能拿到。
+ * 仍是「整页刷新接手」，不在原页面里转正（理由见上面这一节的开头）。
+ */
+let waiting = false;
 function waitForWriterLock() {
+    if (waiting) return;
+    waiting = true;
     if (globalThis.navigator?.locks?.request) {
-        navigator.locks.request(LOCK_NAME, () => { location.reload(); return new Promise(() => {}); });
+        let ac = null, done = false;
+        const arm = () => {
+            if (done || ac || document.visibilityState !== 'visible') return;
+            const mine = ac = new AbortController();
+            navigator.locks.request(LOCK_NAME, { signal: mine.signal }, () => {
+                done = true;
+                location.reload();
+                // 不返回 Promise：回调一结束锁就放了（见上面第 2 条）
+            }).catch(() => { if (ac === mine) ac = null; });   // 被撤（AbortError）：下次看得见时再排
+        };
+        const disarm = () => { if (ac) { const a = ac; ac = null; a.abort(); } };
+        document.addEventListener('visibilitychange', () => (document.visibilityState === 'visible' ? arm() : disarm()));
+        document.addEventListener('freeze', disarm);   // Page Lifecycle：freeze / resume 派发在 document 上
+        document.addEventListener('resume', arm);
+        addEventListener('pagehide', disarm);
+        addEventListener('pageshow', arm);
+        arm();
     } else if (typeof BroadcastChannel === 'function') {
         const bc = new BroadcastChannel(LOCK_NAME);
         bc.onmessage = e => { if (e.data === 'bye') setTimeout(() => location.reload(), 200); };
@@ -146,11 +262,16 @@ function waitForWriterLock() {
 
 // ───────────────────────────── 启动与迁移 ─────────────────────────────
 
-/** 存储出问题时页面顶上的常驻说明（toast 一闪就没了，这种事要一直看得见） */
-export function showStoreError(text) {
+/**
+ * 存储出问题时页面顶上的常驻说明（toast 一闪就没了，这种事要一直看得见）。
+ * takeover：只读是因为「在别处也开着 / 被别的页面顶走」时，后面跟一个「在这里用」按钮（writer-takeover.js；存储出错的只读没有）
+ */
+export function showStoreError(text, { takeover = false } = {}) {
     const box = $('#store-error');
     box.hidden = false;
     $('#store-error-text').textContent = text;
+    box.querySelector('.ro-takeover')?.remove();
+    if (takeover && canTakeOver()) box.append(' ', takeOverButton());
 }
 
 /** 备份键：已经有一份备份就另起一个名字，永远不覆盖旧备份 */
@@ -257,14 +378,23 @@ async function resolveLeftover(meta, old) {
 
 /** 启动：先拿写入锁，再读 meta（必要时迁移），把上次停留的卡和存档装进 state */
 export async function initArchive() {
-    const lock = await acquireWriterLock();
+    // 「更新」/「在这里用」重新加载出来的页面带着一个标记（sessionStorage，读完立刻清掉）：拿不到锁就 steal（见 acquireWriterLock）
+    const stealWhy = takeStealMark();
+    const { lock, stole } = await acquireWriterLock(!!stealWhy);
     if (lock === 'busy') {
         persist.readOnly = true;
+        persist.readOnlyByLock = true;   // 手机里的只读标记和提示据此说「在别处也开着」（state.js readOnlyText）
         showStoreError('另一个 SmallTalk 标签页正开着，这个标签页只能看：这里的任何改动都不会保存。'
-            + '关掉另一个标签页（或者在那边刷新）后，这里会自动刷新并接手。');
+            + '关掉另一个标签页（或者在那边刷新）后，这里会自动刷新并接手；也可以点「在这里用」把它接过来。', { takeover: true });
         waitForWriterLock();
-    } else if (lock === 'none') {
-        console.warn('浏览器不支持 Web Locks / BroadcastChannel：同时开多个标签页时可能互相覆盖数据');
+    } else {
+        if (lock === 'none') console.warn('浏览器不支持 Web Locks / BroadcastChannel：同时开多个标签页时可能互相覆盖数据');
+        // 能写了：先在存储里换上自己的写者令牌（steal 来的一定写；平时只在有别人留下的旧令牌时才写），之后才读数据。
+        // 被顶走的旧页面此后开的写事务读到不是它的令牌就整个中止（store.js 文件头）
+        setOnWritesRevoked(why => writerLockLost(why));
+        try { await claimWriter(uid(), { steal: stole }); }
+        catch (e) { if (!writerLost) claimFailed(e); }
+        if (stole) console.info('写入权是从另一个页面接过来的（' + stealWhy + '）');
     }
 
     let meta, old;
@@ -320,7 +450,7 @@ let working = false;
 function canSwitch() {
     if (persist.stopped) { toast(STOPPED_TEXT, 'error'); return false; }
     if (ui.busy) { toast('正在生成回复，等它结束（或点「停止」）再切换', 'error'); return false; }
-    if (persist.readOnly) { toast('存储处于只读状态（见页面顶上的说明），不能切换或新建', 'error'); return false; }
+    if (persist.readOnly) { toast(readOnlyText(), 'error'); return false; }
     if (working) { toast('上一个操作还没做完', 'error'); return false; }
     return true;
 }
@@ -561,7 +691,7 @@ export async function renameChat(cardId = persist.cardId, chatId = persist.chatI
  *     里面有【当前存档】的划线就整批拒绝（当前存档的划线生成中本来就不能改，同 chat.js chatWriteBlocked），不悄悄只做一半。
  */
 export function highlightEditBlocked(edits) {
-    if (persist.readOnly) return '这个标签页是只读的（见页面顶上的说明），不能改划线';
+    if (persist.readOnly) return readOnlyText();
     if (persist.stopped) return STOPPED_TEXT;
     if (restoreActive()) return '正在恢复，请稍等';
     if (ui.switching || working) return '上一个操作还没做完';

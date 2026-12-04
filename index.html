@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- interactive-widget=resizes-content：安卓 Chrome 上软键盘弹出时页面自己变矮（只有输入栏跟着上移），而不是整页被推上去；iPhone 不认这个声明，行为照旧 -->
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>Small Talk</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <!-- "添加到主屏幕"用的一组标签（网页版做成 PWA）。地址全是相对的，网页版挂在子路径下也能用：
@@ -43,18 +44,18 @@
 
 <!-- 顶栏 #top-bar、聊天区 #sheld：酒馆的名字（2026-11-27 从 #topbar / #chat-pane 改的，「允许直接操作页面」的美化 CSS / 脚本按这些名字找元素） -->
 <header id="top-bar">
-  <!-- 标题：兼开合右侧面板的按钮（窄屏开合抽屉，宽屏收起 / 展开面板；role / tabindex / aria-expanded / title 由 src/ui/drawer.js 加，
-       现在只剩一个 ☰（CSS 伪元素画的，所以没有文字；aria-label / title 说明用途）。id 沿用 drawer-toggle。
-       顶栏上原来的「当前卡片名」去掉了：切换角色 / 存档去手机里的 Meetup -->
-  <div id="drawer-toggle" class="brand" aria-label="打开 / 收起右侧面板"></div>
-  <span class="spacer"></span>
+  <!-- 顶栏左边是手机图标 + 「手动」标记，右边是 ☰（#drawer-toggle，2026-12-03 左右对调）。顶栏上原来的「当前卡片名」去掉了：切换角色 / 存档去手机里的 Meetup -->
+  <!-- 手机壳的入口（src/ui/phone/phone.js 接上点击；图标是内联 SVG，线条画，颜色跟文字色） -->
+  <button id="phone-toggle" class="phone-btn" type="button" title="打开手机" aria-label="打开手机" aria-expanded="false" aria-controls="phone"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.6 18.6h2.8"/></svg></button>
   <!-- 手动模式开着时的提醒（点它去手机里的 Settings 关掉）；没开就不显示 -->
   <button id="manual-badge" class="manual-badge" type="button" hidden title="手动模式已开：发送时不调用模型，prompt 拼好后由你自己去用、再把回复贴回来。点这里去手机里的 Settings 关闭">手动</button>
+  <span class="spacer"></span>
   <!-- 不显示了（hidden）：聊天用的模型没配好时，改成手机图标上的红点一路红到 Settings 的「接口」（tab-provider.js 的 paintChatWarn → phone.js 的 setSettingsBadge）。
        元素和它的 class（ok / bad）、title 仍由 refreshHealth 维护：测试靠它判断启动完成，鼠标悬停说明也留着 -->
   <span id="health" class="health" title="模型桥状态" hidden>●</span>
-  <!-- 手机壳的入口（src/ui/phone/phone.js 接上点击；图标是内联 SVG，线条画，颜色跟文字色） -->
-  <button id="phone-toggle" class="phone-btn" type="button" title="打开手机" aria-label="打开手机" aria-expanded="false" aria-controls="phone"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.6 18.6h2.8"/></svg></button>
+  <!-- 标题：兼开合右侧面板的按钮（窄屏开合抽屉，宽屏收起 / 展开面板；role / tabindex / aria-expanded / title 由 src/ui/drawer.js 加，
+       只有一个 ☰（CSS 伪元素画的，所以没有文字；aria-label / title 说明用途）。id 沿用 drawer-toggle -->
+  <div id="drawer-toggle" class="brand" aria-label="打开 / 收起右侧面板"></div>
 </header>
 <!-- 导入文件的选择框：顶栏的「导入」按钮没了，现在由「存档」页顶部的「导入…」按钮点它。拖文件进页面也走同一条路（src/app.js） -->
 <input type="file" id="file-input" multiple accept=".png,.json,.jsonl,.zip" hidden>
@@ -69,14 +70,6 @@
     <!-- 聊天区顶上不再有工具栏（存档名、楼数、开场白、手动徽标都挪走了，见 tab-archive.js / 顶栏）。
          #chat-info 只在有话要说时出现：上下文上限丢了楼、有隐藏楼层（chat.js renderChatInfo）；平时 hidden -->
     <div id="chat-info" class="dim" hidden></div>
-    <!-- 聊天内搜索（src/ui/chat-search.js）：入口在「存档」页第一行最后的「搜索聊天记录」；Ctrl+F 不拦截，留给浏览器自己的页内查找 -->
-    <div id="chat-search" hidden>
-      <input id="chat-search-input" type="text" placeholder="搜索当前存档（不分大小写）" autocomplete="off" aria-label="搜索关键词">
-      <span id="chat-search-count" class="dim" aria-live="polite"></span>
-      <button id="chat-search-prev" class="ghost" type="button" title="上一处（Shift+Enter）" disabled>↑ 上一处</button>
-      <button id="chat-search-next" class="ghost" type="button" title="下一处（Enter）" disabled>↓ 下一处</button>
-      <button id="chat-search-close" class="ghost" type="button" title="关闭（Esc）">✕</button>
-    </div>
     <!-- 一张卡都没有、也还没聊过时的引导（src/ui/chat.js 的 renderChatEmpty 控制显示）。放在 #chat 外面：#chat 的子节点是按楼层下标一一对应的 -->
     <div id="chat-empty" class="empty" hidden>还没有角色卡。把角色卡（PNG / JSON）拖进这个页面，或者打开手机里的「<button id="chat-empty-archive" class="linkbtn" type="button">Meetup</button>」点「导入」。也可以直接在下面发消息，和 Assistant 聊。</div>
     <div id="chat"></div>
@@ -100,7 +93,7 @@
          没有子元素时不占位置（style.css :empty）。标签之间不要留空白，否则 :empty 不成立。
          输入区本身的 id 也是酒馆的 #send_form（2026-11-27 从 #composer 改的，美化 CSS 按这个名字找输入区） -->
     <form id="send_form">
-      <div id="leftSendForm"></div><textarea id="send_textarea" rows="1" placeholder="Enter发送，Shift+Enter换行"></textarea><div id="rightSendForm"></div>
+      <div id="leftSendForm"></div><textarea id="send_textarea" rows="1" placeholder="发消息"></textarea><div id="rightSendForm"></div>
       <div class="col">
         <button id="send_but" class="primary" type="submit">发送</button>
         <button id="stop" type="button" hidden>停止</button>
@@ -112,6 +105,7 @@
     <nav id="tabs">
       <button data-tab="memory" class="active">记忆</button>
       <button data-tab="persona">人设</button>
+      <button data-tab="preset">预设</button>
       <button data-tab="world">世界书</button>
       <button data-tab="regex">正则</button>
       <button data-tab="prompt">拼装</button>
@@ -139,6 +133,8 @@
       <!-- 作者注释（每个存档一份，ui/author-note.js 的常驻小框挂在这里）。不常用，所以放在人设页最下面（2026-11-23 从存档页挪来） -->
       <div id="an-slot" class="an-slot"></div>
     </div>
+    <!-- 「预设」页（tab-preset.js 的 renderPresetTab 画）：2026-12-03 从手机 Settings 搬回右侧面板 -->
+    <div id="tab-preset" class="tab"></div>
     <div id="tab-world" class="tab"></div>
     <!-- 「正则」页：上面是正则（tab-regex.js 画进 #regex-body），下面接着是当前卡的酒馆助手脚本（tab-scripts.js 画进 #tab-scripts）。
          2026-11-23 用户要求把单独的「脚本」页签并进来（都是当前卡带的东西）。两块各自重画，互不打断 -->
@@ -150,7 +146,7 @@
     <div id="tab-prompt" class="tab"></div>
     <!-- 原来的「杂项」页，现在是手机里的 Settings：这个节点在启动时被 src/ui/phone/apps.js 整个挪进手机的 Settings 画面
          （同时去掉 class="tab"，不再是右侧面板的页签）。
-         Settings 是两级菜单：先是一页菜单（apps.js 建），点一项进下面这些 .ph-set-page 里的一页（接口、预设两页是从右侧面板搬来的，id 仍是 #tab-provider / #tab-preset）（一次只显示一页，phone.js 控制 hidden）。
+         Settings 是两级菜单：先是一页菜单（apps.js 建），点一项进下面这些 .ph-set-page 里的一页（接口页是从右侧面板搬来的，id 仍是 #tab-provider）（一次只显示一页，phone.js 控制 hidden）。
          各页的内容和 id / data-fk 都没变，只是被分到了不同的页里；静态写在这里而不是 JS 里建：
          手动模式勾选框等常驻控件的事件、各测试脚本都认这些 id。.misc-rest 是 tab-misc.js 每次进入该页时重画的动态部分。
          data-page 的值要和 apps.js 的 SETTINGS_PAGES 一一对应 -->
@@ -182,8 +178,6 @@
         <div id="chat-channel-note" class="dim" data-fk="chat-channel-note" hidden></div>
         <div id="provider-panel"></div>
       </section>
-      <!-- 「预设」页：原来右侧面板的 #tab-preset 整个搬到这里；内容由 tab-preset.js 的 renderPresetTab 画 -->
-      <section id="tab-preset" class="ph-set-page" data-page="preset" hidden></section>
       <section class="ph-set-page" data-page="backup" hidden>
         <div id="misc-rest-backup" class="misc-rest"></div>
       </section>

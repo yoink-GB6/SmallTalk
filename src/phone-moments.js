@@ -11,9 +11,9 @@
 
 import { cleanWebImg, parseSourced, BUILTIN_SOURCES } from './phone-web.js';
 import { isPrivateChat } from './phone-kind.js';   // 群聊不参与朋友圈（2026-11-30 拉群：群不是朋友圈里的角色，成员各自作为好友照旧参与）
-import { localDay, phoneTimeText, simulatedAt, MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings } from './phone-auto.js';
+import { localDay, phoneTimeText, simulatedAt, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings } from './phone-auto.js';
 
-export { MOMENTS_DAILY_DEFAULT, MOMENTS_DAILY_MIN, MOMENTS_DAILY_MAX, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings };
+export { MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -56,8 +56,12 @@ export const REACT_MAX_TARGETS = 30;
 export const PENDING_MAX = 60;
 /** 新加的好友过多久才参与「刷朋友圈」的轮次（刚加就轮到太突兀；也让刷新页面、测试里刚加的好友不会立刻花钱） */
 export const MOMENTS_FRIEND_MIN_AGE_MS = 2 * HOUR;
-/** 两次轮次（不管轮到谁）之间至少隔多久；一次检查最多一轮。这样一天的几轮会散开，而不是打开页面那一下全做完 */
-export const MOMENTS_ROUND_GAP_MS = 2 * HOUR;
+/**
+ * 两次轮次（不管轮到谁）之间至少隔多久；一次检查最多一轮。这样一天的几轮会散开，而不是打开页面那一下全做完。
+ * 2026-12-03 改成每个好友每天一轮之后从 2 小时缩到 30 分钟：2 小时一天最多 12 轮，好友多时轮不完；30 分钟理论上一天最多 48 轮
+ * （实际还受「只在启动 / 从后台回来且距上次检查 ≥ 10 分钟时才检查」限制，页面没开就一轮都没有）。rounds.who 上限 WHO_MAX = 50 ≥ 48，同一天不会因为名单被挤掉而重复轮到。
+ */
+export const MOMENTS_ROUND_GAP_MS = 30 * MINUTE;
 /** 「刷朋友圈」的请求里最多列几条帖子、每条最多列几条评论（最近的） */
 export const PROMPT_MAX_POSTS = 15;
 export const PROMPT_MAX_COMMENTS = 20;
@@ -87,14 +91,25 @@ export function cleanOneLine(v, max = COMMENT_TEXT_MAX) {
 
 const validBy = v => v === 'me' || isNonEmptyStr(v);
 
-/** 一条评论：{id, by, text, at, re?}；坏的 = null */
+/**
+ * 一条评论：{id, by, text, at, re?, to?}；坏的 = null。
+ *   re：回复的是哪条评论（评论 id）；to（2026-12-05）：被回复的是谁——'me'（用户）或卡 id。回复时和 re 一起写下（addComment），
+ *   被回复的那条后来删了 / 滚出上限了也还知道是「回复谁」。旧数据没有 to：照旧按 re 现查（查不到 = 普通评论）。to 形状不对 = 丢掉这个字段（评论照留）。
+ */
 function normalizeComment(c) {
     if (!isObj(c) || !isNonEmptyStr(c.id) || !validBy(c.by) || !isNum(c.at)) return null;
     const text = cleanOneLine(c.text);
     if (!text) return null;
     const out = { id: c.id, by: c.by, text, at: c.at };
     if (isNonEmptyStr(c.re) && c.re !== c.id) out.re = c.re;
-    return keepUnknown(out, c, new Set(['id', 'by', 'text', 'at', 're']));
+    if (validBy(c.to) && !BAD_KEYS.has(c.to)) out.to = c.to;
+    return keepUnknown(out, c, new Set(['id', 'by', 'text', 'at', 're', 'to']));
+}
+
+/** 这条评论回复的是谁（'me' / 卡 id）；不是回复 = undefined。有 to 用 to；旧数据没有 to 就按 re 在 byId（这条帖子的评论 id → 评论）里现查 */
+export function replyToOf(c, byId) {
+    if (c?.to !== undefined) return c.to;
+    return c?.re ? byId?.get(c.re)?.by : undefined;
 }
 
 const POST_KNOWN = new Set(['id', 'by', 'text', 'at', 'images', 'webimg', 'vis', 'likes', 'comments']);
@@ -152,12 +167,17 @@ export function normalizeRounds(v) {
     return { day: v.day, used, ...(who.length ? { who } : {}) };
 }
 
-/** 待发的回应请求：[{kind: 'react'|'reply', cardId, postId, commentId?}]，坏的丢掉，最多 PENDING_MAX 条 */
+/**
+ * 待发的回应请求：[{kind: 'react'|'reply'|'mention', cardId, postId, commentId?}]，坏的丢掉，最多 PENDING_MAX 条。
+ *   'mention'（2026-12-05）：被点名（评论 / 回复里 @ 到）或被别的角色回复的那个好友的一次请求；commentId = 点到它的那条评论（必须有）。
+ *   这一种请求的回复【不再触发任何请求】（最多触发别人一次，见 mentionJobs）。
+ */
 export function normalizePending(list) {
     if (!Array.isArray(list)) return [];
     const out = [];
     for (const j of list) {
-        if (!isObj(j) || (j.kind !== 'react' && j.kind !== 'reply') || !isNonEmptyStr(j.cardId) || !isNonEmptyStr(j.postId)) continue;
+        if (!isObj(j) || !['react', 'reply', 'mention'].includes(j.kind) || !isNonEmptyStr(j.cardId) || !isNonEmptyStr(j.postId)) continue;
+        if (j.kind === 'mention' && !isNonEmptyStr(j.commentId)) continue;
         out.push({ kind: j.kind, cardId: j.cardId, postId: j.postId, ...(isNonEmptyStr(j.commentId) ? { commentId: j.commentId } : {}) });
         if (out.length >= PENDING_MAX) break;
     }
@@ -246,6 +266,20 @@ export function excerptOf(post) {
     const a = Array.from(t);
     return a.length > EXCERPT_MAX ? `${a.slice(0, EXCERPT_MAX).join('')}…` : t;
 }
+/**
+ * 帖子的稳定编号（2026-12-03，聊天里让角色给某条朋友圈点赞 / 评论用）：帖子 id 的 FNV-1a 32 位哈希取模 36⁴，写成 4 位小写 base36（「k3x9」）。
+ * 为什么用 id 派生、不存序号：编号【只由这条帖子自己的 id 决定】，别的帖子新增 / 删除 / 滚出保留窗口都不影响它，历史行逐字节不变（提示缓存）；
+ *   不新增存储字段，备份 / 恢复不用管（恢复进来的帖子换了新 id，编号跟着变——那是另一台设备上的新历史，无所谓）。
+ * 撞号（两条看得见的帖子编号相同）的概率很小；撞了时解析会因为「对不上唯一一条」而悄悄不做（chatMomentActions）。
+ */
+export function postCode(id) {
+    let h = 0x811c9dc5;
+    for (const ch of String(id ?? '')) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+    return (h % 1679616).toString(36).padStart(4, '0');
+}
+/** 事件行里跟在帖子后面的编号：「（编号 k3x9）」 */
+const codeTag = p => `（编号 ${postCode(p.id)}）`;
+
 /** 帖子附带的东西怎么说：用户的图「（配了 N 张图）」、角色搜的图「（配图：关键词）」 */
 function attachText(post) {
     if (post.images?.length) return `（配了 ${post.images.length} 张图）`;
@@ -271,17 +305,21 @@ export function momentEvents(rec, viewer, { userName, names = new Map() }) {
     for (const p of posts) {
         if (!canSee(p, viewer)) continue;
         const body = p.text ? `：${cleanOneLine(p.text, POST_TEXT_MAX)}` : '';
-        out.push({ at: p.at, k: k++, text: `${EVENT_PREFIX} ${who(p.by)}发了一条朋友圈${body}${attachText(p)}` });
+        // 每一行都带这条帖子的稳定编号（postCode，2026-12-03）：角色在聊天里写 [朋友圈点赞:编号] 时指的就是它；帖子那行滚出窗口了，评论 / 点赞那行里也有
+        const tag = codeTag(p);
+        out.push({ at: p.at, k: k++, text: `${EVENT_PREFIX} ${who(p.by)}发了一条朋友圈${tag}${body}${attachText(p)}` });
         const ex = excerptOf(p);
         const byId = new Map((p.comments ?? []).map(c => [c.id, c]));
         for (const c of p.comments ?? []) {
-            const target = c.re ? byId.get(c.re) : null;
-            const text = target
-                ? `${EVENT_PREFIX} ${who(c.by)}在${whose(p.by)}朋友圈「${ex}」下回复${target.by === viewer ? '我' : who(target.by)}：${c.text}`
-                : `${EVENT_PREFIX} ${who(c.by)}评论了${whose(p.by)}朋友圈「${ex}」：${c.text}`;
+            // 回复谁：有 to（2026-12-05 起的新评论）用 to，旧评论照旧按 re 现查——两者指向同一个人时拼出来的字一模一样（旧行逐字节不变，提示缓存）；
+            // 区别只在被回复的那条删了以后：带 to 的仍写「回复 Y」，旧的退回「评论了」（和以前一样）
+            const toBy = replyToOf(c, byId);
+            const text = toBy !== undefined
+                ? `${EVENT_PREFIX} ${who(c.by)}在${whose(p.by)}朋友圈「${ex}」${tag}下回复${toBy === viewer ? '我' : who(toBy)}：${c.text}`
+                : `${EVENT_PREFIX} ${who(c.by)}评论了${whose(p.by)}朋友圈「${ex}」${tag}：${c.text}`;
             out.push({ at: c.at, k: k++, text });
         }
-        for (const l of p.likes ?? []) out.push({ at: l.at, k: k++, text: `${EVENT_PREFIX} ${who(l.by)}赞了${whose(p.by)}朋友圈「${ex}」` });
+        for (const l of p.likes ?? []) out.push({ at: l.at, k: k++, text: `${EVENT_PREFIX} ${who(l.by)}赞了${whose(p.by)}朋友圈「${ex}」${tag}` });
     }
     return out.sort((a, b) => a.at - b.at || a.k - b.k).map(({ at, text }) => ({ at, text }));
 }
@@ -320,7 +358,7 @@ export function momentsUnread(rec) {
         const byId = new Map((p.comments ?? []).map(c => [c.id, c]));
         for (const c of p.comments ?? []) {
             if (c.by === 'me' || c.at <= read) continue;
-            if (p.by === 'me' || byId.get(c.re)?.by === 'me') n++;
+            if (p.by === 'me' || replyToOf(c, byId) === 'me') n++;
         }
         if (p.by === 'me') for (const l of p.likes ?? []) if (l.by !== 'me' && l.at > read) n++;
     }
@@ -413,7 +451,8 @@ export function addComment(rec, postId, { id, by, text, at, re }) {
         const list = p.comments ?? [];
         const floor = Math.max(p.at, list.length ? list[list.length - 1].at : -Infinity) + 1;
         comment = { id, by, text: t, at: Math.max(isNum(at) ? at : floor, floor) };
-        if (isNonEmptyStr(re) && list.some(c => c.id === re)) comment.re = re;
+        const target = isNonEmptyStr(re) ? list.find(c => c.id === re) : null;
+        if (target) { comment.re = re; comment.to = target.by; }   // to（2026-12-05）：被回复的是谁，和 re 一起写
         return { ...p, comments: [...list, comment] };
     });
     return { rec: next, comment };
@@ -499,6 +538,105 @@ export function replyTarget(post, comment, friends) {
     return canReply(post, who) ? who : null;
 }
 
+// ═══════════════════════════ 点名（@名字）和「被点到的人再来一次」（2026-12-05） ═══════════════════════════
+// 评论 / 回复的内容里写「@名字」= 点名某个好友；程序在内容里认（不新增标记写法），认到的、或者角色回复的是另一个角色的评论 → 那个好友得到【一次】'mention' 请求。
+// 防连锁（写死）：'mention' 请求的回复里再 @ 谁、再回复谁，都只显示、不再入队（moments-store.js applyActions 只在 kind 不是 'mention' 时才算 mentionJobs）。
+// 用户自己评论里 @ 到的好友也是 'mention'（所以那一次同样不再往下触发）。
+
+/** 一条评论最多点到几个人（多了只认前几个）；也是一次朋友圈请求里角色最多触发几个「被点到」的请求 */
+export const MENTION_MAX = 2;
+
+/**
+ * 内容里「@名字」出现的位置：每个 @（半角 / 全角）后面紧跟着的、names 里【最长】的那个名字（「阿明」「阿明明」都在时 @阿明明 认后者）。
+ * 中文没有词边界，「@阿明你好」也认「阿明」。只管文字，不管名字是谁的（界面高亮 / findMentions 共用）。
+ * @param {string} text
+ * @param {Iterable<string>} names
+ * @returns {{start: number, end: number, name: string}[]}   start 指向 @，end 是名字末尾的下一个位置（UTF-16 下标）
+ */
+export function mentionSpans(text, names) {
+    const s = String(text ?? '');
+    const list = [...new Set([...(names ?? [])].filter(isNonEmptyStr).map(n => n.trim()).filter(Boolean))].sort((a, b) => b.length - a.length);
+    const out = [];
+    if (!list.length) return out;
+    for (let i = 0; i < s.length; i++) {
+        if (s[i] !== '@' && s[i] !== '＠') continue;
+        const name = list.find(n => s.startsWith(n, i + 1));
+        if (!name) continue;
+        out.push({ start: i, end: i + 1 + name.length, name });
+        i += name.length;
+    }
+    return out;
+}
+
+/**
+ * 内容里 @ 到的好友（按出现顺序、去重；不检查看不看得见、是不是自己——那是 commentMentionTargets 的事）。
+ * candidates：[{cardId, name}]，同一张卡可以有好几条（卡名、备注名）。一个名字对应好几张卡（同名）= 拿不准，这一处不认（宁可不触发）。
+ * @returns {string[]} 卡 id
+ */
+export function findMentions(text, candidates) {
+    const byName = new Map();
+    for (const c of Array.isArray(candidates) ? candidates : []) {
+        if (!isNonEmptyStr(c?.cardId) || !isNonEmptyStr(c?.name) || !c.name.trim()) continue;
+        const n = c.name.trim();
+        if (!byName.has(n)) byName.set(n, new Set());
+        byName.get(n).add(c.cardId);
+    }
+    const out = [];
+    for (const sp of mentionSpans(text, byName.keys())) {
+        const ids = byName.get(sp.name);
+        if (ids?.size !== 1) continue;
+        const id = [...ids][0];
+        if (!out.includes(id)) out.push(id);
+    }
+    return out;
+}
+
+/** 这个好友能不能被这条评论「点到」：现在的好友、不是写这条评论的人、看得见这条帖子、在这条帖子下还没说满 REPLIES_PER_POST 句（满了被点到也回不了，不花这次钱） */
+const mentionable = (post, comment, id, friends) => isNonEmptyStr(id) && id !== 'me' && id !== comment?.by && Array.isArray(friends) && friends.includes(id) && canReply(post, id);
+
+/**
+ * 一条评论里 @ 到的、合格的好友（按出现顺序，最多 MENTION_MAX 个；不合格的不占名额）。exclude：已经因为别的原因要请求的（如被回复的那个），不重复。
+ * @param {Object} post   评论所在的帖子（评论已经加进去之后的）
+ * @param {Object} comment
+ * @param {{friends: string[], candidates: {cardId: string, name: string}[], exclude?: string[]}} o
+ * @returns {string[]}
+ */
+export function commentMentionTargets(post, comment, { friends, candidates, exclude = [] }) {
+    if (!post || !comment) return [];
+    return findMentions(comment.text, candidates).filter(id => !exclude.includes(id) && mentionable(post, comment, id, friends)).slice(0, MENTION_MAX);
+}
+
+/**
+ * 角色在一次朋友圈请求里新写的评论 / 回复 → 要排的 'mention' 请求（纯函数；moments-store.js applyActions 在同一个事务里按写完之后的记录调）。
+ *   每条新评论：它回复的是另一个角色（to 是卡 id）→ 那个角色；内容里 @ 到的合格好友 → 那几个（每条最多 MENTION_MAX 个）。
+ *   整次请求合计最多 max 个（默认 MENTION_MAX）；同一个好友对同一条帖子只排一次（这次里重复的、清单里已经有一个 'mention' 排着的都跳过）。
+ * 【调用方保证】：发出这些评论的那次请求本身不是 'mention'（最多触发别人一次）、「让好友回应」开着。
+ * @param {Object} rec          写完之后的记录
+ * @param {{postId: string, commentId: string}[]} made   这次新写的评论
+ * @param {{friends: string[], candidates: {cardId: string, name: string}[], max?: number}} o
+ * @returns {{kind: 'mention', cardId: string, postId: string, commentId: string}[]}
+ */
+export function mentionJobs(rec, made, { friends, candidates, max = MENTION_MAX }) {
+    const out = [];
+    const queued = new Set(normalizePending(rec?.pending).filter(j => j.kind === 'mention').map(j => `${j.cardId}\n${j.postId}`));
+    for (const m of Array.isArray(made) ? made : []) {
+        const post = (rec?.posts ?? []).find(p => p.id === m?.postId);
+        const c = post?.comments?.find(x => x.id === m.commentId);
+        if (!c) continue;
+        const ids = [];
+        if (c.to !== undefined && mentionable(post, c, c.to, friends)) ids.push(c.to);
+        ids.push(...commentMentionTargets(post, c, { friends, candidates, exclude: ids }));
+        for (const id of ids) {
+            if (out.length >= max) return out;
+            const key = `${id}\n${post.id}`;
+            if (queued.has(key)) continue;
+            queued.add(key);
+            out.push({ kind: 'mention', cardId: id, postId: post.id, commentId: c.id });
+        }
+    }
+    return out;
+}
+
 // ═══════════════════════════ 自动的「刷朋友圈」轮次 ═══════════════════════════
 
 /** 今天的轮次用量（翻日了 / 没有 / 坏了 → 今天从 0 算） */
@@ -508,25 +646,30 @@ export function roundsToday(rounds, now) {
     return r && r.day === day ? { day, used: r.used, who: r.who ?? [] } : { day, used: 0, who: [] };
 }
 
-/** 今天还能轮几次（设置里每天几轮减去今天已经轮的；0 = 关） */
-export function roundsRemaining(phoneRecord, rec, now) {
-    return Math.max(0, momentsSettings(phoneRecord).daily - roundsToday(rec?.rounds, now).used);
+/**
+ * 今天还有没轮到的好友吗（开关关着 = 0）。2026-12-03 起没有「每天总共几轮」：开着时 = 今天还没轮过的好友数（friends：现在的好友卡 id；不给就只看开关，返回 Infinity）。
+ */
+export function roundsRemaining(phoneRecord, rec, now, friends) {
+    if (!momentsSettings(phoneRecord).on) return 0;
+    if (!Array.isArray(friends)) return Infinity;
+    const who = new Set(roundsToday(rec?.rounds, now).who);
+    return new Set(friends.filter(c => !who.has(c))).size;
 }
 
 /**
  * 这次检查里轮到谁「刷朋友圈」（本地决定，不花钱；调用方只取第一个）。每一条都要满足：
- *   1. 今天还有剩下的轮次（roundsRemaining > 0）；
+ *   1. 朋友圈的自动轮次开着（auto.moments 不是 0；2026-12-03 起没有每天总轮数，每个好友每天最多一轮——第 4 条）；
  *   2. 距上一轮（不管轮到谁）至少 MOMENTS_ROUND_GAP_MS（一次检查最多一轮，一天的几轮散开）；
  *   3. 单聊、卡还在（不是「只能看」）；加好友已经过了 MOMENTS_FRIEND_MIN_AGE_MS；
  *   4. 今天还没轮到过它（同一天不重复）。
  * 排序：最久没轮到的优先（从没轮到过的最先），一样时按卡 id。同一张卡有好几个会话（恢复备份带来的）时只算一次，用最早建的那个。
- * 主动消息的总开关、这个好友的主动消息开关【不管】朋友圈（用户定的：朋友圈自己的开关 = 每天轮次设 0）。
+ * 主动消息的总开关、这个好友的主动消息开关【不管】朋友圈（用户定的：朋友圈自己的开关 = auto.moments 设 0）。
  * @param {Object[]} sessions   规范化过的会话
  * @param {{now: Date, phoneRecord: Object|null, moments: Object|null, cardIds: Set<string>}} o
  * @returns {{cardId: string, sessionId: string}[]}
  */
 export function roundCandidates(sessions, { now, phoneRecord, moments, cardIds }) {
-    if (roundsRemaining(phoneRecord, moments, now) <= 0) return [];
+    if (!momentsSettings(phoneRecord).on) return [];
     const t = now.getTime();
     if (isNum(moments?.roundAt) && t - moments.roundAt < MOMENTS_ROUND_GAP_MS) return [];
     const who = new Set(roundsToday(moments?.rounds, now).who);
@@ -566,13 +709,15 @@ const shortTime = t => { const d = new Date(t); return `${d.getMonth() + 1}月${
  *   kind 'round'：它能看见的最近 PROMPT_MAX_POSTS 条帖子（含自己的，好回别人在自己帖子下的评论）；可以发一条新帖、评论 / 回复 / 点赞。
  *   kind 'react'：用户刚发的那一条（postId），只能点赞 / 评论它；
  *   kind 'reply'：用户刚写的那条评论（commentId）所在的帖子（postId），只能回复 / 评论 / 点赞这一条。
- * 帖子不在 / 看不见（react / reply）→ null（调用方就不发请求）。
+ *   kind 'mention'（2026-12-05）：点到它的那条评论（commentId，谁写的都行）所在的帖子，只能回复 / 评论 / 点赞这一条。
+ * 帖子不在 / 看不见 / 评论不在（react / reply / mention）→ null（调用方就不发请求）。
+ * friends（可选）：现在的好友卡 id——给了就在说明里加点名那一句（mentionHint），列出能 @ 的名字（names 里要有它们的名字）。
  * @param {Object|null} rec
  * @param {string} viewer   卡 id
- * @param {{kind: 'round'|'react'|'reply', postId?: string, commentId?: string, userName: string, names?: Map<string, string>, now: Date, webImage?: boolean}} o
+ * @param {{kind: 'round'|'react'|'reply'|'mention', postId?: string, commentId?: string, userName: string, names?: Map<string, string>, now: Date, webImage?: boolean, friends?: string[]}} o
  * @returns {{note: string, refs: {posts: Map<string, string>, comments: Map<string, {postId: string, commentId: string}>}}|null}
  */
-export function momentsView(rec, viewer, { kind, postId, commentId, userName, names = new Map(), now, webImage = true }) {
+export function momentsView(rec, viewer, { kind, postId, commentId, userName, names = new Map(), now, webImage = true, friends = null }) {
     const all = (Array.isArray(rec?.posts) ? rec.posts : []).filter(p => canSee(p, viewer));
     const who = by => (by === viewer ? '我' : by === 'me' ? (userName || '对方') : (names.get(by) || '一位好友'));
     let shown;
@@ -580,9 +725,14 @@ export function momentsView(rec, viewer, { kind, postId, commentId, userName, na
     else {
         const p = all.find(x => x.id === postId);
         if (!p) return null;
-        if (kind === 'reply' && !(p.comments ?? []).some(c => c.id === commentId)) return null;
+        if ((kind === 'reply' || kind === 'mention') && !(p.comments ?? []).some(c => c.id === commentId)) return null;
         shown = [p];
     }
+    // 点名那一句（2026-12-05）：能 @ 的 = 现在的好友里除了自己的（round 里不分帖子，单条帖子时只列也看得见它的）、有名字的。没人可 @ = 不写这句
+    const atNames = Array.isArray(friends)
+        ? [...new Set(friends.filter(id => id !== viewer && names.get(id) && (kind === 'round' || canSee(shown[0], id))).map(id => names.get(id)))]
+        : [];
+    const atHint = atNames.length ? mentionHint(atNames) : null;
     const refs = { posts: new Map(), comments: new Map() };
     const lines = [];
     shown.forEach((p, i) => {
@@ -595,35 +745,58 @@ export function momentsView(rec, viewer, { kind, postId, commentId, userName, na
             if (k < comments.length - PROMPT_MAX_COMMENTS) return;
             const ref = `${n}-${k + 1}`;
             refs.comments.set(ref, { postId: p.id, commentId: c.id });
-            const target = c.re ? byId.get(c.re) : null;
-            lines.push(`  【${ref}】${who(c.by)}${target ? `回复${who(target.by)}` : ''}：${c.text}`);
+            const toBy = replyToOf(c, byId);
+            lines.push(`  【${ref}】${who(c.by)}${toBy !== undefined ? `回复${who(toBy)}` : ''}：${c.text}`);
         });
         if (p.likes?.length) lines.push(`  赞：${p.likes.map(l => who(l.by)).join('、')}`);
     });
     const time = phoneTimeText(now);
-    const tail = '这次不是聊天：不要写聊天消息，只写上面说的标记行，每行一个，别的什么都不要写。';
+    const tail = '这次不是聊天：不要写聊天消息，只写上面说的标记，别的什么都不要写。';
     let note;
     if (kind === 'round') {
         note = [`（这不是对方发来的消息。）现在是 ${time}，你在刷朋友圈。你能看到的最近的朋友圈（编号只在这一次有效，新的在前）：`,
             ...(lines.length ? lines : ['（现在没有能看到的朋友圈）']),
-            '你可以按你的性格和你们的关系做这些事（每样单独一行，都可以不做）：',
+            '按你的人设和你们的关系，决定要做下面哪几样（想做几样就写几样）：',
             `自己发一条朋友圈：[发朋友圈:内容]（最多 ${ROUND_MAX_POSTS} 条）${webImage ? '；想配一张网上的图，再单独写一行 [配图@来源:关键词]（来源和关键词的写法和发图片一样）' : ''}`,
             '评论一条：[评论:编号:内容]，比如 [评论:1:真好看]；回复一条评论：[回复:编号:内容]，比如 [回复:1-2:哈哈]；点赞：[点赞:编号]',
-            `评论、回复和点赞加起来最多 ${ROUND_MAX_REACTS} 个；同一条朋友圈下你最多说 ${REPLIES_PER_POST} 句话（之前说过的也算）。什么都不想做就只回一行 ${SKIP_TOKEN}。`,
+            `评论、回复和点赞加起来最多 ${ROUND_MAX_REACTS} 个；同一条朋友圈下你最多说 ${REPLIES_PER_POST} 句话（之前说过的也算）。一样都不想做，才只回一行 ${SKIP_TOKEN}。`,
+            ...(atHint ? [atHint] : []),
             tail].join('\n');
     } else if (kind === 'react') {
         note = [`（这不是对方发来的消息。）现在是 ${time}，${who('me')}刚发了一条朋友圈：`, ...lines,
-            `你可以点赞（[点赞:1]），也可以评论（[评论:1:内容]，最多 1 条），或者都不做（只回一行 ${SKIP_TOKEN}）。按你的性格和你们的关系决定。`, tail].join('\n');
+            `按你的人设和你们的关系决定点不点赞、评不评论：点赞写 [点赞:1]，评论写 [评论:1:内容]（最多 1 条）；都不想做才只回一行 ${SKIP_TOKEN}。`,
+            ...(atHint ? [atHint] : []), tail].join('\n');
+    } else if (kind === 'mention') {
+        // 被点名 / 被回复（2026-12-05）：谁在哪条朋友圈下对它说了什么；可以回复那条、点个赞，或者不理。这次的回复里再 @ 谁都不会再叫来别人（程序管，不用告诉它）
+        const p = shown[0];
+        const c = (p.comments ?? []).find(x => x.id === commentId);
+        const ref = [...refs.comments].find(([, v]) => v.commentId === commentId)?.[0] ?? '';
+        const byId = new Map((p.comments ?? []).map(x => [x.id, x]));
+        const how = replyToOf(c, byId) === viewer ? '回复了你' : '@了你';
+        const whosePost = p.by === viewer ? '你的' : `${who(p.by)}的`;
+        note = [`（这不是对方发来的消息。）现在是 ${time}，${who(c.by)}在${whosePost}朋友圈下${how}：「${c.text}」。这条朋友圈：`, ...lines,
+            `按你的人设和你们的关系决定理不理：回复写 [回复:${ref}:内容]（最多 1 条），也可以只点个赞 [点赞:1]；不想理才只回一行 ${SKIP_TOKEN}。`,
+            ...(atHint ? [atHint] : []), tail].join('\n');
     } else {
         const p = shown[0];
         const c = (p.comments ?? []).find(x => x.id === commentId);
         const ref = [...refs.comments].find(([, v]) => v.commentId === commentId)?.[0] ?? '';
-        const target = c?.re ? (p.comments ?? []).find(x => x.id === c.re) : null;
-        const what = target ? `回复了${target.by === viewer ? '你' : who(target.by)}` : `评论了${p.by === viewer ? '你' : `${who(p.by)}`}的朋友圈`;
+        const byId = new Map((p.comments ?? []).map(x => [x.id, x]));
+        const toBy = c ? replyToOf(c, byId) : undefined;
+        const what = toBy !== undefined ? `回复了${toBy === viewer ? '你' : who(toBy)}` : `评论了${p.by === viewer ? '你' : `${who(p.by)}`}的朋友圈`;
         note = [`（这不是对方发来的消息。）现在是 ${time}，${who('me')}在朋友圈里${what}：「${c?.text ?? ''}」。这条朋友圈：`, ...lines,
-            `你可以回复对方（[回复:${ref}:内容]，最多 1 条），也可以不回（只回一行 ${SKIP_TOKEN}）。按你的性格和你们的关系决定。`, tail].join('\n');
+            `按你的人设和你们的关系决定回不回对方：回复写 [回复:${ref}:内容]（最多 1 条）；不想回才只回一行 ${SKIP_TOKEN}。`,
+            ...(atHint ? [atHint] : []), tail].join('\n');
     }
     return { note, refs };
+}
+
+/**
+ * 朋友圈请求说明里点名的那一句（2026-12-05；写在每次请求最末尾的说明里，不进用户可编辑的聊天预设——这是程序要认的写法）。措辞收着，不鼓励每条都 @。
+ * @param {string[]} atNames   能 @ 的名字
+ */
+export function mentionHint(atNames) {
+    return `评论或回复里想让某个朋友也来看看，可以在内容里写 @名字（只能 @ 也看得见这条朋友圈的朋友：${atNames.join('、')}）；不需要就别 @，大多数时候用不着。`;
 }
 
 // ═══════════════════════════ 回复里的动作标记 ═══════════════════════════
@@ -636,6 +809,38 @@ const RE_IMG = new RegExp(`^[${L}]\\s*配图\\s*([@＠:：][^${R}\\n]*)[${R}]$`)
 const RE_COMMENT = new RegExp(`^[${L}]\\s*评论\\s*${C}\\s*[#＃【]?\\s*(\\d+)\\s*】?\\s*${C}${BODY}[${R}]$`);
 const RE_REPLY = new RegExp(`^[${L}]\\s*回复\\s*${C}\\s*[#＃【]?\\s*(\\d+)\\s*[-－—–]\\s*(\\d+)\\s*】?\\s*${C}${BODY}[${R}]$`);
 const RE_LIKE = new RegExp(`^[${L}]\\s*点赞\\s*${C}\\s*[#＃【]?\\s*(\\d+)\\s*】?\\s*[${R}]$`);
+const RE_SKIP = new RegExp(`^[${L}]\\s*不发\\s*[${R}]$`);
+// 一行里可以有好几个标记（2026-12-03，如 [点赞:1][评论:1:好看]）：在每个「像标记的开头」处，用上面这几条的「粘在这个位置、不要求到行尾」版试
+const sticky = re => new RegExp(re.source.replace(/^\^/, '').replace(/\$$/, ''), 'y');
+const MARKS = [['post', RE_POST], ['img', RE_IMG], ['comment', RE_COMMENT], ['reply', RE_REPLY], ['like', RE_LIKE], ['skip', RE_SKIP]].map(([t, re]) => [t, sticky(re)]);
+const MARK_START = new RegExp(`[${L}]\\s*(?:发朋友圈|配图|评论|回复|点赞|不发)`, 'g');
+const R_CHAR = new RegExp(`[${R}]`);
+
+/**
+ * 一行 → 里面的标记 [{type, m}]（m 是那条正则的匹配结果）+ 像标记、但格式不对的个数 bad。标记之外的文字（闲话）不管。
+ * 一个标记后面、到下一个标记开头（或行尾）之间如果还有右括号，说明正文里夹了括号被截断了（如 [发朋友圈:天气[晴]真好]）→ 当格式不对，不收下半截。
+ */
+function marksInLine(line) {
+    const out = [];
+    let bad = 0, pos = 0;
+    const starts = [...line.matchAll(MARK_START)].map(x => x.index);
+    for (const i of starts) {
+        if (i < pos) continue;   // 落在上一个标记的正文里
+        let hit = null;
+        for (const [type, re] of MARKS) {
+            re.lastIndex = i;
+            const m = re.exec(line);
+            if (m) { hit = { type, m }; break; }
+        }
+        if (!hit) { bad++; continue; }
+        const end = i + hit.m[0].length;
+        const next = starts.find(x => x >= end) ?? line.length;
+        pos = end;
+        if (R_CHAR.test(line.slice(end, next))) { bad++; pos = next; continue; }
+        out.push(hit);
+    }
+    return { marks: out, bad };
+}
 
 /** 去掉思维链 / 状态栏（<think>…</think>、<details>…</details>，没写完的从开头到末尾都不算）和整段的代码块外壳 */
 function stripNoise(text) {
@@ -649,48 +854,54 @@ function stripNoise(text) {
 }
 
 /**
- * 朋友圈请求的回复 → 动作。【只认标记行，其余文字全部丢掉】（它不是聊天，一个字都不会变成气泡或别的东西）。
- * 格式不对的行整行丢掉；编号在这次的编号表里找不到的丢掉；按 kind 的上限裁：
+ * 朋友圈请求的回复 → 动作。【只认标记，其余文字全部丢掉】（它不是聊天，一个字都不会变成气泡或别的东西）。
+ * 2026-12-03 起一行里有几个合格的标记就认几个（[点赞:1][评论:1:好看]、「好看！[点赞:1]」里的那个），不再要求整行只有一个；上限照旧按先后裁。
+ * 格式不对的标记丢掉；编号在这次的编号表里找不到的丢掉；按 kind 的上限裁：
  *   round：新帖最多 ROUND_MAX_POSTS 条（[配图:…] 只跟着这次的新帖，最多一张；没有新帖时丢掉），评论 + 回复 + 点赞合计最多 ROUND_MAX_REACTS 个；
  *   react / reply：不能发新帖；评论 + 回复最多 1 条、点赞最多 1 个；只认这次给的那一条帖子。
  * 「同帖最多 2 次」「看不看得见」「已经点过赞」在写入时按现读的记录再查（applyMomentActions），这里不查。
  * @param {string} text
  * @param {{refs: {posts: Map<string, string>, comments: Map<string, {postId: string, commentId: string}>}, kind: string}} o
  * @returns {{actions: ({type: 'post', text: string, q?: string}|{type: 'comment', postId: string, text: string, re?: string}|{type: 'like', postId: string})[], dropped: number, skipped: boolean}}
- *   dropped：认不出 / 超出上限丢掉的标记行数（不算普通文字）；skipped：回了 [不发]
+ *   dropped：认不出 / 超出上限丢掉的标记个数（不算普通文字）；skipped：回了 [不发]
  */
 export function parseMomentsReply(text, { refs, kind, sources = BUILTIN_SOURCES }) {
     const lines = stripNoise(text).split(/\r\n|\n|\u2028/).map(s => s.trim().replace(/^[`"“「『]+|[`"”」』]+$/g, '').trim()).filter(Boolean);
     const actions = [];
     let dropped = 0, skipped = false, posts = 0, reacts = 0, comments = 0, likes = 0, q = null;
     const round = kind === 'round';
+    const marks = [];
     for (const line of lines) {
-        if (/^[[［【]\s*不发\s*[\]］】]$/.test(line)) { skipped = true; continue; }
-        let m;
-        if ((m = RE_POST.exec(line))) {
+        const r = marksInLine(line);
+        dropped += r.bad;   // 像标记、但格式不对：丢掉
+        marks.push(...r.marks);
+        // 标记之外的文字（闲话、解释）：丢掉，不计数
+    }
+    for (const { type, m } of marks) {
+        if (type === 'skip') { skipped = true; continue; }
+        if (type === 'post') {
             const t = cleanOneLine(m[1], POST_TEXT_MAX);
             if (!round || !t || posts >= ROUND_MAX_POSTS) { dropped++; continue; }
             posts++; actions.push({ type: 'post', text: t });
-        } else if ((m = RE_IMG.exec(line))) {
+        } else if (type === 'img') {
             const kw = parseSourced(m[1], sources);
             if (!round || !kw || q) { dropped++; continue; }
             q = kw;
-        } else if ((m = RE_COMMENT.exec(line))) {
+        } else if (type === 'comment') {
             const postId = refs.posts.get(m[1]);
             const t = cleanOneLine(m[2]);
             if (!postId || !t || (round ? reacts >= ROUND_MAX_REACTS : comments >= 1)) { dropped++; continue; }
             reacts++; comments++; actions.push({ type: 'comment', postId, text: t });
-        } else if ((m = RE_REPLY.exec(line))) {
+        } else if (type === 'reply') {
             const ref = refs.comments.get(`${m[1]}-${m[2]}`);
             const t = cleanOneLine(m[3]);
             if (!ref || !t || (round ? reacts >= ROUND_MAX_REACTS : comments >= 1)) { dropped++; continue; }
             reacts++; comments++; actions.push({ type: 'comment', postId: ref.postId, text: t, re: ref.commentId });
-        } else if ((m = RE_LIKE.exec(line))) {
+        } else {
             const postId = refs.posts.get(m[1]);
             if (!postId || (round ? reacts >= ROUND_MAX_REACTS : likes >= 1) || actions.some(a => a.type === 'like' && a.postId === postId)) { dropped++; continue; }
             reacts++; likes++; actions.push({ type: 'like', postId });
-        } else if (/^[[［【]\s*(发朋友圈|配图|评论|回复|点赞)/.test(line)) dropped++;   // 像标记、但格式不对：整行丢掉
-        // 其余文字（闲话、解释）：丢掉，不计数
+        }
     }
     if (q) { const p = actions.find(a => a.type === 'post'); if (p) { p.q = q.q; if (q.via) p.via = q.via; } else dropped++; }
     return { actions, dropped, skipped };
@@ -727,11 +938,12 @@ export function actionAt({ kind, now, rand = Math.random, after = 0, readAt = 0 
  * @param {string} cardId
  * @param {Object[]} actions    parseMomentsReply 的 actions（post 上可带 webimg）
  * @param {{kind: string, now: Date, rand?: () => number, newId: () => string}} deps
- * @returns {{rec: Object, added: {posts: number, comments: number, likes: number}}}
+ * @returns {{rec: Object, added: {posts: number, comments: number, likes: number}, made: {postId: string, commentId: string}[]}}   made：真写进去的评论
  */
 export function applyMomentActions(rec, cardId, actions, { kind, now, rand = Math.random, newId }) {
     let next = rec ?? { v: 1 };
     const added = { posts: 0, comments: 0, likes: 0 };
+    const made = [];   // 这次真写进去的评论 {postId, commentId}（2026-12-05：调用方据此算「被点到的人」mentionJobs）
     const readAt = isNum(next.readAt) ? next.readAt : 0;
     for (const a of Array.isArray(actions) ? actions : []) {
         if (a?.type === 'post') {
@@ -752,7 +964,7 @@ export function applyMomentActions(rec, cardId, actions, { kind, now, rand = Mat
             const list = p.comments ?? [];
             const after = Math.max(p.at, target?.at ?? -Infinity, list.length ? list[list.length - 1].at : -Infinity);
             const r = addComment(next, p.id, { id: newId(), by: cardId, text: a.text, at: actionAt({ kind, now, rand, after, readAt }), re: target ? target.id : undefined });
-            if (r.comment) { next = r.rec; added.comments++; }
+            if (r.comment) { next = r.rec; added.comments++; made.push({ postId: p.id, commentId: r.comment.id }); }
         } else if (a?.type === 'like') {
             const p = (next.posts ?? []).find(x => x.id === a.postId);
             if (!p || !canSee(p, cardId) || (p.likes ?? []).some(l => l.by === cardId)) continue;
@@ -760,7 +972,96 @@ export function applyMomentActions(rec, cardId, actions, { kind, now, rand = Mat
             if (r.on) { next = r.rec; added.likes++; }
         }
     }
-    return { rec: next, added };
+    return { rec: next, added, made };
+}
+
+// ═══════════════════════════ 聊天里让角色去点赞 / 评论（2026-12-03） ═══════════════════════════
+// 用户在手机聊天（私聊 / 群聊）里让角色去给某条朋友圈点赞或评论，角色按人设决定答不答应；答应了就在回复里写隐藏标记，程序执行。
+//   [朋友圈点赞:编号]、[朋友圈评论:编号:内容]（编号 = 历史事件行里的「（编号 k3x9）」，postCode）；
+//   不写编号的 [朋友圈点赞]、[朋友圈评论:内容] = 对方（用户）最新的、这个角色看得见的一条（群聊的历史里没有朋友圈事件行，只能这么指）。
+// 名字用「朋友圈点赞 / 朋友圈评论」而不是朋友圈请求里的「点赞 / 评论」：聊天里不能和那套「只在这一次有效」的数字编号混；
+//   也不以「[朋友圈]」开头（那是事件行，phone-reply.js 当照抄的行丢掉）；朋友圈请求的解析（MARK_START）也认不到它，不会误执行。
+// 执行：phone-reply.js splitReply 一律去掉不显示、收进 momentMarks；phone-gen.js 只在用户亲手发消息的那次回复和重新生成里执行
+//   （自动请求、接话请求不执行），走 applyMomentActions 那套校验；被挡掉就悄悄不做，不另发请求、不触发别的角色的回应。
+
+/** 固定规则（第一条 system，转账规则后面；平时 / 自动请求都拼，私聊一版、群聊一版；措辞里不要出现「头像」） */
+export const MOMENT_CHAT_RULE = '对方让你去给某条朋友圈点赞或评论时，按你的性格决定答不答应：答应了就必须在这次回复里单独一行写 [朋友圈点赞:编号] 或 [朋友圈评论:编号:内容]，不答应就不写。'
+    + '编号是聊天记录里那条朋友圈后面写的编号；不写编号（[朋友圈点赞]、[朋友圈评论:内容]）就是对方最新的一条。你自己想给聊天里提到的朋友圈点赞、评论也可以这样写。这一行不会显示成消息。';
+export const GROUP_MOMENT_CHAT_RULE = '对方让某位成员去给朋友圈点赞或评论时，那位按自己的性格决定答不答应：答应了就必须在这次回复里由他单独一行写 [朋友圈点赞] 或 [朋友圈评论:内容]（指对方最新的一条朋友圈；对方说了编号就写 [朋友圈点赞:编号]、[朋友圈评论:编号:内容]），不答应就不写。这一行不会显示成消息。';
+
+/** 一次回复里最多执行几个（点赞 + 评论合计；超出的丢掉） */
+export const CHAT_MOMENT_MAX = 3;
+
+// 完整的标记：[朋友圈点赞] / [朋友圈点赞:编号] / [朋友圈评论:内容] / [朋友圈评论:编号:内容]；半角全角括号 / 冒号、【】都认
+const CM_FULL = new RegExp(`[${L}]\\s*朋友圈(点赞|评论)\\s*(?:${C}([^${R}\\n]*))?[${R}]`, 'g');
+// 写到一半、没有右括号的（在行尾）：去掉、不执行
+const CM_OPEN = new RegExp(`[${L}]\\s*朋友圈(?:点赞|评论)[^${R}\\n]*$`);
+const CODE = /^[#＃]?\s*([0-9a-z]{4})$/i;
+
+/**
+ * 一行里的聊天朋友圈标记一律去掉（不管在行里什么位置；写到一半的也去掉），写完整的收进 marks。
+ * @returns {{line: string, marks: ({type: 'like', code?: string}|{type: 'comment', code?: string, text: string})[]}}
+ */
+export function stripChatMomentTokens(line) {
+    const src = String(line ?? '');
+    if (!/朋友圈(?:点赞|评论)/.test(src)) return { line: src, marks: [] };
+    const marks = [];
+    let out = src.replace(CM_FULL, (_all, word, body) => {
+        const b = String(body ?? '').trim();
+        if (word === '点赞') {
+            const m = CODE.exec(b);
+            if (!b) marks.push({ type: 'like' });
+            else if (m) marks.push({ type: 'like', code: m[1].toLowerCase() });
+            // 别的写法（点赞后面跟了一段不是编号的字）：格式不对，丢掉
+        } else {
+            // 「编号:内容」：冒号前那段像编号才算编号；否则整段都是内容（指最新一条）
+            const k = b.search(/[:：]/);
+            const head = k >= 0 ? CODE.exec(b.slice(0, k).trim()) : null;
+            const code = head ? head[1].toLowerCase() : undefined;
+            const text = cleanOneLine(head ? b.slice(k + 1) : b);
+            if (text) marks.push({ type: 'comment', ...(code ? { code } : {}), text });
+        }
+        return '';
+    });
+    out = out.replace(CM_OPEN, '');
+    return { line: out.trim() ? out : '', marks };
+}
+
+/** 流式中没写完的那一行像是聊天朋友圈标记的开头（「[朋友圈点」「[朋友圈评论:k3」）：先不当「正在输入」的内容交出去 */
+export function isChatMomentTokenPrefix(pending) {
+    const s = String(pending ?? '');
+    if (CM_OPEN.test(s)) return true;
+    const m = /^[[［【]\s*(\S*)$/.exec(s);
+    return !!m && m[1].length > 0 && ['朋友圈点赞', '朋友圈评论'].some(w => w.startsWith(m[1]));
+}
+
+/**
+ * 标记 → applyMomentActions 认的动作（按【现读的】记录，这个角色看得见的帖子里找）：
+ *   有编号：看得见的帖子里 postCode 等于它的【恰好一条】（没有 / 撞号 = 丢掉）；
+ *   没编号：用户自己发的、它看得见的最新一条（没有 = 丢掉）。
+ * 同一条帖子的点赞只留一个；合计最多 CHAT_MOMENT_MAX 个。「同帖最多 2 句」「已经点过赞」由 applyMomentActions 再查。
+ * @param {Object|null} rec
+ * @param {string} cardId
+ * @param {{type: string, code?: string, text?: string}[]} marks
+ * @returns {({type: 'like', postId: string}|{type: 'comment', postId: string, text: string})[]}
+ */
+export function chatMomentActions(rec, cardId, marks) {
+    const visible = (Array.isArray(rec?.posts) ? rec.posts : []).filter(p => canSee(p, cardId));
+    const latestMine = [...visible].reverse().find(p => p.by === 'me') ?? null;
+    const out = [];
+    for (const mk of Array.isArray(marks) ? marks : []) {
+        if (out.length >= CHAT_MOMENT_MAX) break;
+        let post = null;
+        if (mk?.code) {
+            const hits = visible.filter(p => postCode(p.id) === mk.code);
+            post = hits.length === 1 ? hits[0] : null;
+        } else post = latestMine;
+        if (!post) continue;
+        if (mk.type === 'like') {
+            if (!out.some(a => a.type === 'like' && a.postId === post.id)) out.push({ type: 'like', postId: post.id });
+        } else if (mk.type === 'comment' && cleanOneLine(mk.text)) out.push({ type: 'comment', postId: post.id, text: cleanOneLine(mk.text) });
+    }
+    return out;
 }
 
 // ═══════════════════════════ 备份和恢复 ═══════════════════════════
@@ -828,6 +1129,7 @@ export function planMomentsImport(theirs, local, { mapCard = x => x, newId, newI
                 const n = { id, by: mapBy(c.by), text: c.text, at: c.at };
                 const re = c.re ? idMap.get(c.re) : null;
                 if (re) n.re = re;
+                if (c.to !== undefined) n.to = mapBy(c.to);   // 被回复的是谁（2026-12-05）：卡 id 一样要换算
                 comments = [...comments, n]; summary.commentsAdded++; more = true; newest = Math.max(newest, c.at);
             }
             for (const l of p.likes ?? []) {
@@ -846,7 +1148,7 @@ export function planMomentsImport(theirs, local, { mapCard = x => x, newId, newI
         const n = { ...structuredClone(p), id: fresh(), by: mapBy(p.by) };
         if (n.vis) n.vis = [...new Set(n.vis.map(mapCard))];
         if (n.likes) n.likes = n.likes.map(l => ({ by: mapBy(l.by), at: l.at }));
-        if (n.comments) n.comments = n.comments.map(c => { const x = { ...c, id: idMap.get(c.id), by: mapBy(c.by) }; if (c.re) { if (idMap.has(c.re)) x.re = idMap.get(c.re); else delete x.re; } return x; });
+        if (n.comments) n.comments = n.comments.map(c => { const x = { ...c, id: idMap.get(c.id), by: mapBy(c.by) }; if (c.to !== undefined) x.to = mapBy(c.to); if (c.re) { if (idMap.has(c.re)) x.re = idMap.get(c.re); else delete x.re; } return x; });
         if (n.images) n.images = n.images.map(oldId => {
             const img = photoData.get(oldId);
             const nid = newImageId();

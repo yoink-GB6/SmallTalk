@@ -14,9 +14,22 @@
 //     把迭代次数改小），解密就会失败。
 //
 // 明文（备份的 JSON 文本）只在调用方的局部变量里短暂存在；这个模块不缓存任何东西，报错文字里也从不带明文或密码。
+//
+// 先压缩再加密（2026-12-02，types.js「备份文件的压缩」）：密文是随机的、没法再压，所以要压只能在加密之前压。
+//   version 1：被加密的是备份 JSON 的 UTF-8（以前的文件，和不支持压缩的浏览器导出的）。
+//   version 2：被加密的是备份 JSON 的 UTF-8 再 gzip（backup-gzip.js）。解密后流式解压，同样有大小上限。
+//   版本号在 AAD 里：把 2 改成 1 想骗我们跳过解压（或反过来），解密就会失败。旧版本的页面读到 version 2 会明确说「更新版本导出的」，不会乱解。
+//   头部字段一个没加（ENC_TOP_KEYS、导出自检都不用改），区别只在 version。
+
+import { gzipText, gunzipText, compressionAvailable, GzipError } from './backup-gzip.js';
 
 export const ENCRYPTED_FORMAT = 'smalltalk-backup-encrypted';
-export const ENCRYPTED_VERSION = 1;
+/** 认识的最高版本（解密时接受 1 和 2） */
+export const ENCRYPTED_VERSION = 2;
+/** 不压缩的写法（以前的文件；浏览器不支持压缩时也这样写） */
+export const ENCRYPTED_VERSION_PLAIN = 1;
+/** 先 gzip 再加密的写法 */
+export const ENCRYPTED_VERSION_GZIP = 2;
 export const KDF_ITERATIONS = 600000;
 // 解密时接受的迭代次数范围。上限：防止恶意 / 损坏的文件写一个天文数字，把浏览器卡死几分钟；
 // 下限：我们自己从不写出比这更弱的文件，比这还小的不是我们导出的。
@@ -145,27 +158,33 @@ async function deriveKey(password, saltBytes, iterations, usage) {
  * 加密一份备份的 JSON 文本。
  * @param {string} plainText   备份对象的 JSON（format: 'smalltalk-backup'）
  * @param {string} password    非空；长度要求由界面判断（含 key 时至少 8 位）
- * @param {{hasKeys: boolean, now?: Date, iterations?: number}} opts
- *        hasKeys：里面有没有 API key（写进明文头部，只用于提示）；iterations 只给测试用（默认 600000）
+ * @param {{hasKeys: boolean, now?: Date, iterations?: number, compress?: boolean}} opts
+ *        hasKeys：里面有没有 API key（写进明文头部，只用于提示）；iterations 只给测试用（默认 600000）；
+ *        compress：先 gzip 再加密（version 2）。不传 / 浏览器不支持压缩 = 不压缩（version 1，和以前逐字节同形）
  * @returns {Promise<Object>}  EncryptedBackupFile（调用方 JSON.stringify 后下载）
  */
-export async function encryptBackup(plainText, password, { hasKeys, now = new Date(), iterations = KDF_ITERATIONS } = {}) {
+export async function encryptBackup(plainText, password, { hasKeys, now = new Date(), iterations = KDF_ITERATIONS, compress = false } = {}) {
     if (typeof plainText !== 'string') throw new BackupCryptoError('failed', '要加密的内容不是文字');
     if (typeof password !== 'string' || !password) throw new BackupCryptoError('password', '没有设置密码');
     if (typeof hasKeys !== 'boolean') throw new BackupCryptoError('failed', 'hasKeys 必须是 true / false');
     if (!Number.isInteger(iterations) || iterations < MIN_KDF_ITERATIONS || iterations > MAX_KDF_ITERATIONS) throw new BackupCryptoError('failed', '迭代次数不在允许范围内');
     const s = subtle();
+    const gz = compress && compressionAvailable();
     const salt = globalThis.crypto.getRandomValues(new Uint8Array(SALT_BYTES));
     const iv = globalThis.crypto.getRandomValues(new Uint8Array(IV_BYTES));
     const head = {
-        format: ENCRYPTED_FORMAT, version: ENCRYPTED_VERSION, exportedAt: now.toISOString(), hasKeys,
+        format: ENCRYPTED_FORMAT, version: gz ? ENCRYPTED_VERSION_GZIP : ENCRYPTED_VERSION_PLAIN, exportedAt: now.toISOString(), hasKeys,
         kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations, salt: bytesToBase64(salt) },
         cipher: { name: 'AES-GCM', iv: bytesToBase64(iv) },
     };
     const key = await deriveKey(password, salt, iterations, 'encrypt');
+    let body;
+    try { body = gz ? await gzipText(plainText) : new TextEncoder().encode(plainText); } catch {
+        throw new BackupCryptoError('failed', '压缩失败（浏览器的压缩功能报错了）');
+    }
     let ct;
     try {
-        ct = await s.encrypt({ name: 'AES-GCM', iv, additionalData: aadOf(head), tagLength: 128 }, key, new TextEncoder().encode(plainText));
+        ct = await s.encrypt({ name: 'AES-GCM', iv, additionalData: aadOf(head), tagLength: 128 }, key, body);
     } catch {
         throw new BackupCryptoError('failed', '加密失败（浏览器的加密功能报错了）');
     }
@@ -176,9 +195,11 @@ export async function encryptBackup(plainText, password, { hasKeys, now = new Da
  * 解密。头部不认识 → BackupCryptoError('format' / 'too-new')；密码不对或文件被改过 → BackupCryptoError('wrong-password')。
  * @param {Object} file      JSON.parse 后的 EncryptedBackupFile
  * @param {string} password
- * @returns {Promise<string>}  明文 JSON 文本（调用方用完就丢）
+ * @param {{maxBytes?: number}} [opts]  version 2 解压后的上限（默认 backup-gzip.js MAX_UNPACKED_BYTES；只给测试改小）
+ * @returns {Promise<string>}  明文 JSON 文本（调用方用完就丢）。version 2 的先流式解压（上限 backup-gzip.js MAX_UNPACKED_BYTES），
+ *          解压出错 → BackupCryptoError('format')，消息是解压那边的中文（不含内容）
  */
-export async function decryptBackup(file, password) {
+export async function decryptBackup(file, password, { maxBytes } = {}) {
     const why = encryptedHeaderProblem(file);
     if (why) throw new BackupCryptoError(isObj(file) && Number.isInteger(file.version) && file.version > ENCRYPTED_VERSION ? 'too-new' : 'format', why);
     if (typeof password !== 'string' || !password) throw new BackupCryptoError('password', '请输入密码');
@@ -191,6 +212,12 @@ export async function decryptBackup(file, password) {
     } catch {
         // GCM 的认证失败：密码错、密文被改、头部被改，三者无法区分
         throw new BackupCryptoError('wrong-password', WRONG_PASSWORD);
+    }
+    if (file.version === ENCRYPTED_VERSION_GZIP) {
+        // GCM 已经验过完整性：走到这里密文一定是我们写出的那份。解压还会失败只可能是解出来太大（被精心构造的文件）或浏览器不支持解压
+        try { return await gunzipText(new Uint8Array(pt), maxBytes ? { maxBytes } : {}); } catch (e) {
+            throw new BackupCryptoError('format', e instanceof GzipError ? e.message : '解密后的数据解压失败，文件可能损坏了');
+        }
     }
     try {
         return new TextDecoder('utf-8', { fatal: true }).decode(pt);

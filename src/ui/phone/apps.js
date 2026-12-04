@@ -4,23 +4,26 @@
 //   1. 下面 APPS 加一项 { id, name, icon }（icon 是 icons.js 里的名字，没有就在那边加一个线条图标）；
 //   2. 要有自己的画面就在 buildAppView 里给它加分支（Reading 整个画面由 reading/reading-app.js 建；Music 的内容由 music/music-app.js 建；Settings 有内容：两级菜单，见下面 SETTINGS_PAGES；
 //      Chat 整个画面交给 chat/chat-app.js 建，它要自己管标题栏，所以不走下面那个通用的外壳）；
-//   3. phone.css 里一般不用动：桌面是按清单自动排的格子。
+//   3. phone.css 里一般不用动：新应用在桌面上自动放进第一个空格（desk.js / src/phone-desk.js normalizeLayout），用户可以再拖。
 // 这个文件本身不读不写任何用户数据（Chat 的数据由 chat/ 下面的模块经 phone-store.js 读写）。
 
 import { h } from '../dom.js';
 import { icon } from './icons.js';
 import { buildReadingView } from './reading/reading-app.js';   // Reading 应用自己建整个画面（书架 / 阅读），见 reading/reading-app.js
 import { buildMusicBody } from './music/music-app.js';   // Music 应用的内容区（曲库 / 歌单 / 播放画面）；<audio> 在 phone.js 的常驻层里，见 music/player.js
+import { buildIdeasBody, ideasHeadButton } from './ideas/ideas-app.js';   // Ideas 应用的内容区（番外指令广场：列表 / 搜索 / 新建 / 点赞）
 import { buildChatView } from './chat/chat-app.js';   // Chat 应用自己建整个画面（标题栏、底部三栏、会话、聊天画面），见 chat/chat-app.js
 
 /** kind: 'view' = 点了进它自己的画面；'exit' = 点了直接收起手机、露出后面的 RP 画面（现在没有应用用它，留着备用） */
+// 顺序 = 桌面的默认排列（2026-12-02 用户定的：Settings、Reading、Music、Clippings、Meetup、Chat，之后加的 Ideas 排最后，从左上起行优先；用户可以长按拖动改，见 desk.js）。样式和测试都按 data-app 找图标，不按位置
 export const APPS = [
     { id: 'settings', name: 'Settings', icon: 'settings', kind: 'view' },
-    { id: 'chat', name: 'Chat', icon: 'chat', kind: 'view' },
-    { id: 'music', name: 'Music', icon: 'music', kind: 'view' },
     { id: 'reading', name: 'Reading', icon: 'reading', kind: 'view' },
-    { id: 'meetup', name: 'Meetup', icon: 'meetup', kind: 'view' },        // 原来的「存档」页：在这里选角色 / 存档，再进入 RP
+    { id: 'music', name: 'Music', icon: 'music', kind: 'view' },
     { id: 'clippings', name: 'Clippings', icon: 'clippings', kind: 'view' },   // 原来的「摘抄」页
+    { id: 'meetup', name: 'Meetup', icon: 'meetup', kind: 'view' },        // 原来的「存档」页：在这里选角色 / 存档，再进入 RP
+    { id: 'chat', name: 'Chat', icon: 'chat', kind: 'view' },
+    { id: 'ideas', name: 'Ideas', icon: 'ideas', kind: 'view' },   // 番外指令奇思妙想广场（所有人共用的公开表）
 ];
 
 /**
@@ -34,7 +37,6 @@ export const SETTINGS_PAGES = [
     { id: 'style', name: '风格' },
     { id: 'install', name: '安装到主屏幕', only: 'web' },
     { id: 'provider', name: '接口' },      // 原来右侧面板的「接口」页（index.html 的 #tab-provider）
-    { id: 'preset', name: '预设' },        // 原来右侧面板的「预设」页（#tab-preset）
     { id: 'backup', name: '备份' },        // 整体备份 + 和酒馆整体互通
     { id: 'misc', name: '杂项' },          // 手动模式、变量、前端卡日志
     { id: 'reset', name: '清空所有数据' },
@@ -82,6 +84,8 @@ export function buildAppView(app, nav) {
         // 播放器自己管布局（曲库列表自己滚动、播放画面不滚动），所以内容区不要通用的内边距和滚动
         body.classList.add('mu-body');
         body.append(buildMusicBody());
+    } else if (app.id === 'ideas') {
+        body.append(buildIdeasBody());
     } else if (app.id === 'meetup' || app.id === 'clippings') {
         // 和 Settings 同一个做法：把右侧面板里原来的页（#tab-archive「存档」/ #tab-excerpts「摘抄」）的节点本身挪进来，id / data-fk 一律不变，
         // 渲染函数（tab-archive.js renderArchiveTab / tab-excerpts.js renderExcerptsTab）一行没改，认的还是这个节点。
@@ -99,7 +103,8 @@ export function buildAppView(app, nav) {
     return h('section', { class: 'ph-view ph-app', 'data-view': app.id, 'data-page': app.id === 'settings' ? 'menu' : null, hidden: true },
         h('header', { class: 'ph-app-head' },
             h('button', { class: 'ph-back', type: 'button', 'aria-label': '返回桌面', title: '返回桌面', onclick: nav.back }, icon('back')),
-            h('h2', { class: 'ph-app-title' }, app.name),
-            h('span', { class: 'ph-app-head-pad' })),
+            // Ideas：标题栏上写「番外指令奇思妙想广场」（桌面图标下面仍是 Ideas），右端放打开 / 关闭抽屉的按钮
+            h('h2', { class: 'ph-app-title' }, app.id === 'ideas' ? '番外指令奇思妙想广场' : app.name),
+            h('span', { class: 'ph-app-head-pad' }, app.id === 'ideas' ? ideasHeadButton() : null)),
         body);
 }

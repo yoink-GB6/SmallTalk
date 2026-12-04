@@ -47,9 +47,7 @@ function bind() {
     });
 
     $('#send_form').addEventListener('submit', e => { e.preventDefault(); send(); });
-    $('#send_textarea').addEventListener('keydown', e => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
-    });
+    // 回车一律是换行（和手机 Chat 的输入框一致），发送只靠「发送」按钮（#send_form 的 submit）
     $('#send_textarea').addEventListener('input', () => { fitInput(); ui.previewIsSent = false; refreshPreview(); });
     window.addEventListener('resize', fitInput);   // 窗口变窄变宽后折行变了，高度要重算
     fitInput();
@@ -96,7 +94,7 @@ function bind() {
     $('#inspector').addEventListener('focusout', e => {
         if (e.target.matches?.('textarea, input:not([type]), input[type="text"]')) setTimeout(renderInspector, 0);
     });
-    // 手机 Settings 里的「预设」「接口」页也有文本框：同样，打字期间 renderInspector 跳过了它的重画，焦点离开后补上
+    // 手机 Settings 里的「接口」页也有文本框：同样，打字期间 renderInspector 跳过了它的重画，焦点离开后补上
     $('#tab-misc').addEventListener('focusout', e => {
         if (e.target.matches?.('textarea, input:not([type]), input[type="text"]')) setTimeout(renderInspector, 0);
     });
@@ -148,7 +146,7 @@ onAppLayers('meetup', writerLayers);   // 后退键：Meetup 里的写卡页 / �
 initBackKey();
 initTheme();          // Settings 里的主题下拉框（<html data-theme> 的首屏设置在 index.html 的内联脚本里）
 bindArchive();
-bindChatSearch();     // 聊天区工具栏的「搜索」
+bindChatSearch();     // 「记忆」页最上面的聊天搜索框
 bindHighlights();      // 划线：选中文字出按钮、画高亮、点高亮出备注浮层（src/ui/highlight-ui.js）
 renderAll();
 scrollChatToEnd();
@@ -156,3 +154,4 @@ openPhoneAtBoot();    // 打开页面先是手机锁屏（2026-11-29 用户定�
 initPwaUi();          // 网页版：注册离线缓存、盯着有没有新版本（不 await，不挡启动；本地版什么都不做）
 refreshEndpoints();   // 读接口列表 → 「接口」页顶部 / 记忆页的模型选择器、手机图标上的红点和健康灯
 import('./ui/phone/phone-auto.js').then(m => m.initPhoneAuto());   // 手机的主动消息 / 约定：就绪后检查一次、回到页面时再查（规则见 types.js「主动消息、约定」）
+import('./ui/backup-remind.js').then(m => m.initBackupRemind());   // 提醒备份：就绪后判断一次，该提醒就在手机锁屏 / 桌面上放一条小横幅（规则见 types.js「一键备份、提醒备份」）

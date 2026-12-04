@@ -4,7 +4,7 @@
 
 import { h } from '../../dom.js';
 import { listCards } from '../../archive.js';
-import { listFavorites, editPhoneFavorites, getImage } from '../phone-store.js';
+import { phoneMem, listFavorites, editPhoneFavorites, getImage, loadStickerImg } from '../phone-store.js';
 import { applyBlocked, attempt, blockNote, fmtTime } from './me-common.js';
 import { groupDisplayName } from '../../../phone-group.js';
 
@@ -50,7 +50,9 @@ export function makeFavorites(nav) {
         if (it.sticker) {
             // 表情气泡：原文是「[表情:名字]」，先显示文字，图读到了再放上缩略图（图丢了就只剩文字）
             const img = h('img', { class: 'ph-me-fav-sticker', alt: '' });
-            getImage(it.sticker).then(p => { if (p) { img.src = p.dataUrl; text.prepend(img); } }).catch(() => {});
+            // 找不到目录项（表情已删）= 只剩文字；有链接的直接指向网址，加载失败就把图拿掉
+            const st = phoneMem.record?.stickers?.find(x => x.id === it.sticker);
+            if (st) { loadStickerImg(img, st, () => img.remove()); text.prepend(img); }
         }
         if (it.image) {
             // 图片气泡：原文是「[图片]」，换成缩略图；图不在这台设备上 = 和聊天里一样的灰字占位

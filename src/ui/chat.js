@@ -247,9 +247,41 @@ function noticeBudget(prompt) {
     lastSendDropped = dropping;
 }
 
+// ── 生成中的「跟随」：只在用户本来就在底部时才把聊天区往下带（通行做法，和各聊天应用一致）──
+// following = 用户现在是不是"贴着底部"。由 #chat 的 scroll 事件按位置维护（滚轮、触摸、拖滚动条、键盘翻页都会引起滚动，不必逐个监听输入事件）：
+// 滚到离底 FOLLOW_SLACK 像素以内 = 跟随，往上翻远了 = 不跟随。程序自己滚到底之后位置就在底部，事件里算出来仍是"跟随"，不会误判。
+// 判断用的是"内容变高之前"的状态（事件里存的 / lastTop 比较），不是变高之后现量：一个片段可能一下子长出一屏，现量会把在底部的人误判成"不在底部"。
+const FOLLOW_SLACK = 80;
+let following = true;
+// lastTop / lastHeight：上一次"确认过位置"（程序滚到底 / scroll 事件）时的 scrollTop 和 scrollHeight。
+// 之后 scrollTop 变小了 = 用户往上滚过、事件还没派发（内容变高不会让 scrollTop 变小）；用 lastHeight 量"变高之前"离底多远。
+let lastTop = 0, lastHeight = 0;
+let watchedBox = null;
+const nearEnd = box => box.scrollHeight - box.scrollTop - box.clientHeight <= FOLLOW_SLACK;
+function watchChatScroll(box) {
+    if (watchedBox === box) return;
+    watchedBox = box;
+    box.addEventListener('scroll', () => { following = nearEnd(box); lastTop = box.scrollTop; lastHeight = box.scrollHeight; }, { passive: true });
+}
+
+/** 明确的定位动作（发送、切存档、编辑 / 删楼之后、刚打开页面）：无条件滚到底，并恢复跟随 */
 export function scrollChatToEnd() {
     const box = $('#chat');
+    watchChatScroll(box);
+    following = true;
     box.scrollTop = box.scrollHeight;
+    lastTop = box.scrollTop; lastHeight = box.scrollHeight;
+}
+
+/** 生成过程中内容变高之后的补滚（流式片段、收尾重画）：用户不在底部就什么都不做 */
+function followChatToEnd() {
+    const box = $('#chat');
+    watchChatScroll(box);
+    // scroll 事件要等下一帧才派发；用户刚往上滚、事件还没到时，靠 scrollTop 比上次程序滚到的位置小来发现
+    if (box.scrollTop < lastTop - 2) following = lastHeight - box.scrollTop - box.clientHeight <= FOLLOW_SLACK;
+    if (!following) return;
+    box.scrollTop = box.scrollHeight;
+    lastTop = box.scrollTop; lastHeight = box.scrollHeight;
 }
 
 /** 这个操作还作数吗：不在切换中，而且发起时的存档还是当前存档 */
@@ -403,7 +435,7 @@ export function showGenError(message) {
             : /HTTP 404/.test(text) && /model/i.test(text)
                 ? '这个模型在该接口上不可用，到手机 Settings 的「接口」页顶部换一个模型。'
         : /safeguards flagged|usage policy|legal\/aup/i.test(text)
-        ? '这是模型一侧拒绝了这次请求的内容，不是程序出错。常见原因是预设里的条目；可以在手机 Settings 的「预设」页关掉部分条目后重试，或换一个预设。'
+        ? '这是模型一侧拒绝了这次请求的内容，不是程序出错。常见原因是预设里的条目；可以在右侧面板的「预设」页关掉部分条目后重试，或换一个预设。'
         : /找不到 claude|SMALLTALK_CLAUDE/.test(text)
             ? '模型桥没找到 claude 可执行文件。可以先开手机 Settings 里的「手动模式」。'
             : /找不到这个接口|还没配置好|没有选择模型/.test(text)
@@ -488,7 +520,7 @@ export async function generateReply({ swipe = false, type = null, started = fals
                 if (!target) msg.content = soFar;   // 新候选在生成完之前不碰 msg（见函数说明）
                 // 流式期间只做 markdown，不挂 iframe；结束后再完整渲染一次
                 try { body.innerHTML = formatMessage(soFar); } catch { body.textContent = soFar; }
-                scrollChatToEnd();
+                followChatToEnd();
             },
         });
         const text = permanentRegex(full, 'assistant');
@@ -528,7 +560,7 @@ export async function generateReply({ swipe = false, type = null, started = fals
         else ui.rendered.clear();
         save();
         renderAll();
-        scrollChatToEnd();
+        followChatToEnd();   // 收尾重画：用户在流式中上翻了就别把他拽下去
         // 结束时的事件，照酒馆流式生成的顺序（StreamingProcessor：先解锁界面 → hideStopButton 发 GENERATION_ENDED(chat.length)，
         // 再 MESSAGE_RECEIVED(楼层号, 类型)、CHARACTER_MESSAGE_RENDERED(楼层号, 类型)，~3536 / ~3799）：
         //   停止：stopGeneration 发 GENERATION_STOPPED（~5618），留下的那部分照样 RECEIVED；

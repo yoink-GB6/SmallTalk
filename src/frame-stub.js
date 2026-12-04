@@ -181,6 +181,34 @@ export function frameStubMain(BOOT) {
     }
     setViewportHeight(BOOT.viewportHeight);
 
+    // 顶栏跟色（宿主 src/ui/topbar-tint.js）：宿主读不到我们的样式，所以把 body / html 的底色报上去，只报一个颜色字符串。
+    // 不透明的 background-color 优先，其次渐变里第一个不透明（alpha >= 0.95）的色标；都没有就不报。宿主只当颜色校验、重拼后用，不会原样写进任何地方。
+    var lastBg = '';
+    function opaqueIn(str) {
+        var m = String(str || '').match(/rgba?\([^)]*\)/g) || [];
+        for (var i = 0; i < m.length; i++) {
+            var p = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,\/]\s*([\d.]+%?))?\s*\)$/.exec(m[i]);
+            if (!p) continue;
+            var a = p[4] === undefined ? 1 : parseFloat(p[4]);
+            if (p[4] && p[4].slice(-1) === '%') a /= 100;
+            if (a >= 0.95) return 'rgb(' + p[1] + ', ' + p[2] + ', ' + p[3] + ')';
+        }
+        return '';
+    }
+    function reportBg() {
+        try {
+            var els = [document.body, document.documentElement], c = '';
+            for (var i = 0; i < els.length && !c; i++) {
+                if (!els[i]) continue;
+                var cs = getComputedStyle(els[i]);
+                var img = cs.backgroundImage;
+                if (img && img.indexOf('gradient(') >= 0) c = opaqueIn(img);
+                if (!c) c = opaqueIn(cs.backgroundColor);
+            }
+            if (c && c !== lastBg) { lastBg = c; post({ kind: 'bg', color: c }); }
+        } catch (e) { /* ignore */ }
+    }
+
     var lastHeight = -1;
     var scheduled = false;
     function measure() {
@@ -188,6 +216,7 @@ export function frameStubMain(BOOT) {
         var body = document.body;
         var html = document.documentElement;
         if (!body || !html) return;
+        reportBg();
         var h = Math.ceil(Math.max(body.scrollHeight, html.getBoundingClientRect().height));
         if (!isFinite(h) || h <= 0 || h === lastHeight) return;
         lastHeight = h;
