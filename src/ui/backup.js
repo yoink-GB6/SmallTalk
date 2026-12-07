@@ -80,10 +80,11 @@ import { hasMediaData, zipNameFor, mediaSummaryText } from '../media-backup.js';
 // 压缩（2026-12-02）和一键备份 / 提醒备份（2026-12-02，types.js「一键备份、提醒备份」）
 import { compressionAvailable, gzipVerified, gunzipText, isGzipHead, GzipError } from '../backup-gzip.js';
 import { quickPlan, prefsAfterFull } from '../backup-remind.js';
+import { openShell, askChoice } from './dialog.js';   // 页内弹框的公共外壳（叶子模块）
 import { loadPrefs, savePrefs, noteBackupDone, dataFingerprint } from './backup-remind.js';   // 循环依赖：只在函数体里调用
 // 备份的去处（2026-12-02，types.js「备份的去处：固定文件夹、系统分享」）：备份文件夹、「发送到…」。只管放到哪，备份内容一点不变
 import { dirAvailable, getDir, dirPermission, writeToDir, destSection, shareAvailable, canShareFile, askShare } from './backup-dest.js';   // 循环依赖：只在函数体里调用
-import { undatedName, mimeOf } from '../backup-dest.js';
+import { undatedName, mimeOf, sizeText } from '../backup-dest.js';
 
 let exporting = false;
 let importing = false;
@@ -108,27 +109,16 @@ const pwLen = s => [...s].length;   // 按字符数（emoji、汉字都算一个
 
 // ───────────────────────────── 页内弹框 ─────────────────────────────
 //
-// 都是 JS 动态建的页内弹层（bk-overlay / bk-panel 样式），Esc、点遮罩外面 = 取消。不用 confirm / prompt。
+// 都是 JS 动态建的页内弹层，外壳是公共的 ui/dialog.js（bk-overlay / bk-panel 样式），Esc、点遮罩外面、后退 = 取消。不用 confirm / prompt。
 
 /**
  * 只有几个按钮的对话框，返回用户点的按钮的 value；Esc / 点遮罩外面 / 点取消（value 为 null）返回 null。
  * getValue：点非取消按钮时再算一次要返回的东西（模型弹框要带上单选框的选择）
+ * 初始焦点在 primary 按钮上（没有就是第一个）。
  */
 function askDialog({ label, fk, lead, body = [], buttons, getValue }) {
-    return new Promise(resolve => {
-        const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
-        const close = result => { document.removeEventListener('keydown', onKey, true); overlay.remove(); resolve(result); };
-        const btns = buttons.map(b => h('button', { type: 'button', class: b.primary ? 'primary' : '', 'data-fk': b.fk,
-            onclick: () => close(b.value === null ? null : (getValue ? getValue(b.value) : b.value)) }, b.text));
-        const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': fk, onmousedown: e => { if (e.target === overlay) close(null); } },
-            h('div', { class: 'bk-panel imp-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': label },
-                h('div', { class: 'bk-head' }, h('b', null, label)),
-                h('div', { class: 'bk-body imp-body' }, h('p', { class: 'imp-lead' }, lead), ...body),
-                h('div', { class: 'bk-foot' }, ...btns)));
-        document.addEventListener('keydown', onKey, true);
-        document.body.append(overlay);
-        (btns[buttons.findIndex(b => b.primary)] ?? btns[0]).focus();
-    });
+    const first = buttons.find(b => b.primary) ?? buttons[0];
+    return askChoice({ fk, title: label, body: [h('p', { class: 'imp-lead' }, lead), ...body], buttons, getValue, focus: first?.fk });
 }
 
 /**
@@ -140,35 +130,25 @@ function askDialog({ label, fk, lead, body = [], buttons, getValue }) {
  * 关闭时清空所有输入框（密码不留在 DOM 里）。取消返回 null。
  */
 function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, busyText, focusEl, alt }) {
-    return new Promise(resolve => {
-        let busy = false, closed = false;
+    // 外壳（Esc / 点遮罩 / 后退 = 取消，忙时都不响应、遮罩带 aria-busy）是公共的 ui/dialog.js openShell
+    const shell = openShell({ fk, title: label, panelClass: 'bkx-panel' });
+    const { overlay } = shell;
+    // 不管怎么关的（按钮、Esc、点遮罩、后退），都先清空所有输入框（密码不留在 DOM 里）。这个回调比调用方的 await 先登记，所以先跑
+    const settled = shell.result.then(v => { for (const i of overlay.querySelectorAll('input')) i.value = ''; return v; });
+    {
         const errEl = h('p', { class: 'bkx-error', 'data-fk': `${fk}-error`, role: 'alert', hidden: true });
         const busyEl = h('p', { class: 'bkx-busy', 'data-fk': `${fk}-busy`, 'aria-live': 'polite', hidden: true }, busyText);
         const showErr = t => { errEl.textContent = t || ''; errEl.hidden = !t; };
         const okBtn = h('button', { type: 'button', class: 'primary', 'data-fk': okFk }, okText);
         const cancelBtn = h('button', { type: 'button', 'data-fk': cancelFk }, '取消');
         const altBtn = alt ? h('button', { type: 'button', 'data-fk': alt.fk }, alt.text) : null;
-        const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': fk, onmousedown: e => { if (e.target === overlay && !busy) close(null); } },
-            h('div', { class: 'bk-panel imp-panel bkx-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': label },
-                h('div', { class: 'bk-head' }, h('b', null, label)),
-                h('div', { class: 'bk-body imp-body' }, ...body, errEl, busyEl),
-                h('div', { class: 'bk-foot' }, cancelBtn, altBtn, okBtn)));
-        const setBusy = on => {
-            busy = on;
-            busyEl.hidden = !on;
-            overlay.setAttribute('aria-busy', String(on));
-            for (const el of overlay.querySelectorAll('button, input')) el.disabled = on;
-        };
-        const close = result => {
-            if (closed) return;
-            closed = true;
-            document.removeEventListener('keydown', onKey, true);
-            for (const i of overlay.querySelectorAll('input')) i.value = '';
-            overlay.remove();
-            resolve(result);
-        };
+        shell.panel.append(
+            h('div', { class: 'bk-body imp-body' }, ...body, errEl, busyEl),
+            h('div', { class: 'bk-foot' }, cancelBtn, altBtn, okBtn));
+        const setBusy = on => { shell.setBusy(on); busyEl.hidden = !on; };
+        const close = result => shell.close(result);
         const submit = async (useAlt = false) => {
-            if (busy || closed) return;
+            if (shell.busy() || shell.closed()) return;
             const why = !useAlt && validate ? validate() : null;
             if (why) { showErr(why); return; }
             showErr('');
@@ -178,24 +158,24 @@ function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, bu
             let r;
             // run 可以改「正在…」那一行的字（带音乐打 zip 时报进度）
             try { r = await (useAlt ? alt.run : run)({ setBusyText: t => { busyEl.textContent = t; } }); } catch (e) { r = { error: e instanceof BackupCryptoError || e instanceof GzipError ? e.message : `出错了：${e?.message ?? e}` }; }
-            if (closed) return;
+            if (shell.closed()) return;
             busyEl.textContent = busyText;
             setBusy(false);
             if (r && r.error) { showErr(r.error); return; }
             close(r ? r.value : true);
         };
-        const onKey = e => {
-            if (busy) { if (e.key === 'Escape') e.stopPropagation(); return; }
-            if (e.key === 'Escape') { e.stopPropagation(); close(null); }
-            else if (e.key === 'Enter' && e.target instanceof HTMLInputElement && e.target.type !== 'checkbox' && overlay.contains(e.target)) { e.preventDefault(); submit(); }
-        };
+        // Esc 由外壳管；输入框里按回车 = 确认（忙的时候不响应）
+        overlay.addEventListener('keydown', e => {
+            if (shell.busy()) return;
+            if (e.key === 'Enter' && e.target instanceof HTMLInputElement && e.target.type !== 'checkbox') { e.preventDefault(); submit(); }
+        });
         okBtn.addEventListener('click', () => submit(false));
         altBtn?.addEventListener('click', () => submit(true));
-        cancelBtn.addEventListener('click', () => { if (!busy) close(null); });
-        document.addEventListener('keydown', onKey, true);
+        cancelBtn.addEventListener('click', () => { if (!shell.busy()) close(null); });
         document.body.append(overlay);
         (focusEl ?? okBtn).focus();
-    });
+    }
+    return settled;
 }
 
 /** 密码框 + 「显示密码」开关。返回 {inputs, toggle}；toggle 切换这些输入框的 type */
@@ -235,13 +215,6 @@ export function quickBackup() { return runExport('quick'); }
  * @returns {Promise<'done'|'cancelled'|'failed'|'busy'>}
  */
 export function shareBackup() { return runExport('share'); }
-
-/** 字节数 → 给人看的大小 */
-function sizeText(bytes) {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-    return `${Math.round(bytes / 1024 / 1024 * 10) / 10} MB`;
-}
 
 /**
  * 导出的整个流程（完整 / 一键共用）：读快照 → 拼备份对象 → （完整：弹对话框；一键：按上次的选择，必要时只问密码）→ run 生成并下载 → 提示 → 记下时间和指纹。

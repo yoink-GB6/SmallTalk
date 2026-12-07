@@ -28,6 +28,7 @@
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，不调用兄弟 ui 模块的函数。
 
 import { $, h, toast } from './dom.js';
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, persist, currentHighlights } from './state.js';
 import { store } from '../store.js';
 import { chatKey } from '../migrate.js';
@@ -153,7 +154,11 @@ async function batchDelete() {
     // 生成中：只涉及别的存档的照删；里面有当前存档的整批拒绝（archive.js highlightEditBlocked）
     const why = highlightEditBlocked(edits);
     if (why) return void toast(why, 'error');
-    if (!confirm(`删除选中的 ${count} 条划线（涉及 ${chats} 个存档）？删掉就找不回来了。`)) return;
+    if (!await confirmBox(`删除选中的 ${count} 条划线（涉及 ${chats} 个存档）？删掉就找不回来了。`, { title: '删除划线', ok: '删除', danger: true })) return;
+    // 确认框开着的时候可能开始生成 / 变只读 / 切了存档：按现在的状态再判断一次（已经不在了的存档 editHighlightsAcross 会跳过）
+    if (view.busy) return;
+    const why2 = highlightEditBlocked(edits);
+    if (why2) return void toast(why2, 'error');
     const r = await applyEdits(edits);
     if (r) {
         view.batch = false; view.picked.clear();

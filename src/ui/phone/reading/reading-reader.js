@@ -27,6 +27,7 @@
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，兄弟 ui 模块的函数只在函数体里调用。
 
 import { h, toast, uid } from '../../dom.js';
+import { confirmDeleteNotedHighlight } from '../../dialog.js';   // 页内确认框（和聊天里删带备注的划线同一句）
 import { addHighlight, removeHighlight, setHighlightNote, visibleHighlights } from '../../../highlight.js';
 import {
     READ_FONT_PX, MAX_QUOTE, bookDoc, anchorOk, highlightFromSpan, prefixLengths, progressPct, spanText, tocIndexAt,
@@ -59,7 +60,6 @@ let lastWidth = 0;
 let tocBuilt = null;        // 目录节点是给哪本书建的
 
 const visible = () => !!el.box && el.box.clientHeight > 0;
-export const readerBookId = () => cur?.id ?? null;
 export const readerOpen = () => !!cur;
 
 // ───────────────────────────── 建节点 ─────────────────────────────
@@ -72,7 +72,7 @@ export function buildReader(c) {
     el.box = h('div', { class: 'rd-scroll', 'data-fk': 'rd-scroll', tabindex: 0, role: 'document', 'aria-label': '正文' }, el.top, el.win, el.bot);
     el.pct = h('div', { class: 'rd-pct', 'data-fk': 'rd-pct', 'aria-hidden': 'true' });
     el.toc = h('div', { class: 'rd-toc', 'data-fk': 'rd-toc', hidden: true, role: 'dialog', 'aria-label': '目录' });
-    el.bar = h('div', { class: 'rd-selbar', 'data-fk': 'rd-selbar', hidden: true, role: 'toolbar', 'aria-label': '选中文字的操作' },
+    el.bar = h('div', { class: 'pop rd-selbar', 'data-fk': 'rd-selbar', hidden: true, role: 'toolbar', 'aria-label': '选中文字的操作' },
         h('button', { type: 'button', class: 'rd-selbtn', 'data-fk': 'rd-hl-btn', title: '把选中的文字划线（可以加备注，之后在 Clippings 里集中看）', onclick: () => commit('highlight') }, '划线'),
         h('button', { type: 'button', class: 'rd-selbtn', 'data-fk': 'rd-send-btn', title: '把选中的文字发给一个好友（先填进输入框，由你自己点发送）', onclick: () => commit('send') }, '发给…'));
     // 点按钮不能让选区塌掉（鼠标 / 触摸的「按下」默认会清选区）：拦掉，真正的动作在 click 里、用存下的选区副本
@@ -141,9 +141,6 @@ export async function openReader(entry, { seg, off, flash } = {}) {
     if (flash) flashHighlight(flash);
     return true;
 }
-
-/** 书名改了（书架里改名后回到阅读画面时用；阅读中没有改名入口，留给以后） */
-export function setReaderTitle(t) { if (cur) cur.title = t; }
 
 /** 关掉阅读：把读到哪补写一次，清掉窗口 */
 export function closeReader() {
@@ -574,20 +571,26 @@ function openPop(id, x, y) {
         if (w) return toast(w, 'error');
         try { const list = await fn(); if (list && cur?.id === bookId) setHighlights(list); } catch (e) { toast(e?.message ?? String(e), 'error'); }
     };
-    const root = h('div', { class: 'rd-pop', 'data-fk': 'rd-pop', role: 'dialog', 'aria-label': '划线' },
+    const root = h('div', { class: 'pop rd-pop', 'data-fk': 'rd-pop', role: 'dialog', 'aria-label': '划线' },
         ta,
         why ? h('div', { class: 'dim rd-pop-why' }, why) : null,
         h('div', { class: 'rd-pop-row' },
-            h('button', { type: 'button', class: 'rd-popbtn primary', 'data-fk': 'rd-note-save', disabled: why !== null,
+            h('button', { type: 'button', class: 'btn rd-popbtn primary', 'data-fk': 'rd-note-save', disabled: why !== null,
                 onclick: act(async () => { const list = await updateHighlights(bookId, l => setHighlightNote(l, id, ta.value)); if (el.pop) el.pop.saved = ta.value.trim(); closePop(false); return list; }) }, '保存备注'),
-            h('button', { type: 'button', class: 'rd-popbtn', 'data-fk': 'rd-hl-del', disabled: why !== null,
+            h('button', { type: 'button', class: 'btn rd-popbtn', 'data-fk': 'rd-hl-del', disabled: why !== null,
                 onclick: act(async () => {
-                    if (hl.note && !confirm('这条划线带着备注，删除后备注也没了。确定删除？')) return null;
+                    if (hl.note) {
+                        if (!await confirmDeleteNotedHighlight()) return null;
+                        // 确认框开着的时候可能变了（只读 / 正在恢复 / 换了一本书）：重新判断；这条已经不在了 removeHighlight 什么都不做
+                        const w = readingWriteBlocked();
+                        if (w) { toast(w, 'error'); return null; }
+                        if (cur?.id !== bookId) return null;
+                    }
                     const list = await updateHighlights(bookId, l => removeHighlight(l, id));
-                    closePop(false);
+                    if (el.pop?.id === id) closePop(false);   // 浮层多半已经因为点确认框关了；只关还是这条的浮层
                     return list;
                 }) }, '删除划线'),
-            h('button', { type: 'button', class: 'rd-popbtn ghost', 'data-fk': 'rd-pop-close', title: '关闭（Esc；改了的备注会自动保存）', onclick: () => closePop() }, '✕')));
+            h('button', { type: 'button', class: 'btn rd-popbtn ghost', 'data-fk': 'rd-pop-close', title: '关闭（Esc；改了的备注会自动保存）', onclick: () => closePop() }, '✕')));
     el.pop = { id, root, ta, saved: savedNote.trim(), bookId };
     el.pane.append(root);
     const pane = el.pane.getBoundingClientRect();

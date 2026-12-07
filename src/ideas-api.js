@@ -6,11 +6,11 @@
 // 【失败】所有函数返回 {ok:true, ...} 或 {ok:false, error}，不抛到外面（断网、4xx / 5xx、坏 JSON 都一样）；也没有任何自动重试。
 // 【测试】makeIdeasApi(fetchImpl) 接收可替换的 fetch；默认用全局 fetch。
 import { IDEAS_URL, IDEAS_ANON_KEY, IDEAS_TABLE, IDEAS_LIKE_FN } from './ideas-config.js';
-import { cleanTags, cleanAuthor } from './ideas.js';
+import { cleanTags, cleanAuthor, CONTENT_MAX } from './ideas.js';
 
 export const PAGE = 1000;           // 一次取多少行（Range: 0-999）
 export const MAX_ITEMS = 5000;      // 最多取多少条
-export const CONTENT_MAX = 20000;   // 表上的约束：1–20000 字
+export { CONTENT_MAX };   // 定义在 ideas.js（表上的约束：1–20000 字），这里转出口
 
 const toMs = v => { const t = Date.parse(v); return Number.isFinite(t) ? t : 0; };
 

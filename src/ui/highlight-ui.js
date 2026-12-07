@@ -29,6 +29,7 @@
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，不调用兄弟 ui 模块的函数。
 
 import { $, h, toast } from './dom.js';
+import { confirmDeleteNotedHighlight } from './dialog.js';   // 页内确认框（叶子模块）
 import {
     state, ui, persist, currentHighlights, addChatHighlight, removeChatHighlight, setChatHighlightNote,
 } from './state.js';
@@ -361,16 +362,24 @@ function openPop(id, x, y) {
         if (w !== null) { if (w) toast(w, 'error'); return; }
         fn();
     };
-    const el = h('div', { class: 'hl-pop', 'data-fk': 'hl-pop', role: 'dialog', 'aria-label': '划线' },
+    const el = h('div', { class: 'pop hl-pop', 'data-fk': 'hl-pop', role: 'dialog', 'aria-label': '划线' },
         ta,
         why ? h('div', { class: 'dim hl-pop-why' }, why || '') : null,
         h('div', { class: 'row' },
             h('button', { class: 'primary', 'data-fk': 'hl-save', type: 'button', disabled: why !== null,
                 onclick: done(() => { setChatHighlightNote(id, ta.value); pop.saved = ta.value.trim(); repaintHighlights(); closePop(false); }) }, '保存备注'),
             h('button', { 'data-fk': 'hl-del', type: 'button', disabled: why !== null,
-                onclick: done(() => {
-                    if (hl.note && !confirm('这条划线带着备注，删除后备注也没了。确定删除？')) return;
-                    removeChatHighlight(id); closePop(false); repaintHighlights();
+                onclick: done(async () => {
+                    if (hl.note) {
+                        if (!await confirmDeleteNotedHighlight()) return;
+                        // 确认框开着的时候可能切了存档 / 开始生成 / 这条已经被别处删了：重新判断
+                        const w2 = chatWriteBlocked(epoch, '改划线');
+                        if (w2 !== null) { if (w2) toast(w2, 'error'); return; }
+                        if (!currentHighlights().some(k => k.id === id)) return;
+                    }
+                    removeChatHighlight(id);
+                    if (pop?.id === id) closePop(false);   // 点确认框时浮层多半已经因为「点外面」关了；只关还是这条的浮层
+                    repaintHighlights();
                 }) }, '删除划线'),
             h('button', { class: 'ghost', type: 'button', title: '关闭（Esc；改了的备注会自动保存）', onclick: () => closePop() }, '✕')));
     pop = { id, el, ta, saved: saved.trim(), epoch };

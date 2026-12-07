@@ -22,8 +22,8 @@ import { applyBlocked, attempt, blockNote } from './me-common.js';
 export function makeBackground() {
     const note = blockNote();
     const input = h('input', { type: 'file', accept: 'image/*', hidden: true, 'data-w': '', 'data-fk': 'me-bg-input' });
-    const pickBtn = h('button', { class: 'ph-me-btn primary', type: 'button', 'data-w': '', 'data-fk': 'me-bg-pick', onclick: () => input.click() }, '选图片');
-    const resetBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-bg-reset', onclick: reset }, '恢复默认');
+    const pickBtn = h('button', { class: 'btn ph-me-btn primary', type: 'button', 'data-w': '', 'data-fk': 'me-bg-pick', onclick: () => input.click() }, '选图片');
+    const resetBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-bg-reset', onclick: reset }, '恢复默认');
     const status = h('p', { class: 'ph-me-dim', 'data-fk': 'me-bg-status' });
     // 预览：一小块聊天画面（一条对方的、一条我的），背景铺 --ph-wall-chat
     const preview = h('div', { class: 'ph-me-bgprev', 'data-fk': 'me-bg-preview', 'aria-label': '聊天背景预览', role: 'img' },

@@ -4,6 +4,7 @@ import { substitute } from '../macros.js';
 import { formatMessage, mountMessage, unmountMessage } from '../render.js';
 import { generate, samplerParamsFromPreset } from '../llm.js';
 import { $, h, toast } from './dom.js';
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, card, save, preset, persist, STOPPED_TEXT, highlightsAfterEdit, highlightsAfterDelete, highlightsAfterTruncate, clearChatHighlights } from './state.js';
 import { macroContext, permanentRegex, displayText, computePrompt, displayDepth, hiddenSummary } from './pipeline.js';
 import { ensureMemories, renderMemoryIfActive } from './memory.js';
@@ -213,24 +214,38 @@ export function toggleHidden(i, epoch = persist.epoch) {
 }
 
 /** 「隐藏至此」：第 0..i 楼里还没隐藏的全部隐藏（= 酒馆 /hide 0-i）。不止一楼时先确认，说清楚几楼 */
-export function hideUpTo(i, epoch = persist.epoch) {
+export async function hideUpTo(i, epoch = persist.epoch) {
     const why = hideBlocked(epoch);
     if (why !== null) { if (why) toast(why, 'error'); return; }
-    const todo = [];
-    for (let k = 0; k <= i && k < state.chat.length; k++) if (!isHidden(state.chat[k])) todo.push(k);
+    const notHidden = () => { const t = []; for (let k = 0; k <= i && k < state.chat.length; k++) if (!isHidden(state.chat[k])) t.push(k); return t; };
+    let todo = notHidden();
     if (!todo.length) return void toast(`第 0–${i} 楼已经都隐藏了`);
-    if (todo.length > 1 && !confirm(`隐藏第 0–${i} 楼？其中还没隐藏的有 ${todo.length} 楼。\n隐藏的楼留在记录里、能看能改，只是不再发给模型；随时可以取消隐藏。`)) return;
+    if (todo.length > 1) {
+        if (!await confirmBox(`隐藏第 0–${i} 楼？其中还没隐藏的有 ${todo.length} 楼。\n隐藏的楼留在记录里、能看能改，只是不再发给模型；随时可以取消隐藏。`, { title: '隐藏楼层' })) return;
+        // 确认框开着的时候可能切了存档 / 开始生成 / 变只读：重新判断；要隐藏的楼也按现在的聊天重新数（确认的是「第 0–i 楼」这个范围）
+        const w = hideBlocked(epoch);
+        if (w !== null) { if (w) toast(w, 'error'); return; }
+        todo = notHidden();
+        if (!todo.length) return;
+    }
     applyHidden(todo, true);
 }
 
 /** 聊天区顶上的「全部取消隐藏」。不止一楼时先确认 */
-export function unhideAll(epoch = persist.epoch) {
+export async function unhideAll(epoch = persist.epoch) {
     const why = hideBlocked(epoch);
     if (why !== null) { if (why) toast(why, 'error'); return; }
-    const todo = [];
-    for (let k = 0; k < state.chat.length; k++) if (isHidden(state.chat[k])) todo.push(k);
+    const hiddenNow = () => { const t = []; for (let k = 0; k < state.chat.length; k++) if (isHidden(state.chat[k])) t.push(k); return t; };
+    let todo = hiddenNow();
     if (!todo.length) return;
-    if (todo.length > 1 && !confirm(`取消隐藏全部 ${todo.length} 楼？它们会重新发给模型。`)) return;
+    if (todo.length > 1) {
+        if (!await confirmBox(`取消隐藏全部 ${todo.length} 楼？它们会重新发给模型。`, { title: '取消隐藏' })) return;
+        // 同上：确认后按现在的状态重新判断、重新数
+        const w = hideBlocked(epoch);
+        if (w !== null) { if (w) toast(w, 'error'); return; }
+        todo = hiddenNow();
+        if (!todo.length) return;
+    }
     applyHidden(todo, false);
 }
 
@@ -356,12 +371,18 @@ export function editMessage(i, epoch = persist.epoch) {
  *   - 剩下的楼都在 i 之前，每一轮都完整，没有哪条剩下的摘要需要作废（memory-fold.js invalidateAfterDelete 的注释）。
  * 前端卡能调用的 deleteChatMessages 是任意单删，那边另有作废规则（frame-host.js）。
  */
-export function deleteFrom(i, epoch) {
+export async function deleteFrom(i, epoch) {
     if (ui.busy || !stillCurrent(epoch)) return;
     const n = state.chat.length - i;
     // 删的是用户输入、后面还有这一轮的回复时，把「回复也会一起删掉」说出来（只删最后一楼时照旧不问）
     const reply = state.chat[i]?.role !== 'assistant' && turnReplyIndex(state.chat, i) > i;
-    if (n > 1 && !confirm(`删除第 ${i} 楼及之后共 ${n} 楼？${reply ? '\n这一轮的回复（连同它的候选和记忆摘要）也会一起删掉。' : ''}`)) return;
+    if (n > 1) {
+        const target = state.chat[i];
+        if (!await confirmBox(`删除第 ${i} 楼及之后共 ${n} 楼？${reply ? '\n这一轮的回复（连同它的候选和记忆摘要）也会一起删掉。' : ''}`, { title: '删除楼层', ok: '删除', danger: true })) return;
+        // 确认框开着的时候可能切了存档 / 开始生成 / 前端卡或脚本加删了楼：楼数或第 i 楼变了就不删（确认的是「这 n 楼」），让用户重新点
+        if (ui.busy || !stillCurrent(epoch)) return;
+        if (state.chat[i] !== target || state.chat.length - i !== n) return void toast('聊天记录在确认的时候变了，这次没有删除，请重新点一次', 'error');
+    }
     // 外置记忆的合并段被切进了覆盖范围（锚在被删的楼里）：这一段作废，留下的那几轮回到待压缩（memory-fold.js 文件头「合并段」）
     if (invalidateBeforeTruncate(state.chat, i)) setTimeout(ensureMemories, 0);
     highlightsAfterTruncate(i);   // 任一端落在被删的楼里的划线整条删掉（跨楼只删掉一半的也删）

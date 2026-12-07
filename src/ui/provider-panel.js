@@ -9,6 +9,7 @@
 // 对某个接口的操作只更新【那一行】的对应部分，不会重画别的行，也不会动编辑表单里没保存的输入。
 import { listEndpoints, createEndpoint, updateEndpoint, deleteEndpoint, fetchEndpointModels, complete, backendKind } from '../llm.js';
 import { CLI_TYPES as BUILTIN_TYPES } from '../openai-shared.js';   // 内置的命令行类接口的类型（纯常量，不是界面模块）
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 
 /** 小工具：建元素。props 里 text → textContent，其余当属性/事件处理。 */
 function el(tag, props = {}, ...children) {
@@ -244,7 +245,9 @@ export function renderProviderPanel(container, { onChange, chat } = {}) {
       rsay(`连接正常（${Date.now() - t0} ms），回复：${reply.trim().slice(0, 200) || '（空）'}`);
     }
     async function remove() {
-      if (!confirm(`删除接口「${ep.name}」？它保存的 Key 和模型列表都会一起删掉。聊天用的模型 / 记忆页如果还在用它，会提示重新选择。`)) return;
+      if (!await confirmBox(`删除接口「${ep.name}」？它保存的 Key 和模型列表都会一起删掉。聊天用的模型 / 记忆页如果还在用它，会提示重新选择。`, { title: '删除接口', ok: '删除', danger: true })) return;
+      // 确认框开着的时候列表可能已经重读过、这个接口已经没了：没了就不再删（删的永远是 ep.id 这一个，不会删到别的）
+      if (!list.some((x) => x.id === ep.id)) return;
       await deleteEndpoint(ep.id);
       row.remove(); repaints.delete(renderModels);
       list = list.filter((x) => x.id !== ep.id);

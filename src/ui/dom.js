@@ -1,4 +1,5 @@
-// 小工具：查元素、建节点、toast、防抖、下载、uid、safeJson。不依赖任何别的模块（依赖图的叶子）。
+// 小工具：查元素、建节点、toast、防抖、下载、uid、safeJson。只依赖 ../bytes.js（纯函数叶子），不依赖任何 ui 模块（依赖图的叶子）。
+import { uuidV4 } from '../bytes.js';
 
 /**
  * 查元素。消息正文是导入的卡片 / 模型输出的 HTML，里面可以带任意 id（比如 id="send_textarea"），
@@ -56,10 +57,34 @@ export function download(filename, text) {
     const blob = text instanceof Blob ? text : new Blob([text], { type: 'application/json' });
     const a = h('a', { href: URL.createObjectURL(blob), download: filename });
     a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), text instanceof Blob ? 60000 : 1000);   // 大文件给浏览器多留点时间开始读
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);   // 不能马上 revoke（有的浏览器异步开始下载）；大文件要多留点时间开始读
 }
 
-export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
+/** uuid v4；没有 randomUUID（非安全上下文）时用 getRandomValues 拼，见 bytes.js */
+export const uid = () => uuidV4();
+
+/** 文件 / Blob → data URL */
+export function readDataUrl(blob) {
+    return new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(String(r.result));
+        r.onerror = () => rej(r.error);
+        r.readAsDataURL(blob);
+    });
+}
+
+/** 复制文字（剪贴板接口不能用时退回老办法） */
+export async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+    const ta = h('textarea', { style: 'position:fixed;left:-9999px;top:0' });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    return ok;
+}
 
 export function safeJson(v) {
     try { return JSON.stringify(v)?.slice(0, 200) ?? ''; } catch { return '…'; }

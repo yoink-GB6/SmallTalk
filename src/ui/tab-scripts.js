@@ -22,6 +22,7 @@
 // UI 模块之间有循环依赖：这个文件顶层不调用任何从兄弟 ui 模块导入的函数。
 
 import { $, h, toast, uid, download } from './dom.js';
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, save, persist, STOPPED_TEXT } from './state.js';
 import { restoreActive } from './backup.js';   // 循环依赖：只在函数体里调用
 import { cardScripts, newScript, parseScriptFile, scriptFileObject, flattenScripts, enabledScriptsOf } from '../scripts.js';
@@ -124,12 +125,18 @@ function saveDraft(id) {
     return hit.item;   // 写进卡里的那个对象（第一次改动时树刚被拷进 state.card.scripts，和画面上的不是同一个）
 }
 
-function deleteOne(id) {
+async function deleteOne(id) {
     const why = scriptsBlocked();
     if (why) { toast(why, 'error'); return; }
     const hit = locate(cardScripts(state.card), id);
     if (!hit) return;
-    if (!confirm(`删除脚本「${displayName(hit.item)}」？删掉就找不回来了（可以先点「导出」留一份）。`)) return;
+    const askedCard = persist.cardId;
+    if (!await confirmBox(`删除脚本「${displayName(hit.item)}」？删掉就找不回来了（可以先点「导出」留一份）。`, { title: '删除脚本', ok: '删除', danger: true })) return;
+    // 确认框开着的时候可能切了卡 / 变只读 / 开始生成：重新判断，并在现在的树里重新找这个脚本
+    const why2 = scriptsBlocked();
+    if (why2) { toast(why2, 'error'); return; }
+    if (persist.cardId !== askedCard) return void toast('角色卡已经换了，这次没有删除', 'error');
+    if (!locate(cardScripts(state.card), id)) return;
     removeIds([id]);
     commit();
 }
@@ -195,7 +202,8 @@ function batchExport() {
     renderScriptsTab(true);
 }
 
-const batchDelete = guarded(() => {
+const batchDelete = guarded(async () => {
+    const askedCard = persist.cardId;
     const tree = cardScripts(state.card);
     const names = [];
     for (const t of tree) {
@@ -203,7 +211,11 @@ const batchDelete = guarded(() => {
         else if (t.type === 'folder') for (const s of t.scripts) if (batch.picked.has(s.id)) names.push(`「${displayName(s)}」`);
     }
     if (!names.length) { toast('先勾选要删除的脚本', 'error'); return; }
-    if (!confirm(`删除 ${names.join('、')}？删掉就找不回来了（可以先导出留一份）。`)) return;
+    if (!await confirmBox(`删除 ${names.join('、')}？删掉就找不回来了（可以先导出留一份）。`, { title: '删除脚本', ok: '删除', danger: true })) return;
+    // 确认框开着的时候可能切了卡 / 变只读 / 开始生成：重新判断（removeIds 按 id 在现在的树里删，已经不在的跳过）
+    const why2 = scriptsBlocked();
+    if (why2) { toast(why2, 'error'); return; }
+    if (persist.cardId !== askedCard) return void toast('角色卡已经换了，这次没有删除', 'error');
     removeIds([...batch.picked]);
     leaveBatch();
     commit();

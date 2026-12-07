@@ -18,6 +18,7 @@
 // UI 模块之间有循环依赖：这个文件顶层不调用任何从兄弟 ui 模块导入的函数。
 
 import { $, h, toast, uid, download, debounce } from './dom.js';
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, save, persist, card, preset, STOPPED_TEXT } from './state.js';
 import { allScripts, macroContext } from './pipeline.js';
 import { renderAll } from './shell.js';
@@ -31,7 +32,6 @@ import {
 // ───────────────────────────── 检查器：正则 ─────────────────────────────
 
 export const PLACEMENT_NAMES = { 1: '用户输入', 2: 'AI 输出', 3: '斜杠命令', 5: '世界书', 6: '推理' };
-export const ORIGIN_NAMES = { global: '全局', preset: '预设', card: '角色卡' };
 
 // 展开状态记在脚本对象本身上（WeakSet）：挪动、重画都不丢；切卡 / 切预设换了对象，自然清掉
 const openScripts = new WeakSet();
@@ -87,8 +87,12 @@ const moveScript = guarded((list, i, dir) => {
     applyNow(); renderRegexTab();
 });
 
-const deleteScript = guarded((list, s) => {
-    if (!confirm(`删除正则「${s.scriptName || '(未命名)'}」？删掉就找不回来了（可以先点「导出」留一份）。`)) return;
+const deleteScript = guarded(async (list, s) => {
+    if (!await confirmBox(`删除正则「${s.scriptName || '(未命名)'}」？删掉就找不回来了（可以先点「导出」留一份）。`, { title: '删除正则', ok: '删除', danger: true })) return;
+    // 确认框开着的时候可能变只读 / 正在恢复，或者切了卡 / 预设（list 已经不是现在显示的那组了）：都不删
+    const why = regexBlocked();
+    if (why) { toast(why, 'error'); renderRegexTab(); return; }
+    if (!groups().some(g => g.list === list)) return void toast('角色卡或预设已经换了，这次没有删除', 'error');
     const i = list.indexOf(s);
     if (i >= 0) list.splice(i, 1);
     applyNow(); renderRegexTab();

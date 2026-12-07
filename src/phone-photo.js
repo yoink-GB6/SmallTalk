@@ -1,7 +1,8 @@
 // 手机聊天里「用户发图片」的纯逻辑（2026-11-29；契约 types.js「手机第一步」末尾的「发图片」一节）。不碰 DOM / IndexedDB，Node 里可测（test/phone-photo.test.mjs）。
 //
 // 这里管四件事：
-//   ① 哪张图「这次要真的发给模型」（freshPhotoIds）——模型只看一次，看过之后历史里只剩「[图片]」；
+//   ① 哪张图「这次要真的发给模型」——模型只看一次，看过之后历史里只剩「[图片]」（判断在 phone-queue.js freshUserMessages：还没被回过的用户消息里的图片气泡；
+//      2026-12-07 删了这里原来的 freshPhotoIds，它不认回复上的 unseen，早就没人调用了）；
 //   ② 这个通道能不能看图（canSeeImages），不能看时给什么提示；上游因为不认图片报错时补什么话（photoErrorHint）；
 //   ③ 一个会话引用了哪些图、改完之后哪些图没人用了（photoIdsOf / droppedPhotoIds）——phone-store.js 据此在同一个事务里删图，不留孤儿；
 //   ④ 不让 base64 跑到人看得到的地方：报错文字里的 data URL 换掉（scrubImageData），「拼装」弹框里的内容块变成一行字（promptContentText）。
@@ -46,24 +47,6 @@ export function photoIdsOf(session) {
 export function droppedPhotoIds(before, after, keep = new Set()) {
     const still = after ? photoIdsOf(after) : new Set();
     return [...photoIdsOf(before)].filter(id => !still.has(id) && !keep.has(id));
-}
-
-/**
- * 这次请求里要作为真正的图片发出去的图片 id（「模型只看一次」）：
- *   一个图片气泡后面（按数组顺序）还没有任何 assistant 气泡 = 新发的、模型还没回过 → 要发；后面已经有 assistant 气泡 = 看过了 → 不发。
- *   system 气泡不算回复。重新生成时调用方先把要替换的那批去掉（phone-data.js withoutMessageIds），所以那张图又算「没回过」，照样带上。
- * @param {import('./types.js').PhoneMessage[]} messages
- * @returns {Set<string>}
- */
-export function freshPhotoIds(messages) {
-    const list = Array.isArray(messages) ? messages : [];
-    const out = new Set();
-    for (let i = list.length - 1; i >= 0; i--) {
-        const m = list[i];
-        if (m?.role === 'assistant') break;
-        if (m?.role === 'user' && isPhotoMessage(m)) out.add(m.image);
-    }
-    return out;
 }
 
 /**

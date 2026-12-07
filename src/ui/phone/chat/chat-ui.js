@@ -209,60 +209,9 @@ export async function chatAvatarUrl(s, cards) {
 
 // ───────────────────────────── 弹框 ─────────────────────────────
 
-/** 建一个页内弹框的外壳。返回 {overlay, close}；close(值) 摘掉弹框并把值交给 resolve */
-function dialogShell(fk, title, resolve, cancelValue) {
-    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(cancelValue); } };
-    let done = false;
-    const close = v => { if (done) return; done = true; document.removeEventListener('keydown', onKey, true); overlay.remove(); resolve(v); };
-    const panel = h('div', { class: 'bk-panel imp-panel ph-chat-dlg', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-        h('div', { class: 'bk-head' }, h('b', null, title)));
-    const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': fk, onmousedown: e => { if (e.target === overlay) close(cancelValue); } }, panel);
-    document.addEventListener('keydown', onKey, true);
-    return { overlay, panel, close };
-}
-
-/**
- * 确认一次（删除类操作用）。初始焦点在「取消」：手滑按回车什么都不会发生。
- * @param {{title: string, text?: string, ok?: string, danger?: boolean}} o
- * @returns {Promise<boolean>}
- */
-export function askConfirm({ title, text = '', ok = '确定', danger = true }) {
-    return new Promise(resolve => {
-        const { overlay, panel, close } = dialogShell('pc-confirm', title, resolve, false);
-        const cancel = h('button', { type: 'button', 'data-fk': 'pc-cancel', onclick: () => close(false) }, '取消');
-        const yes = h('button', { type: 'button', class: danger ? 'danger' : 'primary', 'data-fk': 'pc-ok', onclick: () => close(true) }, ok);
-        panel.append(h('div', { class: 'bk-body imp-body' }, text ? h('p', null, text) : null), h('div', { class: 'bk-foot' }, cancel, yes));
-        document.body.append(overlay);
-        cancel.focus();
-    });
-}
-
-/**
- * 让用户写一段字（编辑气泡、写收藏的备注、改「我的介绍」）。
- * @param {{title: string, value?: string, hint?: string, ok?: string, placeholder?: string, rows?: number, maxLength?: number}} o
- * @returns {Promise<string|null>}  null = 取消
- */
-export function askText({ title, value = '', hint = '', ok = '保存', placeholder = '', rows = 4, maxLength }) {
-    return new Promise(resolve => {
-        const { overlay, panel, close } = dialogShell('pc-text-dialog', title, resolve, null);
-        const ta = h('textarea', { class: 'ph-chat-dlg-text', 'data-fk': 'pc-text', rows, placeholder, ...(maxLength ? { maxLength } : {}) });
-        ta.value = value;
-        const cancel = h('button', { type: 'button', 'data-fk': 'pc-text-cancel', onclick: () => close(null) }, '取消');
-        const yes = h('button', { type: 'button', class: 'primary', 'data-fk': 'pc-text-ok', onclick: () => close(ta.value) }, ok);
-        panel.append(h('div', { class: 'bk-body imp-body' }, hint ? h('p', { class: 'dim' }, hint) : null, ta), h('div', { class: 'bk-foot' }, cancel, yes));
-        document.body.append(overlay);
-        ta.focus();
-        ta.setSelectionRange(ta.value.length, ta.value.length);
-    });
-}
-
-/** 把一个弹框外壳交给别的模块用（「添加朋友」框要自己排内容） */
-export const openDialog = (fk, title) => {
-    let resolve;
-    const p = new Promise(r => { resolve = r; });
-    const shell = dialogShell(fk, title, v => resolve(v), null);
-    return { ...shell, result: p };
-};
+// 外壳、确认框、文字框都在公共模块 src/ui/dialog.js（2026-12-08 收成一份，RP 侧也用它）。这里原样转出口，
+// 手机里各处从 chat-ui.js 导入的写法不用改；默认的 data-fk（pc-confirm / pc-ok / pc-text-dialog……）和面板 class ph-chat-dlg 不变。
+export { askConfirm, askText, openDialog } from '../../dialog.js';
 
 // ───────────────────────────── 小菜单 ─────────────────────────────
 
@@ -297,7 +246,7 @@ export function popupMenu(at, items, label = '菜单') {
         }, h('span', null, it.label), it.disabled && it.why ? h('small', { class: 'ph-chat-menu-why' }, it.why) : null);
         return b;
     });
-    menuEl = h('div', { class: 'ph-chat-menu', role: 'menu', 'aria-label': label, 'data-fk': 'pc-menu' }, rows);
+    menuEl = h('div', { class: 'pop ph-chat-menu', role: 'menu', 'aria-label': label, 'data-fk': 'pc-menu' }, rows);
     document.body.append(menuEl);
     // 先放上去量尺寸，再夹进视口（右边 / 下边放不下就往左 / 往上翻）
     const r = menuEl.getBoundingClientRect();
@@ -358,15 +307,5 @@ export function onLongPress(el, open) {
     });
 }
 
-/** 复制文字（剪贴板接口不能用时退回老办法） */
-export async function copyText(text) {
-    try { await navigator.clipboard.writeText(text); return true; } catch {}
-    const ta = h('textarea', { style: 'position:fixed;left:-9999px;top:0' });
-    ta.value = text;
-    document.body.append(ta);
-    ta.select();
-    let ok = false;
-    try { ok = document.execCommand('copy'); } catch {}
-    ta.remove();
-    return ok;
-}
+/** 复制文字（剪贴板接口不能用时退回老办法）。实现在 ui/dom.js，这里转出口，老的导入方不用改 */
+export { copyText } from '../../dom.js';

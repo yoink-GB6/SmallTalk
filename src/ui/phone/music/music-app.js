@@ -161,7 +161,7 @@ function onPlayerEvent(what) {
 // ───────────────────────────── 小零件 ─────────────────────────────
 
 const btn = (label, fk, onclick, o = {}) => h('button', {
-    type: 'button', class: `mu-btn${o.primary ? ' primary' : ''}${o.danger ? ' danger' : ''}`, 'data-fk': fk, onclick, disabled: !!o.disabled, title: o.title ?? label,
+    type: 'button', class: `btn mu-btn${o.primary ? ' primary' : ''}${o.danger ? ' danger' : ''}`, 'data-fk': fk, onclick, disabled: !!o.disabled, title: o.title ?? label,
 }, o.icon ? icon(o.icon) : null, o.icon && !o.text ? null : label);
 const iconBtn = (name, label, fk, onclick, o = {}) => h('button', {
     type: 'button', class: 'mu-ibtn', 'data-fk': fk, 'aria-label': label, title: label, onclick, disabled: !!o.disabled,

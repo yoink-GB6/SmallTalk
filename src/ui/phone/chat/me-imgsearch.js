@@ -21,7 +21,7 @@ const KEY_IN_LABEL = {
 
 export function makeImgSearchSection() {
     const list = h('div', { class: 'ph-me-imgs-list', 'data-fk': 'me-imgs-list' });
-    const addBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-imgs-add', onclick: () => openForm(null) }, '添加');
+    const addBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-imgs-add', onclick: () => openForm(null) }, '添加');
     const formBox = h('div', { class: 'ph-me-imgs-formbox' });
     const el = h('section', { class: 'ph-me-imgs', 'data-fk': 'me-imgs' },
         h('h3', { class: 'ph-me-sechead' }, '图片搜索'),
@@ -50,7 +50,7 @@ export function makeImgSearchSection() {
         on.checked = !p.off;
         on.addEventListener('change', () => attempt(() => setImgSearchOn(p.id, on.checked)).then(paintList));
         let armed = false;
-        const del = h('button', { class: 'ph-me-btn small danger', type: 'button', 'data-w': '', 'data-fk': 'me-imgs-del' }, '删除');
+        const del = h('button', { class: 'btn ph-me-btn small danger', type: 'button', 'data-w': '', 'data-fk': 'me-imgs-del' }, '删除');
         del.addEventListener('click', () => {
             if (!armed) { armed = true; del.textContent = '确定删除？'; setTimeout(() => { armed = false; if (del.isConnected) del.textContent = '删除'; }, 4000); return; }
             attempt(() => deleteImgSearch(p.id)).then(paintList);
@@ -59,9 +59,9 @@ export function makeImgSearchSection() {
             h('label', { class: 'ph-me-imgs-name' }, on, h('span', null, p.name, ' ', h('span', { class: 'ph-me-dim' }, p.host)),
                 p.keyIn !== 'none' && !p.hasKey ? h('span', { class: 'ph-me-imgs-nokey', 'data-fk': 'me-imgs-nokey' }, '还没填 key') : null),
             h('div', { class: 'ph-me-imgs-ops' },
-                h('button', { class: 'ph-me-btn small', type: 'button', 'data-fk': 'me-imgs-up', disabled: i === 0 || !!phoneWriteBlocked(), title: '上移', onclick: () => attempt(() => moveImgSearch(p.id, -1)).then(paintList) }, '↑'),
-                h('button', { class: 'ph-me-btn small', type: 'button', 'data-fk': 'me-imgs-down', disabled: i === n - 1 || !!phoneWriteBlocked(), title: '下移', onclick: () => attempt(() => moveImgSearch(p.id, 1)).then(paintList) }, '↓'),
-                h('button', { class: 'ph-me-btn small', type: 'button', 'data-w': '', 'data-fk': 'me-imgs-edit', onclick: () => openForm(p) }, '编辑'),
+                h('button', { class: 'btn ph-me-btn small', type: 'button', 'data-fk': 'me-imgs-up', disabled: i === 0 || !!phoneWriteBlocked(), title: '上移', onclick: () => attempt(() => moveImgSearch(p.id, -1)).then(paintList) }, '↑'),
+                h('button', { class: 'btn ph-me-btn small', type: 'button', 'data-fk': 'me-imgs-down', disabled: i === n - 1 || !!phoneWriteBlocked(), title: '下移', onclick: () => attempt(() => moveImgSearch(p.id, 1)).then(paintList) }, '↓'),
+                h('button', { class: 'btn ph-me-btn small', type: 'button', 'data-w': '', 'data-fk': 'me-imgs-edit', onclick: () => openForm(p) }, '编辑'),
                 del));
     }
 
@@ -78,7 +78,7 @@ export function makeImgSearchSection() {
         const key = h('input', { type: 'password', class: 'ph-me-input', 'data-fk': 'me-imgs-key', autocomplete: 'new-password', spellcheck: false,
             placeholder: p?.hasKey ? '已保存（留空 = 不改）' : 'key' });
         let clearKey = false;
-        const clearBtn = p?.hasKey ? h('button', { class: 'ph-me-btn small', type: 'button', 'data-fk': 'me-imgs-clearkey', onclick: () => {
+        const clearBtn = p?.hasKey ? h('button', { class: 'btn ph-me-btn small', type: 'button', 'data-fk': 'me-imgs-clearkey', onclick: () => {
             clearKey = true; key.value = ''; key.placeholder = '保存后清除已保存的 key'; clearBtn.disabled = true;
         } }, '清除已保存的 key') : null;
         const prefix = h('input', { type: 'text', class: 'ph-me-input', 'data-fk': 'me-imgs-prefix', maxLength: LIMITS.keyPrefix, value: p?.keyPrefix ?? '', placeholder: '比如 Bearer 、Client-ID （可以不填）', spellcheck: false });
@@ -108,7 +108,7 @@ export function makeImgSearchSection() {
         const say = (text, bad) => { result.className = 'ph-me-imgs-result' + (bad ? ' bad' : ''); result.replaceChildren(text); };
 
         let testing = null;
-        const testBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'me-imgs-test' }, '测试');
+        const testBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-fk': 'me-imgs-test' }, '测试');
         testBtn.addEventListener('click', async () => {
             testing?.abort();
             const ctl = new AbortController();
@@ -133,7 +133,7 @@ export function makeImgSearchSection() {
         });
 
         const close = () => { testing?.abort(); testing = null; formOpen = false; formBox.replaceChildren(); addBtn.hidden = false; paintList(); };
-        const saveBtn = h('button', { class: 'ph-me-btn primary', type: 'button', 'data-w': '', 'data-fk': 'me-imgs-save' }, '保存');
+        const saveBtn = h('button', { class: 'btn ph-me-btn primary', type: 'button', 'data-w': '', 'data-fk': 'me-imgs-save' }, '保存');
         saveBtn.addEventListener('click', async () => {
             let res;
             try { res = await saveImgSearch(draft(), p?.id); } catch (e) { return say(e?.message ? String(e.message) : String(e), true); }
@@ -141,7 +141,7 @@ export function makeImgSearchSection() {
             close();
             if (res.keyCleared) toast('请求地址换了网站，原来保存的 key 已经清除了（不会把给别的网站的 key 发过去），请重新填写。', 'error');
         });
-        const cancelBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'me-imgs-cancel', onclick: close }, '取消');
+        const cancelBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-fk': 'me-imgs-cancel', onclick: close }, '取消');
 
         formBox.replaceChildren(h('div', { class: 'ph-me-imgs-form', 'data-fk': 'me-imgs-form' },
             h('p', { class: 'ph-me-label' }, p ? `编辑「${p.name}」` : '添加图片搜索接口'),

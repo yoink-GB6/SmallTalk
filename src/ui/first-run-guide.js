@@ -79,7 +79,7 @@ function paint() {
         : h('button', { type: 'button', class: 'primary', 'data-fk': 'guide-persist-btn', onclick: () => requestPersist() }, '让浏览器保留数据'),
         askText && !persistDone ? h('div', { class: 'dim', 'data-fk': 'guide-persist-msg' }, askText) : null);
 
-    el.replaceChildren(h('div', { class: 'fr-card' },
+    el.replaceChildren(h('div', { class: 'pop fr-card' },
         h('div', { class: 'fr-title' }, done ? '好了，数据更稳了' : '以防聊天丢失'),
         done ? null : installRow,
         done ? null : persistRow,

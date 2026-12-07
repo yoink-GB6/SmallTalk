@@ -114,7 +114,6 @@ export function normalizeCalendar(raw) {
     }
     return events.length ? { v: 1, events } : null;
 }
-export const calendarEmpty = rec => !rec?.events?.length;
 
 /** PhoneSession.handledUntil（「已处理到」里由我们写的那一部分，毫秒）：有限正数才算，别的 = undefined（不写） */
 export const normalizeHandledUntil = v => (isNum(v) && v > 0 ? Math.round(v) : undefined);
@@ -178,12 +177,6 @@ export function nextAfter(ev, t) {
     while (k > 0 && occurrenceAt(ev, k) > t) k = Math.max(0, k - 3);
     for (let steps = 0; steps < MAX_STEPS; steps++, k++) { const x = occurrenceAt(ev, k); if (x > t) return x; }
     return null;
-}
-
-/** 不晚于 t 的最后一次（没有 = null：第一次都还没到） */
-export function lastAtOrBefore(ev, t) {
-    if (ev.at > t) return null;
-    return occurrencesIn(ev, ev.at - 1, t).last;
 }
 
 // ═══════════════════════════ 「已结束」「到点了」 ═══════════════════════════

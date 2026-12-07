@@ -22,7 +22,7 @@
 //
 // 循环依赖：从兄弟 ui 模块导入的函数只在函数体里调用。
 
-import { $, h, toast } from './dom.js';
+import { $, h, toast, readDataUrl } from './dom.js';
 import { substitute } from '../macros.js';
 import { state, ui, persist, save, STOPPED_TEXT } from './state.js';
 import { store } from '../store.js';
@@ -508,19 +508,16 @@ export async function imageToAvatar(file) {
         if (!img.naturalWidth || !img.naturalHeight) throw new Error('图片尺寸是 0');
         const size = fitWithin(img.naturalWidth, img.naturalHeight);
         if (!size) {
-            return await new Promise((res, rej) => {
-                const r = new FileReader();
-                r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error);
-                r.readAsDataURL(file);
-            });
+            return await readDataUrl(file);
         }
         const canvas = document.createElement('canvas');
         canvas.width = size.w;
         canvas.height = size.h;
         const ctx = canvas.getContext('2d');
+        const keepAlpha = /^image\/(png|gif)$/i.test(file.type) || /\.(png|gif)$/i.test(file.name ?? '');
+        if (!keepAlpha) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, size.w, size.h); }   // JPEG 没有透明：透明处铺白，免得变黑
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, size.w, size.h);
-        const keepAlpha = /^image\/(png|gif)$/i.test(file.type) || /\.(png|gif)$/i.test(file.name ?? '');
         return keepAlpha ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.92);
     } finally {
         URL.revokeObjectURL(src);

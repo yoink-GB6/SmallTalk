@@ -10,6 +10,7 @@ import { swapUserChar, cleanTags, tagCounts, findDuplicate } from '../../../idea
 import { CONTENT_MAX } from '../../../ideas-api.js';
 import { icon } from '../icons.js';
 import { loadAuthor, saveAuthor } from './ideas-store.js';
+import { onDoubleTap } from '../../double-tap.js';
 
 const AUTHOR_MAX = 60;
 const TAG_MAX = 30;
@@ -36,14 +37,8 @@ export function openPreview(item, { onEdit }) {
         view.replaceWith(area);
         area.focus();
     };
-    view.addEventListener('dblclick', enterEdit);
-    // 触屏的双击：不是每个浏览器都会派发 dblclick（iPhone 的 Safari），自己认一次——350ms 内、相距不到 30px 的两次抬手
-    let last = null;
-    view.addEventListener('pointerup', e => {
-        if (e.pointerType === 'mouse') return;
-        const now = { t: Date.now(), x: e.clientX, y: e.clientY };
-        if (last && now.t - last.t < 350 && Math.hypot(now.x - last.x, now.y - last.y) < 30) { last = null; enterEdit(); } else last = now;
-    });
+    // 双击 / 触屏双击（350ms 内、相距不到 30px 的两次抬手）：src/ui/double-tap.js（含安卓「键盘闪一下就没」的修法）；enterEdit 自己防重入
+    onDoubleTap(view, enterEdit, { maxMove: 30 });
 
     const meta = h('div', { class: 'ideas-meta' },
         item.tags.map(t => h('span', { class: 'badge ideas-tag' }, t)),

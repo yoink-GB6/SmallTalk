@@ -68,8 +68,8 @@ export function makeFavorites(nav) {
         const main = h('button', { class: 'ph-me-fav-main', type: 'button', title: '跳到这条消息', onclick: () => nav.openSession(g.sessionId, it.index) },
             text, meta, noteLine);
         const ops = h('div', { class: 'ph-me-fav-ops' },
-            h('button', { class: 'ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-fav-note-btn', onclick: () => editNote(row, main, g, it) }, it.note ? '改备注' : '备注'),
-            h('button', { class: 'ph-me-btn danger', type: 'button', 'data-w': '', 'data-fk': 'me-fav-del', onclick: () => attempt(() =>
+            h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-fav-note-btn', onclick: () => editNote(row, main, g, it) }, it.note ? '改备注' : '备注'),
+            h('button', { class: 'btn ph-me-btn danger', type: 'button', 'data-w': '', 'data-fk': 'me-fav-del', onclick: () => attempt(() =>
                 editPhoneFavorites([{ sessionId: g.sessionId, remove: [it.id] }])).then(() => render()) }, '删除'));
         row.append(main, ops);
         return row;

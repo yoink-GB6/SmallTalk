@@ -33,7 +33,7 @@ export function openImportMenu(anchor, items) {
     const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); anchor.focus?.(); } };
     // 菜单自己里面滚动不算（菜单很短，用不上，但别误伤）
     const onScroll = e => { if (!el.contains(e.target)) close(); };
-    const el = h('div', { class: 'import-menu', role: 'menu', 'data-fk': 'import-menu' },
+    const el = h('div', { class: 'pop import-menu', role: 'menu', 'data-fk': 'import-menu' },
         ...items.map(it => h('button', { type: 'button', role: 'menuitem', class: 'import-menu-item', 'data-fk': it.fk, title: it.title ?? '',
             onclick: () => { close(); it.onSelect(); } }, it.label)));
     document.body.append(el);

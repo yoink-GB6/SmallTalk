@@ -9,6 +9,8 @@
 //   ① 接口列表（原来在 server/config.mjs）：字段校验、新建 / 修改的合并规则、公开版（去掉 key）。
 //   ② 上游协议（原来在 server/openai.mjs）：抹 key、错误文字、采样参数、SSE 解析、取正文。
 
+import { uuidV4 } from './bytes.js';
+
 // ═════════════════════════════ ① 接口列表 ═════════════════════════════
 
 export const CLAUDE_ID = 'claude-code';
@@ -33,19 +35,8 @@ export const defaultConfig = () => ({ version: 2, endpoints: [] });
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isEndpointId = (s) => typeof s === 'string' && ID_RE.test(s);
 
-/**
- * 生成 uuid v4。Node 22 和浏览器都有 globalThis.crypto；但浏览器的 randomUUID 只在「安全上下文」（https / localhost）里有，
- * 用 http://局域网IP 打开页面时没有它，所以退回用 getRandomValues 自己拼（getRandomValues 不受这个限制）。
- */
-export function newEndpointId() {
-  const c = globalThis.crypto;
-  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
-  const b = c.getRandomValues(new Uint8Array(16));
-  b[6] = (b[6] & 0x0f) | 0x40; // 版本 4
-  b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 变体
-  const hex = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
+/** 生成 uuid v4（实现和「没有 randomUUID 时的退路」的说明在 bytes.js uuidV4） */
+export const newEndpointId = uuidV4;
 
 /** 去掉控制字符（含换行）并 trim：名字只当纯文本显示 */
 export const plain = (s) => s.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();

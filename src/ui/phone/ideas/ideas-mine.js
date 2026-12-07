@@ -4,7 +4,8 @@
 // 只读标签页、停止保存之后、正在恢复备份时拒绝（返回 {ok:false, error}，不抛）。
 // 注意 save() 是防抖落盘：这里的「成功」= 已经写进内存里的 state、并排上了保存（和便签一样），不是已经写进 IndexedDB。
 import { uid } from '../../dom.js';
-import { state, save, persist, setIdeasMineField, STOPPED_TEXT, flushNow } from '../../state.js';
+import { state, save, persist, setIdeasMineField, flushNow } from '../../state.js';
+import { phoneWriteBlocked } from '../phone-store.js';   // 只在函数体里调用
 
 /**
  * 等私人条目真的写进存储（save() 只是排上防抖保存）。「公开 → 私人」在删表里那条之前要先等它：
@@ -14,7 +15,7 @@ import { state, save, persist, setIdeasMineField, STOPPED_TEXT, flushNow } from 
 export async function flushMine(ms = 10000) {
     // 加一个兜底超时：存储层万一一直不回，不能让弹框跟着卡死；超时当「没确认落盘」（调用方两边都留着）
     const ok = await Promise.race([flushNow(), new Promise(r => setTimeout(() => r(false), ms))]);
-    return ok === true && !persist.readOnly && !persist.stopped && !persist.paused;
+    return ok === true && !mineBlocked();
 }
 import { MINE_PREFIX, CONTENT_MAX, cleanTags, cleanAuthor } from '../../../ideas.js';
 
@@ -25,11 +26,10 @@ export const mineList = () => (Array.isArray(state.ideasMine) ? state.ideasMine 
 export const mineView = m => ({ ...m, mine: true, likes: 0 });
 
 /** 现在能不能改私人条目；能返回 null，不能返回原因 */
+// 2026-12-07：和手机其它数据同一套（phone-store.js phoneWriteBlocked：只读用 readOnlyText()、正在恢复看 restoreActive()，覆盖得比 persist.paused 广）。
+// persist.paused 仍另查一次：它还包括恢复之外的短暂停写（backup.js 补「正在用的接口」那一下），多查只会更保守。
 export function mineBlocked() {
-    if (persist.readOnly) return '存储处于只读状态（另一个标签页正在写），不能改仅自己可见的条目';
-    if (persist.stopped) return STOPPED_TEXT;
-    if (persist.paused) return '正在从备份恢复，稍等一下再改';
-    return null;
+    return phoneWriteBlocked() ?? (persist.paused ? '正在恢复备份，请稍等' : null);
 }
 
 const clean = ({ content, author, tags, unsent }) => ({

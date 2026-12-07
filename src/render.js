@@ -18,6 +18,7 @@
 // 这里只在函数内部惰性访问，所以 Node 里可以 import 本模块来测试纯函数。
 
 import { frameStubMain, BRIDGED_API, LOCAL_API, UNIMPLEMENTED_API } from './frame-stub.js';
+import { randomToken } from './bytes.js';
 
 // ───────────────────────────── 选项 ─────────────────────────────
 
@@ -39,10 +40,6 @@ export function setRenderOptions(next) {
     if (next && typeof next.allowExternalMedia === 'boolean') options.allowExternalMedia = next.allowExternalMedia;
     if (next && typeof next.autoFixMarkdown === 'boolean') options.autoFixMarkdown = next.autoFixMarkdown;
     if (next && Number.isFinite(next.maxFrameHeight) && next.maxFrameHeight > 0) options.maxFrameHeight = next.maxFrameHeight;
-}
-
-export function getRenderOptions() {
-    return { ...options };
 }
 
 // ───────────────────────────── formatMessage ─────────────────────────────
@@ -660,11 +657,6 @@ let resizeScheduled = false;
 const LOG_LEVELS = new Set(['call', 'unimplemented', 'error', 'console']);
 const HOST_LOG_LIMIT = 500;
 
-function randomToken() {
-    const bytes = new Uint8Array(16);
-    globalThis.crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 function shortText(value, max = 300) {
     let s;

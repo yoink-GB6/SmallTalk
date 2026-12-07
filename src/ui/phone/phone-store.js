@@ -87,7 +87,9 @@ export function phoneWriteBlocked() {
     if (restoreActive()) return '正在恢复备份，请稍等';
     return null;
 }
-function guard() { const why = phoneWriteBlocked(); if (why) throw new Error(why); }
+/** 写之前的闸：不能写就抛带原因的 Error。phone-store / moments-store / calendar-store 三个 store 共用这一份（各自 import 成 guard） */
+export function phoneWriteGuard() { const why = phoneWriteBlocked(); if (why) throw new Error(why); }
+const guard = phoneWriteGuard;
 
 // ───────────────────────────── 读 ─────────────────────────────
 
@@ -218,7 +220,7 @@ export async function getImage(id) {
 
 /**
  * 把一个表情的图填进 <img>（表情包库、聊天室表情页、聊天气泡、收藏都走这里，「按表情取图」只有这一个入口）：
- * 有 url 的表情（从列表导入，图不在本机）直接指向那个网址——不带 referrer、不带凭据、懒加载；否则读本机的图（'phoneimg:<id>'）。
+ * 有 url 的表情（从列表导入，图不在本机）直接指向那个网址——不带 referrer（no-referrer；<img> 没设 crossorigin，cookie 照浏览器默认规则带）、懒加载；否则读本机的图（'phoneimg:<id>'）。
  * 图读不到 / 网址加载失败 → 调 onLost()（各处自己换成「图丢了」的占位；onLost 里换掉节点即可）。
  * @param {HTMLImageElement} img
  * @param {{id: string, url?: string}} sticker   目录项
@@ -621,12 +623,6 @@ export async function sendUserText(id, text, { photos, photo } = {}) {
     return updateSession(id, s => markRead(appendMessages(s, makeBubbles('user', parts, { newId: uid, now: paceFloor(s, now.getTime()) }), { now, newId: uid })), { newImages: imgs });
 }
 
-/** 一个会话里图片气泡的图（PhoneImage）；不在这台设备上（备份时没带、被删了）= null */
-export const photoImage = imageId => getImage(imageId);
-
-/** 这个会话现在引用了几张图（界面不用；测试、以后的清理用） */
-export const sessionPhotoIds = session => photoIdsOf(session);
-
 /** 用户从表情面板发一个表情 */
 export async function sendUserSticker(id, stickerId) {
     await requireUnlocked(id);
@@ -937,8 +933,6 @@ async function updateRecord(mutate, extraKeys = []) {
 export const chatPresets = () => phoneMem.record?.presets ?? [];
 /** 预设库：'default'（存下来的或内置的）+ 其余，都是规范化过的拷贝 */
 export const presetLibraryNow = () => presetLibrary(phoneMem.record);
-/** 全局默认的那套的 id */
-export const globalPresetIdNow = () => globalPresetId(phoneMem.record);
 
 /**
  * 存一个聊天预设（新建或改）：没有 id = 新建（给新 id）；id 是 'default' = 改默认（存成 id 'default' 的一项）。
@@ -1119,7 +1113,7 @@ export async function bumpAutoUsage(sessionId, now) {
 }
 
 /**
- * 角色真的发了一次（2026-12-03，autoUsage.sent）：主动消息写入了气泡、刷朋友圈那一轮真的做了事、对用户帖子 / 评论的回应真的点赞或评论了——【写入之后】调，+1。
+ * 角色真的发了一次（2026-12-03，autoUsage.sent）：只有主动消息真的写入了气泡、刷朋友圈那一轮真的发了帖这两种（只点赞 / 评论、回应用户的都不算）——【写入之后】调，+1。
  * 只决定主动消息的说明用不用强制版，不影响「还能问几次」。写失败由调用方吞掉（最坏多强制一次，总次数仍被上限封住）。
  */
 export async function bumpAutoSent(now) {

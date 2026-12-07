@@ -73,7 +73,7 @@ function orderedCandidates(list, cards) {
 }
 
 /** 没加好友的候选后面的小标记（2026-12-03：没加好友的也能拉进群，只存在于群里） */
-const notFriendTag = f => (f.friend ? null : h('small', { class: 'ph-grp-tag', 'data-fk': `grp-notfriend:${f.cardId}` }, '未加好友'));
+const notFriendTag = f => (f.friend ? null : h('small', { class: 'badge ph-grp-tag', 'data-fk': `grp-notfriend:${f.cardId}` }, '未加好友'));
 
 /** 「+」→「新建群聊」 */
 export async function openNewGroup() {

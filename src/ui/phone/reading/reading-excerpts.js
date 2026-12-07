@@ -58,7 +58,7 @@ function drawTools() {
     if (!groups.length) { el.tools.replaceChildren(); return; }
     if (!selecting) {
         el.tools.replaceChildren(...[
-            h('button', { type: 'button', class: 'rd-tbtn', 'data-fk': 'rdx-select', title: '勾选几条划线，一次删除', onclick: () => { selecting = true; picked.clear(); draw(); } }, '选择'),
+            h('button', { type: 'button', class: 'btn rd-tbtn', 'data-fk': 'rdx-select', title: '勾选几条划线，一次删除', onclick: () => { selecting = true; picked.clear(); draw(); } }, '选择'),
             why ? h('span', { class: 'dim rd-why', 'data-fk': 'rdx-why' }, why) : null,
         ].filter(Boolean));
         return;
@@ -66,10 +66,10 @@ function drawTools() {
     const keys = allKeys();
     const all = keys.length > 0 && keys.every(k => picked.has(k));
     el.tools.replaceChildren(
-        h('button', { type: 'button', class: 'rd-tbtn', 'data-fk': 'rdx-select-all', onclick: () => { if (all) picked.clear(); else for (const k of keys) picked.add(k); draw(); } }, all ? '全不选' : '全选'),
+        h('button', { type: 'button', class: 'btn rd-tbtn', 'data-fk': 'rdx-select-all', onclick: () => { if (all) picked.clear(); else for (const k of keys) picked.add(k); draw(); } }, all ? '全不选' : '全选'),
         h('span', { class: 'dim rd-count', 'data-fk': 'rdx-count' }, `已选 ${picked.size} 条`),
-        h('button', { type: 'button', class: 'rd-tbtn danger', 'data-fk': 'rdx-delete', disabled: !picked.size || !!why || busy, title: why || '删除勾选的划线', onclick: doDelete }, '删除'),
-        h('button', { type: 'button', class: 'rd-tbtn ghost', 'data-fk': 'rdx-cancel', onclick: () => { leaveExcerptSelect(); draw(); } }, '取消'));
+        h('button', { type: 'button', class: 'btn rd-tbtn danger', 'data-fk': 'rdx-delete', disabled: !picked.size || !!why || busy, title: why || '删除勾选的划线', onclick: doDelete }, '删除'),
+        h('button', { type: 'button', class: 'btn rd-tbtn ghost', 'data-fk': 'rdx-cancel', onclick: () => { leaveExcerptSelect(); draw(); } }, '取消'));
 }
 
 function draw() {

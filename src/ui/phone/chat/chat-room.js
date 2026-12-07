@@ -609,7 +609,7 @@ function paintCompose() {
             el.why.dataset.fk = 'chat-nomodel';
             el.why.hidden = false;
             el.why.replaceChildren(h('span', { 'data-fk': 'chat-nomodel-text' }, noModel),
-                h('button', { type: 'button', class: 'ph-chat-nomodel-btn', 'data-fk': 'chat-nomodel-pick', onclick: () => ctx.openMeModel() }, '给手机选模型'));
+                h('button', { type: 'button', class: 'linkbtn ph-chat-nomodel-btn', 'data-fk': 'chat-nomodel-pick', onclick: () => ctx.openMeModel() }, '给手机选模型'));
         } else {
             el.why.dataset.fk = 'chat-blocked';
             el.why.hidden = !blocked;
@@ -631,7 +631,7 @@ function paintCompose() {
     el.notice.hidden = !nt;
     if (nt) {
         el.notice.replaceChildren(h('span', { 'data-fk': 'chat-notice-text' }, nt),
-            !locked ? h('button', { type: 'button', 'data-fk': 'chat-retry', disabled: !!blocked || mineBusy, onclick: () => startReply(sid, { regenerate: regens.get(sid) === true }) }, '重试') : null,
+            !locked ? h('button', { type: 'button', class: 'btn', 'data-fk': 'chat-retry', disabled: !!blocked || mineBusy, onclick: () => startReply(sid, { regenerate: regens.get(sid) === true }) }, '重试') : null,
             h('button', { type: 'button', class: 'ph-chat-notice-x', 'data-fk': 'chat-notice-close', 'aria-label': '关掉这条提示', onclick: () => { notices.delete(sid); paintCompose(); } }, '×'));
     }
 }
@@ -1059,19 +1059,16 @@ function askTakeout() {
         rows.push(r); rowsBox.append(r.row);
         for (const i of [r.name, r.price, r.qty]) i.addEventListener('input', sync);
     };
-    // 多久送达：两个单选（role=radio 的按钮）；默认「常规」
+    // 多久送达：两个原生单选（<label> 里包 <input type=radio>，data-fk 在 label 上，点 label 就选中；样子吃各主题对单选框的现成规则）；默认「常规」
     let speed = 'normal';
-    const speedBtn = (key, fk, label, range) => {
-        const b = h('button', { type: 'button', class: 'ph-tk-speed', role: 'radio', 'aria-checked': String(key === speed), 'data-fk': fk, 'data-speed': key,
-            onclick: () => { speed = key; for (const x of speedBtns) x.setAttribute('aria-checked', String(x.dataset.speed === speed)); } },
-            h('i', { class: 'ph-tk-dot', 'aria-hidden': 'true' }), label, h('small', null, range));
-        return b;
-    };
+    const speedBtn = (key, fk, label, range) => h('label', { class: 'ph-tk-opt', 'data-fk': fk, 'data-speed': key },
+        h('input', { type: 'radio', name: 'ph-tk-speed', value: key, checked: key === speed, onchange: () => { speed = key; } }), label, h('small', null, range));
     const speedBtns = [speedBtn('fast', 'takeout-speed-fast', '闪送', '＜10 分钟'), speedBtn('normal', 'takeout-speed-normal', '常规', '20–30 分钟')];
     const note = inp('takeout-note', { type: 'text', maxLength: TAKEOUT_NOTE_MAX, placeholder: `（可不写，最多 ${TAKEOUT_NOTE_MAX} 字）`, 'aria-label': '备注' });
     let cod = false;
-    const codBtn = h('button', { type: 'button', class: 'ph-tk-cod', 'data-fk': 'takeout-cod', role: 'checkbox', 'aria-checked': 'false', title: '货到付款：由收的人付钱',
-        onclick: () => { cod = !cod; codBtn.setAttribute('aria-checked', String(cod)); } }, h('i', { class: 'ph-tk-box', 'aria-hidden': 'true' }), '到付');
+    // 到付：原生勾选框，同样包在 <label> 里
+    const codBtn = h('label', { class: 'ph-tk-opt ph-tk-cod', 'data-fk': 'takeout-cod', title: '货到付款：由收的人付钱' },
+        h('input', { type: 'checkbox', onchange: e => { cod = e.target.checked; } }), '到付');
     const cancel = h('button', { type: 'button', 'data-fk': 'takeout-cancel', onclick: () => close(null) }, '取消');
     const order = () => buildTakeoutOrder(rows.map(r => ({ name: r.name.value, price: r.price.value, qty: r.qty.value })));
     const sync = () => { total.textContent = order().total.toFixed(2); err.hidden = true; };   // 合计实时算；一改输入就把上次的提示收掉
@@ -1342,7 +1339,7 @@ function askNameAndIntro(s) {
         const intro = h('textarea', { class: 'ph-chat-dlg-text', 'data-fk': 'pc-text', rows: 5, maxLength: INTRO_MAX });
         intro.value = s.intro ?? '';
         const cancel = h('button', { type: 'button', 'data-fk': 'pc-text-cancel', onclick: () => close(null) }, '取消');
-        const yes = h('button', { type: 'button', class: 'primary', 'data-fk': 'pc-text-ok', onclick: () => close({ myName: name.value.replace(/s+/g, ' ').trim(), intro: intro.value }) }, '保存');
+        const yes = h('button', { type: 'button', class: 'primary', 'data-fk': 'pc-text-ok', onclick: () => close({ myName: name.value.replace(/\s+/g, ' ').trim(), intro: intro.value }) }, '保存');
         panel.append(h('div', { class: 'bk-body imp-body' },
             h('label', { class: 'dim' }, '姓名'), name,
             h('p', { class: 'dim' }, '设了姓名之后 TA 不会拿网名当真名叫你；空着 = 只用网名。'),

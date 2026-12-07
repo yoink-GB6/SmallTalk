@@ -9,6 +9,8 @@
 //   4. IEND 是最后一个块，遇到它就停止。
 // 读取（readCardFromPng）不校验 CRC；写入（writeCardToPng）会校验，和酒馆一样遇到坏块就拒绝。
 
+import { bytesToBase64 } from './bytes.js';
+
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
 /** latin1 解码：每个字节直接对应一个 char code，不走 TextDecoder（它的 latin1 其实是 windows-1252）。 */
@@ -87,14 +89,6 @@ function crc32(bytes, crc = 0xFFFFFFFF) {
 /** 一个块的 CRC：算的是「类型 4 字节 + 数据」，不含长度 */
 const chunkCrc = (typeBytes, data) => (crc32(data, crc32(typeBytes)) ^ 0xFFFFFFFF) >>> 0;
 
-/** 字节 → base64。浏览器没有 Buffer；btoa 只吃「每字符一个字节」的字符串，先分段拼出来（一次 apply 太多参数会爆栈） */
-function bytesToBase64(bytes) {
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) {
-        bin += String.fromCharCode.apply(null, /** @type {any} */ (bytes.subarray(i, i + 0x8000)));
-    }
-    return btoa(bin);
-}
 
 /** 拼一个完整的块：[长度][类型][数据][CRC] */
 function buildChunk(type, data) {

@@ -8,9 +8,10 @@
 // 标记放 sessionStorage：只属于这个标签页（别的标签页读不到）、刷新后还在；一分钟内有效，用过即清，所以再刷新一次不会再 steal。
 // 被顶的那个页面怎么停下来见 archive.js writerLockLost 和 store.js 文件头。
 //
-// 本模块只导入 dom.js（不导入别的 ui 模块），archive.js、phone.js、pwa-ui.js 都来调它。
+// 本模块只导入 dom.js 和 dialog.js 两个叶子（不导入别的 ui 模块），archive.js、phone.js、pwa-ui.js 都来调它。
 
 import { h } from './dom.js';
+import { askChoice } from './dialog.js';
 
 const STEAL_KEY = 'smalltalk.stealOnBoot';
 const STEAL_TTL_MS = 60000;
@@ -64,27 +65,20 @@ let asking = false;
 export function askTakeOver() {
     if (asking) return Promise.resolve(false);
     asking = true;
-    return new Promise(resolve => {
-        const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(false); } };
-        const close = ok => {
-            document.removeEventListener('keydown', onKey, true);
-            overlay.remove();
-            asking = false;
-            resolve(ok);
-            if (ok) { markStealOnNextBoot('button'); location.reload(); }
-        };
-        const cancel = h('button', { type: 'button', 'data-fk': 'takeover-cancel', onclick: () => close(false) }, '取消');
-        const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'takeover-ok', onclick: () => close(true) }, '在这里用');
-        const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': 'takeover-dialog', onmousedown: e => { if (e.target === overlay) close(false); } },
-            h('div', { class: 'bk-panel imp-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': '在这里用' },
-                h('div', { class: 'bk-head' }, h('b', null, '在这里用')),
-                h('div', { class: 'bk-body imp-body' },
-                    h('p', { class: 'imp-lead' }, '另一处会变成只读；它那边没保存完的内容可能会丢。'),
-                    h('p', { class: 'dim' }, '确定后这个页面会重新加载，接着用存储里最新的内容。')),
-                h('div', { class: 'bk-foot' }, cancel, ok)));
-        document.addEventListener('keydown', onKey, true);
-        document.body.append(overlay);
-        cancel.focus();   // 初始焦点在「取消」：手滑按回车什么都不会发生
+    // 外壳：ui/dialog.js。Esc / 点遮罩 / 后退 / 取消 = false；初始焦点在「取消」：手滑按回车什么都不会发生
+    const answer = askChoice({
+        fk: 'takeover-dialog', title: '在这里用', cancelValue: false,
+        body: [
+            h('p', { class: 'imp-lead' }, '另一处会变成只读；它那边没保存完的内容可能会丢。'),
+            h('p', { class: 'dim' }, '确定后这个页面会重新加载，接着用存储里最新的内容。')],
+        buttons: [
+            { text: '取消', value: null, fk: 'takeover-cancel' },
+            { text: '在这里用', value: true, fk: 'takeover-ok', primary: true }],
+    });
+    return answer.then(ok => {
+        asking = false;
+        if (ok) { markStealOnNextBoot('button'); location.reload(); }
+        return ok;
     });
 }
 

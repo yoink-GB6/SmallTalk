@@ -26,6 +26,7 @@ import { buildTavernLayout } from '../tavern-backup.js';
 import { analyzeTavernZip, selectionStats, convertTavernZip, buildTavernExport, tavernExportFileName, ALL_SELECTED, EXPORT_ALL, normalizeSelection, TAVERN_LIMITS } from '../tavern-convert.js';
 import { buildBackup, booksRenamedText, worldReenabledText } from '../backup.js';
 import { h, toast } from './dom.js';
+import { openShell, askChoice } from './dialog.js';   // 页内弹框的公共外壳（叶子模块）
 import { state, persist, flushNow } from './state.js';
 import { restoreBlocked, importBackupObject } from './backup.js';   // 循环依赖：只在函数体里调用
 import { cardToFile, downloadBlob } from './export-st.js';
@@ -38,34 +39,22 @@ const isBackupKey = k => k === 'global' || k.startsWith('card:') || k.startsWith
 
 // ───────────────────────────── 弹框 ─────────────────────────────
 //
-// 和整体备份一样是页内弹层（bk-overlay / bk-panel 样式），Esc / 点遮罩外面 = 取消。不用 confirm。
+// 和整体备份一样是页内弹层，外壳是公共的 ui/dialog.js（bk-overlay / bk-panel 样式），Esc / 点遮罩外面 / 后退 = 取消。不用 confirm。
 
 /**
  * 通用对话框。buttons: [{text, value, fk, primary?}]；value 为 null 的是「取消」。
  * getValue(value)：点了非取消按钮时再算一次返回值（预览框要带上勾选）。返回点的按钮的值，取消返回 null。
- * onOpen(api)：对话框建好后调用，api.setDisabled(fk, bool) 可以禁用某个按钮。
+ * onOpen(api)：对话框建好后调用，api.setDisabled(fk, bool) 可以禁用某个按钮。初始焦点在 primary 按钮上（没有就是第一个）。
  */
 function dialog({ label, fk, body, buttons, getValue, onOpen }) {
-    return new Promise(resolve => {
-        const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
-        const close = result => { document.removeEventListener('keydown', onKey, true); overlay.remove(); resolve(result); };
-        const btns = buttons.map(b => h('button', { type: 'button', class: b.primary ? 'primary' : '', 'data-fk': b.fk,
-            onclick: () => close(b.value === null ? null : (getValue ? getValue(b.value) : b.value)) }, b.text));
-        const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': fk, onmousedown: e => { if (e.target === overlay) close(null); } },
-            h('div', { class: 'bk-panel imp-panel tv-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': label },
-                h('div', { class: 'bk-head' }, h('b', null, label)),
-                h('div', { class: 'bk-body imp-body' }, ...body),
-                h('div', { class: 'bk-foot' }, ...btns)));
-        document.addEventListener('keydown', onKey, true);
-        document.body.append(overlay);
-        (btns[buttons.findIndex(b => b.primary)] ?? btns[0]).focus();
-        onOpen?.({ setDisabled: (f, on) => { const b = btns[buttons.findIndex(x => x.fk === f)]; if (b) b.disabled = on; } });
-    });
+    const first = buttons.find(b => b.primary) ?? buttons[0];
+    return askChoice({ fk, title: label, panelClass: 'tv-panel', body, buttons, getValue, focus: first?.fk, onOpen });
 }
 
 /**
  * 进度框：一行文字 + 进度条 + 「取消」。cancellable 为假时没有取消按钮（写入阶段不能取消）。
- * 返回 {set(done, total, text), lock(text), close(), cancelled()}。Esc 等于点取消。
+ * 返回 {set(done, total, text), lock(text), close(), cancelled()}。Esc 等于点取消；点遮罩什么都不做；
+ * 面板上一直带 aria-busy，所以后退键被 app.js 拦下（不会把进度框当成普通弹框关掉）。
  */
 function progressDialog(label, fk) {
     let cancelled = false;
@@ -74,14 +63,10 @@ function progressDialog(label, fk) {
     const cancelBtn = h('button', { type: 'button', 'data-fk': `${fk}-cancel` }, '取消');
     const cancel = () => { if (cancelBtn.disabled) return; cancelled = true; cancelBtn.disabled = true; text.textContent = '正在取消…'; };
     cancelBtn.addEventListener('click', cancel);
-    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } };
-    const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': fk },
-        h('div', { class: 'bk-panel imp-panel tv-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': label, 'aria-busy': 'true' },
-            h('div', { class: 'bk-head' }, h('b', null, label)),
-            h('div', { class: 'bk-body imp-body' }, text, bar),
-            h('div', { class: 'bk-foot' }, cancelBtn)));
-    document.addEventListener('keydown', onKey, true);
-    document.body.append(overlay);
+    const shell = openShell({ fk, title: label, panelClass: 'tv-panel', backdrop: false, onEscape: cancel });
+    shell.panel.setAttribute('aria-busy', 'true');
+    shell.panel.append(h('div', { class: 'bk-body imp-body' }, text, bar), h('div', { class: 'bk-foot' }, cancelBtn));
+    document.body.append(shell.overlay);
     cancelBtn.focus();
     return {
         set(done, total, t) {
@@ -92,7 +77,7 @@ function progressDialog(label, fk) {
         /** 进入不能取消的阶段（写入、压缩） */
         lock(t) { cancelBtn.disabled = true; text.textContent = t; bar.removeAttribute('value'); },
         cancelled: () => cancelled,
-        close() { document.removeEventListener('keydown', onKey, true); overlay.remove(); },
+        close() { shell.close(); },
     };
 }
 

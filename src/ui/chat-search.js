@@ -169,13 +169,6 @@ export function clearSearch() {
     clearDom();
 }
 
-/** 打开面板的记忆页并聚焦搜索框（给快捷键 / 别的入口用；目前没有人调） */
-export function focusSearch() {
-    $('#tabs button[data-tab="memory"]')?.click();
-    searchPanel();
-    input.focus();
-}
-
 /**
  * renderChat 末尾调用：聊天内容（新消息、编辑、删除、swipe、重新生成…）可能变了。
  * 换了存档（epoch 变了）立刻清空；否则防抖后重算（流式片段不走 renderChat，所以不会每个片段都算）。

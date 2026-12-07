@@ -21,7 +21,7 @@ import { store } from '../../store.js';
 import { cardKey } from '../../migrate.js';
 import { uid } from '../dom.js';
 import { state, persist, patchPhone } from '../state.js';
-import { phoneMem, ensurePhoneLoaded, phoneWriteBlocked, getImage, existingCardIds, notifyPhoneChange, setAutoSettings } from './phone-store.js';
+import { phoneMem, ensurePhoneLoaded, phoneWriteBlocked, phoneWriteGuard, getImage, existingCardIds, notifyPhoneChange, setAutoSettings } from './phone-store.js';
 import { drainReactions, stopReactions as stopGenReactions, reactionsBusy } from './moments-gen.js';
 import { imageKey } from '../../phone-backup.js';
 import { normalizeImage, usedImageIds } from '../../phone-data.js';
@@ -51,7 +51,7 @@ function emit(what) {
     try { notifyPhoneChange('moments'); } catch (e) { console.error(e); }
 }
 
-function guard() { const why = phoneWriteBlocked(); if (why) throw new Error(why); }
+const guard = () => phoneWriteGuard();   // 三个 store 共用 phone-store.js 那一份（循环依赖：只在函数体里调用）
 
 // ───────────────────────────── 读 ─────────────────────────────
 

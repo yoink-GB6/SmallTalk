@@ -48,11 +48,6 @@ export function allEntries() {
  */
 export const cardBookActive = () => card().worldDisabled !== true;
 
-/** 对当前卡生效的额外世界书（顺序同 state.books） */
-export function activeBooks() {
-    return state.books.filter(b => isBookActiveFor(b, persist.cardId));
-}
-
 /**
  * 「按存档固定」的随机种子：当前卡 id + 当前存档 id（{{pick}} 用；开了 stableRandom 时 {{random}} / {{roll}} 也用）。
  * 酒馆用的是聊天 ID 的哈希（macros.js getChatIdHash）；我们的「聊天」就是一个存档，存档 id 生成后不会变，所以刷新、重开浏览器都一样。

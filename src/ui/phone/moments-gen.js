@@ -23,8 +23,8 @@
 // UI 模块之间有故意保留的循环依赖：这个文件顶层只放声明，从兄弟 ui 模块导入的函数只在函数体里调用。
 
 import { generate } from '../../llm.js';
-import { state, ui } from '../state.js';
-import { phoneGen, phonePromptFor, phoneModelProblem, armAutoTimeout, AUTO_TIMEOUT_ERROR, phoneQueued, phoneWentIdle } from './phone-gen.js';
+import { state } from '../state.js';
+import { phoneGen, phonePromptFor, AUTO_TIMEOUT_ERROR, phoneAutoBlocked, phoneBusyReason, claimPhone } from './phone-gen.js';
 import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, phoneWriteBlocked, bumpAutoSent } from './phone-store.js';
 import { momMem, ensureMomentsLoaded, takePending, clearPending, applyActions, cardNames, authorsOf, requeuePending, mentionRoster } from './moments-store.js';
 import { searchWebImage } from './web-image.js';
@@ -91,17 +91,17 @@ function remember(r) { classify(r); results.push(r); if (results.length > 50) re
  */
 export async function momentsRequest(job, { clock, rand }) {
     const out = { kind: job.kind, cardId: job.cardId, ok: false, sent: false };
-    const blocked = phoneWriteBlocked();
-    if (blocked) return { ...out, error: blocked };
-    if (phoneGen.busy) return { ...out, error: '手机里正在回复', busy: true };   // busy：没发、只是被占了（回应清单据此放回去等下一次）
+    // 和别的自动请求同一个判断（phone-gen.js phoneAutoBlocked，2026-12-07；不查主动消息的总开关——朋友圈不归它管）。
+    // 以前这里只查写入闸和 phoneGen.busy、别的靠调用方先查（调用方查完到这里之间有 await）；现在紧挨着占手机再全查一遍，只会更保守。
+    // busy：「忙」（手机在回复 / 用户消息在排队 / RP 在生成或切存档 / 接口列表还在读）= 没发、只是被占了（回应清单据此放回去等下一次）
+    const blocked = phoneAutoBlocked();
+    if (blocked) return { ...out, error: blocked, ...(phoneBusyReason() || endpointsLoading() ? { busy: true } : {}) };
     const sessionId = sessionForCard(job.cardId);
     if (!sessionId) return { ...out, error: '不是好友了' };
-    phoneGen.busy = true;
-    phoneGen.sessionId = null;
-    phoneGen.abort = new AbortController();
+    // 占住手机（phone-gen.js claimPhone）：朋友圈的请求全是自动的（sessionId 是 null、聊天画面上没有停止键）：总超时，到点 abort、当失败（2026-11-30，AUTO_TIMEOUT_MS）
+    const claim = claimPhone({ timeout: true });
+    const timer = claim;
     inFlight = true;
-    // 朋友圈的请求全是自动的（phoneGen.sessionId 是 null、聊天画面上没有停止键）：总超时，到点 abort、当失败（2026-11-30，phone-gen.js AUTO_TIMEOUT_MS）
-    const timer = armAutoTimeout(phoneGen.abort);
     try {
         const why = await sessionLocked(sessionId);
         if (why) return { ...out, error: why };
@@ -123,7 +123,7 @@ export async function momentsRequest(job, { clock, rand }) {
         let text = '';
         try {
             text = await generate(prompt.messages, {
-                signal: phoneGen.abort.signal, endpoint: ctx.modelRef.endpoint, model: ctx.modelRef.model || undefined,
+                signal: claim.signal, endpoint: ctx.modelRef.endpoint, model: ctx.modelRef.model || undefined,
                 params: ctx.args.preset.params, promptCache: state.promptCache !== false, usageLog: false,
             });
         } catch (e) {
@@ -136,11 +136,11 @@ export async function momentsRequest(job, { clock, rand }) {
             const outcome = parsed.skipped && !parsed.dropped ? 'skip' : 'malformed';
             return { ...out, ok: true, skipped: true, added: { posts: 0, comments: 0, likes: 0 }, outcome, ...diag, ...(outcome === 'malformed' ? { preview: preview(text) } : {}) };
         }
-        // 新帖的配图：走角色搜图那条路（自定义接口 → 必应 → 维基），只记关键词和地址；预设里关了「让对方可以发网上的图片」就不搜（parseMomentsReply 照样认，这里丢掉）
+        // 新帖的配图：走角色搜图那条路（自定义接口 → 必应 → 维基），只记关键词和地址；「规则」里关了「让对方可以发网上的图片」（全局的 PhoneRecord.rules.webImage）就不搜（parseMomentsReply 照样认，这里丢掉）
         for (const a of parsed.actions) {
             if (a.type !== 'post' || !a.q) continue;
             if (!webImage) { delete a.q; continue; }
-            const hit = await searchWebImage(a.q, { signal: phoneGen.abort.signal, via: a.via }).catch(() => null);
+            const hit = await searchWebImage(a.q, { signal: claim.signal, via: a.via }).catch(() => null);
             a.webimg = hit ? { q: a.q, ...hit } : { q: a.q };
             delete a.q;
             delete a.via;
@@ -153,12 +153,8 @@ export async function momentsRequest(job, { clock, rand }) {
     } catch (e) {
         return { ...out, error: timer.timedOut() ? AUTO_TIMEOUT_ERROR : scrubImageData(e?.message ?? String(e)) };
     } finally {
-        timer.disarm();
-        phoneGen.busy = false;
-        phoneGen.sessionId = null;
-        phoneGen.abort = null;
         inFlight = false;
-        phoneWentIdle();   // 用户排着的发送轮到下一个（2026-12-03，chat-room.js pumpQueue）
+        claim.release();   // 清忙碌标记、disarm、用户排着的发送轮到下一个（2026-12-03，chat-room.js pumpQueue）
     }
 }
 
@@ -204,12 +200,14 @@ async function doDrain() {
             await ensureMomentsLoaded();
             if (stopAsked || !momMem.record?.pending?.length) return done;
             // 用户在手机 Chat 里排着的发送（2026-12-03，phoneQueued）也算忙：排着的优先，回应等它们发完
-            const waiting = () => phoneGen.busy || phoneQueued() || ui.busy || ui.switching || endpointsLoading();
+            // 「忙」= phone-gen.js phoneBusyReason（手机在回复 / 排队 / RP 生成 / 切存档）或接口列表还在读：等；别的不行（只读、模型没配好、开关关着）= 放弃
+            const waiting = () => !!phoneBusyReason() || endpointsLoading();
             while (waiting()) {
                 await sleep(WAIT_POLL_MS);
                 if (stopAsked) return done;
             }
-            const why = phoneWriteBlocked() ?? phoneModelProblem() ?? (!momentsSettings(phoneMem.record).react ? '「让好友回应」关着' : null);
+            // 和别的自动请求同一个判断（phoneAutoBlocked）+「让好友回应」开关。刚等完、中间没有 await，所以「忙」那几条此刻一定不成立，走到这里的都是该放弃的原因
+            const why = phoneAutoBlocked({ extra: () => (!momentsSettings(phoneMem.record).react ? '「让好友回应」关着' : null) });
             if (why) { await giveUp(why); return done; }
             let job;
             try { job = await takePending(); } catch (e) { console.warn('[朋友圈] 待发清单没写成，不发', e?.message ?? e); return done; }

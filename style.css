@@ -101,6 +101,13 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   --transition-fast: .12s;         /* 悬停时淡入淡出 */
   --transition-slide: .2s;         /* 抽屉滑出、遮罩淡入 */
 
+  /* ── 公共的淡底（悬停 / 选中 / 灰底块 / 出错块）：手机里在 #phone 上按同一个公式再算一遍（phone.css） ── */
+  --tint-hover: color-mix(in srgb, var(--accent) 8%, transparent);
+  --tint-selected: color-mix(in srgb, var(--accent) 12%, transparent);
+  --tint-dim: color-mix(in srgb, var(--dim) 14%, transparent);
+  --tint-bad: color-mix(in srgb, var(--bad) 12%, var(--panel));
+  --on-bad: #ffffff;               /* 压在 --bad 实心底上的字（未读数、只读标记）；深色主题的 --bad 偏浅，这里跟着换深色字 */
+
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -132,6 +139,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
     --hl-flash-bg: rgb(240 160 60 / .65);
     --src-authorNote: #7ab8f5;
     color-scheme: dark;
+    --on-bad: #1a1310;
   }
 }
 
@@ -331,6 +339,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
     --pr-gold-on-accent: #000000;  /* 金色主按钮上的焦点框：黑 */
     --pr-disabled: #a39e94;        /* 禁用的字 / 线（暖白在纯黑上压暗，不另调灰） */
     --pr-disabled-bg: transparent; /* 禁用的主按钮：不填色，只剩虚线底线 */
+    --on-bad: #000000;
     --hint-neutral: #a39e94;
     --hl-bg: rgb(210 190 142 / .26);   /* 划线：香槟金的淡底压在纯黑上 */
     --hl-line: var(--pr-gold);
@@ -390,6 +399,8 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 /* .ghost 本来就没边框：给一条更淡的发丝底线，悬停时变黑 */
 :root[data-theme="princesse"] button.ghost { border-bottom-color: var(--line); }
 :root[data-theme="princesse"] button.ghost:hover:not(:disabled) { border-bottom-color: var(--text); }
+/* 危险操作（公共的 button.danger）：这套主题里不用红色（2026-12-08 用户定：黑色更合气质）——字和别的按钮同色，底线用强线 */
+:root[data-theme="princesse"] button.danger:not(:disabled) { color: var(--text); border-color: var(--pr-strong-line); }
 /* 主按钮：黑底白字，四角切角 */
 :root[data-theme="princesse"] button.primary {
   background: var(--accent); color: var(--accent-text); border-color: var(--accent);
@@ -460,7 +471,8 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 
 /* ── Princesse：弹出的东西 ── */
 /* 没有阴影，靠 1px 黑线 + 纯白底；提示条的色条只留给成功 / 错误 */
-:root[data-theme="princesse"] :is(.bk-panel, .mp-pop) { border-color: var(--pr-strong-line); }
+:root[data-theme="princesse"] :is(.bk-panel, .pop) { border-color: var(--pr-strong-line); }
+:root[data-theme="princesse"] .pop { border-radius: 0; }   /* 公共浮层（菜单、通知、划线浮层……）一律方角 */
 :root[data-theme="princesse"] .toast { border: var(--border-width) solid var(--pr-strong-line); }
 :root[data-theme="princesse"] .toast.error { border-left: var(--bar-width-thin) solid var(--bad); }
 :root[data-theme="princesse"] .toast.ok { border-left: var(--bar-width-thin) solid var(--ok); }
@@ -549,9 +561,9 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   --accent-text: #ffffff;
   --user-bg: rgb(214 150 52 / .16);   /* 胶片片基：半透明的琥珀 */
   --bot-bg: #fdfcf8;
-  --mv-fill: #f4b400;              /* 胶卷盒的暖黄：主按钮、发送、播放这类实心块 */
+  --mv-fill: #d8ae58;              /* 旧胶卷盒的黄：主按钮、发送、播放这类实心块（2026-12-08 降了饱和度，原 #f4b400 太跳，向片基的琥珀靠） */
   --mv-on-fill: #1c1a15;
-  --mv-fill-hi: #ffd24d;           /* 小包装的反光 */
+  --mv-fill-hi: #e6c47c;           /* 小包装的反光 */
   --mv-film: #2a2521;              /* 片边（深色的胶片边） */
   --mv-hole: #fbfaf5;              /* 齿孔：透过来的灯箱光 */
   --mv-date: #b04607;              /* 橙色数码日期 / 片边印字（浅色底上 ≥ 3:1） */
@@ -562,9 +574,9 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   --mv-crimp-soft: rgb(28 26 21 / .09);   /* 小包装：ghost 按钮的压纹 */
   --mv-crimp-strong: rgb(28 26 21 / .24); /* 按下时 */
   --mv-sheen-btn: rgb(255 255 255 / .8);  /* 素包装表面那道斜高光 */
-  --mv-fill-edge: #c98f00;                /* 箔：边线 / 压纹 / 高光 */
+  --mv-fill-edge: #ad8638;                /* 箔：边线 / 压纹 / 高光 */
   --mv-fill-crimp: rgb(90 55 0 / .3);
-  --mv-fill-sheen: rgb(255 238 175 / .9);
+  --mv-fill-sheen: rgb(255 246 222 / .62);
   --mv-paper: #ffffff;                    /* 相纸：白边（比看片台的底更白） */
   --mv-paper-edge: #cdc4b0;               /* 相纸外缘那道细线 */
   --mv-paper-img: #f6eddc;                /* 相纸里的"画面"：略带暖调 */
@@ -575,7 +587,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   --mv-ring-lo: rgb(28 26 21 / .13);      /* 圈：紧挨着的暗线 */
   --mv-ring-dome: rgb(255 255 255 / .4);  /* 圈里面鼓起来的那一点亮 */
   --mv-foil: rgb(28 26 21 / .028);        /* 横向拉丝 / 斜褶 */
-  --mv-fill-ring-hi: rgb(255 244 200 / .85);
+  --mv-fill-ring-hi: rgb(255 247 226 / .7);
   --mv-fill-ring-lo: rgb(110 70 0 / .26);
   --mv-fill-dome: rgb(255 240 190 / .28);
   --mv-fill-foil: rgb(110 70 0 / .06);
@@ -635,6 +647,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
     --dim: #ab9c8f;
     --accent: #ec7a64;             /* 亮一档的安全灯红：能写字 */
     --accent-text: #160c0a;
+    --on-bad: #160c0a;
     --user-bg: rgb(176 104 58 / .15);   /* 片基：暗房里看是一层暗琥珀（红只留给强调色） */
     --bot-bg: #151210;
     --mv-fill: #a3271b;            /* 安全灯的暗红：实心块 */
@@ -751,18 +764,18 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 :root[data-theme="mivida"] button.ghost:hover:not(:disabled) { --mv-pk-edge: var(--line); --mv-pk-crimp: var(--mv-crimp); }
 :root[data-theme="mivida"] button:active:not(:disabled) { --mv-pk-sheen: transparent; --mv-pk-crimp: var(--mv-crimp-strong); --mv-pk-dome: transparent; }
 :root[data-theme="mivida"] button:disabled { --mv-pk-sheen: transparent; --mv-pk-ring-hi: transparent; }
-/* 主按钮 / 发送 / 播放 / 当前的页签 / 选中的分段：强调色的箔 */
-:root[data-theme="mivida"] :is(button.primary, button.ph-chat-send:not(.ph-chat-stop), button.mu-play, button.ph-me-seg[aria-pressed="true"], #tabs button.active, button.ph-chat-tab.on, button.hl-btn) {
+/* 主按钮（含选中态：选中的分段也是加 .primary）/ 发送 / 播放 / 当前的页签：强调色的箔。清单只写这一次：悬停、箔面上的字色用嵌套挂在下面 */
+:root[data-theme="mivida"] :is(button.primary, button.ph-chat-send, button.mu-play, #tabs button.active, button.ph-chat-tab.on, button.hl-btn) {
   --mv-pk-base: var(--mv-fill); --mv-pk-edge: var(--mv-fill-edge); --mv-pk-crimp: var(--mv-fill-crimp); --mv-pk-sheen: var(--mv-fill-sheen);
   --mv-pk-fold: var(--mv-fill-crimp); --mv-pk-ring-hi: var(--mv-fill-ring-hi); --mv-pk-ring-lo: var(--mv-fill-ring-lo); --mv-pk-dome: var(--mv-fill-dome); --mv-pk-foil: var(--mv-fill-foil);
+  &:hover:not(:disabled) { --mv-pk-edge: var(--mv-film); }
+  &:not(#mv-x):not(#mv-y) { color: var(--mv-on-fill); }   /* 这几种原来的字色是给别的底色配的；两个 :not(#…) 抬优先级压过手机里的共用规则 */
 }
-:root[data-theme="mivida"] :is(button.primary, button.ph-chat-send:not(.ph-chat-stop), button.mu-play, button.ph-me-seg[aria-pressed="true"], #tabs button.active, button.ph-chat-tab.on, button.hl-btn):hover:not(:disabled) { --mv-pk-edge: var(--mv-film); }
-:root[data-theme="mivida"] button.ph-chat-stop { --mv-pk-base: var(--bad); --mv-pk-edge: var(--bad); --mv-pk-crimp: rgb(0 0 0 / .22); --mv-pk-fold: rgb(0 0 0 / .22); --mv-pk-ring-lo: rgb(0 0 0 / .16); }
 /* 页签：没选中的是透明底的小包装（只有压纹），选中的是箔 */
 :root[data-theme="mivida"] :is(#tabs button, button.ph-chat-tab):not(.active, .on) { --mv-pk-base: transparent; --mv-pk-edge: transparent; --mv-pk-fold: transparent; }
 
 /* 画法（只写一处）。从上到下：上下封边压纹、左右折线、中间的圈、斜高光、横向拉丝、稀疏的斜褶、底色 */
-:root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-notice, .ph-me-avatar, .ph-finger, .ph-homebar, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .pwa-update-banner, .mes_text button) {
+:root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-chat-moreitem, .ph-me-preset-head, .ph-me-stk-folder, .ph-chat-st-tab, .mu-tab, .rd-selbtn, .ph-chat-attach-x, .ph-mo-compose-x, .ph-chat-notice-x, .ph-notice, .ph-me-avatar, .ph-finger, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .pwa-update-banner, .mes_text button) {
   border-radius: 0;
   border-color: var(--mv-pk-edge);
   background:
@@ -785,10 +798,8 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
     repeating-linear-gradient(90deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) bottom left / 100% 3px no-repeat,
     var(--mv-pk-base);
 }
-/* 箔面上的字色（这几种原来的字色是给别的底色配的） */
-:root[data-theme="mivida"] :is(button.primary, button.ph-chat-send:not(.ph-chat-stop), button.mu-play, button.ph-me-seg[aria-pressed="true"], #tabs button.active, button.ph-chat-tab.on, button.hl-btn):not(#mv-x):not(#mv-y) { color: var(--mv-on-fill); }
 :root[data-theme="mivida"] :is(button.primary, button.ph-chat-send, button.mu-play) { font-weight: 600; }   /* 不加字距：按钮变宽会挤窄旁边的输入框 */
-:root[data-theme="mivida"] button:active:not(:disabled):not(.ph-tile, .ph-finger, .ph-homebar) { transform: translateY(1px); }
+:root[data-theme="mivida"] button:active:not(:disabled):not(.ph-tile, .ph-finger) { transform: translateY(1px); }
 /* 聚焦：蒙版会把往外画的 outline 吃掉，改成往里 3px 的一圈强调色（锯齿最深只吃 1.5px，剩下的看得见） */
 :root[data-theme="mivida"] button:focus-visible:not(#mv-x):not(#mv-y) { outline: none; box-shadow: inset 0 0 0 3px var(--accent); }
 :root[data-theme="mivida"] :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -824,7 +835,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 :root[data-theme="mivida"] button { --mv-fm-band: var(--mv-fm-band-c); --mv-fm-hole: var(--mv-fm-hole-c); --mv-fm-lift: transparent; }
 :root[data-theme="mivida"] button:hover:not(:disabled) { --mv-fm-lift: var(--mv-fm-lift-hover); }
 :root[data-theme="mivida"] button:active:not(:disabled) { --mv-fm-lift: var(--mv-fm-lift-press); }
-:root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-notice, .ph-me-avatar, .ph-finger, .ph-homebar, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .pwa-update-banner, .mes_text button):not(.ghost, .ph-chat-tab, .mu-bar-btn, .mu-ibtn, .mu-play, .ph-back, .ph-bub-regen, .ph-chat-head-btn, .ph-chat-icobtn, .ph-chat-send, .ph-mo-compose-add, .ph-mo-dots, .ph-mo-del, .ph-mo-publish, .phone-btn, .manual-badge, .rd-headbtn, .rd-rename, #send_but, #stop):not(#tabs button, #chat button) {
+:root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-chat-moreitem, .ph-me-preset-head, .ph-me-stk-folder, .ph-chat-st-tab, .mu-tab, .rd-selbtn, .ph-chat-attach-x, .ph-mo-compose-x, .ph-chat-notice-x, .ph-notice, .ph-me-avatar, .ph-finger, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .pwa-update-banner, .mes_text button):not(.ghost, .ph-chat-tab, .mu-bar-btn, .mu-ibtn, .mu-play, .ph-back, .ph-bub-regen, .ph-chat-head-btn, .ph-chat-icobtn, .ph-chat-send, .ph-mo-compose-add, .ph-mo-dots, .ph-mo-del, .ph-mo-publish, .phone-btn, .manual-badge, .rd-headbtn, .rd-rename, #send_but, #stop):not(#tabs button, #chat button) {
   border-color: var(--mv-fm-band);
   background:
     linear-gradient(90deg, var(--mv-fm-hole) 0 3px, transparent 3px) 2px 1px / 6px 2px repeat-x,
@@ -860,7 +871,8 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 :root[data-theme="mivida"] #tab-persona .persona-item.active > .persona-head { background: transparent; }
 :root[data-theme="mivida"] :is(.mp-item.active, .ep-model.using, .batch-row.batch-picked) { background: color-mix(in srgb, var(--mv-fill) 22%, var(--panel)); }
 :root[data-theme="mivida"] .toast { border-left-color: var(--mv-fill); }
-:root[data-theme="mivida"] :is(.bk-panel, .mp-pop, .hl-pop, .import-menu, .fr-guide .fr-card) { border-color: var(--mv-film); }
+:root[data-theme="mivida"] :is(.bk-panel, .pop) { border-color: var(--mv-film); }
+:root[data-theme="mivida"] .pop { border-radius: 0; }   /* 公共浮层（菜单、通知、划线浮层、选字工具条……）一律方角 */
 :root[data-theme="mivida"] .bk-head { background: var(--panel-2); }
 :root[data-theme="mivida"] :is(.arch-avatar, .dot, .usage-bar, .budget-meter, .scr-status) { border-radius: 0; }
 :root[data-theme="mivida"] ::selection { background: rgb(244 180 0 / .38); }
@@ -1016,6 +1028,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
     --hl-flash-bg: rgb(255 178 56 / .45);
     --ok: #5fd39a;
     --bad: #ff7b7f;
+    --on-bad: #180510;
     --warn: #f0b552;
     --info: #86b2f2;
     --scrim: rgb(2 5 12 / .7);
@@ -1085,6 +1098,8 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 :root[data-theme="senorita"] #tab-persona .persona-item.active > .persona-head { background: transparent; }
 :root[data-theme="senorita"] :is(.mp-item.active, .ep-model.using, .batch-row.batch-picked) { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
 :root[data-theme="senorita"] .toast { border-left-color: var(--se-rose); }
+/* 公共浮层（.pop：模型下拉、划线浮层、导入菜单、首次指引、手机的长按菜单 / 通知、Reading 的浮层）：贴纸的白描边 + 投影。手机里的再加一层磨砂（phone.css señorita 段） */
+:root[data-theme="senorita"] .pop { box-shadow: 0 0 0 2px var(--se-sticker-edge), var(--shadow-dropdown); }
 :root[data-theme="senorita"] .budget-meter > i { background: var(--se-marigold); }
 :root[data-theme="senorita"] ::selection { background: rgb(209 16 95 / .2); }
 
@@ -1368,11 +1383,13 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   --gum-b-shadow: 2px 2px 0 var(--gum-b-sh);
   --gum-b-press: none;
 }
-:root[data-theme="bubblegum"] :is(button.primary, button.ph-chat-send, button.mu-play, button.ph-me-seg[aria-pressed="true"]) {
+/* 实心块（主按钮，含选中态：选中的分段也是加 .primary；发送；播放）：清单只写这一次，悬停和字色用嵌套挂在下面。
+   :not(.gm-x) 只是把优先级维持在原来那一档（不让后面的 ghost / danger / disabled 规则反过来压住它） */
+:root[data-theme="bubblegum"] :is(button.primary, button.ph-chat-send, button.mu-play):not(.gm-x) {
   --gum-b-bg: var(--gum-fill); --gum-b-edge: var(--gum-fill-edge); --gum-b-sh: var(--gum-shadow-fill);
+  &:hover:not(:disabled) { --gum-b-bg: var(--gum-fill-hi); }
+  &:not(#gm-x):not(#gm-y) { color: var(--gum-on-fill); font-weight: 700; }   /* 实心块上的字色 */
 }
-:root[data-theme="bubblegum"] :is(button.primary, button.ph-chat-send, button.mu-play, button.ph-me-seg[aria-pressed="true"]):hover:not(:disabled) { --gum-b-bg: var(--gum-fill-hi); }
-:root[data-theme="bubblegum"] button.ph-chat-stop { --gum-b-bg: var(--bad); --gum-b-edge: var(--bad); }
 :root[data-theme="bubblegum"] :is(button.danger, button.mp-warn) { --gum-b-edge: var(--bad); }
 :root[data-theme="bubblegum"] button.ghost { --gum-b-bg: transparent; --gum-b-edge: transparent; --gum-b-sh: transparent; }
 :root[data-theme="bubblegum"] button:hover:not(:disabled):not(.primary, .ph-chat-send, .mu-play, .ghost, .danger, .mp-warn) { --gum-b-edge: var(--accent); }
@@ -1380,16 +1397,14 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 :root[data-theme="bubblegum"] button:active:not(:disabled) { --gum-b-shadow: 0 0 0 transparent; --gum-b-press: translate(2px, 2px); }
 :root[data-theme="bubblegum"] button:disabled { --gum-b-sh: transparent; }
 /* 画法（只写一处） */
-:root[data-theme="bubblegum"] :is(button:not(#phone button), .ph-settings button, #phone button:is(.ph-me-btn, .ph-me-seg, .ph-cal-btn, .rd-tbtn, .rd-popbtn, .mu-btn, .rd-rename, .ph-chat-st-manage, .ph-chat-send, .mu-play), #phone .ph-chat-notice button:not(.ph-chat-notice-x)):not(#tabs button, #phone-toggle, .arch-main, .cw-pick-item, .ic-pick-item, .ph-chat-pick, .ph-chat-menu-item, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .pwa-update-banner, .hl-btn, .ph-notice, .ph-me-link, .ph-menu-row, .ph-me-row, .mes_text button) {
+/* 手机里套用的：整页沿用页面样式的 .ph-settings、公共按钮 .btn（Me / Calendar / Reading / Music 的文字按钮、「重试」、备份提醒……），再加三种自己画的（改名、发送、播放） */
+:root[data-theme="bubblegum"] :is(button:not(#phone button), .ph-settings button, #phone button:is(.btn, .rd-rename, .ph-chat-send, .mu-play)):not(#tabs button, #phone-toggle, .arch-main, .cw-pick-item, .ic-pick-item, .ph-chat-pick, .ph-chat-menu-item, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .pwa-update-banner, .hl-btn, .ph-notice, .ph-menu-row, .ph-me-row, .mes_text button) {
   border-radius: 0;
   border-color: var(--gum-b-edge);
   background: var(--gum-b-bg);
   box-shadow: var(--gum-b-shadow) !important;
   transform: var(--gum-b-press);
 }
-/* 实心块上的字色 */
-:root[data-theme="bubblegum"] :is(button.primary, button.ph-chat-send:not(.ph-chat-stop), button.mu-play, button.ph-me-seg[aria-pressed="true"]):not(#gm-x):not(#gm-y) { color: var(--gum-on-fill); font-weight: 700; }
-:root[data-theme="bubblegum"] button.ph-chat-stop:not(#gm-x):not(#gm-y) { color: var(--gum-on-pink); }
 :root[data-theme="bubblegum"] :is(button.danger, button.mp-warn):not(.primary):not(#gm-x) { color: var(--bad); }
 /* 悬停：字上一下红蓝错位的"故障"（一次性，约 0.3 秒；不改位置、不改尺寸） */
 @keyframes gum-glitch {
@@ -1551,7 +1566,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
    Music 的播放画面 .mu-player 和「正在播放」小条 .mu-bar（桌面 / 锁屏 / 曲库页底下）。
    不算的（保持复古像素）：聊天区、消息、输入栏、按钮（按钮在面板里也照旧是像素方块）、手机锁屏 / 桌面的网格地平线、手机机身。
    样子：
-   · 底：浅青蓝的半透明（--gum-holo-bg）+ backdrop-filter 把后面的东西磨糊、提一点饱和度；不认 backdrop-filter 的浏览器用更不透明的底（--gum-holo-bg-solid），字照样看得清；
+   · 底：浅青蓝、基本不透明（--gum-holo-bg，浅色 .82 / 深色 .88，不磨糊、没有颗粒）——2026-12-07 用户定：只有手机桌面的面板是亚克力（半透明 + 磨糊 + 噪点，见 phone.css 的 --gum-desk-*），别的全息面板都是实心的；
    · 边：1px 的发光浅蓝描边 + 外面一圈模糊的蓝色光晕 + 里面一道很细的白色内高光；圆角 6px（比像素块圆一点，不至于圆润成另一种风格）；
    · 四个角各一个 L 形角标（背景层里的 8 小条）+ 很淡的横向扫描线（静态）；
    · 面板里面：把 --panel / --panel-2 / --line 在面板上换成半透明的浅蓝（--gum-holo-card 等），卡片、条目、页签栏这些用这几个变量的东西自动变成一层层叠着的全息片；
@@ -1560,7 +1575,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
      浅色 底 ≈ #dbf3fd：正文 #1b1530 15.6:1、次要字 #554d76 7.3:1、强调 #6d28d9 6.6:1；卡片层（再叠一层 --gum-holo-card）≈ #d0eefb：正文 14.7:1、次要 6.9:1；
      深色 底 ≈ #0f2c42：正文 #e9ecff 12.4:1、次要 #a5a1c9 6.3:1、强调 #c792ff 6.4:1；卡片层 ≈ #163a54：正文 10.6:1、次要 5.4:1。 */
 :root[data-theme="bubblegum"] {
-  --gum-holo-bg: rgb(232 246 255 / .82);          /* 没有 backdrop-filter 时的底，下面 @supports 里换成更透的 */
+  --gum-holo-bg: rgb(232 246 255 / .82);          /* 实心的底（不透明度 .82 / 深色 .88）；手机桌面面板的亚克力底在 phone.css（--gum-desk-bg） */
   --gum-holo-card: rgb(170 222 245 / .16);        /* 面板里的卡片 / 条目 / 页签栏 */
   --gum-holo-card-2: rgb(170 222 245 / .24);
   --gum-holo-line: rgb(8 120 170 / .22);
@@ -1570,8 +1585,9 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   --gum-holo-inner: rgb(56 189 248 / .05);
   --gum-holo-corner: #0284c7;
   --gum-holo-scan: rgb(8 120 170 / .012);
-  --gum-holo-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.08'/%3E%3C/svg%3E");   /* 亚克力的细颗粒：内联 SVG 噪点，约 4% 浓度，不是素材文件 */
-  --gum-holo-blur: blur(18px) saturate(1.2);
+  --gum-holo-noise: none;                          /* 普通的全息面板不要颗粒；亚克力（桌面面板）换成下面的 --gum-acrylic-noise */
+  --gum-holo-blur: none;                           /* 普通的全息面板是实心的，不磨糊（2026-12-07 用户定：只有手机桌面的面板是亚克力） */
+  --gum-acrylic-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.08'/%3E%3C/svg%3E");   /* 亚克力的细颗粒：内联 SVG 噪点，约 4% 浓度，不是素材文件（只有桌面面板用） */
   /* 第八轮：面板内部的渐变（叠在 --gum-holo-bg 上面）：上亮青 → 下蓝紫、左上角一团光斑、一条很慢的斜向流光 */
   --gum-holo-top: rgb(230 249 255 / .45);
   --gum-holo-bottom: rgb(175 195 245 / .12);
@@ -1597,12 +1613,8 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
     --gum-holo-sheen: rgb(160 235 255 / .03);
   }
 }
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(232 246 255 / .45); --gum-holo-blur: blur(28px) saturate(1.6); --gum-holo-top: rgb(230 249 255 / .3); --gum-holo-bottom: rgb(175 195 245 / .08); --gum-holo-glow: rgb(56 189 248 / .22); }
-  @media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] { --gum-holo-bg: rgb(13 42 64 / .43); --gum-holo-bottom: rgb(60 50 150 / .16); --gum-holo-top: rgb(20 110 150 / .05); --gum-holo-glow: rgb(61 200 255 / .2); } }
-}
 /* 手机桌面上相邻图标共用的全息面板（2026-12-02 起每组一块 .ph-desk-panel，由 src/ui/phone/desk.js 按图标的摆放生成）也是同一条规则；位置 / 偏移投影 / 图标样子在 phone.css 的 bubble gum 段 */
-:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) {
+:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .pop, .toast, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) {
   /* 渐变三层：写在面板自己身上（不是 :root），里面的 var(--gum-sheen) 才取得到这块面板正在动的值 */
   --gum-holo-layers:
     linear-gradient(115deg, transparent calc(var(--gum-sheen, -40%) - 9%), var(--gum-holo-sheen) var(--gum-sheen, -40%), transparent calc(var(--gum-sheen, -40%) + 9%)),
@@ -1647,7 +1659,11 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
 /* 右侧面板（宽屏）是贴着页面边的一整列：不要圆角；光晕往里收（往外的那半被页面边裁掉），左边那条描边就是它和聊天区的分界。
    不加 backdrop-filter：宽屏下它后面只有页面底色，磨糊没意义；而且 backdrop-filter 会让面板里 position:fixed 的东西以面板为参照。 */
 /* 也因此它的底要几乎不透明（窄屏抽屉下面就是聊天区，透出来的字会和面板里的字打架）：在它自己身上把 --gum-holo-bg 换成 97% 的 */
-:root[data-theme="bubblegum"] #inspector:not(#gm-x) { border-radius: 0; border-width: 0 0 0 1px; -webkit-backdrop-filter: none; backdrop-filter: none; --gum-holo-bg: rgb(228 245 254 / .95); }
+/* 左边那条描边画成内阴影（不用 border）：border 会占掉 1px，面板里的东西（如聊天搜索框）就比别的主题窄 1px（theme-ui 的「可点尺寸不小于默认主题」） */
+:root[data-theme="bubblegum"] #inspector:not(#gm-x) {
+  border-radius: 0; border-width: 0; --gum-holo-bg: rgb(228 245 254 / .95);
+  box-shadow: inset 1px 0 0 var(--gum-holo-edge), 0 0 16px var(--gum-holo-glow), inset 0 0 0 1px var(--gum-holo-hi), inset 0 0 22px var(--gum-holo-inner) !important;
+}
 @media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector:not(#gm-x) { --gum-holo-bg: rgb(13 42 64 / .95); } }
 /* 弹框的标题栏 / 底栏：一条淡的分隔，标题栏淡淡一层青 */
 :root[data-theme="bubblegum"] .bk-head { background: linear-gradient(90deg, var(--gum-holo-card-2), transparent 80%); }
@@ -1692,7 +1708,7 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
   :root[data-theme="bubblegum"] :is(button, .ph-tile):hover:not(:disabled) { animation: none; }
   :root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):not(#gm-x):not(#gm-y):focus { animation: none; }
   /* 全息面板的流光不扫（--gum-sheen 停在初始值 -40%，在面板外面） */
-  :root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .fr-guide .fr-card, .mp-pop, .hl-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .rd-pop, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) { animation: none; }
+  :root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .pop, .toast, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) { animation: none; }
 }
 /* ⟦/bubblegum⟧ */
 
@@ -1723,6 +1739,7 @@ button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 button.ghost { border-color: transparent; background: transparent; padding: 2px 6px; color: var(--dim); }
 button.ghost:hover { color: var(--text); border-color: var(--line); }
+button.danger { color: var(--bad); }   /* 危险操作（删除…）：红字；各主题可以再加红边 */
 button:disabled { opacity: .5; cursor: default; }
 textarea { width: 100%; resize: vertical; }
 .spacer { flex: 1; }
@@ -1889,7 +1906,7 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .empty { color: var(--dim); padding: 24px 8px; text-align: center; }
 
 /* ── 多卡多存档 ── */
-#store-error { padding: 8px 14px; background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border-bottom: var(--border-width) solid var(--bad); }
+#store-error { padding: 8px 14px; background: var(--tint-bad); border-bottom: var(--border-width) solid var(--bad); }
 #store-error .ro-takeover { margin-left: 6px; }   /* 只读横幅里的「在这里用」（writer-takeover.js，2026-12-02） */
 
 /* ── 接口 / 模型选择器 ── */
@@ -2002,8 +2019,13 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .mp-model-btn.mp-empty { color: var(--dim); }
 .model-picker.bad .mp-model-btn { border-color: var(--bad); }
 /* 浮层挂在 body 上（顶栏 / 检查器有 overflow 会裁掉）；z-index 高于页内弹层 25、低于 toast 30 */
-.mp-pop { position: fixed; z-index: 28; display: flex; flex-direction: column; gap: 4px; padding: 6px;
-  background: var(--panel); color: var(--text); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-dropdown); }
+/* ── 浮层（公共）──
+   浮在页面上的小面板都带 class="pop"：模型下拉 .mp-pop、划线浮层 .hl-pop、「导入」菜单 .import-menu、首次指引 .fr-card、
+   手机的长按 / 「⋯」菜单 .ph-chat-menu、顶部通知 .ph-notice、Reading 的选字工具条 .rd-selbar 和备注浮层 .rd-pop。
+   这一条给它们统一的底 / 字色 / 边 / 圆角 / 阴影；各自的规则只管位置和排列（少数几个形状不同：通知圆一点、工具条是药丸）。
+   加新皮肤时装扮 :root[data-theme="x"] .pop 这一个入口即可。弹框面板 .bk-panel 是另一种（整页遮罩里的对话框）。 */
+.pop { background: var(--panel); color: var(--text); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-dropdown); }
+.mp-pop { position: fixed; z-index: 28; display: flex; flex-direction: column; gap: 4px; padding: 6px; }
 .mp-filter { width: 100%; box-sizing: border-box; }
 .mp-hint { font-size: var(--font-size-sm); padding: 0 2px; }
 .mp-list { overflow-y: auto; overscroll-behavior: contain; }
@@ -2014,7 +2036,7 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .mp-item.custom { font-family: inherit; border-top: var(--border-width) dashed var(--line); border-radius: 0 0 var(--radius-small) var(--radius-small); }
 /* 「接口」页模型行：名字撑满，「用它聊天」/「聊天中」在右侧 */
 .ep-model > .mono { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.ep-model.using { background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: var(--radius-small); }
+.ep-model.using { background: var(--tint-selected); border-radius: var(--radius-small); }
 .ep-use { padding: 0 6px; font-size: var(--font-size-sm); }
 
 /* ── 窄屏：检查器抽屉 ── */
@@ -2176,10 +2198,11 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .cs-item:hover, .cs-item:focus-visible { background: var(--panel-2); }
 .cs-meta { font-size: var(--font-size-sm); color: var(--dim); }
 .cs-snip { overflow-wrap: anywhere; }
-.cs-snip b { background: var(--warn); color: var(--accent-text); border-radius: var(--radius-tiny); padding: 0 1px; font-weight: 700; }
+/* 搜索命中的字：结果列表里的 <b> 和聊天楼里的 <mark>（chat-search.js）同一个样子 */
+:is(.cs-snip b, mark.st-search-mark) { background: var(--warn); color: var(--accent-text); border-radius: var(--radius-tiny); padding: 0 1px; }
+.cs-snip b { font-weight: 700; }
 /* 点了结果的那一楼：主题色描边（深色模式下 --accent 也是亮色，看得清） */
 .mes.search-hit { outline: 2px solid var(--accent); outline-offset: -1px; }
-mark.st-search-mark { background: var(--warn); color: var(--accent-text); border-radius: var(--radius-tiny); padding: 0 1px; }
 /* 「拼装」页：不稳定内容检查的明细（缓存可见性这一步新增） */
 .hint-list { margin: 4px 0 8px; display: flex; flex-direction: column; gap: 6px; }
 .hint-item { border-left: var(--bar-width-thin) solid var(--hint-neutral); padding: 2px 8px; font-size: var(--font-size-sm); }
@@ -2314,7 +2337,7 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 
 /* 批量：点整行选中 */
 .batch-row, .arch-card > header.batch-row { cursor: pointer; }
-.batch-row.batch-picked { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.batch-row.batch-picked { background: var(--tint-selected); }
 
 /* 手机 Settings「清空所有数据」页：会删什么的说明（tab-misc.js renderResetPage） */
 .reset-desc { margin-bottom: 8px; line-height: 1.5; }
@@ -2413,8 +2436,7 @@ details[open] > .scr-head::before { content: '▾'; }
   border: var(--border-width) solid var(--accent); border-radius: var(--radius-pill); box-shadow: var(--shadow-pop); cursor: pointer; }
 .hl-btn[hidden] { display: none; }
 /* 点已有的划线冒出来的浮层：备注 + 保存 / 删除 */
-.hl-pop { position: fixed; z-index: 22; width: min(300px, calc(100vw - 16px)); box-sizing: border-box; padding: 8px; display: flex; flex-direction: column; gap: 6px;
-  background: var(--panel); color: var(--text); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-dropdown); }
+.hl-pop { position: fixed; z-index: 22; width: min(300px, calc(100vw - 16px)); box-sizing: border-box; padding: 8px; display: flex; flex-direction: column; gap: 6px; }   /* 外观：公共浮层 .pop */
 .hl-pop textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 4.5em; }
 .hl-pop .row { flex-wrap: nowrap; }
 .hl-pop .row .ghost { margin-left: auto; }
@@ -2461,8 +2483,7 @@ details[open] > .scr-head::before { content: '▾'; }
 /* ───── 首次打开的小指引（src/ui/first-run-guide.js）：居中的卡片 + 半透明底；z-index 24，低于页内弹框的遮罩（25）和更新提示条（31）。点底不关 ───── */
 .fr-guide { position: fixed; inset: 0; z-index: 24; background: var(--scrim); display: grid; place-items: center; padding: 16px; }
 .fr-guide[hidden] { display: none; }
-.fr-guide .fr-card { background: var(--panel); color: var(--text); border: var(--border-width) solid var(--line); border-radius: var(--radius-card);
-  box-shadow: var(--shadow-dialog); padding: 16px 18px; width: min(380px, 100%); max-height: 100%; overflow-y: auto; box-sizing: border-box;
+.fr-guide .fr-card { box-shadow: var(--shadow-dialog); padding: 16px 18px; width: min(380px, 100%); max-height: 100%; overflow-y: auto; box-sizing: border-box;
   display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
 .fr-guide .fr-title { font-weight: 600; font-size: 16px; }
 .fr-guide .fr-step { display: flex; flex-direction: column; gap: 4px; }
@@ -2498,7 +2519,7 @@ details[open] > .scr-head::before { content: '▾'; }
 .cw-pick-item .arch-name { min-width: 0; }
 
 /* ── 存档页「导入」点开的小菜单（src/ui/import-menu.js）和「这个聊天记录导进哪张卡」选择框（src/ui/import-chats.js），2026-11-28 追加 ── */
-.import-menu { position: fixed; z-index: 26; display: flex; flex-direction: column; min-width: 150px; max-width: calc(100vw - 16px); padding: 4px; background: var(--panel); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-dialog); }
+.import-menu { position: fixed; z-index: 26; display: flex; flex-direction: column; min-width: 150px; max-width: calc(100vw - 16px); padding: 4px; box-shadow: var(--shadow-dialog); }   /* 外观：公共浮层 .pop */
 .import-menu-item { text-align: left; white-space: nowrap; min-height: 36px; border: 0; background: transparent; }
 .import-menu-item:hover, .import-menu-item:focus-visible { background: var(--panel-2); }
 @media (pointer: coarse) { .import-menu-item { min-height: 44px; } }

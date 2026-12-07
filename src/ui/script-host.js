@@ -60,7 +60,9 @@ import { TRUST_KEY, parseTrustList, serializeTrustList, withTrust, scriptFingerp
 import { snapshotPage, restorePage } from './page-guard.js';
 import { startThemeLink, stopThemeLink, themeLinkInfo } from './theme-link.js';   // 不依赖兄弟 ui 模块，但照规矩只在函数体里调用
 import { h, toast } from './dom.js';
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { buildScriptSrcdoc } from '../script-stub.js';
+import { randomToken } from '../bytes.js';
 import { diffChat } from '../script-sync.js';
 import { parseSandboxMessage, scrubSecrets, cleanButtonList, parseRegions, regionsClipPath } from '../script-args.js';
 import { cardScripts, enabledScriptsOf, stripCodeFence, flattenScripts } from '../scripts.js';
@@ -80,12 +82,6 @@ let rec = null;
 let runState = 'nocard';
 let flushQueued = false;
 let retryTimer = null;
-
-function randomToken() {
-    const b = new Uint8Array(16);
-    crypto.getRandomValues(b);
-    return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
-}
 
 /**
  * 启用的脚本（按卡对象缓存：renderAll 很频繁，没改过的卡每次从 raw 解析一遍不划算）。
@@ -575,9 +571,6 @@ export function flushStreamToken() {
     streamLast = Date.now();
     emitTavernEvent('stream_token_received', t);
 }
-/** 生成没走到结尾就被换走（切存档等）时丢掉还没发的那段 */
-export function dropStreamToken() { clearTimeout(streamTimer); streamTimer = null; streamPending = null; }
-
 /**
  * 同一张卡换了存档 / 开了新对话：整份新聊天（和新的聊天变量、上下文）推过去，然后照酒馆 getChatResult 的顺序发：
  *   [CHAT_DELETED(旧存档 id)]、CHAT_CHANGED(存档 id)、[新对话：CHAT_CREATED]、[聊天只有 1 楼：MESSAGE_RECEIVED(0,'first_message')、CHARACTER_MESSAGE_RENDERED(0,'first_message')]
@@ -670,7 +663,7 @@ function dispatch(r, raw) {
  * 只认 http(s)，宿主自己先确认（写明是哪个脚本、完整网址），再用 noopener 打开。一次只问一个
  */
 let openAsking = false;
-function openUrl(r, scriptId, url) {
+async function openUrl(r, scriptId, url) {
     let u;
     try { u = new URL(String(url)); } catch { throw new Error('网址不对'); }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('只能打开 http / https 链接');
@@ -678,9 +671,11 @@ function openUrl(r, scriptId, url) {
     const name = scriptId === null ? '某个脚本' : (r.scripts.get(scriptId)?.name ?? scriptId);
     openAsking = true;
     try {
-        if (!confirm(`脚本「${name}」想在新窗口打开：\n${u.href}\n\n要打开吗？`)) return false;
+        if (!await confirmBox(`脚本「${name}」想在新窗口打开：\n${u.href}\n\n要打开吗？`, { title: '打开链接', ok: '打开' })) return false;
     } finally { openAsking = false; }
-    window.open(u.href, '_blank', 'noopener,noreferrer');
+    // 确认框开着的时候脚本可能已经重建 / 换了卡：问的那个脚本不在了就不打开（它也收不到结果）
+    if (r !== rec) return false;
+    window.open(u.href, '_blank', 'noopener,noreferrer');   // 在用户点「打开」的那次点击里（同一个任务的微任务），浏览器不会当弹窗拦
     return true;
 }
 
@@ -777,7 +772,7 @@ async function handleCall(r, d) {
     }
     if (d.method === 'replaceScriptButtons' || d.method === 'openUrl') {
         try {
-            const v = d.method === 'openUrl' ? openUrl(r, d.scriptId, d.args[0]) : setScriptButtons(r, d.scriptId, d.args[0]);
+            const v = d.method === 'openUrl' ? await openUrl(r, d.scriptId, d.args[0]) : setScriptButtons(r, d.scriptId, d.args[0]);
             if (d.method === 'openUrl') scriptLog(r, d.scriptId, 'call', `打开链接 ${String(d.args[0]).slice(0, 200)}：${v ? '用户同意了' : '用户没同意'}`);
             flushScripts();
             reply(true, v);

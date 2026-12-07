@@ -50,8 +50,6 @@ let token = null;          // 这个页面的写者令牌（claimWriter 设）
 let onRevoked = null;      // archive.js 登记：写入权丢了（锁被顶 / 令牌对不上）时把页面切成只读
 const live = new Set();    // 还在进行中的写事务（revokeWrites 时 abort）
 
-/** 写入权丢了没有（被顶之后永远是 true，直到页面刷新） */
-export const writesRevoked = () => revoked;
 /** archive.js 登记「写入权丢了」的回调（只留一个） */
 export function setOnWritesRevoked(fn) { onRevoked = fn; }
 

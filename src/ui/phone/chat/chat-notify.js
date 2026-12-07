@@ -37,7 +37,7 @@ function hide() {
 export function showPhoneNotice({ sessionId, title, text, avatar = '' }) {
     if (el) { el.remove(); el = null; clearTimeout(timer); }
     const node = h('button', {
-        type: 'button', class: 'ph-notice', 'data-fk': 'ph-notice', 'data-session': sessionId, 'data-show': '0',
+        type: 'button', class: 'pop ph-notice', 'data-fk': 'ph-notice', 'data-session': sessionId, 'data-show': '0',
         'aria-label': `${title}：${text}（点开聊天）`,
         onclick: () => { hide(); openChatSession(sessionId); },
     },
@@ -56,6 +56,3 @@ export function showPhoneNotice({ sessionId, title, text, avatar = '' }) {
     node.dataset.show = '1';
     timer = setTimeout(hide, SHOW_MS);
 }
-
-/** 现在顶上有没有通知（测试 / 调试用） */
-export const noticeShown = () => !!el;

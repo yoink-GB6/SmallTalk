@@ -139,7 +139,7 @@ export function emptyMessage({ keyword = '', author = null, tags = [], onlyMine 
 const isObjM = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isTimeM = v => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 export const MINE_PREFIX = 'p-';
-export const CONTENT_MAX = 20000;
+export const CONTENT_MAX = 20000;   // 表上的约束：1–20000 字（ideas-api.js 转出口）
 /** 内容的比较口径（查重 / 并集共用）：去首尾空白后完全相同 */
 export const mineKey = it => String(it?.content ?? '').trim();
 

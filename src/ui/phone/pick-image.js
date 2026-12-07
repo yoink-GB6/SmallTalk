@@ -5,6 +5,7 @@
 //   调用方自己放 <input type="file" accept="image/*">，拿到 File 之后调这里；被拒时抛带原因的 Error（message 直接给人看），调用方 toast。
 
 import { imagePlan, isAnimatedImage } from '../../phone-data.js';
+import { readDataUrl } from '../dom.js';
 
 /** 文件头认出来的类型（比扩展名和 file.type 可靠；有的系统给 .webp 的 type 是空的）。认不出 = ''。 */
 function sniffType(b) {
@@ -14,15 +15,6 @@ function sniffType(b) {
     if (b.length >= 6 && a(0, 4) === 'GIF8') return 'image/gif';
     if (b.length >= 12 && a(0, 4) === 'RIFF' && a(8, 4) === 'WEBP') return 'image/webp';
     return '';
-}
-
-function readDataUrl(blob) {
-    return new Promise((res, rej) => {
-        const r = new FileReader();
-        r.onload = () => res(String(r.result));
-        r.onerror = () => rej(r.error);
-        r.readAsDataURL(blob);
-    });
 }
 
 /** 量尺寸。图坏了（头对但解不出来）时 decode 会 reject，转成人话；最多等 10 秒，免得卡住不返回 */

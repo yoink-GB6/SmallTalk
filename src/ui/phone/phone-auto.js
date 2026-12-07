@@ -18,11 +18,10 @@
 //
 // UI 模块之间有故意保留的循环依赖：这个文件顶层只放声明，从兄弟 ui 模块导入的函数只在函数体里调用。
 
-import { state, ui } from '../state.js';
-import { endpointById, endpointsLoading, endpointsUnavailable, refProblem, onEndpointsChange } from '../model-picker.js';
-import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, phoneWriteBlocked, bumpAutoUsage, bumpAutoSent, setHandledUntil } from './phone-store.js';
+import { endpointsLoading, onEndpointsChange } from '../model-picker.js';
+import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, bumpAutoUsage, bumpAutoSent, setHandledUntil } from './phone-store.js';
 import { calMem, ensureCalendarLoaded } from './calendar-store.js';
-import { phoneReply, isPhoneBusy, phoneQueued } from './phone-gen.js';
+import { phoneReply, phoneAutoBlocked } from './phone-gen.js';
 import { momMem, ensureMomentsLoaded, bumpRoundCount } from './moments-store.js';
 import { runMomentsRound, reactionsBusy } from './moments-gen.js';
 import { roundCandidates, momentsSettings } from '../../phone-moments.js';
@@ -31,7 +30,7 @@ import { roomRefresh, noticeFor } from './chat/chat-room.js';
 import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
 import { showPhoneNotice } from './chat/chat-notify.js';
 import { cardInfo, themAvatarUrl } from './chat/chat-ui.js';
-import { phoneModelRef, previewOf } from '../../phone-data.js';
+import { previewOf } from '../../phone-data.js';
 import {
     autoSettings, remainingToday, proactiveCandidates, simulatedAt, lastActivityAt, proactiveNote, forceToday, AUTO_RECHECK_MS,
 } from '../../phone-auto.js';
@@ -50,40 +49,15 @@ export const lastAutoCheck = () => last;
 /** 现在没有检查在进行（测试等启动那一次做完用） */
 export const autoIdle = () => !running;
 
-/** 手机用的模型能不能用：能 = null，否则是原因（只给日志 / 测试看，不打扰用户） */
-function modelProblem() {
-    if (endpointsLoading()) return '接口列表还在读';
-    if (endpointsUnavailable()) return '接口列表读不出来';
-    const ref = phoneModelRef(phoneMem.record, state.chatModel);
-    if (!ref || !endpointById(ref.endpoint)) return '手机用的模型没配好';
-    return refProblem(ref);
-}
-
 /**
  * 现在能不能自动发一个请求（不看主动消息的总开关）：能 = null，否则是原因。每个请求之前都查一遍。
  * 朋友圈的轮次只看它（2026-11-29：主动消息的总开关不管朋友圈）；主动消息和日历事项再加上总开关（gate）。
+ * 判断本身在 phone-gen.js phoneAutoBlocked（2026-12-07 收成一份：只读 / 停止保存 / 正在恢复、手机正忙、用户消息在排队、RP 生成 / 切存档、模型没配好）。
  */
-function baseGate() {
-    return phoneWriteBlocked()
-        ?? (isPhoneBusy() ? '手机正在回复' : null)
-        ?? (phoneQueued() ? QUEUED : null)
-        ?? (ui.busy ? 'RP 正在生成' : null)
-        ?? (ui.switching ? 'RP 正在切换存档' : null)
-        ?? modelProblem();
-}
+const baseGate = () => phoneAutoBlocked();
 const OFF = '主动消息的总开关关着';
-/** 用户在手机 Chat 里发的消息在排队等回复（2026-12-03，phone-gen.js replyQueue）：排着的优先，自动请求这次不发（和「手机正在回复」一样停下整次检查） */
-const QUEUED = '有用户发的消息在排队';
 /** 主动消息 / 日历事项的请求之前：baseGate + 总开关 */
-function gate() {
-    return phoneWriteBlocked()
-        ?? (isPhoneBusy() ? '手机正在回复' : null)
-        ?? (phoneQueued() ? QUEUED : null)
-        ?? (ui.busy ? 'RP 正在生成' : null)
-        ?? (ui.switching ? 'RP 正在切换存档' : null)
-        ?? (!autoSettings(phoneMem.record).on ? OFF : null)
-        ?? modelProblem();
-}
+const gate = () => phoneAutoBlocked({ master: true });
 
 /**
  * 现在有哪些会话能进轮换（会话 id；按目录算，不用把会话整条读出来）：私聊好友 + 群聊（2026-11-30 拉群：群整体当一个会话加入同一个轮换、共用每日次数）。

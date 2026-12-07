@@ -620,7 +620,8 @@ export {};
 //   不在原页面里转可写（新页面先拿锁再从存储读，不带旧内存状态）。为什么：后台被冻结的只读页面排在队列里会拿走在写页面重载时放出的锁，前台新页面就一直只读。
 //   顶走写入权（steal，2026-12-02，用户定的；允许丢掉被顶页面正在保存 / 生成的东西）：
 //     · 只有两种情况 steal：点了「更新」的页面重新加载出来（pwa-ui.js startUpdate 打标记）、用户在只读提示里点「在这里用」并确认（writer-takeover.js）。
-//       标记在 sessionStorage 'smalltalk.stealOnBoot'（{at, why}，一分钟内有效），新页面启动时读到立刻清掉；ifAvailable 重试到时限还拿不到、页面又看得见，才用 {steal: true}。
+//       标记在 sessionStorage 'smalltalk.stealOnBoot'（{at, why}，一分钟内有效），同一键在 localStorage 里也放一份当退路（20 秒有效，writer-takeover.js LOCAL_TTL_MS：
+//       系统 WebView 类浏览器点「更新」重新加载会换一个新 WebView，sessionStorage 不跟过去；localStorage 那份只有看得见的页面才读走），新页面启动时读到立刻清掉；ifAvailable 重试到时限还拿不到、页面又看得见，才用 {steal: true}。
 //       普通的打开 / 刷新不 steal；后台被重载的页面不 steal。两个页面不会自动互相顶（只有上面两种情况 steal，且每次加载最多一次）。
 //     · steal 来的、或正常拿到锁的页面，读数据之前先 store.js claimWriter：把自己的写者令牌写进键 'writer'（steal 时一定写；平时只在有旧值时换掉）。
 //     · 被顶的页面（archive.js writerLockLost；入口：持锁请求的 Promise 以 AbortError 拒绝，或存储层发现令牌对不上）同步地：
@@ -1533,9 +1534,9 @@ export {};
  * Settings 里装着原来右侧面板的「杂项」页（src/ui/tab-misc.js；index.html 的 #tab-misc 节点在启动时被挪进来），所以备份、主题、手动模式等的存储行为和以前完全一样，手机壳自己仍不存任何东西。
  *
  * phone.js：initPhone()（app.js 启动时调一次；建好 #phone 挂在 body 末尾，接上顶栏 #phone-toggle）、
- *           openPhone() / closePhone() / togglePhone()（顶栏手机图标）、homebarTap()（底部 home 条：应用里 → 桌面，桌面 → 锁屏，锁屏 → 不动；不收起手机，2026-12-02）、isPhoneOpen()、phoneView()（'lock' | 'home' | 应用 id）。
+ *           openPhone() / closePhone() / togglePhone()（顶栏手机图标）、isPhoneOpen()（底部的 home 条已经没有了，2026-12-03：回桌面靠应用标题栏的返回、后退键、顶栏手机图标；「回到锁屏」没有入口，homebarTap 已删）、phoneView()（'lock' | 'home' | 应用 id）。
  *           #phone 一直在 DOM 里，收起只是 data-open="0"；里面的 .ph-persist 是给以后的音乐播放器留的常驻层。
- * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单，顺序即桌面的默认排列：Settings、Reading、Music、Clippings、Meetup、Chat，2026-12-02；用户可以拖动改，见下）、buildAppView(app, goHome)（一个应用的画面）。
+ * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单，顺序即桌面的默认排列：Settings、Reading、Music、Clippings、Meetup、Chat（2026-12-02）、Ideas（2026-12-05 加的第 7 个）；用户可以拖动改，见下）、buildAppView(app, goHome)（一个应用的画面）。
  * statusbar.js：createStatusBar({lockTime, lockDate})（时间 / 信号 / 电量，都只读浏览器当下的状态）。
  * icons.js：icon(name) → <span class="ph-ico">（内联 SVG 线条图标）。
  *
@@ -1608,8 +1609,11 @@ export {};
  * 'phone'：手机这一层的小记录。第一次写（建第一个聊天预设 / 传第一个表情 / 换壁纸 / 选手机用的模型 / 新建第一个会话）时才建。
  * @typedef {Object} PhoneRecord
  * @property {1} v                              形状版本（以后要整体换形状时用；现在只认 1，读到别的数字照「不认识的字段」处理、整条按 1 读，不报错）
- * @property {ChatPreset[]} [presets]           用户的聊天预设（【内容】）。没有 = 只有内置默认那一份。顺序 = 「预设」页下半节的显示顺序
- * @property {PhoneStickerMeta[]} [stickers]    表情库目录（【内容】）：名字、描述、对应哪张图。图片字节在 'phoneimg:<id>'。顺序 = 表情面板的顺序
+ * @property {ChatPreset[]} [presets]           聊天预设库（【内容】）：用户新建 / 复制 / 导入的，加上改过的 'default'。没有 = 只有内置默认那一份。顺序 = 预设库列表的显示顺序（2026-12-05 起是库，见文件末尾「补记」B）
+ * @property {string} [defaultPresetId]         全局默认用哪一套聊天预设（【设置】，进备份）。默认 'default' 时不写；指向的那套不在库里 = 丢掉（补记 B）
+ * @property {{sticker?: false, transfer?: false, takeout?: false, appoint?: false, avatar?: false, moment?: false, member?: false, webImage?: false, webPage?: false}} [rules]
+ *                                              「规则」九个开关（【设置】，进备份）。只写关掉的，全开 = 不写这个键（补记 A）
+ * @property {PhoneStickerMeta[]} [stickers]    表情库目录（【内容】）：名字、可选的文件夹 folder 和链接 url、对应哪张图。图片字节在 'phoneimg:<id>'（有 url 的没有本机图）。顺序 = 表情面板的顺序
  * @property {{lock?: string, home?: string, chat?: string}} [wallpaper]   三张壁纸（用户定的）：锁屏 lock、桌面 home、聊天背景 chat（2026-11-29 加的，所有会话共用一张），
  *                                              值是 'phoneimg:<id>' 的 id。各自可以没有 = 用主题自带的 CSS 壁纸；
  *                                              都没有 = 不写这个键。【算「设置」】（见「备份和恢复」）。可以是动图（见 PhoneImage）。三个位置的规则完全一样（phone-data.js WALLPAPER_SLOTS）
@@ -1639,9 +1643,9 @@ export {};
 
 /**
  * 聊天预设：我们自己的小格式（不是酒馆预设，不在酒馆预设上加东西——酒馆预设要原样导出回酒馆）。纯逻辑 src/phone-data.js。
- * 编辑界面（2026-11-29 实际做成的样子）：在 Chat 应用 →「Me」→「聊天预设」，界面上【只有默认那一份】，不能新建 / 改名 / 删除
- *   （数据层 saveChatPreset / deleteChatPreset / PhoneSession.presetId 仍支持多份，留给以后）；「最多带几条历史」（history）在 Me 首页单独一行可改。
- * 一个会话用哪个预设：PhoneSession.presetId。
+ * 编辑界面（2026-12-05 起）：Chat 应用 →「Me」→「聊天预设」是一个【预设库】——新建 / 复制 / 改名 / 编辑 / 导入 / 导出 / 删除，「默认聊天预设」不能删（可以恢复出厂）；会话右上角菜单「聊天预设」给这个会话单独选一套。
+ *   （2026-11-29 最初只有默认那一份、不能新建；那一版的说法作废。契约在文件末尾「补记」B。）「最多带几条历史」（history）在 Me 首页单独一行可改。
+ * 一个会话用哪个预设（解析链，phone-data.js resolvePreset）：PhoneSession.presetId（在库里或是 'default'）→ PhoneRecord.defaultPresetId → 'default'。
  * @typedef {Object} ChatPreset
  * @property {string} id            我们生成的 id；'default' 是保留 id = 「默认聊天预设」（见下）
  * @property {string} name          给人看的名字（可重复；导入 / 恢复时撞名加「 (2)」，同 RP 预设）
@@ -1649,17 +1653,15 @@ export {};
  * @property {string} updatedAt     ISO（内容或名字改动时）
  * @property {string} system        系统提示的模板。宏照常替换（macros.js：{{char}} {{user}} {{description}} {{personality}} {{scenario}} {{persona}} 等），
  *                                  替换后连续三个以上的换行压成两个、去首尾空白（卡里空着的字段不会留下一串空行）
- * @property {string} format        「怎么回」的说明：告诉模型发短消息、一行一条、只输出聊天消息本身（不要状态栏 / 标签 / 代码块等）。只认一个我们自己的占位符 {{maxBubbles}}（换成下面那个数）
+ * @property {string} traits        「性子和习惯」（界面上这么叫，2026-12-03 加）：懂多少 / 脾气和底线 / 留意时间，默认 DEFAULT_TRAITS 三段。私聊和群聊都紧跟在 system 后面拼（私聊过宏、群聊原样）；空串 = 用户清空了，不拼；缺 / 不是字符串 = 默认（补记 C）
+ * @property {string} format        「怎么回」的说明：告诉模型发短消息、一行一条、只输出聊天消息本身（不要状态栏 / 标签 / 代码块等）。按需发（「发几条看这次想说多少……最多 {{maxBubbles}} 条，不要每次都发满」）。只认一个我们自己的占位符 {{maxBubbles}}（换成下面那个数）
  * @property {number} maxBubbles    一次最多几条（写进 format；切分时只当参考，见 SplitReply）。整数 1–12，默认 5
- * @property {boolean} stickers     让不让模型发表情（默认 true）。true 且表情库不空时，拼提示时加上 stickerHint
- * @property {string} stickerHint   怎么告诉模型有哪些表情。只认 {{stickers}} 一个占位符（换成表情名字用顿号连起来的列表；描述不发，用户定的）
+ * （stickers / stickerHint / webImage / webPage 四个字段【不在预设上了】：表情提示是固定常量 phone-data.js STICKER_HINT，三个开关搬进了 PhoneRecord.rules；预设上读到这四个键就丢，不当未知字段保留。）
  * @property {number} history       最多带最近几条气泡（PhoneMessage 条数，不是轮数）。整数 0–2000，默认 300（用户定的：短消息字很少，40 太短）
  * @property {number} contextTokens 这次请求的上下文上限（估算 token，tokens.js），给回复留 params.max_tokens（没有就留 400）。整数 1000–2000000，默认 200000（2026-11-29 从 16000 调大，当保险丝用，界面上没有输入框；
  *                              存下来的值等于旧默认 16000 的读入时按新默认处理）。
  *                                  超了从最老的气泡开始丢（只影响这一次发送）；系统提示本身就超了 → 只发系统提示和最新的一条用户消息，并在界面上提示
  * @property {boolean} timeHint     在最后加一句「现在是几月几日 星期几 几点几分」（默认 true）。放在【最后】而不是系统提示里：放前面会让接口的前缀缓存每分钟断一次
- * @property {false} [webImage]     「让对方可以发网上的图片」（角色搜图，见本节末尾）。默认开：不写字段 = 开，只在关掉时写 false（默认值不写字段）
- * @property {false} [webPage]      「发链接时让对方看网页内容」（发网址，见本节末尾）。同上
  * @property {{temperature?: number, top_p?: number, frequency_penalty?: number, presence_penalty?: number, max_tokens?: number, top_k?: number, min_p?: number, repetition_penalty?: number}} params
  *                                  采样参数，原样当 generate 的 params（openai-shared.js pickParams 白名单，命令行类接口忽略）。默认 {temperature: 0.9, max_tokens: 400}
  *   以后加的（这一步不做，读到就原样保留）：proactive（主动消息的开关 / 每日上限 / 间隔）、moments（朋友圈每日上限）、group（拉群时的格式说明）、
@@ -1677,8 +1679,8 @@ export {};
  * 内置默认预设的内容（中文；phone-data.js DEFAULT_CHAT_PRESET）：
  *   system:
  *     你是{{char}}，正在用手机和{{user}}发消息聊天。
- *     按{{char}}的设定、身份和经历判断自己对某个话题了解多少：设定里不懂的领域，就像真人一样说不知道、不确定，或者凭印象随口说两句，不要给出超出角色水平的专业完整回答。（2026-11-29 加的，用户要的：角色不该全知全能）
- *     （存下来的默认预设里 system 恰好等于加这句之前的旧默认原文 = 没改过，读入时换成现在的；改过的原样不动。phone-data.js LEGACY_SYSTEMS）
+ *     （2026-12-03 起「懂多少 / 脾气 / 留意时间」那几句不在 system 里了，归 traits；system 只剩这一行加下面「关于」两段的框架。）
+ *     （存下来的预设里 system 恰好等于以前出过厂的三版原文之一 = 没改过，读入时换成现在的、traits 另拿默认；改过的原样不动。phone-data.js LEGACY_SYSTEMS；format 同理 LEGACY_FORMATS。）
  *
  *     关于{{char}}：
  *     {{description}}
@@ -1693,9 +1695,9 @@ export {};
  *     不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。
  *     只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。
  *     （第三行 2026-11-29 加的：用户要求「只输出模仿真实聊天软件里会出现的消息」。没改过默认预设的人立刻生效；改过的（存了 'default'）是用户那时存下的样子，不跟着变。）
- *   stickerHint:
- *     可以发表情包：单独一行写 [表情:名字]，名字只能从这些里选：{{stickers}}。偶尔发就好，别每次都发。
- *   maxBubbles 5、stickers true、history 300、contextTokens 200000、timeHint true、params {temperature: 0.9, max_tokens: 400}
+ *   traits: DEFAULT_TRAITS（三段，原文见 phone-data.js）
+ *   （表情提示不在预设里：固定常量 STICKER_HINT =「可以发表情包：单独一行写 [表情:名字]，名字只能从这些里选：{{stickers}}。偶尔发就好，别每次都发。」）
+ *   maxBubbles 5、history 300、contextTokens 200000、timeHint true、params {temperature: 0.9, max_tokens: 400}
  */
 
 /**
@@ -1704,7 +1706,9 @@ export {};
  * @property {string} id        我们生成的 id（也是图片记录的 id）
  * @property {string} name      名字：模型输出 [表情:名字] 就按它找。规范化（phone-data.js cleanStickerName）：去首尾空白、压成一行、去掉 [ ] : ：、最长 40 字；
  *                              空了不收。库里不重名（上传 / 改名 / 导入时撞名：上传和改名拒绝并说明，导入和恢复加「 (2)」）
- * @property {string} [desc]    描述（可选，给自己看的「这个表情是什么意思」，最长 200 字；空 = 不写）。【不发给模型】（用户定的；PHONE_CHOICES.stickerDesc）
+ * @property {string} [folder]  文件夹（可选，一层，最长 30 字；没有 = 未分组）。【没有文件夹表】，文件夹由表情现算；不进提示（补记 G）
+ * @property {string} [url]     链接（可选，只认 http(s)、≤ 2000 字）：有 url 的表情【没有本机图】，显示时从这个网址加载（补记 G）。
+ * （desc「描述」2026-12 起没有了：读入时丢掉。）
  * @property {number} at        加进来的时间（毫秒）
  *
  * 读入容错：不是对象、没有 id、名字规范化后空了 → 丢掉；名字重复的后一个加「 (2)」；对应的 'phoneimg:<id>' 不在 → 照样留在目录里，显示成「图片丢了」，
@@ -1742,7 +1746,8 @@ export {};
  *                                   【固定进这个会话每次发送的提示】，作为「关于{{user}}」的内容（见 PhonePromptArgs.persona）；加好友时也作为第一个用户气泡写进去
  *                                   （之后那个气泡就是普通消息，删改不影响 intro；改 intro 走 setSessionOptions，也不动那个气泡）。
  *   （旧的 personaId——「用哪个人设」——2026-11-29 作废：读到就丢。手机里的身份改成 PhoneRecord.profile + intro。）
- * @property {string} [presetId]     用哪个聊天预设（ChatPreset.id）。【没有 = 'default'】（默认不写）
+ * @property {string} [presetId]     这个会话单独选的聊天预设（ChatPreset.id）。【没有 = 跟全局默认 PhoneRecord.defaultPresetId】；'default' 也是一个明确的选择、照留（补记 B / D）
+ * @property {string} [myName]       「我的姓名」（2026-12-03）：去首尾空白、最长 30 字，空 = 不写；设了就让提示里指代用户的名字改用它（补记 D）
  *   【没有世界书的字段】（用户定的：和 RP 是通的）：每次生成时按 books.js entriesForCard(卡, 卡 id, 额外世界书) 现算——卡自带的那本看它的整本开关，
  *   额外世界书看每本的启用开关和生效范围 / 绑定。RP 那边一改，手机下一次生成就跟着变。契约草案里的 worlds 字段读到就丢掉。
  * @property {string} [title]        会话名（可选；没有 = 显示卡名）
@@ -1758,7 +1763,7 @@ export {};
  *   卡从备份里回来了（同一个 id），会话自己就又能聊了。
  *
  * 规范化（normalizeSession，读档、恢复都走）：不是对象 / 没有 id → 整条当坏记录（界面列表里不出现，记录不删，同 RP 的坏存档）；
- *   cards 不是数组 → []（= 卡不在了的会话，见下）；里面不是非空字符串的丢掉、重复的只留一个；personaId（作废的）丢掉；intro 按上面的规则（不是字符串 = 没有）；presetId 不是非空字符串、或就是 'default' → 删掉（= 'default'，默认不写）；
+ *   cards 不是数组 → []（= 卡不在了的会话，见下）；里面不是非空字符串的丢掉、重复的只留一个；personaId（作废的）丢掉；intro 按上面的规则（不是字符串 = 没有）；presetId 不是非空字符串 → 删掉（2026-12-05 起 'default' 也照留，见补记 B）；myName 按上面的规则；
  *   worlds（旧的）丢掉；messages 不是数组 → []，坏消息丢掉（见 PhoneMessage）；favorites 按消息清洗（highlight.js storedHighlights + 下面的 phoneDoc），另外只留 whole 的（手机里没有「划一段」的入口，半段的当坏数据丢掉）；
  *   readAt 不是数字 → 最后一条消息的 at（全算已读，宁可少一个红点也不要一屏假未读）。
  */
@@ -1778,6 +1783,7 @@ export {};
  *                                发给模型时：id 找得到就用它【现在】的名字拼「[表情:名字]」（改过名也对得上），找不到就用 content 原样
  * @property {string} [from]      说话人（CardRecord.id）。单聊不写（= cards[0]）；拉群时写
  * @property {string} [image]     图片气泡（2026-11-29 加的，见本节「发图片」）：'phoneimg:<id>' 的 id。只在用户的气泡上出现；content 固定是「[图片]」（PHOTO_TOKEN）
+ * （2026-12 起还有可选的 received / pic / unseen / notice 四个字段：转账和外卖的领取时间、外卖配图网址、「请求发出后用户新发的消息」、群通知条。形状和读入规则见文件末尾「补记」E。）
  * @property {{q: string, thumb?: string, full?: string, page?: string, title?: string}} [webimg]   角色搜图的气泡（2026-11-29，见本节末尾「角色搜图」）：只在 assistant 的气泡上；
  *                                content 是「[图片:关键词]」原文。q = 关键词；thumb = 搜到的缩略图地址、full = 原图地址、page = 维基共享资源的文件页、title = 标题；没有 thumb = 没搜到
  *                                （显示成一句文字）。和 image 是两回事：这里没有本机存储的图，只有网址
@@ -1847,9 +1853,9 @@ export {};
  *                                         RP 的人设（名字和描述）【一概不读】（2026-11-29 用户定的：手机和 RP 的人设分开；手机里的身份只看 profile 和 intro）
  * @property {PhoneMessage[]} messages     这个会话的全部消息（含刚加的用户气泡）
  * @property {WorldEntry[]} worldEntries   这张卡这次参与扫描的条目 = books.js entriesForCard(卡, 卡 id, state.books)（和 RP 的 allEntries 同一条规则）
- * @property {{id: string, name: string, desc?: string}[]} stickers   表情库（preset.stickers 为 false 时调用方传 []）。只把名字发给模型（用户定的）
+ * @property {{id: string, name: string, desc?: string}[]} stickers   表情库（PhoneRecord.rules.sticker 为 false 时调用方传 []）。只把名字发给模型（用户定的）
  * @property {WorldInfoSettings} [wi]      世界书扫描设置（调用方给 effectiveWiSettings(state.wi)，和 RP 共用扫描深度）
- * @property {boolean} [webImage]          角色搜图开着（调用方给 preset.webImage !== false）：系统提示里「怎么回」之后拼一条固定的规则（phone-web.js WEB_IMAGE_RULE）。不给 = 不拼，请求和以前逐字节一致
+ * @property {boolean} [webImage]          角色搜图开着（调用方给 ruleOn(record, 'webImage')，2026-12-05 起开关在 PhoneRecord.rules）：系统提示里「怎么回」之后拼一条固定的规则（phone-web.js WEB_IMAGE_RULE）。不给 = 不拼，请求和以前逐字节一致
  * @property {{url: string, text?: string, pending?: true}[]} [webPages]   发网址：这一批用户气泡里的网址的抓取结果，附在【最后一条用户消息】后面（只这一次请求；phone-web.js pagesBlock）。
  *                                         text 有 = 抓到了；没有 = 没抓到（附一句「链接没能打开，不要编造」）；pending = 「拼装」里的占位「[链接：这次会抓取网页内容发给模型]」。不给 / 空 = 不附
  * @property {Record<string, any>} [globalVariables]   宏能读的全局变量（调用方给 state.variables.global 的【副本】）
@@ -1868,7 +1874,7 @@ export {};
  *   3. 世界书：scanWorldInfo({entries: worldEntries, chat: 第 2 步的历史, settings: wi, substitute})。
  *      before / after / anTop / anBottom 的内容依次拼成一段，放进系统提示（见第 4 步）；position 4（@深度）按 depth / role 插进历史（同 RP：同 depth 同 role 合成一条，
  *      深度按第 2 步合并之后的消息数；深度超过历史条数的放在历史最前面）；扫描深度数的也是合并之后的条数；示例对话（5 / 6）丢掉；outlet（7）只给宏 {{outlet::名字}} 用。
- *   4. 第一条 system = substitute(preset.system)（压空行） + 世界书那一段（有才加，前面空一行） + format（{{maxBubbles}} 换好） + stickerHint（preset.stickers 为真且 stickers 不空才加，{{stickers}} 换好）。
+ *   4. 第一条 system = substitute(preset.system)（压空行） + 世界书那一段（有才加，前面空一行） + traits（有才加，2026-12-03）+ format（{{maxBubbles}} 换好） + 表情提示（固定常量 STICKER_HINT；rules.sticker 开着且 stickers 不空才加，{{stickers}} 换好）+ 各条固定规则（fixedRules，受 PhoneRecord.rules 管）。
  *   5. 历史（含第 3 步插进去的 @深度 条目）。
  *   6. 最后一条 system（timeHint 为真或有 extras 时才有）：「现在是 2026年11月28日 星期六 21:03。」+ extras 每项一行「label：text」。
  *      时间按 now 的本地时间写，自己拼字符串，不靠宏。
@@ -2070,7 +2076,7 @@ export {};
 //
 // 两件事都是「页面直接向第三方请求」：不经本地服务端、不带任何 key / cookie / referrer（fetch 用 credentials: 'omit'、referrerPolicy: 'no-referrer'、不加自定义请求头）；
 // 离线缓存脚本对跨源请求本来就原样放行；页面没有内容安全策略（index.html、server.mjs、_headers 里都没有），所以没改任何放行。
-// 两个开关是聊天预设上的两个布尔（ChatPreset.webImage / webPage），默认开、关掉才写 false；放「Me」→「聊天预设」页（和「保留气泡数」「带上现在的时间」同一层）。
+// 两个开关是手机的全局设置 PhoneRecord.rules.webImage / webPage（2026-12-05 起；以前是聊天预设上的两个布尔），默认开、关掉才写 false；放 Me →「聊天设置」最下面的「规则」一节。
 //
 // ■ 角色搜图（普通聊天功能）
 //   角色在回复里单独写一行 [图片:关键词]（半角 / 全角冒号都认；整行恰好是它才算，夹在话里不算；「[图片]」没有冒号，是用户发的图片气泡，不混）。
@@ -2150,7 +2156,7 @@ export {};
 //        连着主动发了两批你都没回，就不再主动找你，直到你回了一条为止；
 //     5. 今天还没轮到过它（PhoneRecord.autoUsage.who 里没有它的会话 id）。
 //   排序（谁先轮到）：最后一条消息最近的排前面（最近聊过的优先），一样时按会话 id。取前「今天剩下的次数」个，一个一个问。
-//   次数：每天（按本地日期）最多问 PhoneRecord.auto.daily 次（默认 2，0–10，0 = 不做主动消息判断；约定照常）。按【请求次数】计，不管模型发没发、请求成没成功；
+//   次数：每天（按本地日期）最多问 PhoneRecord.auto.daily 次（默认 5，0–10，0 = 不做主动消息判断；约定照常。2026-12-03 起 daily 是【上限】，另有下限 dailyMin 默认 2，见补记 H）。按【请求次数】计，不管模型发没发、请求成没成功；
 //     【发请求之前先把次数和「今天轮到过它」落盘】（patchPhone 写成功才发；写不成就不发），刷新 / 崩溃不会让同一次判断再花一次钱。翻日（本地日期变了）自动从 0 算。
 //   请求：和平时一样的提示 + 历史（同一个 phoneReply、同一套 key 规矩、同一个模型），只是最后那条 system 的末尾多一段说明（AUTO_NOTE_PROACTIVE：现在几点、可以主动发，也可以只回一行 [不发]）。
 //     自动请求【不抓网页、不带图】（发网址 / 发图片只认用户刚发的那一批，自动请求不是用户发的）；角色照常可以写 [图片:关键词]（角色搜图开着就去搜）。
@@ -2189,10 +2195,12 @@ export {};
 //   - 清空聊天记录（clearMessages）、删除好友（deleteSession）时约定跟着没。
 //
 // ■ 数据
-//   PhoneRecord.auto       {off?: true, daily?: number}   主动消息的总开关（off: true = 关；默认开，不写）和每天的判断次数（默认 2 不写；整数 0–10，夹到范围）。
+//   PhoneRecord.auto       {off?: true, daily?: number, dailyMin?: number, moments?: 0, react?: false, keep?: number}   主动消息的总开关（off: true = 关；默认开，不写）、每天【最多】问几次 daily（默认 5 不写；整数 0–10，夹到范围）、
+//                          每天【至少】真的发几次 dailyMin（默认 2；夹在 0…daily；今天发了的次数 autoUsage.sent 不到它时说明用强制版、不给 [不发]）。moments / react / keep 是朋友圈的三样设置，见「朋友圈」和补记 H。
 //                          【当前选择】（行为开关，同 CLAUDE.md「当前选择（当前用哪个、界面偏好、行为开关）」）：存本机、不进备份、恢复时不动、空浏览器 = 默认（开、2 次）。
 //                          两样都是默认值 = 不写这个键。总开关关着 = 主动消息和约定都不触发、平时的请求里也不拼约定规则。界面在 Me →「聊天设置」→「自动消息」。
-//   PhoneRecord.autoUsage  {day: 'YYYY-MM-DD'（本地日期）, used: number, who?: string[], appts?: number}   今天已经问了几次、问过谁（会话 id，最多 50 个）、约定触发了几次请求（appts，2026-11-29）。
+//   PhoneRecord.autoUsage  {day: 'YYYY-MM-DD'（本地日期）, used: number, sent?: number, who?: string[]}   今天已经问了几次、今天角色「真的发了」几次（sent：主动消息真写入了气泡、刷朋友圈那一轮真发了帖才算，> 0 才写）、问过谁（会话 id，最多 50 个）。
+//                          （appts——约定每天的次数——2026-11-30 随约定一起废了，读到就丢。）
 //                          【当前状态】：不进备份、恢复时不动；只在真的要发一次主动消息判断之前写；翻日后第一次要发时整个换成新的一天。没用过 = 不写。
 //   PhoneSession.autoMsg   false = 这个好友的主动消息开关关了（会话右上角菜单「主动消息」；默认开，不写）。关着时它的约定也不触发、平时请求里不拼约定规则。
 //                          跟着会话进备份；判重签名（sessionSig）不看它。
@@ -2357,7 +2365,7 @@ export {};
 //   标记行（角色在回复里单独写一行；和约定标记一样：永远不显示成气泡、写到一半也不显示、格式不对整行丢掉；半角全角括号冒号、【】都认；一次回复只认第一个格式对的）：
 //     [换头像:描述]       用这个会话里用户最近发的一张图片气泡的图（从末尾往前最近 30 个气泡内；找不到就什么都不做）。描述由角色顺手写，可以空：[换头像]
 //     [搜图换头像:关键词]  走角色搜图那条路（自定义接口 → 必应 → 维基）搜一张，下载下来存（credentials omit、no-referrer、cors、15 秒、≤ 8 MB）；搜不到 / 下载不了就什么都不做。描述 = 关键词。
-//                         「让对方可以发网上的图片」（ChatPreset.webImage）关着时无效。用户自己加的接口给的图床多半不回跨域头，下载不了 = 什么都不做
+//                         「让对方可以发网上的图片」（PhoneRecord.rules.webImage）关着时无效。用户自己加的接口给的图床多半不回跨域头，下载不了 = 什么都不做
 //     [换回头像]          删掉聊天头像，回到角色卡的头像（本来就没有 = 什么都不做）
 //   执行时机：平时的请求（不是 auto）、回复里写下了至少一个气泡时，和气泡【同一次写】（appendReply 的 avatar）。回复只有标记没有字 = 当空回复，什么都不做。
 //   规则文字（phone-avatar.js avatarRule，平时的请求在系统提示里约定规则之后拼；固定的字，只随 webImage 开关有两种）：
@@ -2383,7 +2391,7 @@ export {};
 
 // ───────────────────────────── 朋友圈（Moments）（2026-11-29；纯逻辑 src/phone-moments.js，存储 src/ui/phone/moments-store.js，请求 src/ui/phone/moments-gen.js，调度并进 src/ui/phone/phone-auto.js） ─────────────────────────────
 //
-// 这一步只有数据层、提示拼装、生成和调度，【没有界面】（Chat 应用的 Moments 栏还是占位；界面要用的函数见 moments-store.js 的导出）。
+// （这一步当时只有数据层、提示拼装、生成和调度；界面后来做了：chat/moments.js。以下契约仍有效，后面加的 to / mention / @ 见文件末尾补记 J。）
 // 又是一个会自动花模型额度的功能，所以第一条规矩和主动消息一样：「绝不多发」，比功能完整更重要。
 //
 // ■ 谁参与、谁看得见什么
@@ -2394,12 +2402,12 @@ export {};
 //
 // ■ 存储：'phonemoments' → MomentsRecord（IndexedDB smalltalk / kv；和别的手机键并列；第一次真写东西才建；记录空了删键）
 //   {v: 1, posts?: MomentPost[], readAt?: number, rounds?: {day, used, who?: 卡 id[]}, lastRound?: {[卡 id]: 毫秒}, roundAt?: number,
-//    pending?: {kind: 'react'|'reply', cardId, postId, commentId?}[]}
+//    pending?: {kind: 'react'|'reply'|'mention', cardId, postId, commentId?}[]}
 //   MomentPost {id, by: 'me'|卡 id, text, at,
 //     images?: 'phoneimg:<id>' 的 id[]（只有用户的帖子；最多 9 张，处理规则同发图片 imagePlan kind 'photo'）,
 //     webimg?: {q, thumb?, full?, page?, title?, src?}（只有角色的帖子；同 PhoneMessage.webimg：现搜不存、只有关键词和地址，读入时 phone-web.js cleanWebImg 清洗）,
 //     vis?: 卡 id[]（只有用户的帖子；没有 = 所有好友；[] = 谁都看不见）,
-//     likes?: {by, at}[]（同一个人只有一个）, comments?: {id, by, text, at, re?: 回复的那条评论的 id}[]（按时间排）}
+//     likes?: {by, at}[]（同一个人只有一个）, comments?: {id, by, text, at, re?: 回复的那条评论的 id, to?: 'me'|卡 id（被回复者，2026-12-05，补记 J）}[]（按时间排）}
 //   【内容】：posts。【当前状态】（只在本机、不进备份、恢复时不动）：readAt（朋友圈已读到哪）、rounds（今天轮了几次「刷朋友圈」、轮到过谁）、
 //     lastRound（每张卡上一次轮到的时间，轮换用）、roundAt（上一轮的时间，两轮之间的间隔用）、pending（还没发的回应请求）。
 //   上限（phone-moments.js 的常量）：帖子最多 MAX_POSTS（200；用户可在设置里改，auto.keep）条、每条最多 MAX_COMMENTS（50）条评论——【写的时候】裁（capMoments，丢最老的），
@@ -2410,7 +2418,7 @@ export {};
 //   没用过朋友圈 / 没有好友的人：没有这个键（有好友后，每天的自动轮次第一次真发请求时会建这个键：要先把轮次落盘）。
 //
 // ■ 设置（PhoneRecord.auto 上，和主动消息的设置同一处；【当前选择】：存本机、不进备份；默认值不写）
-//   moments?: 0–10   每天最多几个角色轮到一次「刷朋友圈」，默认 2（不写）；0 = 关（朋友圈自己的开关就是它）
+//   moments?: 0     自动「刷朋友圈」的开关（2026-12-03 起）：只认 0 = 关；别的（含以前存的 1–10）一律当开，默认开、不写。开着 = 每个好友每天最多一轮，没有每天总轮数；两轮之间至少 30 分钟
 //   react?: false    用户发帖 / 评论之后让好友回应，默认开（不写）；关着时用户在朋友圈的操作【一个请求都不发】
 //   keep?: 20–2000   朋友圈最多保留多少条帖子，默认 200（不写；phone-auto.js MOMENTS_KEEP_*）。只在【写朋友圈时】裁（capMoments(rec, keep)），改小设置那一刻不删帖子
 //                    恢复备份后帖子总数超过它时，恢复在同一次写里把它调高到刚好容得下（≤ 2000，phone-backup.js planPhoneImport；摘要里说一句）——
@@ -2471,25 +2479,24 @@ export {};
 // ■ 未读（phone-moments.js momentsUnread；moments-store.js momentsUnreadCount / markMomentsRead）
 //   算未读：角色发的新帖、角色给用户的帖子点的赞 / 写的评论、角色回复用户的评论（at > readAt）。角色之间互相评论 / 点赞不算（不是冲着用户来的）。
 //   也算进 phone-store.js unreadTotal()（Chat 图标 / 顶栏手机图标的角标）。标已读：readAt = 现在和最新一件事里晚的那个。
-//   回应一次出现（2026-11-30 用户定的）：用户发帖 / 评论后的这一批回应全部结束之前（清单里还有、或还有一个在路上），界面上（listMoments、未读数）压着这批新到的
-//     别人的赞和评论不显示、角标不亮，全部结束后一次出现；数据照常随到随存，发给模型的不受影响，刷新后照常显示（moments-store.js「回应一次出现」）。
+//   回应的显示（2026-12-03 改：到一个显示一个）：用户发帖 / 评论后别的好友的赞和评论【随到随显示】（原来 2026-11-30 定的「压着、全部结束后一次出现」作废）；数据照常随到随存，发给模型的不受影响。
 //     时间线顶上原来那条「好友正在看你的朋友圈（还剩 N 个）· 停止」小条去掉了（stopReactions 留着）。角色卡删掉的好友显示「还不是好友」。
 //
 // ■ 所有会发请求的路径、各自的上界和挡着多发的检查
 //   A. 自动轮次（唯一不是用户亲手触发的）：phone-auto.js runAutoCheck 的第 3 步（在约定、主动消息之后），检查时机和主动消息完全一样（启动就绪后一次、回到页面 ≥ 10 分钟一次），不另起检查。
-//      每次检查最多一轮；轮到谁在本地决定（phone-moments.js roundCandidates，不花钱）：今天还有剩下的轮次、距上一轮 ≥ MOMENTS_ROUND_GAP_MS（2 小时，一天的几轮散开）、
+//      每次检查最多一轮；轮到谁在本地决定（phone-moments.js roundCandidates，不花钱）：朋友圈自动轮次开着（auto.moments 不是 0）、距上一轮 ≥ MOMENTS_ROUND_GAP_MS（30 分钟，每次检查最多一轮、几个好友的轮次散开）、
 //      单聊且卡还在、加好友满 MOMENTS_FRIEND_MIN_AGE_MS（2 小时）、今天还没轮到过它；最久没轮到的优先（从没轮到过的最先），一样按卡 id。
 //      发之前：baseGate（只读 / 停止保存 / 正在恢复、手机或 RP 正在生成 / 切换存档、手机用的模型没配好；【不看】主动消息的总开关）、用户发帖的回应还在排队时这次不轮；
 //      然后【先把轮次落盘】（moments-store.js bumpRoundCount：rounds +1、记下轮到了谁和时间，写成功才发）。请求失败 / 回复是空的也算这一轮（不重试）。
 //      它的回复（新帖、评论）【不触发任何别的请求】（不链式：别的角色只在自己的轮次里才会看到它）。
-//      【最坏情况下一天自动发的朋友圈请求 = 每天轮次（≤ 10，默认 2）】（「两轮之间至少 2 小时」只会让它更少）。刷新 / 崩溃不会多发（计数先落盘）。
+//      【最坏情况下一天自动发的朋友圈请求 = 好友数】（2026-12-03 起每个好友每天最多一轮、没有总轮数上限，花费随好友数涨——用户知道；「两轮之间至少 30 分钟」只会让它更少）。刷新 / 崩溃不会多发（计数先落盘）。
 //   B. 用户发帖后的回应（用户亲手触发，不算每日轮次）：publishPost 在写帖子的【同一个事务】里把「看得见它的好友」写进待发清单 pending（最多 REACT_MAX_TARGETS = 30 个；
 //      反应开关关着 = 一个都不写）；界面在发布前用 reactionCountFor(visibleTo) 显示「会发 N 次请求」。之后 moments-gen.js drainReactions 串行发：
-//      每发一个之前先把它从清单里划掉（落盘成功才发）；手机或 RP 正在生成 / 接口列表还在读 → 每秒看一次、最多等 5 分钟，等不到丢掉剩下的；
+//      每发一个之前先把它从清单里划掉（落盘成功才发）；手机或 RP 正在生成 / 接口列表还在读 → 排队不设时限、忙就等（2026-12-03 起）；划掉之后才发现手机被占就放回队首（moments-store.js requeuePending）；
 //      只读 / 停止保存 / 正在恢复 / 模型没配好 / 反应开关关了 → 不发、丢掉剩下的；一个失败不影响下一个；失败不重试、不打扰（控制台一行）。
 //      用户可以中途停掉（stopReactions：清空清单，正在发的那一个是朋友圈的才停）。
 //      【页面刷新 / 崩溃后，清单里剩下的不续发】：第一次把记录读进来时丢掉（控制台记一行）——续发更贴心，但请求挂着时刷新的那一个可能已经花了钱，再发就是重复花钱。
-//      所以一条帖子最多 30 次请求，每个好友最多 1 次。
+//      所以 react 那种请求一条帖子最多 30 次、每个好友最多 1 次；2026-12-05 起评论里 @ 到的人另算（mention），一条帖子最坏 3V，见补记 J。
 //   C. 用户评论后的回应（用户亲手触发，不算每日轮次）：addMyComment 在写评论的同一个事务里最多排【1】个请求：
 //      回复的是某个角色的评论 → 那个角色；评论的是角色的帖子 → 发帖的角色；其余（在自己的帖子下自言自语）→ 不发。
 //      那个角色还得是现在的好友、看得见这条帖子、在这条帖子下还没说满 2 句（满了就不发请求）；反应开关关着不发。发的路径同 B。
@@ -2686,7 +2693,7 @@ export {};
 //     「所有好友」【不包含群】（eventFor）；Calendar 页「给谁」里能单独勾群（显示群名和群头像）。删群时给它的事项去掉。
 //     备份恢复：群会话换新 id，planPhoneImport 给出「备份会话 id → 本机会话 id」（重复的映射到本机那个），日历里的 'g:' 按它换算；映射不到的原样（对不上任何群、不触发）。判重照旧（给谁换算后）。
 //   朋友圈：群不是朋友圈里的角色，不参与（成员各自作为好友照旧参与）。
-//   【每日上界不变】：主动消息每天最多 auto.daily 次（群和私聊合计，默认 2）；日历每次检查 ≤ min(对象数, 10) 次（多了几个群就多几个对象，仍受硬顶 10）；朋友圈不变。
+//   【每日上界不变】：主动消息每天最多 auto.daily 次（群和私聊合计，默认 5，另有下限 dailyMin 默认 2）；日历每次检查 ≤ min(对象数, 10) 次（多了几个群就多几个对象，仍受硬顶 10）；朋友圈不变。
 //
 // ■ 备份 / 恢复：群就是会话，跟着会话的路走（phone-backup.js）。
 //   判重签名 = canonical([cards（换算后）, messages 的 {role, content, at, from（换算后）}, 'group'])（多一个 'group' 标记，只剩一个成员的群不会和那张卡的私聊撞）；
@@ -2733,3 +2740,156 @@ export {};
 // ■ 后退只关界面，不额外写数据（生成中、只读标签页里也一样；写卡页的返回本来就会把攒着的开场白改动写下去，后退同它）。
 // ■ 加新的一层：能由状态算出来的，在 phone.js 的 onAppLayers 里登记、状态变了调 phoneNavChanged()；零散的开 / 关就用 pushLayer + done()。
 //   挂在 <body> 上的 .bk-overlay 弹框自动算，不用管。
+
+// ───────────────────────────── 2026-12 补记：手机这一路 12-03 ~ 12-05 加的契约（上面各节里和这里冲突的，以这里为准） ─────────────────────────────
+//
+// 这一大节是按代码现在的样子补的（原来这些改动只写在 docs/NOTES.md 里，types.js 落后了）。每一条都先读了代码；细节和测试清单仍以 docs/NOTES.md 对应小节为准。
+// 凡是新增字段，规矩同全文件：默认值不写字段、读入时坏数据只丢那个字段（不让手机打不开、不清别的东西）、不认识的字段原样保留。
+//
+// ■ A. PhoneRecord 上多了什么（phone-data.js normalizePhoneRecord，RECORD_KNOWN）
+//   presets / defaultPresetId：聊天预设成了【预设库】（见下面 B）。
+//   rules?: {sticker?, transfer?, takeout?, appoint?, avatar?, moment?, member?, webImage?, webPage?: false}
+//       「规则」九个开关（phone-data.js ALL_RULE_IDS）。【只写关掉的】，全开 = 没有这个字段；只认值恰好是 false 的项（normalizeChatRules）。
+//       读用 phone-data.js ruleOn(record, id)，写走 phone-store.js setChatRule(id, on)，界面在 Me →「聊天设置」最下面「规则」一节（每条一行：名字 + 开关 + 可展开的只读规则原文，文字不能改）。
+//       关掉一条的效果：① 第一条 system 里不拼那句（平时和所有自动请求一致，缓存前缀照旧相同）；② 对应的隐藏标记【不执行】（转账 [收款]、外卖 [收到外卖]、记日程的约定标记、
+//       换头像标记、[朋友圈点赞…] / [朋友圈评论…]、出入群标记；执行判断在 phone-gen.js）；webImage / webPage 关 = 不搜图 / 不抓网页；③ 显示层不变（splitReply 照旧把隐藏标记行去掉）。
+//       表情（sticker）关 = 调用方给 buildPhonePrompt 的 stickers 传 []（不发清单和写法）。
+//       为什么放全局、不放预设：有了多套预设之后，切预设不该让这些开关跟着变——它们是「程序认不认这种写法」，和角色怎么说话无关。
+//       旧数据（开关写在 'default' 预设的 stickers / webImage / webPage / rules 上，2026-12-05 以前）读入时一次性搬过来（legacyRulesFrom；记录上还没有 rules 才搬），
+//       搬完预设对象上不再有这些键（读到就丢，不当未知字段保留）。【算「设置」】：进整体备份（PhoneBackup.rules）、恢复到已有数据时并进那句「是否应用备份中的设置」的问话。
+//   defaultPresetId?: string   全局默认用哪一套聊天预设。默认 'default' 时不写；指向的那套不在库里 = 丢掉（= 'default'）。【设置】，同上进备份和那句问话。
+//   auto / autoUsage：见下面 H。
+//   （PhoneRecord 的 presets 里仍然只放「有正文的预设」；'default' 没改过时不在数组里，用内置常量。）
+//
+// ■ B. 聊天预设库（纯逻辑 phone-presets.js；读写 phone-store.js；界面 Me →「聊天预设」me-preset.js + 会话菜单「聊天预设」chat-room.js openPresetPanel）
+//   - 库 = PhoneRecord.presets（包括用户新建 / 复制 / 导入的）+ 内置的 'default'（「默认聊天预设」，不能删，可以「恢复出厂」= 删掉存下来的那一项）。不和 RP 预设（酒馆格式）互通。
+//   - 解析链（phone-data.js resolvePreset / effectivePresetId / globalPresetId）：会话的 presetId（在库里，或是 'default'）→ 全局默认 PhoneRecord.defaultPresetId → 'default'。
+//     会话上写了 presetId 但那套已经不在了 = 当作没写（读入时不清）。所有拼提示的地方（平时请求、主动消息、日历、成员变动后的接话、朋友圈三种、「拼装」只读页）
+//     都经 phone-gen.js phonePromptFor(session) 取预设：同一个会话永远拿到同一套，所以平时 / 自动请求的第一条 system 仍然逐字节一致。
+//   - 删除（deleteChatPreset → phone-presets.js deletePresetPlan）一个事务全成或全不成：从库里去掉；它是全局默认 → 全局默认改回 'default'；会话上 presetId 指着它的 → 清掉。
+//     「设为全局默认」只改 defaultPresetId，【不清】任何会话自己选的 presetId。
+//   - 单独导出 / 导入：{type: 'smalltalk-phone-preset', version: 1, name, preset: 正文字段}，正文字段只有 PRESET_BODY_KEYS = system, traits, format, maxBubbles, history, contextTokens, timeHint, params
+//     （没有 id / 时间 / 连接信息）；只认这个 type + version，别的（酒馆预设、RP 预设、表情包文件、坏 JSON）一律拒收；文件 ≤ 1 MB；导入时同名同内容跳过、同名不同内容自动加「 (2)」。
+//   - 备份：预设库算【内容】（恢复时并集；判重看内容签名 phone-backup.js chatPresetSig）；全局默认 id 和九个开关算【设置】。
+//   - 「默认聊天预设」的出厂内容里 stickerHint / stickers 没有了：表情提示是固定常量 phone-data.js STICKER_HINT（只认 {{stickers}}），开关在 rules.sticker；预设上读到旧的 stickers / stickerHint 就丢。
+//
+// ■ C. ChatPreset.traits（「性子和习惯」，2026-12-03）
+//   string，默认 DEFAULT_TRAITS 三段：按设定判断自己懂多少（不全知全能）/ 有自己的脾气和底线（要求不必有求必应）/ 留意时间（隔了多久、聊天记录里的「—— 过了多久 · 日期时间 ——」分隔行不是消息）。
+//   拼法（phone-prompt.js）：紧跟在开头那段 system 后面；私聊过宏（{{char}} 等）、群聊原样（群里是多个角色，所以默认文字不写 {{char}} / {{user}}，说「你」和「对方」）；空串 = 用户清空了，尊重，不拼；缺 / 不是字符串 = 默认。
+//   system 的默认回到只有框架；LEGACY_SYSTEMS 里是以前出过厂的三版原文，存下来的 system 恰好等于其中之一 = 没改过，读入时换成新默认（traits 另拿默认）；LEGACY_FORMATS 同理（format 改成「按需发、别每次发满」的说法）。
+//   分工（用户定的）：角色的性子 / 习惯归预设（用户看得见、改得了）；写约定、换头像这类「程序调用」的标记才归固定规则（fixedRules）。TIME_RULE / WILL_RULE 已删。`timeHint` 只管历史里的时间分隔行和最后一条 system 里的「现在是…」「这次对方隔了多久才回」。
+//
+// ■ D. PhoneSession.myName（「我的姓名」，2026-12-03；私聊群聊一样）
+//   string，去首尾空白、最长 MY_NAME_MAX（30）字；空 = 不写；非字符串 = 没有（phone-data.js cleanMyName）。随会话进备份（SESSION_KNOWN，不新增存储键）。
+//   设置处：添加朋友页、建群页第二步、会话菜单「我的姓名和介绍」（一次写入同时存 myName 和 intro：setSessionOptions）。
+//   提示：phonePersona(profile, intro, {myName}) 设了姓名时，所有指代用户的名字（{{user}}、群里用户发言行的前缀、朋友圈 / 群消息事件里的称呼）改用姓名，
+//   描述里「网名：A」那一行换成一句稳定的说明（网名只是显示名，怎么称呼由角色按关系定）；没设 = 提示逐字节不变。界面（会话列表、气泡、朋友圈）仍显示网名。
+//   PhoneSession.presetId：2026-12-05 起「没有 = 跟全局默认」；'default' 是一个明确的选择，也照留（全局默认换成别的套后，会话可以单独选回默认），所以读入时任何非空字符串都留着（phone-data.js normalizeSession）。
+//
+// ■ E. PhoneMessage 上的可选字段（MESSAGE_KNOWN；都默认不写）
+//   from?        说话人（卡 id）。单聊不写；群聊的 assistant 气泡写。
+//   received?    number（领取 / 确认时间，毫秒，有限正数）。只在转账气泡或外卖气泡上认（其它消息上读到就丢）。没领 = 不写。随会话进备份。
+//   pic?         string（http(s) 网址，cleanStickerUrl 清洗）。只在外卖气泡上认：卡片画出来时搜到的配图网址，只写一次（phone-store.js setTakeoutPic）、不进提示、加载失败不重搜。
+//   unseen?      string[]（消息 id）。只在 assistant 气泡上认：这批回复的请求发出去之后、写回之前，用户新写进会话的消息 id（请求里没有它们）。
+//                「这条用户消息是否已被回过」（发图「模型只看一次」、发网址「只附一次」）统一走 phone-queue.js freshUserMessages；有没看到的消息时最后一条 system 加 lateMessagesNote。
+//   notice?      {kind: 'join'|'removed'|'apply'|'left', cards: 卡 id[]}。只在 role 'system' 的消息上认（群通知条，见 I）。
+//   auto? / gen? / image? / webimg? / sticker?：见前面各节。
+//
+// ■ F. 转账和外卖气泡（都只是「一行原文 + 状态」，没有真的钱 / 订单）
+//   转账（纯函数 phone-transfer.js）：整条消息就是一行 [转账:金额] 或 [转账:金额 备注]（括号 / 冒号半角全角、【】、¥ / ￥ 都认）；金额 > 0、≤ 9999999、最多两位小数，备注 ≤ 30 字；不合法 = 普通文字。
+//     对方发的：点卡片 = 领取（receiveTransfer，写 received，不发请求）；我发的：角色回复里单独一行隐藏标记 [收款] = 把会话里最近一条还没领、我发的转账标成已领，和气泡在同一次 appendReply 写入里。
+//     发给模型的历史：没领 = 原文，已领 = 原文 +「（已收款）」。固定规则 TRANSFER_RULE（rules.transfer 开着才拼）。[收款] 只在平时的请求和重新生成里执行（自动请求、接话请求不执行），只看这次请求【看到了】的用户消息。
+//   外卖（纯函数 phone-takeout.js）：[外卖:物品及数量|金额|多久送达（分钟）|备注]，括号 / 冒号 / 竖线半角全角都认。物品是一个字符串（≤ 40 字）；金额同转账（可为空：解析结果就没有 amount）；
+//     分钟可省 = 30，写了必须是 1–600 的整数，否则整行当普通文字；备注 ≤ 30 字。最后可以再加一段「到付」：解析结果多一个 cod: true（货到付款，由收的人付钱；没写就没有这个键）。
+//     送达时刻 = 气泡 at + 分钟（【现算，不存】）；到点后才能确认收到（复用 received；receiveTakeout 里核对到点）；角色确认用隐藏标记 [收到外卖]：只对这次请求看到了的、我发的、已到点的、最早一单，
+//     同一次 appendReply 写入里标记（withTakeoutReceipt）。发给模型：原样一行，已确认的后面加「（已收到）」；不写「配送中 / 已送达」这类随时间变的状态（会破提示缓存）。
+//     规则文字 TAKEOUT_RULE（rules.takeout）；图用 web-image.js searchWebImage 在卡片画出来时现搜（webImage 关着不搜，搜不到用默认图标）。用户下单表单 takeout-form：每行物品 / 单价 / 个数、合计程序算、
+//     「闪送」（5–9 分钟随机）/「常规」（20–30 分钟随机）两个单选，下单时随机取分钟；底部「到付」。
+//   「+」面板（chat-room.js MORE_ITEMS，一项一条）：输入框左边只有一个「+」，展开后格子 表情 / 图片 / 转账 / 外卖；面板不进后退层栈。
+//
+// ■ G. 表情的 folder / url（PhoneStickerMeta；phone-data.js STICKER_KNOWN）
+//   folder?   string，一层，最长 30 字；没有 = 未分组（空 / 恰好是「未分组」都当没有）。【没有文件夹表】，文件夹由表情现算，空文件夹不存在；不进提示；恢复时「算重复」只比图 / url，不比 folder。
+//   url?      string，只认 http(s)、≤ 2000 字（cleanStickerUrl）。【有 url 的表情没有本机图】（从「名字:网址」列表导入的：.json / .txt / .docx，src/sticker-import.js 纯解析，不下载、不存图，显示时从网址加载，
+//             referrerPolicy no-referrer、loading lazy）；没有 url 的就是本机图（'phoneimg:<id>'）。取图的唯一入口 phone-store.js loadStickerImg。备份 / 导出里 url 表情只带 {name, folder?, url}、不带图，恢复按 url 去重。
+//   desc 已经没有了：读入时丢掉（STICKER_KNOWN 里留着它就是为了丢它）；旧备份 / 旧表情包文件里带 desc 的照常恢复、只是不读。发给模型的永远只有名字。
+//   单独导出的新格式（选中导出）：{type: 'smalltalk-sticker-library', version: 1, categories: [{name, content: [{name, url}]}]}，本机图的 url 是 data URL；整库「导出」仍是 smalltalk-stickers（图在文件里）。
+//
+// ■ H. 主动消息 / 朋友圈自动轮次的设置（覆盖上面「主动消息」「朋友圈」两节里写 2 次、写每天几轮的句子）
+//   PhoneRecord.auto  {off?: true, daily?: 0–10, dailyMin?: 0…daily, moments?: 0, react?: false, keep?: 20–2000}（phone-auto.js normalizeAutoSettings）：
+//     daily = 每天【最多】问几次，默认 5（AUTO_DAILY_DEFAULT）；dailyMin = 每天【至少】要真的发几次，默认 2，永远夹在 0…daily 之间（夹完等于默认就不写）。
+//     今天「发了」的次数（autoUsage.sent）还不到 dailyMin 时，主动消息那次请求的说明用【强制版】（不给 [不发] 这个选项；只改最后一条 system，前缀不变）。
+//     moments：只认 0 = 关；别的（含以前存的 1–10）一律当开，默认开不写。开着 = 【每个好友每天最多一轮】「刷朋友圈」，没有每天总轮数；两轮之间至少 30 分钟（MOMENTS_ROUND_GAP_MS）、一次检查最多一轮；仍不归主动消息总开关管。
+//   PhoneRecord.autoUsage  {day, used, sent?, who?}：sent（> 0 才写）= 今天角色「真的发了」几次——只有两类算：主动消息真写入了气泡、刷朋友圈那一轮真的发了帖（一次请求算 1）；只点赞 / 评论、回应用户的帖子 / 评论不算。
+//     跨天和 used 一起清零；只用来决定强制版，不参与「还能问几次」。【当前状态】，不进备份、恢复时不动。
+//   头像描述请求（describeMyAvatar）按【自动请求】的规矩：先落盘（记下问过哪张）再发、第一条 system 和历史与平时逐字节一致、不执行隐藏标记、有 3 分钟总超时（AUTO_TIMEOUT_MS，到点 abort 当失败、忙碌标记一定清）、
+//     发的时候占住手机的忙碌标记（phoneGen.busy）；手机忙 / 发送队列不空时它排在后面等（不插队）。界面上不出现任何提示。
+//
+// ■ I. 群聊补充
+//   - 群成员可以不是好友（2026-12-03）：候选 = 所有卡还在的卡，好友在前、未加好友的带小标记（phone-group.js groupCandidateList）。「是不是好友」【不另存】，永远按「有没有它的私聊会话」现算（phone-store.js groupCandidates）；
+//     群对象上没有好友标记。它只存在于群里：不进 Chats 好友列表、不生成私聊、不参与朋友圈和私聊的自动请求。删好友仍会把它从所有群里移出（原有行为）。
+//   - 群通知条：成员变动留一条居中的灰条，存成 role 'system' 的消息 + notice（见 E）。显示文字和提示里那一行都由「种类 + 成员现在的名字」现拼；content 只是写入时拼好的文字，给不认识 notice 的旧版本页面兜底。
+//     一次加几个人合成一条。建群 / 手动加人 / 移人各写一条；加人、移人之后发【一次】接话请求（不算每日次数、不执行隐藏标记、失败不重试）。删好友把它移出群时不写通知。
+//   - 演绎触发的出入群：群聊固定规则 MEMBER_RULE（rules.member）认 [踢出:名字]、[退群]、[拉进群:名字]、[申请进群:名字]；只在用户亲手发消息的那次回复里执行（自动请求、接话请求、重新生成都不执行），不另发请求；
+//     拉回 / 申请只认以前在过这个群的角色；一批最多 3 个，至少留 1 个成员；「申请」只是一条通知条，没有同意 / 拒绝。
+//   - 群成员只知道自己在群期间的群消息：group.spans = {卡 id: [[加入, 离开|null]]}（见前面「群消息进成员的私聊」）。
+//
+// ■ J. 朋友圈补充
+//   评论 MomentPost.comments[].to?: 'me' | 卡 id —— 被回复者（回复时和 re 一起写；不是回复不写；'me' 或非空字符串才留，坏的只丢这个字段；恢复时卡 id 换算）。读的地方一律走 phone-moments.js replyToOf(c, byId)：有 to 用 to，旧评论照旧按 re 现查。
+//   待发清单 pending 的 kind 多一种 'mention'：{kind: 'mention', cardId, postId, commentId}（commentId 必须有）。
+//   @名字：评论 / 回复内容里的 @名字（半角 / 全角 @；认好友的卡名和备注名，最长的优先，同名两张卡 = 拿不准、不认）；被点到的好友（现在的好友、不是写这条的人、看得见这条帖子、在这条帖子下还没说满 2 句）得一次请求。
+//     一条评论最多叫 2 个（MENTION_MAX）；角色在 round / react / reply 请求里写的评论，整次请求合计最多叫来 2 个（mentionJobs）。【mention 那次请求产生的动作不再往下触发】（moments-store.js applyActions 只在 kind !== 'mention' 时算 mentionJobs），
+//     所以最多触发别人一次；聊天里的 [朋友圈评论:…] 也不触发。受「让好友回应」开关管；不占主动消息次数、不算 sent；先划掉落盘再发、被占放回队首、刷新后不续发、3 分钟超时、失败不重试、不执行聊天类隐藏标记。
+//   一条用户帖子最坏的请求数：可见好友 V 个（≤ 30）各一次 react、每个最多再叫 2 个 mention = 3V；用户每条评论最坏 5 次。（上面「所有会发请求的路径」里写「每个好友最多 1 次」的，指 react 那一种。）
+//   回应的显示（覆盖上面「回应一次出现」）：用户发帖 / 评论后的回应【到一个显示一个】，不再压到全部结束后一次出现；排队不设时限（忙就等）；划掉之后才发现手机被占就放回队首（moments-store.js requeuePending）；刷新后不续发。
+//   聊天里让角色去点赞 / 评论：隐藏标记 [朋友圈点赞:编号] / [朋友圈评论:编号:内容]（不写编号 = 用户最新一条这个角色看得见的帖子）；帖子编号 = phone-moments.js postCode（帖子 id 的 FNV-1a 哈希取模 36⁴，4 位 base36，只由 id 决定）；
+//     朋友圈事件行都带「（编号 xxxx）」；只在用户亲手发的回复和重新生成里执行（applyChatMoments），不另发请求、不连锁；规则 MOMENT_CHAT_RULE / GROUP_MOMENT_CHAT_RULE（rules.moment）。
+//
+// ■ K. 手机发送排队（纯逻辑 phone-queue.js，实例 phone-gen.js replyQueue，发队列的是 chat-room.js pumpQueue；2026-12-03）
+//   - 整个手机同一时间仍然只有一个请求（phoneGen.busy）。别处在请求、或【本会话自己正在回复】时，用户点发送：不拦、不弹、没有「停止」按钮，气泡立刻写进会话，这个会话的回复请求排进队列，空下来自动发。
+//   - 每个会话最多一项（期间连发合成一次，轮到时按那一刻会话的全部内容拼提示）；先进先出；【只在内存里】——刷新、恢复备份、被顶走写入权（smalltalk:writer-lost）都清空、不补发；会话没了 / 只读 / 模型没配好时轮到了也悄悄丢掉。
+//   - 优先于所有自动请求：phone-auto.js 的 gate / baseGate、朋友圈回应的等待、成员变动后的接话、头像描述都把「队列不空」当成忙。排着的那次就是一次平时的回复（执行隐藏标记、带听歌、抓网址、带新图；不算每日次数）。
+//   - ↻ 和失败提示里的「重试」只要【本会话自己没在回复】就能点；别处忙时点了进队列，项带 {regenerate: true, batch: 点下去那一刻最后一批的消息 id}，轮到时核对最后一批，对不上就丢；排着时用户又发了新消息 → 降级成普通回复。
+//   - 界面上排队时没有任何提示（用户定的）。用户亲手发的请求没有总超时。
+//
+// ■ L. 气泡时间错开和时间观念（纯逻辑 phone-pace.js；2026-12-03）
+//   - 平时的回复（私聊、群聊、重新生成、成员变动后的接话）一批气泡按「读 + 打字」的节奏往后错开：第一条 = 收到 + 3–20 秒；之后每条 = 上一条 + 打字时间（2 秒 + 每字 0.3 秒，±25%，单条 ≤ 40 秒；表情 / 图片 / 搜图 / 通知条 2–3.5 秒）；
+//     群里换人再加 1–4 秒；一批总跨度（从收到那一刻算）≤ 3 分钟，超了按比例压缩。界面流式时照收到的样子显示，落盘写错开后的时间。
+//   - 时间单调：所有写入口（phone-store.js sendUserText / sendUserSticker / appendReply / 群通知）新气泡的时间 = max(现在, 会话最后一条 + 1 秒)（phone-pace.js paceFloor）。
+//     会话最后一条已经比真实时间超前 ≥ 5 分钟：新一批不错开、各贴着最后一条 +1 秒；超前 > 15 分钟当时钟异常、不跟。所以【气泡的 at 可能比真实时间超前几分钟】。只影响新写入的气泡，旧数据不动，不新增字段。
+//   - 读 at 的地方：主动消息「距最后一条 ≥ 4 小时」只会更晚轮到；每日次数按真实时钟；日历的「已处理到」按会话 updatedAt（真实写入时刻）封顶（phone-calendar.js realCap），超前的那几分钟里到点的事不会被悄悄算成已提过。
+//   - 时间观念：预设 timeHint 开着时，历史里隔 ≥ 1 小时插一行分隔「—— 过了多久 · 日期时间 ——」（只由气泡时间决定，不破缓存）；最后一条 system 带「现在是…」和「这次对方隔了多久才回」。
+//   - 回复气泡「逐条冒出来」是纯显示（chat-room.js pace*，localStorage smalltalk.noBubblePace=1 关掉），不改存储、请求和时间戳。
+//
+// ■ M. 备份顶层的 selection（src/backup-selection.js；2026-12-03）
+//   BackupFile 顶层可选字段 selection: {chat?: {baseUrl, model}, memory?: {baseUrl, model}, phone?: {baseUrl, model}} —— 正在用的「接口 + 模型」。chat = RP 聊天用的（global.chatModel）、memory = 外置记忆压缩用的、
+//   phone = 手机 Chat 用的（'phone' 记录的 modelRef；没有 modelRef = 跟着 RP 走，这时不写）。【不含接口 id、绝不含 key】（形状里没有放 key 的位置）；baseUrl 是规范化后的接口地址。
+//   写：只在网页版、而且这次备份带了接口列表时写；某一处没选 / 指向命令行类内置接口 / 指向已不存在的接口 / 地址不在这次导出的接口列表里 → 那一处不写；三处都不写 = 不写这个字段。
+//   读（恢复，planSelectionFill）：接口合并完之后另开一个事务，只给本机【还没选】（或选的接口已不存在）的那几处按地址补；本机已选好的一律不动；手机一处：备份里手机确实有记录、且本机没有 modelRef 才补
+//   （手机没有 modelRef = 跟着 RP，RP 也没选才有意义——否则本地版会把手机从订阅悄悄改到付费接口）。旧备份没有这个字段，旧版本页面读到会忽略；坏数据在 cleanBackupSelection 里丢掉，不让恢复失败。
+//
+// ■ N. Ideas（桌面第 7 个应用；src/ideas-config.js、ideas-api.js、ideas.js 纯逻辑、ideas-mine.js、src/ui/phone/ideas/）
+//   - 数据在 Supabase 的公开表 ideas_items(id, content 1–20000 字, author, tags text[], likes, created_at, updated_at)（和用户另一个站 Moon 同一个项目），页面用 fetch 直连 PostgREST，不引入任何库。地址和公开的 anon key 写在 ideas-config.js
+//     （那种 key 本来就是公开的，【不是模型 key】）。匿名可以读 / 新建 / 删除，update 只能改 content / author / tags，点赞只能走函数 ideas_like(item_id, delta)。请求都带 credentials 'omit'、referrerPolicy 'no-referrer'，
+//     体里只有用户在 Ideas 里亲手填的内容，SmallTalk 的 key、聊天、人设一概不碰。请求统一超时：写 15 秒、读每页 20 秒（makeIdeasApi(fetch, timeouts)）；所有函数返回 {ok, …}、不抛、不自动重试。作者留空存成 'unknown'。
+//   - 【公开内容一律只当纯文字渲染】：表里的内容、作者、标签谁都能写，主页面里存着模型 key，所以卡片 / 预览 / 编辑框里全是文本节点 / textContent / textarea.value，没有 innerHTML、没有 Markdown、没有链接；
+//     不自动发给模型、不自动填进任何输入框，用户点了才复制到剪贴板。
+//   - 本机存的两样（localStorage，界面偏好、不进备份，登记在 data-inventory.js LOCAL_STORAGE_PREFS）：smalltalk.ideasLiked（点过赞的 id）、smalltalk.ideasAuthor（上次填的作者名）。
+//   - 私人条目 global.ideasMine?: {id: 'p-…', content, author, tags, createdAt, updatedAt, unsent?: true}[]：【内容】类（进整体备份，恢复取并集，只比 content.trim()，本机的原样在前、id 撞了换新；「清空所有数据」时一起清）。
+//     只存本机、【从不上传】、永远不出现在对 Supabase 的请求里；一条都没有时不写（migrate.js OPTIONAL_GLOBAL_KEYS）；读入容错（ideas.js normalizeMineList）：不是数组 = 空，坏项丢掉，id 缺 / 不带前缀 / 重复就换新。
+//     写入口和便签同一套：改 state.ideasMine（setIdeasMineField）再 save()；只读标签页 / 停止保存后 / 正在恢复时拒绝（ideas-mine.js mineBlocked）。
+//     unsent?: true（默认不写，只认 true）：新建公开失败 / 超时时自动存成的私人条目、和「私人 → 公开」传到一半的那条的存盘标记。之后任一次列表加载成功，若表里已有 content.trim() 相同的公开条目，说明其实传上去了，本机这条悄悄删掉（ideas.js settleUnsent）；
+//     用户编辑了内容就去掉标记。
+//   - 乐观更新：弹框点保存 / 删除就关，卡片带「上传中 / 保存中」，失败时用户写的字不丢、也不产生重复（新建公开失败 → 转成私人 + unsent；编辑失败 → 重开编辑框带着改过的字；删除失败 → 卡片放回）。进行中的状态只在内存里。
+//
+// ■ O. Clippings 的「原貌」（src/ui/clip-look.js；2026-12-05）
+//   【只读、静态、不存储】：摘抄下面现画一个限高窗口，把划线所在那一整楼按聊天区同一套管线（pipeline.js displayMapFor / allScripts、render.js formatMessage）重画，划线处标亮并滚到位。所有卡都出（不再要求有启用的显示正则；没有手动开关）；
+//   Clippings 的卡这一层是手风琴（同一时间只展开一张，所以只为一张卡准备正则）；懒加载（进入可见范围才读存档、画）。窗口里的结构和 class 与聊天区相同（.mes > .mes_block > .mes_text，不在 #chat 里、不带 mesid）。
+//   安全（楼层内容来自第三方卡和模型输出）：走和聊天区同一个 DOMPurify 净化；前端卡不升级成 iframe、换成一行静态占位；窗口内容 inert、不执行脚本 / 事件处理器；<style> 的选择器前缀不同——
+//   聊天区 .mes_text:where(:not(.clip-look *)) 、原貌 .mes_text:where(.clip-look *) ——所以卡的样式只作用在原貌窗口里，当前卡在聊天区的样式也不漏进别的卡的原貌。窗口底色先取本楼渲染结果里「卡的层」、再退回聊天区的
+//   （topbar-tint.js floorLayerColor / chatSurfaceColor）。
+//
+// ■ P. 从手机进 RP 之后的后退规则（覆盖上面「后退键（层栈）」里 'rp' 层只提 Meetup 的说法；phone.js closePhoneToHome / rpFrom / rpHold）
+//   从 Meetup 点存档（含「新对话」、导入聊天记录切到新存档）或从 Clippings 点摘抄进聊天，手机收起：点手机图标 = 回桌面（没解锁是锁屏），按后退 = 回上一级（Meetup 的卡 / 存档列表，或 Clippings，展开状态在内存里保留）。
+//   rpFrom: 'meetup' | 'clippings' 记来源；层栈是 [app:<来源>（占位，rpHold 为真时手机收着也给出这一层）, rp]，所以回来源应用时层数刚好对上、【不在 popstate 里 pushState】（Chrome 会把没有用户操作就又压的条目标成可跳过）。
+//   点手机图标作废时 rp 和占位层一起退掉。【新加任何「后退时重新打开别的东西」的路径都要保证不 pushState】；多级的下一级要每深入一屏算一层、id 稳定（Music 的 music:list / music:player / music:detail 就是这样）。
+//   手机开着本身不算层：锁屏 / 桌面是根，停在那里后退 = 离开页面。

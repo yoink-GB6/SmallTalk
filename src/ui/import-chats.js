@@ -10,6 +10,7 @@
 // UI 模块之间有循环依赖：这个文件顶层不调用从兄弟 ui 模块导入的函数。
 
 import { h, toast } from './dom.js';
+import { openShell } from './dialog.js';
 import { state, ui, persist, STOPPED_TEXT } from './state.js';
 import { store } from '../store.js';
 import { chatKey } from '../migrate.js';
@@ -39,27 +40,22 @@ async function cardsForMatch() {
  * @returns {Promise<string|null>} 选中的卡 id；null = 跳过这个文件（Esc / 点遮罩 / 按钮）
  */
 function askTargetCard(o) {
-    return new Promise(resolve => {
-        const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
-        const close = r => { document.removeEventListener('keydown', onKey, true); overlay.remove(); resolve(r); };
-        const items = o.cards.map(c => h('button', { type: 'button', class: 'ic-pick-item', 'data-fk': `ic-pick:${c.id}`, title: `导进「${c.name}」`, onclick: () => close(c.id) },
-            c.avatar ? h('img', { class: 'arch-avatar', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none' }, (c.name || '?').slice(0, 1)),
-            h('b', { class: 'arch-name' }, c.name || '(未命名)')));
-        const skip = h('button', { type: 'button', 'data-fk': 'ic-skip', onclick: () => close(null) }, '跳过这个文件');
-        const title = o.total > 1 ? `导入聊天记录（${o.index} / ${o.total}）` : '导入聊天记录';
-        const who = o.name ? `角色名「${o.name}」` : '里面找不到角色名';
-        const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': 'ic-dialog', onmousedown: e => { if (e.target === overlay) close(null); } },
-            h('div', { class: 'bk-panel imp-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-                h('div', { class: 'bk-head' }, h('b', null, title)),
-                h('div', { class: 'bk-body imp-body' },
-                    h('p', { class: 'imp-lead', 'data-fk': 'ic-lead' }, `「${o.file}」：${who}，${o.count} 条消息。`),
-                    h('p', { class: 'imp-question' }, o.same ? '有好几张同名的角色卡，导进哪一张？' : '没有找到名字对得上的角色卡，导进哪一张？'),
-                    h('div', { class: 'ic-pick-list', 'data-fk': 'ic-list' }, ...items)),
-                h('div', { class: 'bk-foot' }, skip)));
-        document.addEventListener('keydown', onKey, true);
-        document.body.append(overlay);
-        skip.focus();   // 初始焦点在「跳过」：手滑按回车不会把记录导进错的卡
-    });
+    const title = o.total > 1 ? `导入聊天记录（${o.index} / ${o.total}）` : '导入聊天记录';
+    const { overlay, panel, close, result } = openShell({ fk: 'ic-dialog', title, cancelValue: null });   // 外壳：ui/dialog.js（Esc / 点遮罩 / 后退 = 跳过）
+    const items = o.cards.map(c => h('button', { type: 'button', class: 'ic-pick-item', 'data-fk': `ic-pick:${c.id}`, title: `导进「${c.name}」`, onclick: () => close(c.id) },
+        c.avatar ? h('img', { class: 'arch-avatar', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none' }, (c.name || '?').slice(0, 1)),
+        h('b', { class: 'arch-name' }, c.name || '(未命名)')));
+    const skip = h('button', { type: 'button', 'data-fk': 'ic-skip', onclick: () => close(null) }, '跳过这个文件');
+    const who = o.name ? `角色名「${o.name}」` : '里面找不到角色名';
+    panel.append(
+        h('div', { class: 'bk-body imp-body' },
+            h('p', { class: 'imp-lead', 'data-fk': 'ic-lead' }, `「${o.file}」：${who}，${o.count} 条消息。`),
+            h('p', { class: 'imp-question' }, o.same ? '有好几张同名的角色卡，导进哪一张？' : '没有找到名字对得上的角色卡，导进哪一张？'),
+            h('div', { class: 'ic-pick-list', 'data-fk': 'ic-list' }, ...items)),
+        h('div', { class: 'bk-foot' }, skip));
+    document.body.append(overlay);
+    skip.focus();   // 初始焦点在「跳过」：手滑按回车不会把记录导进错的卡
+    return result;
 }
 
 /**

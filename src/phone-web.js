@@ -347,22 +347,6 @@ export function extractUrls(texts, max = WEB_PAGE_MAX_URLS) {
     return out;
 }
 
-/**
- * 这一批「还没被角色回过」的用户气泡的文字（最后一个 assistant 气泡之后的 user 气泡；system 不算也不打断）。
- * 判断和图片一样（phone-photo.js freshPhotoIds）：重新生成时调用方先把要替换的那批去掉，这些用户气泡又算「没回过」，照样再附一次。
- * 表情 / 图片气泡的原文（[表情:x]、[图片]）里不会有网址，不用特别排除。
- */
-export function freshUserTexts(messages) {
-    const list = Array.isArray(messages) ? messages : [];
-    const out = [];
-    for (let i = list.length - 1; i >= 0; i--) {
-        const m = list[i];
-        if (m?.role === 'assistant') break;
-        if (m?.role === 'user' && isStr(m.content)) out.unshift(m.content);
-    }
-    return out;
-}
-
 /** 请求地址：第三方「网页转文字」服务（r.jina.ai，2026-11-29 curl 实测：匿名可用、允许跨域、返回纯文本）。网址原样接在后面 */
 export const jinaUrl = url => `https://r.jina.ai/${url}`;
 

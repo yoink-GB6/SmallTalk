@@ -18,6 +18,7 @@
 // UI 模块之间有循环依赖：这里从 shell.js 导入的 renderAll 只在函数体里用，顶层语句不调用兄弟模块的函数。
 
 import { $, h, toast, uid, download } from './dom.js';
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, save, persist, setPersonaFields, STOPPED_TEXT } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { renderAll } from './shell.js';
@@ -97,15 +98,20 @@ function exportPicked() {
 
 /** 删除勾选的那几个：先确认一次；不能删到一个不剩（personas.js deletePersonas） */
 function deletePicked() {
-    tryOp(() => {
+    tryOp(async () => {
         const list = listPersonas(state);
         const hit = list.filter(p => view.picked.has(p.id));
         if (!hit.length) { toast('先勾选要删除的人设', 'error'); return; }
-        const r = deletePersonas(state, hit.map(p => p.id));
-        if (!r) { toast('至少要保留一个人设：不能把人设全删掉', 'error'); return; }
+        const ids = hit.map(p => p.id);
+        if (!deletePersonas(state, ids)) { toast('至少要保留一个人设：不能把人设全删掉', 'error'); return; }
         const names = hit.map(p => `「${p.remark ? `${p.remark}（${p.name}）` : p.name}」`).join('');
-        if (!confirm(`删除 ${hit.length} 个人设：${names}？删掉之后找不回来（已经发出的楼层不受影响）。`)) return;
-        for (const p of hit) view.open?.delete(p.id);
+        if (!await confirmBox(`删除 ${hit.length} 个人设：${names}？删掉之后找不回来（已经发出的楼层不受影响）。`, { title: '删除人设', ok: '删除', danger: true })) return;
+        // 确认框开着的时候可能开始生成 / 变只读 / 人设被改过：重新判断，并按【现在】的 state 重新算删除结果（不用确认前算好的旧结果）
+        const why = personaBlocked();
+        if (why) { toast(why, 'error'); return; }
+        const r = deletePersonas(state, ids);
+        if (!r) { toast('至少要保留一个人设：不能把人设全删掉', 'error'); return; }
+        for (const id of ids) view.open?.delete(id);
         leaveBatch();
         commit(r);
     });

@@ -14,7 +14,7 @@
 import { store } from '../../store.js';
 import { uid } from '../dom.js';
 import { patchPhone } from '../state.js';
-import { phoneMem, ensurePhoneLoaded, getSession, phoneWriteBlocked, existingCardIds, notifyPhoneChange } from './phone-store.js';
+import { phoneMem, ensurePhoneLoaded, getSession, phoneWriteBlocked, phoneWriteGuard, existingCardIds, notifyPhoneChange } from './phone-store.js';
 import { sessionKey } from '../../phone-backup.js';
 import { normalizeSession } from '../../phone-data.js';
 import { isGroupChat, isPrivateChat, groupTarget } from '../../phone-kind.js';
@@ -35,7 +35,7 @@ function emit(what) {
     try { notifyPhoneChange('calendar'); } catch (e) { console.error(e); }
 }
 
-function guard() { const why = phoneWriteBlocked(); if (why) throw new Error(why); }
+const guard = () => phoneWriteGuard();   // 三个 store 共用 phone-store.js 那一份（循环依赖：只在函数体里调用）
 
 let loading = null;
 

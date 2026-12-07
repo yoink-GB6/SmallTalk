@@ -14,7 +14,7 @@
 //   - 重新生成（2026-11-29 改的）：发请求之前【不删】旧的一批，只记下它们的 id；拼提示时从历史里去掉；
 //     按上一条的规矩真要写回时，在同一次写里删掉旧的、接上新的（phone-store.js appendReply 的 replaceIds）。什么都不写的情况下旧回复和收藏原样都在。
 // 用户量：generate 带 usageLog: false，手机的请求不顶掉「拼装」页「上次请求」那一行（那是 RP 的）。
-// 发图片（2026-11-29，types.js「发图片」）：phonePromptFor 按「通道能不能看图」（phone-photo.js canSeeImages）把还没被回过的图（freshPhotoIds）读出来放进 args.images；
+// 发图片（2026-11-29，types.js「发图片」）：phonePromptFor 按「通道能不能看图」（phone-photo.js canSeeImages）把还没被回过的图（phone-queue.js freshUserMessages 里的图片气泡）读出来放进 args.images；
 //   不能看图 → 不读、不发，notes 里一句提示；带了图却失败 → 错误后面补一句「这个模型可能不能看图」，不自动重发不带图的。报错文字里的 base64 一律换掉（scrubImageData）。
 // 角色搜图 / 发网址（2026-11-29，types.js「角色搜图」「发网址」；开关是聊天预设的 webImage / webPage，默认开）：
 //   发网址：phonePromptFor 认出这一批还没被回过的用户气泡里的网址（args.webPages 先是占位）；phoneReply 在发请求【之前】抓（fetchWebPages，带缓存），
@@ -143,10 +143,68 @@ export function armAutoTimeout(ctl) {
     return { disarm: () => clearTimeout(t), timedOut: () => fired };
 }
 
+// ───────────────────────────── 「手机现在能不能发自动请求」和「占住手机」（2026-12-07 收成一份） ─────────────────────────────
+// 以前 phone-auto.js（baseGate / gate）、memberChangeBlocked、moments-gen.js（回应清单的等待 + momentsRequest）、头像描述各写一遍，条件不完全一样。
+// 现在都调下面两个；各处只是选项不同（要不要查主动消息的总开关、有没有额外条件）。用户亲手发的 phoneReply 不走 phoneAutoBlocked
+// （它只查写入闸和手机自己的忙碌标记：RP 正在生成时手机照样能发，是用户定的）。
+
+/** 有没有「忙」：手机正在回复 / 有用户消息在排队 / RP 正在生成 / RP 正在切换存档。不忙 = null。这几样都是「等一会儿就好」的 */
+export function phoneBusyReason() {
+    return (phoneGen.busy ? '手机正在回复' : null)
+        ?? (phoneQueued() ? '有用户发的消息在排队' : null)   // 排着的优先（2026-12-03）
+        ?? (ui.busy ? 'RP 正在生成' : null)
+        ?? (ui.switching ? 'RP 正在切换存档' : null);
+}
+
+/**
+ * 现在能不能发一个【自动】请求（主动消息、日历到点、朋友圈、成员变动后的接话、头像描述）：能 = null，否则是原因（只给日志 / 测试看）。
+ * 顺序固定：写入闸（只读 / 停止保存 / 正在恢复）→ 忙（phoneBusyReason）→ [master] 主动消息的总开关 → [extra] 调用方的额外条件 → 手机用的模型。
+ * @param {{master?: boolean, extra?: () => (string|null)}} [o]
+ *   master：要不要查主动消息的总开关（主动消息 / 日历 / 接话要；朋友圈、头像描述不归它管）；
+ *   extra：额外条件（在查模型之前），返回原因或 null。
+ */
+export function phoneAutoBlocked({ master = false, extra = null } = {}) {
+    return phoneWriteBlocked()
+        ?? phoneBusyReason()
+        ?? (master && !autoSettings(phoneMem.record).on ? '主动消息的总开关关着' : null)
+        ?? (extra ? extra() : null)
+        ?? phoneModelProblem();
+}
+
+/**
+ * 占住手机（整个手机同一时间只有一个请求）：设 phoneGen 的忙碌标记 / 会话 id / AbortController，按需挂总超时。
+ * 调用方必须在 finally 里调 release()（清标记、disarm、通知排着的发送接上 phoneWentIdle）。占之前自己先查好能不能发，查和占之间不能有 await。
+ * @param {{sessionId?: string|null, timeout?: boolean}} [o]   timeout：挂 AUTO_TIMEOUT_MS 总超时（自动请求都要；用户亲手发的不挂）
+ * @returns {{signal: AbortSignal, timedOut: () => boolean, release: () => void}}
+ */
+export function claimPhone({ sessionId = null, timeout = true } = {}) {
+    phoneGen.busy = true;
+    phoneGen.sessionId = sessionId;
+    phoneGen.abort = new AbortController();
+    phoneGen.discard = false;
+    const timer = timeout ? armAutoTimeout(phoneGen.abort) : null;
+    const signal = phoneGen.abort.signal;
+    let released = false;
+    return {
+        signal,
+        timedOut: () => !!timer?.timedOut(),
+        release() {
+            if (released) return;
+            released = true;
+            timer?.disarm();
+            phoneGen.busy = false;
+            phoneGen.sessionId = null;
+            phoneGen.abort = null;
+            phoneGen.discard = false;
+            phoneWentIdle();   // 排着的发送轮到下一个（chat-room.js pumpQueue）
+        },
+    };
+}
+
 /**
  * 一个会话这次生成要用的全部东西（BuildPhonePrompt 的参数）+ 用哪个模型。也给以后「看看发了什么」的调试界面用。
  * 卡：是当前 RP 卡就用内存里的（可能有还没保存的改动），否则读存储。世界书：和 RP 通的，按这张卡现在生效的现算（books.js entriesForCard）。
- * 图片（2026-11-29）：通道能看图（canSeeImages）时，把还没被回过的图片气泡（freshPhotoIds）的图读出来放进 args.images（读不到的不放，那个气泡就只是「[图片]」）；
+ * 图片（2026-11-29）：通道能看图（canSeeImages）时，把还没被回过的图片气泡（phone-queue.js freshUserMessages 筛出来的）的图读出来放进 args.images（读不到的不放，那个气泡就只是「[图片]」）；
  *   不能看图时不读，notes 里加 NO_VISION_NOTE。photos = 这次本来该带几张（不管能不能看）。
  * 自动请求（auto，2026-11-29）：不认网址、不读图（发网址 / 发图片只认用户刚发的一批）；args.autoNote = auto.note；args.now = auto.now（测试注入的时钟）。
  * 约定功能对这个会话开着（appointOn）：args.appointRule = CALENDAR_RULE（自动请求也拼，2026-11-30）；平时的请求另有 args.forceTime = true、appoint = true（自动请求 appoint = false：标记不存）。
@@ -343,13 +401,17 @@ async function resolveAvatar(action, session, signal) {
 export async function phoneReply(sessionId, { regenerate = false, markAsRead = false, auto = null, onProgress, onNotes, expectReplace = null } = {}) {
     const blocked = phoneWriteBlocked();
     if (blocked) return { ok: false, added: 0, replaced: 0, error: blocked, notes: [] };
+    // 用户亲手发的请求【故意】只查写入闸和手机自己的忙碌标记、不走 phoneAutoBlocked：RP 生成 / 切存档时手机照样能发（用户定的）。
     if (phoneGen.busy) return { ok: false, added: 0, replaced: 0, error: '手机里正在回复，等这次结束再发', notes: [] };
-    phoneGen.busy = true;
-    phoneGen.sessionId = sessionId;
-    phoneGen.abort = new AbortController();
-    phoneGen.discard = false;
-    // 自动请求：总超时（见 AUTO_TIMEOUT_MS）。超时 = abort，下面按「出错」处理（error 换成 AUTO_TIMEOUT_ERROR）；finally 里 disarm、清忙碌标记
-    const timer = auto ? armAutoTimeout(phoneGen.abort) : null;
+    // 自动请求（opts.auto：主动消息 / 日历 / 成员变动后的接话）：调用方已经查过 phoneAutoBlocked（phone-auto.js gate / memberChangeBlocked），
+    // 但查完到这里之间有 await（落盘计数、读会话），这里紧挨着占手机之前再查一次（2026-12-07，只会更保守：期间 RP 开始生成 / 总开关被关 = 这次不发）
+    if (auto) {
+        const why = phoneAutoBlocked({ master: true });
+        if (why) return { ok: false, added: 0, replaced: 0, error: why, notes: [] };
+    }
+    // 自动请求：总超时（见 AUTO_TIMEOUT_MS）。超时 = abort，下面按「出错」处理（error 换成 AUTO_TIMEOUT_ERROR）；finally 里 release（disarm、清忙碌标记、通知排队）
+    const claim = claimPhone({ sessionId, timeout: !!auto });
+    const timer = auto ? claim : null;
     let text = '', notes = [], stickers = [], maxBubbles = 5, charName = '';
     try {
         const why = await sessionLocked(sessionId);
@@ -455,12 +517,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
     } catch (e) {
         return { ok: false, added: 0, replaced: 0, error: timer?.timedOut() ? AUTO_TIMEOUT_ERROR : scrubImageData(e?.message ?? String(e)), notes };
     } finally {
-        timer?.disarm();
-        phoneGen.busy = false;
-        phoneGen.sessionId = null;
-        phoneGen.abort = null;
-        phoneGen.discard = false;
-        phoneWentIdle();   // 排着的发送轮到下一个（chat-room.js pumpQueue）
+        claim.release();   // 清忙碌标记、disarm 总超时、排着的发送轮到下一个（chat-room.js pumpQueue）
     }
 }
 
@@ -476,18 +533,13 @@ export const phoneModelProblem = () => modelProblem(phoneModelRef(phoneMem.recor
  * @param {Object} session   规范化过的群会话
  */
 export function memberChangeBlocked(session) {
-    return phoneWriteBlocked()
-        ?? (phoneGen.busy ? '手机正在回复' : null)
-        ?? (phoneQueued() ? '有用户发的消息在排队' : null)   // 排着的优先（2026-12-03）
-        ?? (ui.busy ? 'RP 正在生成' : null)
-        ?? (ui.switching ? 'RP 正在切换存档' : null)
-        ?? (!isGroupChat(session) ? '不是群聊' : null)
-        ?? (!autoSettings(phoneMem.record).on ? '主动消息的总开关关着' : null)
-        ?? (session.autoMsg === false ? '这个群的主动消息关着' : null)
-        ?? phoneModelProblem();
+    return phoneAutoBlocked({
+        master: true,
+        extra: () => (!isGroupChat(session) ? '不是群聊' : null) ?? (session.autoMsg === false ? '这个群的主动消息关着' : null),
+    });
 }
 
-/** 手机用的模型能不能用：能 = null（同 phone-auto.js 的判断） */
+/** 手机用的模型能不能用：能 = null。phoneModelProblem / phoneAutoBlocked / 头像描述都用这一份（phone-auto.js 以前另有一份，2026-12-07 收掉了） */
 function modelProblem(ref) {
     if (endpointsLoading()) return '接口列表还在读';
     if (endpointsUnavailable()) return '接口列表读不出来';
@@ -505,9 +557,11 @@ export const AVATAR_DESC_WAIT_MS = 120000;
  * 花钱的规矩：
  *   - 一次换头像最多一次请求：发之前先把「这张头像问过了」写进个人资料（phone-store.js markAvatarAsked，写成功才发）；已经问过 / 头像又换了 = 不发。
  *     只有换头像那一下会调到这里，启动 / 刷新时不会补问，所以刷新、崩溃都不会重发；
- *   - 手机或 RP 正在生成：每秒看一次，等它们结束（最多 AVATAR_DESC_WAIT_MS），等不到就放弃这一次（不再问，没有描述）；
- *   - 不发：只读 / 停止保存 / 正在恢复、手机用的模型没配好、这个接口不能看图（phone-photo.js canSeeImages）、图读不出来；
- *   - 失败（报错、回答是空的）：没有描述，不重试、不提示（控制台记一行，不带图片数据）。
+ *   - 手机或 RP 正在生成 / 切存档、有用户消息在排队（phoneBusyReason）：每秒看一次，等它们结束（最多 AVATAR_DESC_WAIT_MS），等不到就放弃这一次（不再问，没有描述）；
+ *   - 不发：只读 / 停止保存 / 正在恢复、手机用的模型没配好、这个接口不能看图（phone-photo.js canSeeImages）、图读不出来（判断同别的自动请求，phoneAutoBlocked）；
+ *   - 和别的自动请求一样（2026-12-07）：发的时候占住手机（phoneGen.busy，claimPhone）——这期间别的自动请求不发、用户发的消息进排队、结束后排着的接上；
+ *     总超时 AUTO_TIMEOUT_MS（测试可用 autoLimits.timeoutMs 改短），到点 abort、当失败；写入权被顶走时一并 abort；
+ *   - 失败（报错、超时、回答是空的）：没有描述，不重试、不提示（控制台记一行，不带图片数据）。
  *   - 和平时一样走 llm.js generate（同一个手机模型、同一套 key 规矩），usageLog: false。
  * @param {string} avatarId   刚换上的头像的图片 id
  * @returns {Promise<'done'|'skipped'|'failed'>}
@@ -521,23 +575,37 @@ export function describeMyAvatar(avatarId) {
 
 async function runDescribe(avatarId) {
     await ensurePhoneLoaded();
-    // 有用户发的消息在排队（2026-12-03）也算忙：排着的优先
-    for (let t = 0; (phoneGen.busy || phoneQueued() || ui.busy) && t < AVATAR_DESC_WAIT_MS; t += 1000) await new Promise(r => setTimeout(r, 1000));
-    if (phoneGen.busy || phoneQueued() || ui.busy) return 'skipped';
-    if (phoneWriteBlocked()) return 'skipped';
+    // 忙（手机在回复 / 用户消息在排队 / RP 在生成 / RP 在切存档，phoneBusyReason）：每秒看一次，最多等 AVATAR_DESC_WAIT_MS，等不到就放弃这一次
+    for (let t = 0; phoneBusyReason() && t < AVATAR_DESC_WAIT_MS; t += 1000) await new Promise(r => setTimeout(r, 1000));
     const prof = phoneMem.record?.profile;
     if (!avatarId || prof?.avatar !== avatarId || prof.avatarAsked === avatarId) return 'skipped';
     const ref = phoneModelRef(phoneMem.record, state.chatModel);
-    if (modelProblem(ref) || !canSeeImages(ref.endpoint)) return 'skipped';
-    const img = await getImage(avatarId).catch(() => null);
-    if (!img) return 'skipped';
-    if (!await markAvatarAsked(avatarId)) return 'skipped';   // 先落盘再花钱；写不成（被拒）会抛错 = 不发
-    const text = await generate(avatarDescMessages(img.dataUrl), {
-        endpoint: ref.endpoint, model: ref.model || undefined, params: { ...AVATAR_DESC_PARAMS },
-        promptCache: state.promptCache !== false, usageLog: false,
-    });
-    const desc = descFromReply(text);
-    if (!desc) return 'failed';
-    await setAvatarDesc(avatarId, desc);
-    return 'done';
+    // 和别的自动请求同一个判断（2026-12-07）：写入闸 + 忙 + 模型；外加这个接口要能看图。不归主动消息的总开关管（用户自己换的头像）
+    if (phoneAutoBlocked({ extra: () => (ref && !canSeeImages(ref.endpoint) ? '这个接口不能看图' : null) })) return 'skipped';
+    // 占住手机（2026-12-07，以前不占：它在跑时自动检查 / 排队 / 朋友圈回应都看不见它，可能同时再发一个）：查完到这里没有 await。
+    // 占着时用户发的消息照常写、回复进排队（replyQueue），release 里的 phoneWentIdle 让排着的接上。总超时同别的自动请求（AUTO_TIMEOUT_MS），到点 abort、当失败。
+    const claim = claimPhone({ timeout: true });
+    try {
+        const img = await getImage(avatarId).catch(() => null);
+        if (!img) return 'skipped';
+        if (!await markAvatarAsked(avatarId)) return 'skipped';   // 先落盘再花钱；写不成（被拒）会抛错 = 不发
+        let text;
+        try {
+            text = await generate(avatarDescMessages(img.dataUrl), {
+                signal: claim.signal,
+                endpoint: ref.endpoint, model: ref.model || undefined, params: { ...AVATAR_DESC_PARAMS },
+                promptCache: state.promptCache !== false, usageLog: false,
+            });
+        } catch (e) {
+            // 超时 / 被停（写入权被顶走）/ 出错：没有描述，不重试（已经记了「问过」，不会再发）
+            console.warn('[头像] 描述没写成（不重试）', claim.timedOut() ? AUTO_TIMEOUT_ERROR : scrubImageData(e?.message ?? String(e)));
+            return 'failed';
+        }
+        const desc = descFromReply(text);
+        if (!desc) return 'failed';
+        await setAvatarDesc(avatarId, desc);
+        return 'done';
+    } finally {
+        claim.release();
+    }
 }

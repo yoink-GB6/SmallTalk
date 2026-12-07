@@ -1,7 +1,7 @@
 // 检查器「拼装」页：最近一次 computePrompt 的消息列表、出处着色、序列化文本视图。
 
 import { serializeMessages } from '../llm.js';
-import { $, h, toast } from './dom.js';
+import { $, h, toast, copyText } from './dom.js';
 import { ui, state, save, preset, persist, setStableRandom, setPromptCache } from './state.js';
 import { chatEndpointType } from './tab-provider.js';
 import { refreshPreview, currentAuthorNote } from './pipeline.js';   // 循环依赖：只在函数体里调用
@@ -47,7 +47,7 @@ export function renderPromptTab() {
             h('span', { class: `badge ${ui.previewIsSent ? 'on' : ''}` }, ui.previewIsSent ? '上一次实际发送的' : p.hypothetical ? '预览（含输入框里的话）' : '预览'),
             h('b', null, `${p.messages.length} 条消息`), h('span', { class: 'dim' }, `${total.toLocaleString()} 字符`),
             h('span', { class: 'spacer' }),
-            h('button', { onclick: () => navigator.clipboard.writeText(JSON.stringify(wire, null, 2)).then(() => toast('已复制 messages JSON', 'ok')) }, '复制 JSON'),
+            h('button', { onclick: async () => { if (await copyText(JSON.stringify(wire, null, 2))) toast('已复制 messages JSON', 'ok'); } }, '复制 JSON'),
             !flat ? null : h('button', { onclick: () => { ui.showSerialized = !ui.showSerialized; renderPromptTab(); } }, ui.showSerialized ? '看 messages' : '看压平后的文本'),
         ),
         h('div', { class: 'usage' }, ...usageBlock(p, total, cmp, kind)),

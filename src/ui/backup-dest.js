@@ -22,6 +22,7 @@
 
 import { h, toast } from './dom.js';
 import { persist, readOnlyText } from './state.js';
+import { openShell } from './dialog.js';   // 页内弹框的公共外壳（叶子模块）
 import { importBackupFile, restoreBlocked } from './backup.js';   // 循环依赖：只在函数体里调用
 import { previousName, sortBackupFiles, recognizeBackupName, destErrorText, sizeText, NAME_PREFIX } from '../backup-dest.js';
 
@@ -203,44 +204,39 @@ export function canShareFile(file) {
  * @returns {Promise<'shared'|'download'|'cancelled'>}
  */
 export function askShare(file) {
-    return new Promise(resolve => {
-        let busy = false;
-        const note = h('p', { class: 'bkx-error', 'data-fk': 'bks-error', role: 'alert', hidden: true });
-        const say = t => { note.textContent = t || ''; note.hidden = !t; };
-        const cancelBtn = h('button', { type: 'button', 'data-fk': 'bks-cancel' }, '取消');
-        const dlBtn = h('button', { type: 'button', 'data-fk': 'bks-download' }, '改为下载');
-        const goBtn = h('button', { type: 'button', class: 'primary', 'data-fk': 'bks-send' }, '发送');
-        const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); if (!busy) close('cancelled'); } };
-        const close = r => { document.removeEventListener('keydown', onKey, true); overlay.remove(); resolve(r); };
-        const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': 'bks-dialog', onmousedown: e => { if (e.target === overlay && !busy) close('cancelled'); } },
-            h('div', { class: 'bk-panel imp-panel bkx-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': '备份准备好了' },
-                h('div', { class: 'bk-head' }, h('b', null, '备份准备好了')),
-                h('div', { class: 'bk-body imp-body' },
-                    h('p', { class: 'imp-lead', 'data-fk': 'bks-lead' }, `${file.name}（${sizeText(file.size)}）。点「发送」选要存到哪里：iPhone 选「存储到文件」（可以存进 iCloud 云盘），安卓选网盘或文件管理器。`),
-                    h('p', { class: 'dim imp-note' }, '文件名每次都一样，存到同一个位置时会问要不要替换，替换就是只留最新的一份。'),
-                    note),
-                h('div', { class: 'bk-foot' }, cancelBtn, dlBtn, goBtn)));
-        cancelBtn.addEventListener('click', () => { if (!busy) close('cancelled'); });
-        dlBtn.addEventListener('click', () => { if (!busy) close('download'); });
-        goBtn.addEventListener('click', async () => {
-            if (busy) return;
-            busy = true; say('');
-            for (const b of [cancelBtn, dlBtn, goBtn]) b.disabled = true;
-            try {
-                await navigator.share({ files: [file] });
-                close('shared');
-                return;
-            } catch (e) {
-                if (e?.name === 'AbortError') say('没有发送（分享面板关掉了）。可以再点「发送」，或者改为下载。');
-                else say(`发送失败（${e?.name === 'NotAllowedError' ? '浏览器不让发送这个文件' : String(e?.message ?? e).slice(0, 120)}）。可以点「改为下载」。`);
-            }
-            busy = false;
-            for (const b of [cancelBtn, dlBtn, goBtn]) b.disabled = false;
-        });
-        document.addEventListener('keydown', onKey, true);
-        document.body.append(overlay);
-        goBtn.focus();
+    // 外壳：ui/dialog.js。Esc / 点遮罩 / 后退 / 取消 = 'cancelled'；分享面板开着的时候（忙）这些都不响应，三个按钮禁用，遮罩带 aria-busy
+    const shell = openShell({ fk: 'bks-dialog', title: '备份准备好了', panelClass: 'bkx-panel', cancelValue: 'cancelled' });
+    const { overlay, close } = shell;
+    const note = h('p', { class: 'bkx-error', 'data-fk': 'bks-error', role: 'alert', hidden: true });
+    const say = t => { note.textContent = t || ''; note.hidden = !t; };
+    const cancelBtn = h('button', { type: 'button', 'data-fk': 'bks-cancel' }, '取消');
+    const dlBtn = h('button', { type: 'button', 'data-fk': 'bks-download' }, '改为下载');
+    const goBtn = h('button', { type: 'button', class: 'primary', 'data-fk': 'bks-send' }, '发送');
+    shell.panel.append(
+        h('div', { class: 'bk-body imp-body' },
+            h('p', { class: 'imp-lead', 'data-fk': 'bks-lead' }, `${file.name}（${sizeText(file.size)}）。点「发送」选要存到哪里：iPhone 选「存储到文件」（可以存进 iCloud 云盘），安卓选网盘或文件管理器。`),
+            h('p', { class: 'dim imp-note' }, '文件名每次都一样，存到同一个位置时会问要不要替换，替换就是只留最新的一份。'),
+            note),
+        h('div', { class: 'bk-foot' }, cancelBtn, dlBtn, goBtn));
+    cancelBtn.addEventListener('click', () => { if (!shell.busy()) close('cancelled'); });
+    dlBtn.addEventListener('click', () => { if (!shell.busy()) close('download'); });
+    goBtn.addEventListener('click', async () => {
+        if (shell.busy()) return;
+        say('');
+        shell.setBusy(true);
+        try {
+            await navigator.share({ files: [file] });
+            close('shared');
+            return;
+        } catch (e) {
+            if (e?.name === 'AbortError') say('没有发送（分享面板关掉了）。可以再点「发送」，或者改为下载。');
+            else say(`发送失败（${e?.name === 'NotAllowedError' ? '浏览器不让发送这个文件' : String(e?.message ?? e).slice(0, 120)}）。可以点「改为下载」。`);
+        }
+        shell.setBusy(false);
     });
+    document.body.append(overlay);
+    goBtn.focus();
+    return shell.result;
 }
 
 // ───────────────────────────── 「备份」页里的「备份文件夹」一节 ─────────────────────────────
@@ -260,25 +256,21 @@ async function restoreFromDir() {
 
 /** 选一个备份文件的小框：每行一个按钮（名字、修改时间、大小）。取消返回 null */
 function askPickFile(dirName, files) {
-    return new Promise(resolve => {
-        const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
-        const close = r => { document.removeEventListener('keydown', onKey, true); overlay.remove(); resolve(r); };
-        const fmt = t => { const d = new Date(t); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
-        const rows = files.map(f => h('button', { type: 'button', class: 'bkd-file', 'data-fk': 'bkd-file', 'data-name': f.name, onclick: () => close(f) },
-            h('span', { class: 'bkd-file-name' }, f.name),
-            h('span', { class: 'dim bkd-file-meta' }, `${fmt(f.lastModified)} · ${sizeText(f.size)}`)));
-        const cancel = h('button', { type: 'button', 'data-fk': 'bkd-pick-cancel', onclick: () => close(null) }, '取消');
-        const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': 'bkd-pick-dialog', onmousedown: e => { if (e.target === overlay) close(null); } },
-            h('div', { class: 'bk-panel imp-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': '从备份文件夹恢复' },
-                h('div', { class: 'bk-head' }, h('b', null, '从备份文件夹恢复')),
-                h('div', { class: 'bk-body imp-body' },
-                    h('p', { class: 'imp-lead' }, `「${dirName}」里的备份，新的在前。选一个恢复（加密的会先问密码）：`),
-                    h('div', { class: 'bkd-files' }, ...rows)),
-                h('div', { class: 'bk-foot' }, cancel)));
-        document.addEventListener('keydown', onKey, true);
-        document.body.append(overlay);
-        rows[0]?.focus();
-    });
+    // 外壳：ui/dialog.js（Esc / 点遮罩 / 后退 / 取消 = null）
+    const { overlay, panel, close, result } = openShell({ fk: 'bkd-pick-dialog', title: '从备份文件夹恢复', cancelValue: null });
+    const fmt = t => { const d = new Date(t); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+    const rows = files.map(f => h('button', { type: 'button', class: 'bkd-file', 'data-fk': 'bkd-file', 'data-name': f.name, onclick: () => close(f) },
+        h('span', { class: 'bkd-file-name' }, f.name),
+        h('span', { class: 'dim bkd-file-meta' }, `${fmt(f.lastModified)} · ${sizeText(f.size)}`)));
+    const cancel = h('button', { type: 'button', 'data-fk': 'bkd-pick-cancel', onclick: () => close(null) }, '取消');
+    panel.append(
+        h('div', { class: 'bk-body imp-body' },
+            h('p', { class: 'imp-lead' }, `「${dirName}」里的备份，新的在前。选一个恢复（加密的会先问密码）：`),
+            h('div', { class: 'bkd-files' }, ...rows)),
+        h('div', { class: 'bk-foot' }, cancel));
+    document.body.append(overlay);
+    rows[0]?.focus();
+    return result;
 }
 
 /**
@@ -287,7 +279,7 @@ function askPickFile(dirName, files) {
  */
 export function destSection() {
     if (!dirAvailable()) return null;
-    const box = h('div', { class: 'bkd-section', 'data-fk': 'bkd-section' });
+    const box = h('div', { class: 'card bkd-section', 'data-fk': 'bkd-section' });
     fillSection(box);
     return box;
 }

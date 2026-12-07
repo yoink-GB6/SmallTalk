@@ -30,6 +30,7 @@ import { makeBackground } from './me-background.js';
 import { makeStickers } from './me-stickers.js';
 import { makePreset } from './me-preset.js';
 import { makeModel } from './me-model.js';
+import { onDoubleTap } from '../../double-tap.js';
 
 /** 下一页清单：id → 标题栏文字、首页菜单里的字、造页面的函数（第一次进才造） */
 const SUBS = {
@@ -186,32 +187,8 @@ function drawHome() {
     applyBlocked(root);
 }
 
-/**
- * 双击（触屏上连点两下）。为什么不只听 dblclick：iPhone 的 Safari 上双击常被当成缩放、不一定派发 dblclick，
- * 所以自己用两次抬起的间隔判断；原生 dblclick 也留着（电脑上、以及手机浏览器真的派发时），beginEdit 自己防重入。
- * CSS 里这两个元素有 touch-action: manipulation，免得双击变成缩放。
- */
-function onDoubleTap(target, fn) {
-    // 2026-12-02 修的「安卓上双击改签名 / 网名，键盘闪一下就没了」（经常但不是每次；实测复现）：
-    //   在第二下的 pointerup 里把那行字换成输入框并 focus()；可触屏上 pointerup 之后浏览器还会补发一串兼容的鼠标事件
-    //   （mousedown / mouseup / click），落在点按的位置。输入框比原来那行字矮（那行字的块有 60 多 px 高，输入框 30 px），
-    //   点在上下沿时 mousedown 就落在输入框外面，它的默认动作把焦点挪到 body → 输入框失焦 → 按「失焦即保存」收起 → 键盘收回。
-    //   现在：触屏 / 笔的双击触发后，紧接着来的那一下 mousedown（1 秒内）preventDefault()——它的默认动作（挪焦点）就不发生了。
-    //   不靠 touchend.preventDefault：有的环境只派发指针事件、不派发 touch 事件；mousedown 这条路两种都管。
-    let last = 0;
-    target.addEventListener('pointerup', e => {
-        if (e.pointerType === 'mouse') return;   // 鼠标靠下面的 dblclick
-        const now = Date.now();
-        if (now - last >= 350) { last = now; return; }
-        last = 0;
-        const eat = ev => { ev.preventDefault(); off(); };
-        const off = () => { clearTimeout(timer); document.removeEventListener('mousedown', eat, true); };
-        const timer = setTimeout(off, 1000);
-        document.addEventListener('mousedown', eat, true);
-        fn();
-    });
-    target.addEventListener('dblclick', () => fn());
-}
+// 双击（触屏上连点两下）：src/ui/double-tap.js onDoubleTap（2026-12-07 从这里搬出去，Ideas 也用；beginEdit 自己防重入。
+// CSS 里这两个元素有 touch-action: manipulation，免得双击变成缩放）
 
 /**
  * 就地改网名 / 签名：把那行字换成输入框。回车 / 失焦保存（空 = 去掉），Esc 取消。

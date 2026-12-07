@@ -3,7 +3,7 @@
 
 import { readCardFromPng } from '../png.js';
 import { parseCard, parseWorldbook, detectJsonKind } from '../card.js';
-import { h, toast, uid } from './dom.js';
+import { h, toast, uid, readDataUrl } from './dom.js';
 import { state, ui, save, addPreset, persist, STOPPED_TEXT, readOnlyText } from './state.js';
 import { cleanPresetBody, cleanRegexList, uniquePresetName } from '../migrate.js';
 import { sanitizeNotice } from '../preset-sanitize.js';
@@ -50,11 +50,7 @@ export async function importFiles(files) {
             }
             if (/\.png$/i.test(file.name) || file.type === 'image/png') {
                 const bytes = new Uint8Array(await file.arrayBuffer());
-                const avatar = await new Promise((res, rej) => {
-                    const r = new FileReader();
-                    r.onload = () => res(r.result); r.onerror = () => rej(r.error);
-                    r.readAsDataURL(file);
-                });
+                const avatar = await readDataUrl(file);
                 await setCard(parseCard(readCardFromPng(bytes)), avatar);
                 continue;
             }

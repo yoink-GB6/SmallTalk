@@ -6,7 +6,7 @@
 //   这里只复用不绑 state 的纯函数：macros.js substitute、worldinfo.js scanWorldInfo、assemble.js messageTokens（token 估算的口径和 RP 一致）。
 //
 // 拼出来的样子（从上到下）：
-//   [system]  预设的 system（宏替换、压空行）+ 世界书（位置 0–3）+ format + stickerHint
+//   [system]  预设的 system（宏替换、压空行）+ 世界书（位置 0–3）+ format + 固定规则（fixedRules）+ 表情提示（STICKER_HINT，有表情才拼）
 //   [历史]    最近 history 个气泡；相邻同角色的合成一条、用换行连起来；@深度的世界书条目插在相应位置
 //   [system]  「现在是……」+ extras + 自动请求的说明（timeHint 关掉、约定功能没开、没有 extras 也不是自动请求时没有这一条）
 //   约定功能开着时（2026-11-29）第一条 system 里还多一段固定的约定规则（args.appointRule），见 types.js「主动消息、约定」
@@ -39,11 +39,13 @@ import { TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pac
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
 /**
- * 第一条 system 里那两段固定规则（日历规则 appointRule、换头像规则 avatarRule）：【平时的请求和自动请求（主动消息、日历到点、朋友圈三种）一律照拼】。
+ * 第一条 system 里的固定规则（最多六段，按这个顺序拼：日历 appointRule、换头像 avatarRule、转账 transferRule、外卖 takeoutRule、
+ * 群成员变动 memberRule（只有群）、聊天里点赞评论朋友圈 momentRule）：【平时的请求和自动请求（主动消息、日历到点、朋友圈、成员变动后的接话）一律照拼】。
  * 2026-11-30 复核查出的：以前只有平时的请求拼，自动请求的第一条 system 和平时不同，前缀永远命不中提示缓存（经 OpenRouter 调 anthropic/ 模型还按 2 倍写入价付）。
- * 规则拼进去不等于执行：自动请求的回复里的日历标记、换头像标记照旧一律丢掉（phone-gen.js 只在平时的请求里存 / 执行；朋友圈只认动作标记）。
- * @param {{appoint: boolean, webImage: boolean}} o   appoint：这个会话的日历功能开着（phone-auto.js appointOn）；webImage：「让对方可以发网上的图片」开着
- * @returns {{appointRule?: string, avatarRule: string}}
+ * 规则拼进去不等于执行：自动请求的回复里的这些隐藏标记照旧一律不执行（phone-gen.js 只在平时的请求里存 / 执行；朋友圈只认动作标记）。
+ * 「规则」开关（rules）里关掉的那条不拼（平时 / 自动一致）。
+ * @param {{appoint: boolean, webImage: boolean, group?: boolean, rules?: Object|null}} o   appoint：这个会话的日历功能开着（phone-auto.js appointOn）；webImage：「让对方可以发网上的图片」开着
+ * @returns {{appointRule?: string, avatarRule?: string, transferRule?: string, takeoutRule?: string, memberRule?: string, momentRule?: string}}
  */
 export function fixedRules({ appoint, webImage, group = false, rules = null }) {
     // rules（2026-12-03「规则」一节的开关；2026-12-05 起是 PhoneRecord.rules，不在预设里）：某条被关 = 这一条不拼（平时 / 自动请求一致，前缀照旧相同）；不给 / 全开 = 和以前逐字节一致
@@ -203,7 +205,7 @@ export function photoContent(entry, send) {
  * @type {import('./types.js').BuildPhonePrompt}
  * 额外的可选参数（契约之外、为了好改）：args.stickerDesc（默认 PHONE_CHOICES.stickerDesc）。
  * args.images（2026-11-29，types.js「发图片」）：{[图片 id]: data URL} 或 Map——调用方（phone-gen.js）只在通道能看图时传，只放读得到的图。
- *   真正发哪几张由这里再按 freshPhotoIds(messages) 筛一遍（模型只看一次）：不在「还没回过」里的图即使传了也不发。返回值多一个 photos：这次带了几张图。
+ *   真正发哪几张由这里再按 phone-queue.js freshUserMessages(messages) 里的图片气泡筛一遍（模型只看一次）：不在「还没回过」里的图即使传了也不发。返回值多一个 photos：这次带了几张图。
  */
 export function buildPhonePrompt(args) {
     const preset = normalizeChatPreset(args.preset) ?? builtinPreset();
@@ -304,8 +306,8 @@ export function buildPhonePrompt(args) {
     // 聊天里让角色去给朋友圈点赞 / 评论（args.momentRule，2026-12-03，fixedRules 平时 / 自动都传）：固定的字、固定的位置（最后一段固定规则）
     if (typeof args.momentRule === 'string' && args.momentRule) parts.push(args.momentRule);
     // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
-    // args.preset.stickers === false 是旧的写法（开关还在预设上时），照旧认
-    if (args.preset?.stickers !== false && stickers.length) {
+    // （旧的 preset.stickers === false 读入时已经搬进 rules.sticker，phone-data.js normalizeChatRules；这里不再认预设上的开关）
+    if (stickers.length) {
         const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
         parts.push(squeezeBlankLines(sub(STICKER_HINT.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));
     }

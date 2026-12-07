@@ -151,8 +151,8 @@ function makeBanner(days, where) {
     return h('div', { class: 'ph-bk-remind', role: 'status', 'data-fk': 'bk-remind', 'data-where': where },
         h('span', { class: 'ph-bk-remind-text' }, `已经 ${days} 天没备份了`),
         h('span', { class: 'ph-bk-remind-btns' },
-            h('button', { type: 'button', class: 'ph-bk-remind-go', 'data-fk': 'bk-remind-now', onclick: backupNow }, '现在备份'),
-            h('button', { type: 'button', class: 'ph-bk-remind-later', 'data-fk': 'bk-remind-later', onclick: snooze }, '过几天再说')));
+            h('button', { type: 'button', class: 'btn primary ph-bk-remind-go', 'data-fk': 'bk-remind-now', onclick: backupNow }, '现在备份'),
+            h('button', { type: 'button', class: 'btn ghost ph-bk-remind-later', 'data-fk': 'bk-remind-later', onclick: snooze }, '过几天再说')));
 }
 
 /** 首次指引弹窗（first-run-guide.js 的 .fr-guide，挂在 body 上）开着时横幅藏起来，关了再露出来：两样不叠在一起 */

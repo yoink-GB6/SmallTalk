@@ -157,11 +157,11 @@ export function makePreset() {
         sync();
     });
 
-    const newBtn = h('button', { class: 'ph-me-btn primary', type: 'button', 'data-w': '', 'data-fk': 'me-preset-new', onclick: async () => {
+    const newBtn = h('button', { class: 'btn ph-me-btn primary', type: 'button', 'data-w': '', 'data-fk': 'me-preset-new', onclick: async () => {
         const p = await attempt(() => createChatPreset());
         if (p) { open.add(p.id); sync(); }
     } }, '新建');
-    const importBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-preset-import', title: '导入从 SmallTalk 手机里导出的聊天预设文件（.json）；酒馆 / RP 预设不认', onclick: () => fileInput.click() }, '导入');
+    const importBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-preset-import', title: '导入从 SmallTalk 手机里导出的聊天预设文件（.json）；酒馆 / RP 预设不认', onclick: () => fileInput.click() }, '导入');
 
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'preset' }, note,
         h('p', { class: 'ph-me-dim' }, '每个会话用哪套，在聊天右上角菜单的「聊天预设」里选；没单独选过的会话用标着「全局默认」的那套。改完离开输入框就保存，改的是那一套本身，所有用它的会话一起变。'),
@@ -181,7 +181,7 @@ export function makePreset() {
         if (!isOpen) return box;
         const isDefault = p.id === DEFAULT_PRESET_ID;
         // o.disabled：这一项本身现在没意义（灰掉）；标 data-off，applyBlocked 把 data-w 的按钮都放开之后再灰回去（见 sync）
-        const btn = (fk, label, fn, o = {}) => h('button', { class: 'ph-me-btn' + (o.danger ? ' danger' : ''), type: 'button', 'data-fk': fk, ...(o.ro ? {} : { 'data-w': '' }), ...(o.disabled ? { 'data-off': '' } : {}), disabled: !!o.disabled, onclick: fn }, label);
+        const btn = (fk, label, fn, o = {}) => h('button', { class: 'btn ph-me-btn' + (o.danger ? ' danger' : ''), type: 'button', 'data-fk': fk, ...(o.ro ? {} : { 'data-w': '' }), ...(o.disabled ? { 'data-off': '' } : {}), disabled: !!o.disabled, onclick: fn }, label);
         const actions = h('div', { class: 'ph-me-btnrow' },
             btn('me-preset-rename', '改名', async () => {
                 const name = await askText({ title: '给这套预设改名', value: p.name, rows: 1, maxLength: 40 });

@@ -24,6 +24,7 @@ import { parseCard, parseWorldbook, detectJsonKind } from './card.js';
 import { parseChatFile, serializeChatFile } from './chatfile.js';
 import { exportCardJson, serializeWorldbook, safeFileName } from './card-export.js';
 import { BACKUP_FORMAT, BACKUP_VERSION, tooDeep, MAX_DEPTH } from './backup.js';
+import { bytesToBase64 } from './bytes.js';
 import { cleanPresetBody } from './migrate.js';
 import { sanitizePreset, sanitizeNotice } from './preset-sanitize.js';
 import { cleanRemark } from './personas.js';
@@ -56,12 +57,7 @@ function isoOf(ms) {
     return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-/** 字节 → base64（分块拼，避免 String.fromCharCode 一次传太多参数爆栈）。btoa 在浏览器和 Node 22 都是全局函数 */
-export function bytesToBase64(bytes) {
-    let s = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(s);
-}
+export { bytesToBase64 };   // 实现在 bytes.js（叶子模块），这里转出口，老的导入方不用改
 
 /**
  * PNG 字节 → 头像 data URL。和拖文件导入 PNG 卡时 FileReader.readAsDataURL 的结果逐字相同（同样的 MIME、标准 base64），

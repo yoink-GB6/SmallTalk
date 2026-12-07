@@ -19,6 +19,7 @@
 // UI 模块之间有循环依赖：这个文件顶层不调用任何从兄弟 ui 模块导入的函数。
 
 import { $, h, toast, uid } from './dom.js';
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, save, persist, setNotesField, STOPPED_TEXT } from './state.js';
 import { addNotesFromText, updateNote, setDone, deleteNote, clearDone, moveNote, filterNotes, countNotes } from '../notes.js';
 
@@ -66,19 +67,29 @@ const doToggle = guarded((id, done) => commit(setDone(notes(), id, done, Date.no
 
 const doMove = guarded((id, dir) => commit(moveNote(notes(), id, dir, visible().map(n => n.id))));
 
-const doDelete = guarded(id => {
+/** 确认框开着的时候可能变成不能改了（只读 / 停止保存……）：确认之后再判断一次。能改返回 true */
+const stillAllowed = () => {
+    const why = notesBlocked();
+    if (why) { toast(why, 'error'); return false; }
+    return true;
+};
+
+const doDelete = guarded(async id => {
     const n = notes().find(x => x.id === id);
     if (!n) return;
-    if (!confirm(`删除便签「${n.title || '（无标题）'}」？删掉就找不回来了。`)) { renderNotesTab(); return; }
+    if (!await confirmBox(`删除便签「${n.title || '（无标题）'}」？删掉就找不回来了。`, { title: '删除便签', ok: '删除', danger: true })) { renderNotesTab(); return; }
+    if (!stillAllowed()) return;
+    if (!notes().some(x => x.id === id)) return;   // 确认期间已经没了
     view.open.delete(id);
-    commit(deleteNote(notes(), id));
+    commit(deleteNote(notes(), id));   // 按现在的列表删（不拿确认前的旧列表）
 });
 
-const doClearDone = guarded(() => {
+const doClearDone = guarded(async () => {
     const { done } = countNotes(notes());
     if (!done) { toast('没有已完成的便签', ''); return; }
-    if (!confirm(`删除 ${done} 条已完成的便签？删掉就找不回来了。`)) return;
-    const r = clearDone(notes());
+    if (!await confirmBox(`删除 ${done} 条已完成的便签？删掉就找不回来了。`, { title: '删除已完成', ok: '删除', danger: true })) return;
+    if (!stillAllowed()) return;
+    const r = clearDone(notes());   // 按现在的列表算
     for (const id of view.open) if (!r.list.some(n => n.id === id)) view.open.delete(id);
     commit(r.list);
     toast(`删除了 ${r.removed} 条已完成的便签`, 'ok');

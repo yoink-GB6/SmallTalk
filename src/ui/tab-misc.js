@@ -8,6 +8,7 @@
 
 import { store } from '../store.js';
 import { $, h, toast } from './dom.js';
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, save, stopSaving, persist, readOnlyText } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { backendKind } from '../llm.js';
@@ -59,7 +60,8 @@ function renderResetPage() {
             h('ul', { class: 'reset-list' },
                 h('li', null, '角色卡，所有存档和聊天记录（连同外置记忆、作者注释、划线 / 摘抄）'),
                 h('li', null, '预设、世界书、正则、人设和便签、变量'),
-                h('li', null, '手机里的好友和聊天、聊天预设、表情包、壁纸、个人资料'),
+                h('li', null, '手机里的好友和聊天、朋友圈、日历事项、聊天预设、表情包、壁纸、个人资料'),
+                h('li', null, 'Ideas 里存在本机的「仅自己可见」的条目（公开发布到广场的不在这个浏览器里，不受影响）'),
                 h('li', null, 'Reading 里导入的书、书里的划线和读到哪'),
                 h('li', null, '手机 Music 里的歌曲、歌单和歌词'),
                 h('li', null, '各种设置（外置记忆、上下文上限、世界书扫描深度、选用的模型等），以及记住的备份文件夹（文件夹里的备份文件不会被删）'),
@@ -122,7 +124,10 @@ export async function resetAll({ backedUp = false } = {}) {
     // 网页版（direct）的接口列表和 API key 存在同一个浏览器库的 'endpoints' 键里，下面「一次删光」会连它们一起删；
     // 本地服务版的接口配置在服务端文件里，不受影响。所以只有网页版要把这点写进确认框。
     const direct = await backendKind() === 'direct';
-    if (!confirm((backedUp ? '备份已经做好（请确认文件保存好了）。\n\n' : '') + '清空角色卡、预设、世界书、正则和聊天记录？' + (direct ? '\n\n网页版里保存在浏览器中的接口列表和 API key 也会一并删除（之后要重新添加接口、重新填 key）。' : ''))) return;
+    if (!await confirmBox((backedUp ? '备份已经做好（请确认文件保存好了）。\n\n' : '') + '清空角色卡、预设、世界书、正则和聊天记录？' + (direct ? '\n\n网页版里保存在浏览器中的接口列表和 API key 也会一并删除（之后要重新添加接口、重新填 key）。' : ''),
+        { title: '清空所有数据', ok: '清空', danger: true })) return;
+    // 确认框开着的时候这个标签页可能变成了只读（被别的页面顶走了写入权）：那就不能删了
+    if (persist.readOnly) return toast(readOnlyText(), 'error');
     // 先停掉保存（包括关页面时的那次），否则刷新前 state 又会被写回去
     await stopSaving();
     // 新布局的所有键（meta / global / card:* / chat:*）以及可能残留的旧 'state'：库里的东西全是我们的，一次删光

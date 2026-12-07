@@ -13,17 +13,9 @@
 // 只读不写：没用过手机的人这里不会让存储里多出任何键（ensurePhoneLoaded / wallpaperImage 都只读）。
 
 import { WALLPAPER_SLOTS } from '../../phone-data.js';
+import { dataUrlToBlob } from '../../bytes.js';   // 手动解码，不用 fetch：不受页面连接策略影响
 import { ensurePhoneLoaded, wallpaperImage, onPhoneChange } from './phone-store.js';
 
-/** data URL → Blob（手动解码，不用 fetch：不受页面连接策略影响） */
-function dataUrlToBlob(dataUrl) {
-    const m = /^data:([^;,]+)(;base64)?,(.*)$/s.exec(dataUrl);
-    if (!m) return null;
-    const bin = m[2] ? atob(m[3]) : decodeURIComponent(m[3]);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new Blob([bytes], { type: m[1] });
-}
 
 /**
  * phone.js 的 initPhone 建好 #phone 之后调一次。

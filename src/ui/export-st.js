@@ -4,20 +4,12 @@
 //
 // 依赖：只引了 dom.js（叶子）和纯函数模块，不引任何兄弟 ui 模块，所以不会加重 ui 之间的循环依赖。
 
-import { toast } from './dom.js';
+import { toast, download } from './dom.js';
 import { exportCardJson, serializeWorldbook, safeFileName } from '../card-export.js';
 import { writeCardToPng, dataUrlToBytes, isPng } from '../png.js';
 
-/** 触发浏览器下载一个 Blob。文件名可以带中文 / emoji（浏览器按 UTF-8 处理）；用完释放临时地址 */
-export function downloadBlob(filename, blob) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    // 不能马上 revoke：有的浏览器是异步开始下载的
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+/** 触发浏览器下载一个 Blob（实现在 dom.js 的 download，和整体备份共用）。文件名可以带中文 / emoji */
+export const downloadBlob = download;
 
 /** 酒馆的 JSON 文件是 4 空格缩进（和酒馆自己保存的一致，方便对比） */
 const jsonBlob = (obj) => new Blob([JSON.stringify(obj, null, 4)], { type: 'application/json' });

@@ -7,6 +7,7 @@
 // UI 模块之间有循环依赖：这个文件顶层不调用任何从兄弟 ui 模块导入的函数。
 
 import { h, toast, uid } from './dom.js';
+import { askChoice } from './dialog.js';
 import { state, ui, flushNow } from './state.js';
 import { renderAll } from './shell.js';
 import { planRegexMove } from '../regex-move.js';
@@ -21,26 +22,20 @@ const MAX_LISTED = 6;
  */
 export function askRegexFate({ kind, title, scripts }) {
     const owner = kind === 'card' ? '这张角色卡' : '这个预设';
-    return new Promise(resolve => {
-        const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
-        const close = r => { document.removeEventListener('keydown', onKey, true); overlay.remove(); resolve(r); };
-        const names = scripts.slice(0, MAX_LISTED).map(s => h('li', null, s.scriptName || '(未命名)'));
-        if (scripts.length > MAX_LISTED) names.push(h('li', { class: 'dim' }, `等 ${scripts.length} 条`));
-        const cancel = h('button', { type: 'button', 'data-fk': 'rd-cancel', onclick: () => close(null) }, '取消');
-        const discard = h('button', { type: 'button', 'data-fk': 'rd-discard', onclick: () => close('discard') }, '丢弃');
-        const move = h('button', { type: 'button', class: 'primary', 'data-fk': 'rd-move', onclick: () => close('move') }, '移动至全局');
-        const overlay = h('div', { class: 'bk-overlay imp-overlay', 'data-fk': 'rd-dialog', onmousedown: e => { if (e.target === overlay) close(null); } },
-            h('div', { class: 'bk-panel imp-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-                h('div', { class: 'bk-head' }, h('b', null, title)),
-                h('div', { class: 'bk-body imp-body' },
-                    h('p', { class: 'imp-lead' }, `${owner}自带 ${scripts.length} 条启用中的正则：`),
-                    h('ul', { class: 'rd-list', 'data-fk': 'rd-list' }, ...names),
-                    h('p', { class: 'imp-question' }, `这些正则是随${owner}来的，删掉${kind === 'card' ? '卡' : '预设'}它们也会一起没有。`
-                        + '移到全局后，它们会对所有聊天生效。')),
-                h('div', { class: 'bk-foot' }, cancel, discard, move)));
-        document.addEventListener('keydown', onKey, true);
-        document.body.append(overlay);
-        cancel.focus();   // 初始焦点在「取消」：手滑按回车什么都不会发生
+    const names = scripts.slice(0, MAX_LISTED).map(s => h('li', null, s.scriptName || '(未命名)'));
+    if (scripts.length > MAX_LISTED) names.push(h('li', { class: 'dim' }, `等 ${scripts.length} 条`));
+    // 外壳：ui/dialog.js。Esc / 点遮罩 / 后退 / 取消 = null；初始焦点在「取消」：手滑按回车什么都不会发生
+    return askChoice({
+        fk: 'rd-dialog', title,
+        body: [
+            h('p', { class: 'imp-lead' }, `${owner}自带 ${scripts.length} 条启用中的正则：`),
+            h('ul', { class: 'rd-list', 'data-fk': 'rd-list' }, ...names),
+            h('p', { class: 'imp-question' }, `这些正则是随${owner}来的，删掉${kind === 'card' ? '卡' : '预设'}它们也会一起没有。`
+                + '移到全局后，它们会对所有聊天生效。')],
+        buttons: [
+            { text: '取消', value: null, fk: 'rd-cancel' },
+            { text: '丢弃', value: 'discard', fk: 'rd-discard' },
+            { text: '移动至全局', value: 'move', fk: 'rd-move', primary: true }],
     });
 }
 

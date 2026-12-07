@@ -101,7 +101,7 @@ function openModelPop({ container, anchor, models, current, onPick, labels = {} 
     input.spellcheck = false;
     const hint = h('div', { class: 'mp-hint dim' });
     const list = h('div', { class: 'mp-list', role: 'listbox' });
-    const pop = h('div', { class: 'mp-pop', role: 'dialog', 'aria-label': '选择模型' }, input, hint, list);
+    const pop = h('div', { class: 'pop mp-pop', role: 'dialog', 'aria-label': '选择模型' }, input, hint, list);
 
     const choose = (it) => { close(); onPick(it.model); };
     function paintActive(scroll) {

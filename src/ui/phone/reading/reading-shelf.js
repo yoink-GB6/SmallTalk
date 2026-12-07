@@ -72,19 +72,19 @@ function drawTools() {
     if (!selecting) {
         // 注意：原生 replaceChildren(null) 会把 null 当文字画出来（显示成字面的「null」），所以可能是 null 的那一项要先滤掉
         el.tools.replaceChildren(...[
-            h('button', { type: 'button', class: 'rd-tbtn primary', 'data-fk': 'rd-import', disabled: !!why || importing, title: why || '选 .txt 文件放进书架（可以一次选多本）', onclick: () => el.file.click() }, '导入'),
-            h('button', { type: 'button', class: 'rd-tbtn', 'data-fk': 'rd-select', disabled: !books.length, title: '勾选几本书，一次删除', onclick: () => { selecting = true; picked.clear(); draw(); } }, '选择'),
+            h('button', { type: 'button', class: 'btn rd-tbtn primary', 'data-fk': 'rd-import', disabled: !!why || importing, title: why || '选 .txt 文件放进书架（可以一次选多本）', onclick: () => el.file.click() }, '导入'),
+            h('button', { type: 'button', class: 'btn rd-tbtn', 'data-fk': 'rd-select', disabled: !books.length, title: '勾选几本书，一次删除', onclick: () => { selecting = true; picked.clear(); draw(); } }, '选择'),
             why ? h('span', { class: 'dim rd-why', 'data-fk': 'rd-why' }, why) : null,
-            h('button', { type: 'button', class: 'rd-tbtn rd-tbtn-end', 'data-fk': 'rd-excerpts', title: '所有书里划过的线', onclick: () => ctx.openExcerpts() }, '摘抄'),
+            h('button', { type: 'button', class: 'btn rd-tbtn rd-tbtn-end', 'data-fk': 'rd-excerpts', title: '所有书里划过的线', onclick: () => ctx.openExcerpts() }, '摘抄'),
         ].filter(Boolean));
         return;
     }
     const all = books.length > 0 && books.every(b => picked.has(b.id));
     el.tools.replaceChildren(
-        h('button', { type: 'button', class: 'rd-tbtn', 'data-fk': 'rd-select-all', disabled: !books.length, onclick: () => { if (all) picked.clear(); else for (const b of books) picked.add(b.id); draw(); } }, all ? '全不选' : '全选'),
+        h('button', { type: 'button', class: 'btn rd-tbtn', 'data-fk': 'rd-select-all', disabled: !books.length, onclick: () => { if (all) picked.clear(); else for (const b of books) picked.add(b.id); draw(); } }, all ? '全不选' : '全选'),
         h('span', { class: 'dim rd-count', 'data-fk': 'rd-count' }, `已选 ${picked.size} 本`),
-        h('button', { type: 'button', class: 'rd-tbtn danger', 'data-fk': 'rd-delete', disabled: !picked.size || !!why, title: why || '删除勾选的书（连同书里的划线和读到哪）', onclick: doDelete }, '删除'),
-        h('button', { type: 'button', class: 'rd-tbtn ghost', 'data-fk': 'rd-select-cancel', onclick: () => { leaveSelect(); draw(); } }, '取消'));
+        h('button', { type: 'button', class: 'btn rd-tbtn danger', 'data-fk': 'rd-delete', disabled: !picked.size || !!why, title: why || '删除勾选的书（连同书里的划线和读到哪）', onclick: doDelete }, '删除'),
+        h('button', { type: 'button', class: 'btn rd-tbtn ghost', 'data-fk': 'rd-select-cancel', onclick: () => { leaveSelect(); draw(); } }, '取消'));
 }
 
 function draw() {

@@ -3,6 +3,7 @@
 // 存到哪个键由 state.js 负责（只重写当前预设那一条）。
 
 import { $, h, download, uid, toast } from './dom.js';
+import { confirmBox, promptBox } from './dialog.js';   // 页内确认框 / 输入框（叶子模块，代替原生 confirm / prompt）
 import { state, ui, preset, save, DEFAULT_PRESET, presets, listPresets, switchPreset, deleteCurrentPreset, renameCurrentPreset, presetBlocked } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { renderTopbar, renderAll } from './shell.js';
@@ -113,9 +114,12 @@ function presetBar() {
             presets.mode === 'legacy' ? `${state.presetName || '旧预设'}（预设存储还没升级）`
                 : state.preset ? '默认预设（已修改，下次保存时存下来）' : '内置默认预设'),
         list.map(m => h('option', { value: m.id, selected: m.id === presets.activeId }, m.name)));
-    const rename = () => {
-        const name = prompt('预设名字', state.presetName);
+    const rename = async () => {
+        const askedId = presets.activeId, askedPreset = state.preset;
+        const name = await promptBox('预设名字', state.presetName);
         if (name == null || !name.trim() || name.trim() === state.presetName) return;
+        // 输入框开着的时候当前预设可能换了（拖进了新预设、切了预设）：renameCurrentPreset 改的是「这一刻的当前预设」，换了就不改
+        if (presets.activeId !== askedId || state.preset !== askedPreset) return void toast('当前预设已经换了，这次没有改名', 'error');
         const used = renameCurrentPreset(name);
         if (used && used !== name.trim()) toast(`已经有叫「${name.trim()}」的预设了，改成「${used}」`, 'ok');
         renderPresetTab(); renderTopbar();
@@ -138,7 +142,8 @@ function presetBar() {
             const fate = await askRegexFate({ kind: 'preset', title: what, scripts: enabled });
             if (!fate || !stillSame()) return;
             if (fate === 'move') { moved = await moveAndFlush(enabled); if (!moved) return; }
-        } else if (!confirm(what) || !stillSame()) return;
+        } else if (!await confirmBox(what, { title: '删除预设', ok: '删除', danger: true }) || !stillSame()) return;
+        // 确认框开着的时候可能开始生成 / 变只读：deleteCurrentPreset 走 presetOp 会再拦一次（presetBlocked），这里不重复
         const next = await deleteCurrentPreset();
         if (next === false) {
             if (moved && presets.catalog.has(id)) await undoMove(moved);
@@ -229,13 +234,19 @@ export function moveItem(i, dir) {
  * 删除条目。和酒馆一样分两种：自定义条目连定义一起删；内置条目（main、聊天记录等占位）
  * 只从顺序表里拿掉——定义留着，酒馆拼装时本来也会把缺的内置定义补回来。
  */
-export function deletePrompt(i) {
+export async function deletePrompt(i) {
     const item = activeOrder()[i];
     if (!item) return;
     const pr = (preset().prompts ?? []).find(x => x.identifier === item.identifier);
     const builtin = pr?.system_prompt === true;
     const what = pr?.name || item.identifier;
-    if (!confirm(builtin ? `把内置条目「${what}」从顺序表里移除？（拼装时不再使用它）` : `删除条目「${what}」？内容会一并删掉。`)) return;
+    const askedPreset = preset();
+    if (!await confirmBox(builtin ? `把内置条目「${what}」从顺序表里移除？（拼装时不再使用它）` : `删除条目「${what}」？内容会一并删掉。`,
+        { title: builtin ? '移除条目' : '删除条目', ok: builtin ? '移除' : '删除', danger: true })) return;
+    // 确认框开着的时候可能切了预设、条目挪了位置：按条目的 identifier 在【现在】的顺序表里重新找，预设换了就不删
+    if (preset() !== askedPreset) return void toast('当前预设已经换了，这次没有删除', 'error');
+    i = activeOrder().findIndex(o => o.identifier === item.identifier);
+    if (i < 0) return;
     const p = ownPreset();
     activeOrder().splice(i, 1);
     if (!builtin) p.prompts = p.prompts.filter(x => x.identifier !== item.identifier);

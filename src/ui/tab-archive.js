@@ -10,6 +10,7 @@
 // 画的时候用缓存（model），只有「存储里的东西变了」（invalidateArchiveTab）才重新读。
 
 import { $, h, toast } from './dom.js';
+import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, persist } from './state.js';
 import { store } from '../store.js';
 import { cardKey, indexKey } from '../migrate.js';
@@ -350,8 +351,11 @@ async function batchDelete(cards) {
         list.length ? `· ${list.length} 张角色卡，连同它们共 ${chats} 个存档` : null,
         loose.length ? `· ${loose.length} 个单独的存档：${names}` : null,
     ].filter(Boolean).join('\n');
-    if (!confirm(`删除选中的：\n${what}\n删掉就找不回来了。`
-        + (phoneN ? `\n有 ${phoneN} 个手机会话用到它们：会话会留着、能看，但不能再聊。` : ''))) return;
+    if (!await confirmBox(`删除选中的：\n${what}\n删掉就找不回来了。`
+        + (phoneN ? `\n有 ${phoneN} 个手机会话用到它们：会话会留着、能看，但不能再聊。` : ''), { title: '删除', ok: '删除', danger: true })) return;
+    // 确认框开着的时候：连点两下会叠两个框，第一个确定后这一批已经在删了；或者已经退出了选择模式。都不再做。
+    // 每个存档 / 每张卡真正删之前还会在 archive.js 的 op 里再核对一遍（只读、生成中、已经不在了……）
+    if (batchBusy || !batch) return;
     batchBusy = true; draw();
     let chatsDone = 0, cardsDone = 0, stoppedAt = null;
     try {

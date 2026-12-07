@@ -7,6 +7,7 @@
 // 额外世界书的开关 / 范围 / 绑定的数据规则在 src/books.js；哪些书参与拼装由 pipeline.js allEntries 决定（isBookActiveFor）。
 
 import { $, h, toast } from './dom.js';
+import { confirmBox, promptBox } from './dialog.js';   // 页内确认框 / 输入框（叶子模块，代替原生 confirm / prompt）
 import { state, ui, save, persist } from './state.js';
 import { allEntries, refreshPreview, cardBookActive } from './pipeline.js';
 import { splitKeywords } from '../keywords.js';
@@ -159,8 +160,11 @@ function addEntry(src) {
     changed();
 }
 
-function deleteEntry(src, e) {
-    if (!confirm(`删除条目「${e.comment || '#' + e.uid}」？内容会一并删掉。`)) return;
+async function deleteEntry(src, e) {
+    if (!await confirmBox(`删除条目「${e.comment || '#' + e.uid}」？内容会一并删掉。`, { title: '删除条目', ok: '删除', danger: true })) return;
+    // 确认框开着的时候可能变只读 / 正在恢复，或切了卡、书被删了（src.list 已经不是现在显示的那本）：都不删
+    if (readOnlyNow()) return void toast('现在不能改世界书（只读、正在恢复或已停止保存）', 'error');
+    if (!sources().some(s => s.list === src.list)) return void toast('这本世界书已经不在了（或换了角色卡），这次没有删除', 'error');
     const i = src.list.indexOf(e);
     if (i >= 0) src.list.splice(i, 1);
     changed();
@@ -171,9 +175,12 @@ function deleteEntry(src, e) {
  * 重名时【拒绝】并提示，不自动加「 (2)」——用户自己起的名字被悄悄改掉反而更难找。空名字也拒绝。
  * 条目上的 book 字段跟着改（「本次结果」按「书名 + uid」对条目，不改会对不上）。
  */
-function renameBook(b) {
-    const input = prompt('新的书名：', b.name);
+async function renameBook(b) {
+    const input = await promptBox('新的书名：', b.name);
     if (input === null) return;
+    // 输入框开着的时候可能变只读 / 正在恢复，或这本书已经被删 / 被恢复换掉了：都不改
+    if (readOnlyNow()) return void toast('现在不能改世界书（只读、正在恢复或已停止保存）', 'error');
+    if (!state.books.includes(b)) return void toast('这本世界书已经不在了，这次没有改名', 'error');
     const name = input.trim();
     if (!name) return void toast('书名不能是空的', 'error');
     if (name === b.name) return;
@@ -270,11 +277,14 @@ function batchExport() {
     for (const b of batchSelected()) exportBookFile(b.entries, b.name);
 }
 
-function batchDelete() {
+async function batchDelete() {
     if (readOnlyNow()) return;
     const sel = batchSelected();
     if (!sel.length) return;
-    if (!confirm(`删除选中的 ${sel.length} 本世界书？条目会一并删掉。`)) return;
+    if (!await confirmBox(`删除选中的 ${sel.length} 本世界书？条目会一并删掉。`, { title: '删除世界书', ok: '删除', danger: true })) return;
+    // 确认框开着的时候可能变只读 / 正在恢复：不删。按对象删，被恢复换掉的书（已经不是同一个对象）自然删不到
+    if (readOnlyNow()) return void toast('现在不能改世界书（只读、正在恢复或已停止保存）', 'error');
+    if (!batch.on) return;
     const gone = new Set(sel);
     state.books = state.books.filter(b => !gone.has(b));
     batch.on = false; batch.sel.clear();

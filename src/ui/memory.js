@@ -122,7 +122,15 @@ let webMode = null;        // null = 后端还没判定；true = 网页版（dir
 let retryWanted = false;   // 因为「还在等」而放弃过一次：条件满足后补跑一次
 let paintHint = null;      // 「记忆」页当前挂着的提示更新函数（不重画整页，免得打断模型选择器的浮层）
 backendKind().then(k => { webMode = k === 'direct'; settle(); }, () => { webMode = false; settle(); });
-onEndpointsChange(() => settle());
+// 接口列表变了 → settle。不在模块顶层登记（onEndpointsChange 来自兄弟 ui 模块 model-picker.js，顶层调用违反循环依赖的规矩，2026-12-07 挪的）：
+// 第一次问 memoryRefStatus 时登记一次。retryWanted / paintHint 都只在问过 memoryRefStatus 之后才会被设上，所以登记一定赶在需要之前；
+// 登记早于这次读 endpointsLoading()，之后列表读回来一定会叫到 settle。
+let endpointsHooked = false;
+function hookEndpoints() {
+    if (endpointsHooked) return;
+    endpointsHooked = true;
+    onEndpointsChange(() => settle());
+}
 
 /** 后端 / 接口列表有了新结果：补画提示；之前因为在等而放弃的压缩，现在补上 */
 function settle() {
@@ -132,6 +140,7 @@ function settle() {
 
 /** @returns {{state: 'ok'|'wait'|'no', reason?: string}} */
 export function memoryRefStatus() {
+    hookEndpoints();
     if (webMode === null || (webMode && endpointsLoading())) return { state: 'wait' };
     if (!webMode) return { state: 'ok' };
     const ref = state.memory.modelRef ?? { endpoint: 'claude-code', model: 'haiku' };
@@ -384,6 +393,7 @@ export function renderMemoryIfActive() {
 }
 
 export function renderMemoryTab() {
+    hookEndpoints();   // 提示（paintHint）要跟着接口列表变；memoryRefStatus 里也会登记，这里只是保险
     const tab = $('#tab-memory');
     const m = state.memory;
     const { cut } = foldChat(state.chat);

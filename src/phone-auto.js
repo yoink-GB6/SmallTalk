@@ -120,7 +120,8 @@ export function localDay(now) {
 const countOf = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
 /**
  * PhoneRecord.autoUsage 的规范化：{day, used, sent?, who?}；形状不对 = null（= 今天还没问过）。旧版本写过的 appts（约定每天的次数，2026-11-30 随约定一起废了）读到就丢。
- * sent（2026-12-03）：今天角色「真的发了」几次——主动消息写入了气泡、刷朋友圈那一轮真的做了事、对用户帖子 / 评论的回应真的点赞或评论了，各算 1（一次请求算 1）。
+ * sent（2026-12-03）：今天角色「真的发了」几次——只有两种算：主动消息真的写入了气泡、刷朋友圈那一轮真的发了帖，各算 1（一次请求算 1）。
+ *   只点赞 / 评论、回应用户的帖子 / 评论都不算。
  *   > 0 才写；跨天和 used 一起清零。它只用来决定主动消息的说明用不用强制版（sent < dailyMin），不参与「还能问几次」。
  */
 export function normalizeAutoUsage(v) {

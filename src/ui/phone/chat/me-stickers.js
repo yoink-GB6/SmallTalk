@@ -1,7 +1,7 @@
 // 「Me」→「表情包库」：上传（可一次多张）、改名、导出 / 导入表情包文件（也认别人分享的「名字:图片网址」列表 .json / .txt / .docx：只记名字和链接、不下载图，显示时从那个网址加载；
 // 列表带分类就一个分类一个文件夹）、文件夹分段显示、「选择」多选后批量删除 / 移动 / 导出。
 //
-// 表情只有名字（2026-12 起没有备注）；发给模型的也只有名字（ChatPreset.stickerHint 的 {{stickers}}），文件夹不进提示。
+// 表情只有名字（2026-12 起没有备注）；发给模型的也只有名字（固定常量 STICKER_HINT 的 {{stickers}}，phone-data.js；表情开关在 PhoneRecord.rules.sticker），文件夹不进提示。
 // 文件夹只有一层，存在每个表情的 folder 字段上，没有单独的文件夹表（见 phone-data.js cleanFolderName）。
 // 格子不能整个重画：名字框里有人在打字时，数据层写完会通知我们「变了」，整个重画会把正在用的输入框弄没、焦点丢掉。
 // 所以按表情 id 记住每一格（cells）、按文件夹名记住每一段（sections），数据变了只增 / 删 / 更新没有焦点的框，顺序真的变了才挪节点。
@@ -32,24 +32,24 @@ export function makeStickers() {
     const note = blockNote();
     const upInput = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, 'data-w': '', 'data-fk': 'me-stk-input' });
     const impInput = h('input', { type: 'file', accept: '.json,.txt,.docx,application/json,text/plain', hidden: true, 'data-w': '', 'data-fk': 'me-stk-import' });
-    const exportBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'me-stk-export', onclick: doExport }, '导出');
+    const exportBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-fk': 'me-stk-export', onclick: doExport }, '导出');
     const progressText = h('span', { 'data-fk': 'me-stk-progress-text' });
     const progress = h('p', { class: 'ph-me-dim', hidden: true, 'data-fk': 'me-stk-progress' }, progressText, ' ',
-        h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'me-stk-import-cancel', onclick: () => cancelImport?.() }, '取消'));
+        h('button', { class: 'btn ph-me-btn', type: 'button', 'data-fk': 'me-stk-import-cancel', onclick: () => cancelImport?.() }, '取消'));
     const grid = h('div', { class: 'ph-me-stk-sections', 'data-fk': 'me-stk-grid' });   // 里面按文件夹分段，每段一个 .ph-me-stk-grid
     const empty = h('p', { class: 'ph-me-empty', hidden: true }, '还没有表情。点「上传」选几张图片，名字默认取文件名。');
-    const impBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-stk-importbtn', title: '导入表情包文件，或别人分享的「名字:图片网址」列表（.json / .txt / .docx）', onclick: () => impInput.click() }, '导入');
-    const selectBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'stk-select', onclick: () => setSelecting(true) }, '选择');
+    const impBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-stk-importbtn', title: '导入表情包文件，或别人分享的「名字:图片网址」列表（.json / .txt / .docx）', onclick: () => impInput.click() }, '导入');
+    const selectBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-fk': 'stk-select', onclick: () => setSelecting(true) }, '选择');
     const normalRow = h('div', { class: 'ph-me-btnrow' },
-        h('button', { class: 'ph-me-btn primary', type: 'button', 'data-w': '', 'data-fk': 'me-stk-upload', onclick: () => upInput.click() }, '上传'),
+        h('button', { class: 'btn ph-me-btn primary', type: 'button', 'data-w': '', 'data-fk': 'me-stk-upload', onclick: () => upInput.click() }, '上传'),
         impBtn, exportBtn, selectBtn, upInput, impInput);
     // 多选模式：点格子整块 = 勾 / 取消勾；顶上换成这一行
     const pickedText = h('span', { class: 'ph-me-dim', 'data-fk': 'stk-picked' });
-    const delBtn = h('button', { class: 'ph-me-btn danger', type: 'button', 'data-w': '', 'data-fk': 'stk-del', onclick: doDeletePicked }, '删除');
-    const moveBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'stk-move', onclick: doMovePicked }, '移动');
-    const exportPickedBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'stk-export', onclick: doExportPicked }, '导出');
-    const cancelBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'stk-cancel', onclick: () => setSelecting(false) }, '取消');
-    const allBtn = h('button', { class: 'ph-me-btn', type: 'button', 'data-fk': 'stk-all', onclick: togglePickAll }, '全选');
+    const delBtn = h('button', { class: 'btn ph-me-btn danger', type: 'button', 'data-w': '', 'data-fk': 'stk-del', onclick: doDeletePicked }, '删除');
+    const moveBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'stk-move', onclick: doMovePicked }, '移动');
+    const exportPickedBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-fk': 'stk-export', onclick: doExportPicked }, '导出');
+    const cancelBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-fk': 'stk-cancel', onclick: () => setSelecting(false) }, '取消');
+    const allBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-fk': 'stk-all', onclick: togglePickAll }, '全选');
     const selectRow = h('div', { class: 'ph-me-btnrow', hidden: true }, pickedText, allBtn, delBtn, moveBtn, exportPickedBtn, cancelBtn);
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'stickers' }, note,
         normalRow, selectRow,
@@ -243,7 +243,7 @@ export function makeStickers() {
     function askFolder() {
         const names = [...new Set((phoneMem.record?.stickers ?? []).map(s => s.folder).filter(Boolean))];
         const { overlay, panel, close, result } = openDialog('stk-move-dialog', '移动到');
-        const row = (label, value, fk) => h('button', { type: 'button', class: 'ph-me-btn ph-me-stk-pick', 'data-fk': fk, onclick: () => close(value) }, label);
+        const row = (label, value, fk) => h('button', { type: 'button', class: 'btn ph-me-btn ph-me-stk-pick', 'data-fk': fk, onclick: () => close(value) }, label);
         const nameInput = h('input', { type: 'text', class: 'ph-me-input', maxLength: 30, placeholder: '新文件夹的名字', 'data-fk': 'stk-newfolder-name' });
         const makeBtn = h('button', { type: 'button', class: 'primary', 'data-fk': 'stk-newfolder-ok', onclick: () => {
             const f = cleanFolderName(nameInput.value);

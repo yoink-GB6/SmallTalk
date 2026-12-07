@@ -16,11 +16,11 @@ import { makeImgSearchSection } from './me-imgsearch.js';
 export function makeModel() {
     const note = blockNote();
     const imgs = makeImgSearchSection();
-    const followBtn = h('button', { class: 'ph-me-seg', type: 'button', 'data-w': '', 'data-fk': 'me-model-follow', onclick: () => attempt(() => setPhoneModelRef(null)).then(sync) }, '跟随 RP');
-    const ownBtn = h('button', { class: 'ph-me-seg', type: 'button', 'data-w': '', 'data-fk': 'me-model-own', onclick: pickOwn }, '另选一个');
+    const followBtn = h('button', { class: 'btn ph-me-seg', type: 'button', 'data-w': '', 'data-fk': 'me-model-follow', onclick: () => attempt(() => setPhoneModelRef(null)).then(sync) }, '跟随 RP');
+    const ownBtn = h('button', { class: 'btn ph-me-seg', type: 'button', 'data-w': '', 'data-fk': 'me-model-own', onclick: pickOwn }, '另选一个');
     const info = h('p', { class: 'ph-me-dim', 'data-fk': 'me-model-info' });
     const box = h('div', { class: 'ph-me-modelbox', 'data-fk': 'me-model-picker' });
-    const link = h('button', { class: 'ph-me-link', type: 'button', 'data-fk': 'me-model-link', onclick: () => openSettings('#tab-provider') }, '去 Settings 配接口和 key');
+    const link = h('button', { class: 'linkbtn ph-me-link', type: 'button', 'data-fk': 'me-model-link', onclick: () => openSettings('#tab-provider') }, '去 Settings 配接口和 key');
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'model' }, note,
         h('p', { class: 'ph-me-dim' }, '手机聊天用哪个模型：和 RP 用同一个，或者单独选一个。'),
         h('div', { class: 'ph-me-seggroup', role: 'group', 'aria-label': '手机聊天用的模型' }, followBtn, ownBtn),
@@ -47,6 +47,8 @@ export function makeModel() {
         const ref = phoneMem.record?.modelRef ?? null;
         followBtn.setAttribute('aria-pressed', String(!ref));
         ownBtn.setAttribute('aria-pressed', String(!!ref));
+        followBtn.classList.toggle('primary', !ref);   // 选中的那一档 = 公共的 .primary（各主题只装扮 button.primary，不用再认 aria-pressed）
+        ownBtn.classList.toggle('primary', !!ref);
         if (endpointsLoading()) {
             // 接口列表还在读（页面刚打开）：不下任何「没有接口 / 已删除」的结论
             info.textContent = '读取接口列表中…';

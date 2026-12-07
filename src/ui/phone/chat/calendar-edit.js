@@ -48,8 +48,8 @@ export function buildCalEdit({ repaint, onDone }) {
     const repN = h('input', { type: 'number', class: 'ph-cal-input ph-cal-n', 'data-fk': 'cal-rep-n', min: HOUR_N_MIN, max: HOUR_N_MAX, step: 1, value: '1', 'aria-label': '每几小时' });
     const repNRow = h('span', { class: 'ph-cal-nrow', 'data-fk': 'cal-rep-nrow' }, '每 ', repN, ' 小时');
     const msg = h('p', { class: 'ph-cal-msg', 'data-fk': 'cal-edit-msg', 'aria-live': 'polite' });
-    const save = h('button', { type: 'button', class: 'ph-cal-btn primary', 'data-fk': 'cal-save', onclick: doSave }, '保存');
-    const del = h('button', { type: 'button', class: 'ph-cal-btn danger', 'data-fk': 'cal-delete', onclick: doDelete }, '删除');
+    const save = h('button', { type: 'button', class: 'btn ph-cal-btn primary', 'data-fk': 'cal-save', onclick: doSave }, '保存');
+    const del = h('button', { type: 'button', class: 'btn ph-cal-btn danger', 'data-fk': 'cal-delete', onclick: doDelete }, '删除');
     const byNote = h('p', { class: 'ph-cal-dim', 'data-fk': 'cal-edit-by', hidden: true }, '这是对方在聊天里和你约好的，也可以改、可以删。');
     const field = (label, ...kids) => h('div', { class: 'ph-cal-field' }, h('span', { class: 'ph-cal-label' }, label), ...kids);
     const el = h('div', { class: 'ph-cal-edit', 'data-fk': 'cal-edit', hidden: true },

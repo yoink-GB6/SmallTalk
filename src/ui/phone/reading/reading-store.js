@@ -52,7 +52,6 @@ export async function loadIndex({ fresh = false } = {}) {
     return mem;
 }
 
-export const listBooksNow = () => mem?.books ?? [];
 export const bookEntry = id => mem?.books.find(b => b.id === id) ?? null;
 
 /** 书架记录要写成什么：一本书都没有 = 删掉这条键 */

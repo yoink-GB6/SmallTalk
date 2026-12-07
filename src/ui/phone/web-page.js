@@ -37,12 +37,6 @@ async function jinaFetch(url, { signal, timeoutMs = WEB_PAGE_TIMEOUT_MS } = {}) 
 
 let fetcher = jinaFetch;
 
-/** 换掉抓取函数（测试用）；不传 = 换回真的。函数签名：(网址, {signal}) => Promise<{text}|{reason}|string|null>（直接给字符串 = 抓到的正文，null = 没抓到、原因不明） */
-export function setWebPageFetch(fn) { fetcher = typeof fn === 'function' ? fn : jinaFetch; }
-
-/** 清掉内存缓存（测试用） */
-export const clearWebPageCache = () => cache.clear();
-
 /**
  * 抓一批网址（并行）。永远不抛错。
  * @param {string[]} urls

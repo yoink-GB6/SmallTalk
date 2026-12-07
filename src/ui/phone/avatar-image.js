@@ -10,6 +10,7 @@
 //     解码之前先从文件头读像素尺寸（phone-avatar.js imageDimsFromHeader），宽或高超过 AVATAR_FETCH_MAX_PX（8000）、或读不出尺寸，就放弃（不解码）。
 
 import { uid } from '../dom.js';
+import { dataUrlToBlob } from '../../bytes.js';
 import { normalizeImage } from '../../phone-data.js';
 import { isWebImageUrl, isPublicHttpsUrl } from '../../phone-web.js';
 import { AVATAR_FETCH_TIMEOUT_MS, AVATAR_FETCH_MAX_BYTES, AVATAR_FETCH_MAX_PX, imageDimsFromHeader } from '../../phone-avatar.js';
@@ -27,7 +28,7 @@ export async function blobToAvatarImage(blob) {
 
 /** 本机的一张图（data URL）另存一份头像。不和原图共用 id：删了那个图片气泡，头像还在；换掉头像，气泡的图也不受影响 */
 export async function dataUrlToAvatarImage(dataUrl) {
-    try { return await blobToAvatarImage(await (await fetch(dataUrl)).blob()); } catch { return null; }
+    try { return await blobToAvatarImage(dataUrlToBlob(dataUrl)); } catch { return null; }   // 手动解码不用 fetch：不受页面连接策略影响（解不出来是 null，blobToAvatarImage 会返回 null）
 }
 
 /**

@@ -17,7 +17,8 @@ import {
 import { unmountMessage } from '../render.js';
 import { parseChatFile, serializeChatFile, legacyHiddenFloors } from '../chatfile.js';
 import { setHidden } from '../memory-fold.js';
-import { $, toast, uid, download } from './dom.js';
+import { $, h, toast, uid, download } from './dom.js';
+import { confirmBox, promptBox, askChoice } from './dialog.js';   // 页内确认框 / 输入框（叶子模块，代替原生 confirm / prompt）
 import {
     state, ui, card, persist, save, flushNow, applyGlobal, applyCardChat, applyIndex, markMetaSaved, ensureCardRecord,
     newChatRecord, queueDelete, STOPPED_TEXT, globalWriteOp, editChatHighlights, restoreChatHighlights, writeStoredHighlights, readOnlyText,
@@ -655,20 +656,28 @@ export const newChat = (greetingIndex = 0, cardId = persist.cardId) => op(async 
  * （一个事务里读-改-写，不动 state，也不改它的 updatedAt）。
  */
 export async function renameChat(cardId = persist.cardId, chatId = persist.chatId) {
-    if (persist.readOnly) return toast('存储处于只读状态，不能改名', 'error');
-    if (persist.stopped) return toast(STOPPED_TEXT, 'error');   // 改别的存档是直接写存储的，不经过 op
+    const blocked = () => persist.readOnly ? '存储处于只读状态，不能改名' : persist.stopped ? STOPPED_TEXT : null;   // 改别的存档是直接写存储的，不经过 op
+    if (blocked()) return toast(blocked(), 'error');
     if (!chatId) return toast('这段聊天还没保存过（发一条消息后就会保存）', 'error');
-    if (cardId === persist.cardId && chatId === persist.chatId) {
-        const name = prompt('存档名字', persist.chatMeta.name)?.trim();
-        if (!name) return;
+    const isCurrent = () => cardId === persist.cardId && chatId === persist.chatId;
+    let oldName;
+    if (isCurrent()) oldName = persist.chatMeta.name;
+    else {
+        const entry = (cardId === persist.cardId && persist.index?.cardId === cardId ? persist.index : (await loadIndex(cardId)).index).chats[chatId];
+        if (!entry) return toast('这个存档已经不在了', 'error');
+        oldName = entry.name;
+    }
+    const name = (await promptBox('存档名字', oldName))?.trim();
+    if (!name || name === oldName) return;
+    // 输入框开着的时候什么都可能变了（变只读 / 停止保存 / 正在切换 / 切到了别的存档、甚至切到了这个存档）：按【现在】的状态重新判断走哪条路
+    if (blocked()) return toast(blocked(), 'error');
+    if (ui.switching) return toast('正在切换存档，这次没有改名', 'error');
+    if (isCurrent()) {
+        // 现在是当前存档：改内存里的 chatMeta，走正常保存（不能直接写存储——内存里那份下次保存会把它盖回去）
         persist.chatMeta.name = name;
         save();
         return;
     }
-    const entry = (cardId === persist.cardId && persist.index?.cardId === cardId ? persist.index : (await loadIndex(cardId)).index).chats[chatId];
-    if (!entry) return toast('这个存档已经不在了', 'error');
-    const name = prompt('存档名字', entry.name)?.trim();
-    if (!name || name === entry.name) return;
     const ck = chatKey(cardId, chatId), ik = indexKey(cardId);
     const wrote = await store.transact([ck, ik], ([rec, idx]) => {
         if (!rec) return [];   // 提示框开着的时候被删了：什么都不写，不复活
@@ -763,11 +772,21 @@ export async function editHighlightsAcross(edits) {
  */
 export const deleteChat = (cardId = persist.cardId, chatId = persist.chatId, { confirmed = false } = {}) => op(async () => {
     if (cardId === persist.cardId && chatId === persist.chatId) return deleteCurrentChat(confirmed);
-    const sameCard = cardId === persist.cardId && persist.index?.cardId === cardId;
-    const index = sameCard ? persist.index : (await loadIndex(cardId)).index;
-    const entry = index.chats[chatId];
+    let sameCard = cardId === persist.cardId && persist.index?.cardId === cardId;
+    let index = sameCard ? persist.index : (await loadIndex(cardId)).index;
+    let entry = index.chats[chatId];
     if (!entry) { toast('这个存档已经不在了', 'error'); return; }
-    if (!confirmed && !confirm(`删除存档「${entry.name}」（${entry.count} 楼）？删掉就找不回来了。`)) return;
+    if (!confirmed) {
+        if (!await confirmBox(`删除存档「${entry.name}」（${entry.count} 楼）？删掉就找不回来了。`, { title: '删除存档', ok: '删除', danger: true })) return;
+        // 确认框开着的时候在 op 里（别的存档操作、生成都进不来），但标签页可能变只读 / 停止保存；目录也按现在的重新取一次再删，不拿确认前的旧对象
+        if (persist.readOnly) { toast(readOnlyText(), 'error'); return; }
+        if (persist.stopped) { toast(STOPPED_TEXT, 'error'); return; }
+        if (cardId === persist.cardId && chatId === persist.chatId) return deleteCurrentChat(true);
+        sameCard = cardId === persist.cardId && persist.index?.cardId === cardId;
+        index = sameCard ? persist.index : (await loadIndex(cardId)).index;
+        entry = index.chats[chatId];
+        if (!entry) { toast('这个存档已经不在了', 'error'); return; }
+    }
     const key = chatKey(cardId, chatId);
     if (sameCard) {
         // 当前卡：内存里的目录是写入的依据，改它再和删存档放进同一次保存
@@ -791,7 +810,14 @@ export const deleteChat = (cardId = persist.cardId, chatId = persist.chatId, { c
 async function deleteCurrentChat(confirmed = false) {
     if (!persist.chatId) { toast('这段聊天还没保存过，不用删', 'error'); return; }
     const n = state.chat.length;
-    if (!confirmed && !confirm(`删除存档「${persist.chatMeta.name}」（${n} 楼）？删掉就找不回来了。`)) return;
+    if (!confirmed) {
+        const askedId = persist.chatId;
+        if (!await confirmBox(`删除存档「${persist.chatMeta.name}」（${n} 楼）？删掉就找不回来了。`, { title: '删除存档', ok: '删除', danger: true })) return;
+        // 确认框开着时在 op 里，不会换存档；保险起见仍核对一次：当前存档还是问的那个、标签页没变只读 / 停止保存
+        if (persist.chatId !== askedId) { toast('当前存档已经换了，这次没有删除', 'error'); return; }
+        if (persist.readOnly) { toast(readOnlyText(), 'error'); return; }
+        if (persist.stopped) { toast(STOPPED_TEXT, 'error'); return; }
+    }
     const oldId = persist.chatId;
     const rest = indexList(persist.index).filter(c => c.id !== oldId);
     const next = rest[0] ? await store.get(chatKey(persist.cardId, rest[0].id)) : null;
@@ -811,13 +837,33 @@ async function deleteCurrentChat(confirmed = false) {
 
 /**
  * 导入一张角色卡：加一张新卡并切过去（新存档带开场白），不动任何已有的卡和存档。
- * 同名卡已存在时问一下：确定 = 更新那张卡的定义、保留它的存档；取消 = 作为另一张卡导入。
+ * 同名卡已存在时问一下（页内三选一框）：「更新那张卡」= 更新那张卡的定义、保留它的存档；「另存一张」= 作为另一张卡导入；
+ * 「取消」/ Esc / 点遮罩 / 后退 = 这次不导入（以前用原生 confirm 时取消等于另存一张；换成页内框后取消一律是什么都不做）。
+ * 返回：真的导入 / 更新了 = true；被拒、失败、取消 = false（importer.js setCard 据此决定提示不提示「已导入」）。
  */
-export const addCard = (parsed, avatar) => op(async () => {
+export const addCard = async (parsed, avatar) => {
+    let cancelled = false;
+    const ok = await op(async () => {
     const same = (await listCards()).find(c => c.name === parsed.name);
-    if (same && confirm(`已经有一张叫「${parsed.name}」的卡（${same.chatCount} 个存档）。\n\n`
-        + `确定：用这次导入的内容更新那张卡，它的存档都保留\n取消：作为另一张同名卡导入`)) {
-        const rec = await store.get(cardKey(same.id));
+    let choice = null;
+    if (same) {
+        // data-fk 用代替原生 confirm 的那套（st-confirm / st-ok / st-no / st-cancel；浏览器测试按它认）
+        choice = await askChoice({
+            fk: 'st-confirm', title: '已经有同名的角色卡',
+            body: [h('p', { style: 'white-space:pre-line' }, `已经有一张叫「${parsed.name}」的卡（${same.chatCount} 个存档）。\n\n`
+                + `更新那张卡：用这次导入的内容更新它，它的存档都保留\n另存一张：作为另一张同名卡导入`)],
+            buttons: [
+                { text: '取消', value: null, fk: 'st-cancel' },
+                { text: '另存一张', value: 'new', fk: 'st-no' },
+                { text: '更新那张卡', value: 'update', fk: 'st-ok', primary: true }],
+        });
+        if (choice === null) { cancelled = true; return; }
+        // 框开着的时候在 op 里（别的存档操作、生成进不来），但标签页可能变只读 / 停止保存
+        if (persist.readOnly || persist.stopped) { toast(persist.readOnly ? readOnlyText() : STOPPED_TEXT, 'error'); cancelled = true; return; }
+    }
+    if (choice === 'update') {
+        const rec = await store.get(cardKey(same.id));   // 确认之后才读：用的是这一刻存储里的那张卡
+        if (!rec) { toast('那张同名卡已经不在了，这次没有导入', 'error'); cancelled = true; return; }
         // 卡自带世界书的整本开关（Card.worldDisabled）是用户在这里设的，不是卡文件的内容：更新卡的定义时保留它
         //（和拖入同名世界书文件时保留它的开关是一个道理，见 books.js replaceBookEntries）
         if (rec.card?.worldDisabled === true) parsed.worldDisabled = true;
@@ -846,7 +892,9 @@ export const addCard = (parsed, avatar) => op(async () => {
     markGreeting(0);
     await flushNow();
     redraw();
-});
+    });
+    return ok && !cancelled;
+};
 
 /**
  * 「存档」页顶上的「写卡」：先找一张「还完全没动过的空白卡」（card-writer.js isPristineBlank）直接打开（不是当前卡就切过去），
@@ -925,7 +973,13 @@ export const deleteCard = (cardId, { confirmed = false } = {}) => op(async () =>
         const fate = await askRegexFate({ kind: 'card', title: what, scripts: enabled });
         if (!fate) return;
         if (fate === 'move') { moved = await moveAndFlush(enabled); if (!moved) return; refreshRegexViews(); }
-    } else if (!confirmed && !confirm(what)) return;
+    } else if (!confirmed) {
+        if (!await confirmBox(what, { title: '删除角色卡', ok: '删除', danger: true })) return;
+        // 确认框开着时在 op 里（别的存档操作、生成进不来）；仍核对标签页没变只读 / 停止保存、卡还在（下面的键按现在的存储重新列）
+        if (persist.readOnly) { toast(readOnlyText(), 'error'); return; }
+        if (persist.stopped) { toast(STOPPED_TEXT, 'error'); return; }
+        if (!await store.get(cardKey(cardId))) { toast('这张卡已经不在了', 'error'); return; }
+    }
     // 卡的运行时数据（脚本变量、角色卡变量，cardvars.js）和卡在同一个事务里删
     const keys = [cardKey(cardId), indexKey(cardId), cardVarsKey(cardId), ...await store.keys(chatPrefix(cardId))];
     const isCurrent = cardId === persist.cardId;
