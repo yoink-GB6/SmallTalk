@@ -19,7 +19,7 @@
 
 import { $, h, toast, uid, download } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
-import { state, ui, save, persist, setPersonaFields, STOPPED_TEXT } from './state.js';
+import { state, ui, save, persist, setPersonaFields, notePersonaInChat, STOPPED_TEXT } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { renderAll } from './shell.js';
 import { renderNotesTab } from './tab-notes.js';
@@ -40,9 +40,16 @@ export function personaBlocked() {
     return null;
 }
 
-/** 换了人设之后的善后：存起来、重画聊天区和预览。ui.rendered.clear 和以前改名字时一样——楼层按当前名字重新渲染 */
-function commit(r) {
+/**
+ * 换了人设之后的善后：存起来、重画聊天区和预览。ui.rendered.clear 和以前改名字时一样——楼层按当前名字重新渲染。
+ * 人设跟着存档走（types.js ChatRecord.personaId）：当前人设真的换成了另一个（「用它」、删掉当前的落到别的上；新建传 switched = true），
+ * 当前存档改记新的那个（state.js notePersonaInChat）。只改名字 / 描述 / 备注不算；导入人设文件不换当前人设，也不算
+ *（只有一个人设时导入会让第一项有了 id，那不是「换」）。
+ */
+function commit(r, { switched = false } = {}) {
+    const before = state.activePersonaId;
     setPersonaFields(r);
+    if (switched || (before !== undefined && state.activePersonaId !== undefined && before !== state.activePersonaId)) notePersonaInChat();
     ui.rendered.clear();
     save();
     renderAll();
@@ -127,7 +134,7 @@ function renderBar(locked) {
             h('button', { type: 'button', id: 'persona-new', disabled: locked, onclick: () => tryOp(() => {
                 const id = uid();
                 view.open = new Set([id]);   // 新建的那个就是当前的：只展开它
-                commit(addPersona(state, { id, name: freshName() }));
+                commit(addPersona(state, { id, name: freshName() }), { switched: true });
             }) }, '新建'),
             h('button', { type: 'button', id: 'persona-import', disabled: locked, title: '导入酒馆的人设备份：合并进来，名字、描述和备注都相同的跳过',
                 onclick: () => tryOp(() => pickJson(json => importPersonasJson(json))) }, '导入'),
@@ -212,7 +219,10 @@ export function renderPersonaTab() {
     if (!view.open) view.open = new Set(list.filter(p => p.active).map(p => p.id));   // 第一次画：只展开当前在用的那个
     for (const id of view.picked) if (!ids.has(id)) view.picked.delete(id);            // 别处删掉 / 恢复备份换掉了的，不留在勾选里
     renderBar(locked);
-    $('#persona-list').replaceChildren(...list.map(p => personaBox(p, locked)));
+    // 有两个以上人设时，列表上面一行小字说明「人设跟着存档走」（types.js ChatRecord.personaId）；只有一个人设时这条规则不起作用，不显示
+    const hint = list.length > 1 ? h('p', { class: 'dim', 'data-fk': 'persona-follow-hint', style: 'margin:0 0 6px;font-size:var(--font-size-sm)' },
+        '人设跟着存档走：切到别的存档会换成那个存档里上次用的人设') : null;
+    $('#persona-list').replaceChildren(...(hint ? [hint] : []), ...list.map(p => personaBox(p, locked)));
     // 正在输入时不覆盖：后台触发的重画会把用户打到一半的字冲掉
     const name = $('#persona-name'), desc = $('#persona-desc'), remark = $('#persona-remark');
     if (document.activeElement !== name) name.value = state.persona.name;

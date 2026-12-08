@@ -221,7 +221,7 @@ export const STORE_KEYS = {
             + '不发给模型；只有这张卡的前端卡和脚本读写得到（frame-host.js 的变量作用域）',
     },
     chat: {
-        key: 'chat:<cardId>:<chatId>', what: '存档（ChatRecord：消息、局部变量、名字、作者注释 authorNote（默认值时不写）、划线 highlights（没有时不写）……）',
+        key: 'chat:<cardId>:<chatId>', what: '存档（ChatRecord：消息、局部变量、名字、作者注释 authorNote（默认值时不写）、划线 highlights（没有时不写）、记的人设 personaId（没有时不写）……）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: 'Meetup 页：存档的导出 / 导入（酒馆 .jsonl；作者注释在头的 chat_metadata.note_*）；手机 Settings「和酒馆整体互通」：从酒馆整体备份 zip 导入（合并） / 导出成酒馆目录结构的 zip（chats/<卡文件名>/）',
         how: '恢复时换新 id；名字 + 消息 + 变量 + 作者注释相同（chatSig）的跳过——作者注释只在不是默认值时才参与比较，所以没有作者注释的存档（含旧备份）判重和以前一样；'
             + '新加进来的存档的作者注释先规范化（坏值回默认）。'
@@ -248,7 +248,13 @@ export const STORE_KEYS = {
             + '新加进来的存档的划线按它的消息清洗（越界 / 坏的丢掉）；并进来的同样先清洗。读档时（state.js applyCardChat）同样清洗。'
             + '【不发给模型】（拼装只读消息）；【前端卡和脚本读不到】（getChatMessages / getContextSnapshot / 推给脚本沙箱的副本都只有消息）；'
             + '【不进 .jsonl】（serializeChatFile 不读它；酒馆没有对应的东西），所以「导出存档 → 再导入」会丢掉划线；酒馆 zip 导入导出同样不带。'
-            + '单独的导出（摘抄导出）以后再做',
+            + '单独的导出（摘抄导出）以后再做。'
+            + '记的人设（ChatRecord.personaId，2026-12-08「人设跟着存档走」，types.js ChatRecord.personaId）：性质是「当前选择」（这个存档里最后用的哪个人设），'
+            + '但存在存档记录上，所以跟着存档进整体备份；默认不写（没记过、只有一个人设时都没有这个键）。切到存档时记的人设还在就把当前人设换成它（state.js applyCardChat），'
+            + '读入容错：不是非空字符串 / 指向不存在的人设 → 当没有。恢复时【不参与判重】（chatSig 不看它，只差它的存档算重复、本机的为准）；'
+            + '新加进来的存档按人设的内容换算成本机的 id（personas.js remapChatPersonas：人设恢复时判重 / 换新 id），换算不上就去掉这个键；空浏览器同样换算（id 不变）。'
+            + '.jsonl：有记录就写成酒馆的 chat_metadata.persona = smalltalk-<id>.png（和人设文件导出的键同一个公式），导入只认这种形状；'
+            + '酒馆 zip 导入按 settings.json 的头像文件名换算。不发给模型，前端卡和脚本读不到',
     },
     index: {
         key: 'index:<cardId>', what: '每张卡的存档目录（名字、楼数、时间、划线条数 hl——有划线才写），切换时只读它',
@@ -489,6 +495,12 @@ export const STORE_KEYS = {
             + '不放主库的原因：主库的写入闸门会挡住只读标签页（而只读标签页也能备份、也该能连文件夹），提醒备份的数据指纹又包含主库的全部键名（连一下文件夹不该算数据变了）。'
             + '断开 / 「清空所有数据」时删掉这个键（文件夹里的备份文件不动）。读写权限不存（浏览器自己管，每次写之前查、不够就在那次点击里问）。不发给模型，前端卡和脚本碰不到',
     },
+    mirrorState: {
+        key: 'idb:smalltalk-backupdest/mirror', what: '镜像文件夹（2026-12-08，types.js「镜像文件夹」）的本机状态：{device: 本机随机标识, on?: 开着, sub?: 设备子文件夹名, lastOkAt?: 上次成功写的时间, lastBundleAt?: 上次每日整包的时间, dirty?: 上次整包之后有过改动}。镜像的清单在文件夹里（.smalltalk-mirror.json），不在这里',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '这台设备的当前选择 / 状态：不进备份、不进镜像自身、恢复时不动、空浏览器 = 镜像没开。和 backupDir 放在同一个小库（只读标签页也能读；不进提醒备份的数据指纹）。'
+            + '断开 / 换文件夹时只留 device；「清空所有数据」时整条删掉（文件夹里的镜像文件不动）。不发给模型，前端卡和脚本碰不到',
+    },
     ideasCache: {
         key: 'ideasCache', what: '手机 Ideas 公开条目的本机缓存（2026-12-08）：{version: 1, fullAt, items: [{id, content, author, tags, likes, createdAt, updatedAt}]}。进入应用先画它、再后台增量同步（只问新增 / 改过 / 被删的）；单独一个键，不在 global 里',
         kind: 'pointer', backup: 'no', restore: 'none', fresh: 'none', export: null,
@@ -549,6 +561,11 @@ export const LOCAL_STORAGE_PREFS = {
         what: '「杂项」页「把回复开头的思考折叠起来（不再发回给模型）」：只在关掉时写 "0"（默认开，不存这个键）。开着时 RP 聊天区把回复开头的 <think>…</think> 画成收起的折叠块、'
             + '发给模型的历史和外置记忆的摘要输入里去掉它（聊天记录原文不改）；关掉 = 全按原文。行为开关，不进备份，恢复备份时不动；手机聊天不受它管',
         where: 'src/reasoning.js SPLIT_THINK_KEY / splitThinkOn；勾选框在 src/ui/tab-misc.js initSplitThink', default: '开',
+    },
+    'smalltalk.thinkTags': {
+        what: '「杂项」页「还要当成思考的标签」：用户追加的标签名（规范化后的逗号分隔字符串，如 "blend,思考"；空 = 不存键）。'
+            + '追加的名字和 <think> / <thinking> 同等对待（开头折叠、不发回模型）；手机聊天也认。行为偏好，不进备份，恢复备份时不动',
+        where: 'src/reasoning.js THINK_TAGS_KEY / thinkTags / normalizeThinkTags；输入框在 src/ui/tab-misc.js initSplitThink', default: '空（只认内置两组）',
     },
     'smalltalk.noBubblePace': {
         what: '手机聊天里回复气泡「逐条冒出来」的开关："1" = 不排队、一批直接全出（默认不存；浏览器测试里默认设上）。界面偏好，不进备份',

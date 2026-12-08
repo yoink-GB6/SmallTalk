@@ -23,10 +23,55 @@
 //   所以「原文里的位置 = 正文里的位置 + offset」，划线对回原文只要加一个常数（ui/pipeline.js displayMapOf）。
 //   思考本身两头的空白去掉（同酒馆 trimSpaces）。
 
-const OPENERS = [{ open: '<think>', close: '</think>' }, { open: '<thinking>', close: '</thinking>' }];
-// 原文里任意位置的开头标签（判断「只有结尾」时要求结尾前面没有它们）
-const ANY_OPEN = /<think(?:ing)?>/i;
-const ANY_CLOSE = /<\/think(?:ing)?>/i;
+// · 【用户可追加】「杂项」页的「还要当成思考的标签」（localStorage smalltalk.thinkTags）：名字和内置两组同等对待，所有规则一样。
+//   名字在 normalizeThinkTags 里按白名单（字母 / 数字 / 下划线 / 连字符 / 中日韩文字）筛过才会拼进正则，另外拼之前还会转义，不会有正则注入。
+
+const BUILTIN_NAMES = ['think', 'thinking'];
+
+/** 正则里的字面量转义（白名单已经筛过，这是第二道保险） */
+const escRe = x => x.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
+
+// 按「追加标签列表」算出这一套：{ openers, anyOpen, anyClose, stripRe }，同一份列表只算一次
+let tagSetKey = null;
+let tagSet = null;
+function tagsFor(extra) {
+    const names = [...BUILTIN_NAMES, ...normalizeThinkTags(extra).filter(n => !BUILTIN_NAMES.includes(n))];
+    const key = names.join(',');
+    if (key === tagSetKey) return tagSet;
+    const alt = names.map(escRe).join('|');
+    tagSet = {
+        openers: names.map(n => ({ open: `<${n}>`, close: `</${n}>` })),
+        // 原文里任意位置的开头 / 结尾标签（判断「只有结尾」时要求结尾前面没有开头标签）
+        anyOpen: new RegExp(`<(?:${alt})>`, 'i'),
+        anyClose: new RegExp(`<\\/(?:${alt})>`, 'i'),
+        // 手机用：别处成对的整段去掉（开头和结尾同一个名字）
+        stripRe: new RegExp(`<(${alt})>[\\s\\S]*?<\\/\\1>`, 'gi'),
+    };
+    tagSetKey = key;
+    return tagSet;
+}
+
+const NAME_OK = /^[A-Za-z0-9_぀-ヿ㐀-䶿一-鿿가-힯-]{1,32}$/;
+export const MAX_THINK_TAGS = 12;
+
+/**
+ * 用户填的标签名 → 规范化后的名字数组（小写、去重、不含内置的 think / thinking、最多 12 个）。
+ * 接受字符串（逗号 / 中文逗号 / 顿号 / 空白隔开）或数组；每项先去掉顺手写上的 < > /；
+ * 只留「字母 数字 下划线 连字符 中日韩文字」组成、长 1–32 的名字，别的整项丢掉。
+ * @param {unknown} input
+ * @returns {string[]}
+ */
+export function normalizeThinkTags(input) {
+    const items = Array.isArray(input) ? input.map(String) : typeof input === 'string' ? input.split(/[,，、\s]+/) : [];
+    const out = [];
+    for (const raw of items) {
+        const n = raw.replace(/[<>\/]/g, '').toLowerCase();
+        if (!NAME_OK.test(n) || BUILTIN_NAMES.includes(n) || out.includes(n)) continue;
+        out.push(n);
+        if (out.length >= MAX_THINK_TAGS) break;
+    }
+    return out;
+}
 
 /**
  * @typedef {{reasoning: string, content: string, offset: number, found: boolean, open: boolean}} SplitReasoning
@@ -37,10 +82,11 @@ const ANY_CLOSE = /<\/think(?:ing)?>/i;
 /**
  * 把回复开头的思考和正文拆开。规则见文件头。
  * @param {unknown} text  原文（不是字符串当作 ''）
- * @param {{streaming?: boolean}} [opts]  streaming：流式进行中（半个标签也认，见文件头）
+ * @param {{streaming?: boolean, tags?: string[]}} [opts]  streaming：流式进行中（半个标签也认，见文件头）；tags：用户追加的标签名（默认读 thinkTags()）
  * @returns {SplitReasoning}
  */
-export function splitReasoning(text, { streaming = false } = {}) {
+export function splitReasoning(text, { streaming = false, tags } = {}) {
+    const { openers: OPENERS, anyClose, anyOpen } = tagsFor(tags ?? thinkTags());
     const s = typeof text === 'string' ? text : '';
     const none = { reasoning: '', content: s, offset: 0, found: false, open: false };
     const lead = s.length - s.trimStart().length;
@@ -74,8 +120,8 @@ export function splitReasoning(text, { streaming = false } = {}) {
         if (OPENERS.some(t => t.open.startsWith(rest))) return { reasoning: '', content: '', offset: s.length, found: true, open: true };
     }
     // 2. 只有结尾（规则见文件头「只有结尾」那条，收得很紧：误认 = 静默丢掉正文）
-    const close = ANY_CLOSE.exec(s);
-    if (close && closeOnlyShape(s, close, streaming)) {
+    const close = anyClose.exec(s);
+    if (close && closeOnlyShape(s, close, streaming, anyOpen)) {
         let at = close.index + close[0].length;
         at += s.length - at - s.slice(at).trimStart().length;
         return { reasoning: s.slice(lead, close.index).trim(), content: s.slice(at), offset: at, found: true, open: false };
@@ -94,9 +140,9 @@ const BODY_MARKUP = /<details|<div|<table|```|~~~/i;
  *  (d) 它之前的内容里没有 <details / <div / <table / ``` / ~~~。
  * 流式中标签后面还没收到换行（只有空白或什么都没有）：还不知道是不是行尾，先不认（等看到换行或流结束再说）。
  */
-function closeOnlyShape(s, close, streaming) {
+function closeOnlyShape(s, close, streaming, anyOpen) {
     const before = s.slice(0, close.index);
-    if (ANY_OPEN.test(before) || BODY_MARKUP.test(before)) return false;
+    if (anyOpen.test(before) || BODY_MARKUP.test(before)) return false;
     const lineStart = before.lastIndexOf('\n') + 1;
     if (((before.slice(lineStart).match(/`/g) || []).length) % 2) return false;
     const after = s.slice(close.index + close[0].length);
@@ -126,13 +172,16 @@ function dropPartialTail(body, close) {
  * 先按上面的规则拆掉开头的（含「只有结尾」、没闭合 = 整条都是思考），再把正文里别处成对的 <think>…</think> / <thinking>…</thinking>
  * 整段去掉、还有没闭合的开头标签就从那里起都不算（手机原来的做法：比 RP 宽，因为手机里一行就是一个气泡，冒出思考气泡更难看）。
  * @param {unknown} text
+ * @param {string[]} [tags]  用户追加的标签名（默认读 thinkTags()）
  * @returns {string}
  */
-export function stripThinking(text) {
-    const r = splitReasoning(text);
+export function stripThinking(text, tags) {
+    const extra = tags ?? thinkTags();
+    const r = splitReasoning(text, { tags: extra });
+    const { stripRe, anyOpen } = tagsFor(extra);
     let t = r.open ? '' : r.content;
-    t = t.replace(/<(think(?:ing)?)>[\s\S]*?<\/\1>/gi, '');
-    const open = t.search(ANY_OPEN);
+    t = t.replace(stripRe, '');
+    const open = t.search(anyOpen);
     if (open >= 0) t = t.slice(0, open);
     return t;
 }
@@ -145,4 +194,12 @@ export const SPLIT_THINK_KEY = 'smalltalk.splitThink';
 /** RP 聊天区「把回复开头的思考折叠起来（不再发回给模型）」开着吗。读不到 localStorage（单元测试、隐私模式）按默认开 */
 export function splitThinkOn() {
     try { return globalThis.localStorage?.getItem(SPLIT_THINK_KEY) !== '0'; } catch { return true; }
+}
+
+/** localStorage 键：用户追加的思考标签名（规范化后的逗号分隔字符串；空 = 不存键）。data-inventory.js LOCAL_STORAGE_PREFS 登记 */
+export const THINK_TAGS_KEY = 'smalltalk.thinkTags';
+
+/** 用户追加的标签名数组（每次现读，改了立刻生效；读不到 localStorage 就是空） */
+export function thinkTags() {
+    try { return normalizeThinkTags(globalThis.localStorage?.getItem(THINK_TAGS_KEY) ?? ''); } catch { return []; }
 }

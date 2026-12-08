@@ -574,6 +574,8 @@ export {};
 //   外置记忆：memory.js turnCleaner 先 promptContent 再跑正则；「回复太短直接当摘要」按去掉后的正文算；已有摘要不重压。
 // 开关：localStorage['smalltalk.splitThink']，只在关掉时写 '0'（默认开；酒馆的 auto_parse 默认关）。关掉 = 三处都按原文，和以前一模一样。
 //   行为开关（当前选择类）：不进备份，data-inventory.js LOCAL_STORAGE_PREFS 登记。
+// 用户追加的标签名：localStorage['smalltalk.thinkTags']（规范化的逗号分隔字符串，空 = 不存键；reasoning.js thinkTags / normalizeThinkTags：
+//   只收字母数字下划线连字符中日韩文字、1–32 字、不分大小写去重、不含 think / thinking、最多 12 个）。追加的名字和内置两组走同一套规则，RP 和手机都认，也不进备份。
 // 手机（Chat / 朋友圈 / 头像描述）：一律去掉、从不显示（reasoning.js stripThinking：上面的规则 + 正文里别处成对的也去掉），不受开关管。
 
 // ───────────────────────────── 模型 llm.js / server.mjs ─────────────────────────────
@@ -654,6 +656,12 @@ export {};
 //   - 只读 / 停止保存时草稿里点发送直接拒绝（chat.js send）。整体备份导出读的是存储，草稿不在里面。
 //   - 酒馆事件：进草稿时照新对话发（CHAT_CHANGED、CHAT_CREATED、first_message）；建档时不再发。
 //   - 以前点「新对话」留下的、只有开场白没动过的旧存档照旧是普通存档，不自动删。
+//   - 人设（ChatRecord.personaId）：草稿里换人设不算动过、不建档；建档时记下那一刻的人设。进草稿时人设不动（新存档没有记录）。
+//
+// 分支（每楼操作按钮里的「分支」，archive.js branchChat；酒馆 bookmarks.js branchChat）：当前存档第 0..i 楼深拷贝成同一张卡下的新真存档（不是草稿）并切过去，原存档不动，
+//   名字「<原名> 分支」（重名加 (2)…；酒馆是「- Branch #N」）。消息整条带（候选、隐藏、楼层变量、记忆字段）；作者注释 / personaId / greeting / stHeader 原样带
+//   （stHeader.chat_metadata.integrity 去掉、main_chat 记原名）；分支不带划线（免得 Clippings 里同一段话重复）；局部变量带【当前值】（回不到那一楼时的值）。
+//   外置记忆合并段被截断点切开 → invalidateBeforeTruncate 拆掉，成员回到待压缩，不发请求。草稿里点分支只提示。不记酒馆的 extra.branches 名单；切存档发 CHAT_CHANGED，不发 CHAT_CREATED（同酒馆）。
 //   MigrateV1 的返回值多一个 discarded: string[]（被丢弃内容的说明；非空时调用方要留备份）
 // 写入约束：同一个浏览器配置下同时只允许一个标签页写（Web Lock 'smalltalk-writer'），其余标签页只读。
 //   只读时手机里要自己说清楚（2026-12-02）：persist.readOnlyByLock = 只读的原因是「在别处也开着」；state.js readOnlyText() 给一句原因 + 办法，
@@ -697,7 +705,7 @@ export {};
  *     不是字符串 → 没有；换行类字符压成空格；去首尾空白；最长 MAX_REMARK（200）字，超出截掉。
  *     对应酒馆 power_user.persona_descriptions[头像].title（public/scripts/personas.js getUserAvatarBlock 读、editPersonaTitle 写），
  *     人设文件导入导出、酒馆整体备份 zip 导入都带着它。它是内容的一部分：判重时名字 + 描述 + 备注一起比。
- * @property {string} [activePersonaId]   personas 里当前那一项的 id
+ * @property {string} [activePersonaId]   personas 里当前那一项的 id。切存档时会跟着那个存档记的人设换（ChatRecord.personaId「人设跟着存档走」）
  *   这两个字段【默认不写】：只有一个人设时存储里只有 persona，和以前一模一样；用户新建第二个人设时才写入
  *   （现有 persona 变成第一项）。defaultGlobal() 不带它们——migrate.js 的 isPristineGlobal（备份的「空浏览器」判定也用它）
  *   靠「global 等于默认值」判断用户是否改过设置，给默认值加字段会弄坏它。
@@ -877,6 +885,27 @@ export {};
  *     - 备份里两个除划线外相同、都不在本机的存档：只进来第一个，后面的划线并进它；
  *     - 恢复到空浏览器：存档连同（清洗过的）划线原样进来。
  *   不发给模型；前端卡和脚本读不到也改不了；不进 .jsonl、不进酒馆 zip。
+ * @property {string} [personaId]
+ *   「人设跟着存档走」（2026-12-08 用户定）：在这个存档里最后用的是哪个人设（GlobalRecord.personas 里的 id）。存取在 ui/state.js「人设跟着存档走」一节。
+ *   【默认不写】：没记过的存档（包括这个功能之前的所有存档）没有这个键；只有一个人设的用户（GlobalRecord 上没有 personas）永远不写——没有 id 可记，存储形状不变。
+ *   - 切到一个存档（state.js applyCardChat：启动、切存档、切卡、导入聊天记录、删存档后落到下一个、恢复备份后的落点……全经过这里）：
+ *     记的人设还在 → 全局的当前人设换成它（先换人设，再拆旧界面 / 发 CHAT_CHANGED / 渲染，所以脚本和第一次渲染里的 {{user}} 已经是新人设）；
+ *     没有记录 / 记的人设已被删 / 只有一个人设 → 当前人设不动。这一步只改内存（换了人设之后 global 的 activePersonaId 跟着在下一次保存时写）。
+ *     读入容错（personas.js chatPersonaId）：不是非空字符串、或者指向不存在的人设 → 从内存里的 meta 去掉（快照按去掉之后的记，不因此多写一次；
+ *     存储里的旧值等这条记录因别的改动被写时换掉，和 authorNote / highlights 同一个规矩）。只读标签页里同样跟着换（只在内存里）。
+ *     真的换了时提示一句「人设换成了「X」」；启动时恢复当前存档不提示（state.js personaNotice，archive.js initArchive 结束后才打开）。
+ *   - 什么时候写：① 手动换人设（人设页「用它」、新建人设、删掉了当前人设落到别的上；tab-persona.js commit → state.js notePersonaInChat）→ 当前存档改记新的；
+ *     只改名字 / 描述 / 备注不算（记的是 id），导入人设文件不换当前人设、不算。② 存档里有了新内容（buildWrites：消息变了、或这是一条还没写过的存档）而还没有记录 → 记下现在的。
+ *     ③ 草稿建档（promoteDraft）→ 记下建档这一刻的人设（和存档默认名里的人设名是同一个）。单纯切到一个没记录的旧存档看一眼不写任何东西。
+ *   - 草稿：可以随便换人设（内存里的记录跟着改，草稿不落盘），【不算动过】（draftPristine 不看它），不触发建档。
+ *   - 它是「当前选择」性质的状态，但存在存档上：跟着存档进整体备份；恢复时人设按内容判重、新加的换新 id，所以按内容换算成本机的 id
+ *     （personas.js remapChatPersonas；本机正好有这个 id 的原样留着），换算不上就去掉这个键。【不参与存档判重】（backup.js chatSig 不看它）：
+ *     只差记的人设的两个存档算同一个，跳过，本机那份不动。
+ *   - .jsonl：对应酒馆的「把人设锁定到这个聊天」（public/scripts/personas.js，头的 chat_metadata.persona = 人设的头像文件名）。
+ *     我们导出人设文件时给每个人设起的键是 smalltalk-<id>.png（personas.js personaAvatarKey），聊天文件用同一个：导出时有记录就写这个键，
+ *     导入时只认得出 smalltalk-<id>.png（chatfile.js；这里没有这个人设就当没有）。酒馆原生人设的头像文件名和我们的 id 没有对应关系（导入酒馆人设时
+ *     id 是新生成的），所以单个 .jsonl 里锁的酒馆人设认不出；酒馆整体备份 zip 导入时 settings.json 里有「头像文件名 → 人设」，tavern-convert.js 能换算。
+ *   - 不发给模型；前端卡和脚本读不到这个字段（它们读到的是换过之后的当前人设）。手机 Chat 不用 RP 的人设，和它无关。
  */
 
 // ───────────────────────────── 划线（src/highlight.js） ─────────────────────────────
@@ -1280,6 +1309,52 @@ export {};
 //
 // 测试钩子：globalThis.__smalltalkTestDest = {pick?, permission?, failWrite?}（见 ui/backup-dest.js 文件头）；浏览器测试用 OPFS 的子目录当文件夹，
 //   用假的 navigator.share / canShare 测分享（browser-tests/backup-dest-ui.mjs）。
+//
+// ───────────────────────────── 镜像文件夹（2026-12-08；纯逻辑 src/mirror.js，写 / 对账 / 恢复 / 界面 src/ui/mirror.js，挂在「备份文件夹」那一节里） ─────────────────────────────
+//
+// 是什么：连着「备份文件夹」时可以再开一个开关「把数据镜像到这个文件夹」。用户把文件夹指到网盘客户端的同步目录里，
+//   SmallTalk 把数据按类别拆成一个个文件写进去，改了哪个只重写哪个，网盘客户端自己同步变了的小文件。我们不接任何网盘接口。
+// 规则：
+//   · 单向：页面 → 文件夹。文件夹里的东西变了不读回来；取回只靠「从备份文件夹恢复」里选镜像（走 importBackupFile，内容取并集）。
+//   · 每台设备 / 每个浏览器一个子文件夹（开启时起名，默认「SmallTalk 镜像（<浏览器> <4 位码>）」；子文件夹里的 .smalltalk-mirror.json 记着 device = 本机的随机标识）。
+//     开启时用户选的文件夹里已经有镜像子文件夹、又不是本机的：问「接着用」还是新建。接着用别人的那一次对账【不挪任何文件进「已删除」】
+//     （清单里本机没有的条目只是从清单里去掉、文件留着）。
+//   · 明文、绝不含 key：接口 / 图片搜索接口只写名字、地址、模型名单（apiKey 去掉）；预设过 sanitizePreset；每个要写的文字文件写之前
+//     拿本机所有 key（≥ 8 个字符的）搜一遍原样和 JSON 转义后的形式，搜到就不写这个文件（报错，不说值）。每日整包同样不含 key、不加密。
+//   · 只有持有写入权的标签页写；只读 / 停止保存 / 正在恢复 / 正在生成（RP 或手机）时不写，攒着。「清空所有数据」先把镜像断开（同步置位，之后的删除通知一律不管），
+//     文件夹里的东西一个不动；之后要用户重新开启。
+//   · 镜像的任何失败都不影响正常保存：store.js 只在写事务提交之后用 queueMicrotask 发一个「这些键变了」的通知（setOnStoreChanged，监听方抛错被吞掉），
+//     镜像自己防抖、自己读存储、自己写文件。
+// 目录结构（<子文件夹>/ 下；文件名过 card-export.js safeFileName，名字截到 60 个字符，撞名（不分大小写）加「 (2)」并由清单记住，稳定）：
+//   角色卡/<卡名>.json（卡记录，不含头像）  角色卡/头像/<卡 id>.<扩展名>  角色卡/<卡名>（变量）.json（cardvars）
+//   聊天记录/<卡名>/<存档名>.json（存档记录原样：消息、记忆摘要、划线、作者注释、memoryRaw、personaId……）
+//   预设/<名字>.json   世界书/<书名>.json   人设/人设.json   全局正则/全局正则.json
+//   其它/便签.json  其它/Ideas 私人条目.json  其它/全局设置和变量.json（global 去掉当前选择后剩下的：记忆设置、上下文上限、世界书扫描、全局变量……）
+//   其它/接口列表（不含 key）.json  其它/图片搜索接口（不含 key）.json
+//   手机/手机设置.json（'phone' 记录去掉 presets / modelRef / lastPresetId / auto / autoUsage）  手机/聊天预设/<名字>.json  手机/会话/<会话名>.json（去掉 handledUntil）
+//   手机/朋友圈.json（只有 posts）  手机/日历.json  图片/<图 id>[_<宽>x<高>].<扩展名>（phoneimg，data URL 解成原图）
+//   音乐/曲库.json  音乐/<歌 id>.<扩展名>  音乐/封面/<歌 id>.<扩展名>  音乐/歌词/<歌 id>.lrc   书/书架.json  书/正文/<书 id>.json  书/划线/<书 id>.json
+//   整体备份/SmallTalk 整体备份.json.gz（+「-上一份」）   已删除/<YYYY-MM-DD>/<原来的相对路径>   镜像说明.txt   .smalltalk-mirror.json（清单）
+//   JSON 文件都是一个信封 {format: 'smalltalk-mirror-item', v: 1, key: 存储键, part?, order?, data}：恢复时不靠清单、靠扫目录（已删除 / 整体备份除外）认信封和二进制文件的名字。
+//   不进镜像（和整体备份一致）：meta、writer、index:*、phoneindex、musicstate、ideasCache、旧版本的 state / state.v1.bak*、localStorage 偏好、本机状态。
+// 清单 .smalltalk-mirror.json = {format: 'smalltalk-mirror', v: 1, device, name, items: {条目 id: {key, path, want, fp, at, card?}}, at}：
+//   条目 id = 存储键（一个键拆成几个文件时加 #部分）；want = 按现在的名字算出的理想路径（变了 = 改名：写新路径、删旧路径，不留两份）；
+//   fp = 内容指纹（文字：长度 + FNV-1a；图：长度 + 抽样摘要；音频 Blob：大小 + 类型）。只动清单里登记过的文件，用户文件夹里别的东西一概不碰。
+// 什么时候写：键变了 → 攒进待写集合 → 静止 8 秒（或最早那次变化起满 60 秒）写一批；生成中推后。页面隐藏 / pagehide 时尽量写完；
+//   启动时、开启时、点「现在对账一遍」= 对账：所有进镜像的键 ∪ 清单里的键全部当成待写，指纹一样的跳过、不存在的挪进「已删除」（对账读存储出错时不挪）。
+//   首次开启的全量写有进度、能取消（取消 = 关掉镜像，已写的留着），每写一个让出一次主线程，音频 Blob 流式写。
+// 删除：文件挪进 已删除/<日期>/<原路径>（复制 + 删原文件；目标已有同名加序号）。
+// 每日整包：距上次整包 ≥ 24 小时且这期间有过改动才写；buildBackup + 接口（去 key）+ 图片搜索接口（去 key），过 exportSelfCheck，gzip，覆盖写并留「-上一份」。
+//   带表情和聊天图片（它们本来就在普通备份 JSON 里），不带音乐 / 书（它们在镜像的 音乐/、书/ 里）。
+// 权限：启动时只 queryPermission，不是 granted 就不弹窗、状态写「暂停了：点一下继续」，用户点了再 requestPermission 然后对账。
+//   写失败：退避（30 秒起翻倍，最长 10 分钟）重试，连续 5 次失败就暂停等用户点。
+// 从镜像恢复：「从备份文件夹恢复」的列表里多出镜像子文件夹；选了 → 扫目录、读信封 → 拼回存储键值 → buildBackup（+ 接口 / 图片搜索接口，不含 key）→
+//   交给 importBackupFile（空浏览器判断、设置问话、事务、读回校验、撤销都是现成的）；音乐和书拼成一个「虚拟 zip」交给 importMedia。
+//   读坏的文件跳过并写进摘要；摘要里提醒接口的 key 要重新填。散文件读不出一份像样的备份时退回子文件夹里的每日整包。
+// 本机状态（当前选择，不进备份、不进镜像自身）：小库 'smalltalk-backupdest' 的键 'mirror' = {device, on?, sub?, lastOkAt?, lastBundleAt?, dirty?}（data-inventory.js STORE_KEYS.mirrorState）。
+//   断开 / 换文件夹 = 只留 device；「清空所有数据」= 整条删。
+// 提醒备份：镜像开着且 7 天内成功写过 → 不出「已经 N 天没备份了」。
+// 测试钩子：globalThis.__smalltalkTestMirror = {quietMs?, maxMs?, dayMs?, now?: () => number, failWrite?: string}；ui/mirror.js mirrorDebug() 给出状态和写过的文件。
 //
 // ───────────────────────────── 和酒馆整体互通（手机 Settings；src/tavern-convert.js、src/ui/tavern-ui.js） ─────────────────────────────
 //

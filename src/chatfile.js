@@ -41,6 +41,15 @@
 //   角色卡专属注释、默认作者注释不在聊天文件里（在酒馆的 settings.json），这里碰不到。chat_metadata 里别的键（world_info、
 //   chat_id_hash、插件的数据……）照旧原样留在 stHeader 里往返。
 //
+// 锁定的人设（酒馆 public/scripts/personas.js：「把人设锁定到这个聊天」存在头的 chat_metadata.persona，值是人设的头像文件名；
+//   打开聊天时 loadPersonaForCurrentChat 读它，头像不在人设列表里就解锁）：
+//   我们的人设没有头像文件名，导出人设文件时给每个人设起的键是 smalltalk-<id>.png（personas.js personaAvatarKey），这里用同一个公式。
+//   导入：只认得出 smalltalk-<id>.png → parseChatFile 返回 personaId（这个浏览器里有没有这个人设由用的地方核对）；酒馆自己的头像文件名
+//         和我们的 id 没有对应关系，认不出 = 没有（单个 .jsonl 导入时）。原值不从 stHeader 里删。
+//         酒馆整体备份 zip 导入例外：settings.json 里有「头像文件名 → 人设」，tavern-convert.js 自己按它换算。
+//   导出：存档记着人设（ChatRecord.personaId）才写 chat_metadata.persona = smalltalk-<id>.png；没记的原样不动。
+//         和人设文件（同一批人设）一起导进酒馆，酒馆就认这个锁；只导聊天的话酒馆找不到这个头像，自己解锁，无害。
+//
 // swipe（同一楼的多个候选回复）：酒馆显示 / 发送的永远是 mes，swipes[swipe_id] 是它的副本，切换时用 swipes[新 id] 覆盖 mes。
 //   - 行.swipes / swipe_id ↔ ChatMessage.swipes / swipeId（形状合法时才拆出来，不合法的留在 st 里原样往返）
 //   - 行.swipe_info 留在 st 里：每个候选各自的 send_date / gen_started / gen_finished / extra。切换候选时照酒馆
@@ -50,6 +59,7 @@
 //     没编辑过的消息两者本来就相等，所以对未改动的文件是无操作。
 
 import { noteFromMetadata, writeNoteMetadata } from './author-note.js';
+import { personaAvatarKey, personaIdFromAvatarKey } from './personas.js';
 
 const HEADER_KEYS = ['chat_metadata', 'user_name', 'character_name', 'create_date'];
 
@@ -176,7 +186,9 @@ export function parseChatFile(text) {
     const name = characterName && typeof header?.create_date === 'string' ? `${characterName} - ${header.create_date}` : '';
     // 作者注释（见文件头「作者注释」）：读出来，note_* 原值不从 stHeader 里删
     const authorNote = noteFromMetadata(stHeader.chat_metadata);
-    return { name, userName, characterName, createdAt, messages, variables, stHeader, warnings, hiddenCount, authorNote };
+    // 锁定的人设（见文件头「锁定的人设」）：只认我们自己导出的 smalltalk-<id>.png；原值不从 stHeader 里删
+    const personaId = personaIdFromAvatarKey(isObj(stHeader.chat_metadata) ? stHeader.chat_metadata.persona : null);
+    return { name, userName, characterName, createdAt, messages, variables, stHeader, warnings, hiddenCount, authorNote, personaId };
 }
 
 /**
@@ -270,6 +282,12 @@ export function serializeChatFile(chat, names) {
     if (!keepOdd) header.chat_metadata.variables = structuredClone(chat.variables ?? {});
     // 作者注释：只改和 chat.authorNote 对不上的 note_* 键（没动过的文件往返不变；规则见 author-note.js writeNoteMetadata）
     writeNoteMetadata(header.chat_metadata, chat.authorNote);
+    // 锁定的人设：存档记着人设（ChatRecord.personaId）才写，写成和人设文件导出同一个键（personas.js personaAvatarKey）；
+    // 没记的不碰。原文件里锁着酒馆自己的人设（值不是我们的 smalltalk-<id>.png）也不碰：导入后程序会自动给存档补记
+    // 当前人设（ui/state.js buildWrites），要是照写就把酒馆那个锁定值盖掉了，文件往返就变了。
+    const lockedBefore = header.chat_metadata.persona;
+    const foreignLock = typeof lockedBefore === 'string' && lockedBefore && !personaIdFromAvatarKey(lockedBefore);
+    if (typeof chat.personaId === 'string' && chat.personaId && !foreignLock) header.chat_metadata.persona = personaAvatarKey(chat.personaId);
     // 没有发送时间的消息（smalltalk 第一阶段的老消息）用存档的创建时间兜底，酒馆显示时间戳需要它
     const fallback = new Date(chat.createdAt ?? Date.now());
     const fallbackIso = Number.isNaN(fallback.getTime()) ? new Date().toISOString() : fallback.toISOString();

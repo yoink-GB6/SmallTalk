@@ -25,6 +25,8 @@ import { persist, readOnlyText } from './state.js';
 import { openShell } from './dialog.js';   // 页内弹框的公共外壳（叶子模块）
 import { importBackupFile, restoreBlocked } from './backup.js';   // 循环依赖：只在函数体里调用
 import { previousName, sortBackupFiles, recognizeBackupName, destErrorText, sizeText, NAME_PREFIX } from '../backup-dest.js';
+// 镜像文件夹（2026-12-08，types.js「镜像文件夹」）：开关和状态挂在这一节里；断开 / 换文件夹时镜像跟着关；从备份文件夹恢复时也列出镜像子文件夹
+import { mirrorBlock, mirrorDirForgotten, listMirrorFolders, restoreFromMirror } from './mirror.js';   // 循环依赖：只在函数体里调用
 
 const testHook = () => globalThis.__smalltalkTestDest ?? null;
 
@@ -60,6 +62,13 @@ async function idb(mode, fn) {
     });
 }
 
+/** 这个小库里别的键（镜像的本机状态 'mirror'，ui/mirror.js）：读 / 写 / 删 */
+export const destKv = {
+    get: k => idb('readonly', os => os.get(k)),
+    set: (k, v) => idb('readwrite', os => os.put(v, k)),
+    del: k => idb('readwrite', os => os.delete(k)),
+};
+
 let cached;   // undefined = 还没读过；null = 没连；否则是句柄
 
 /** 现在连着的备份文件夹（没连 / 这个浏览器不支持 = null）。读不出来当没连 */
@@ -75,6 +84,7 @@ export async function getDir() {
 export async function forgetDir() {
     cached = null;
     try { await idb('readwrite', os => os.delete(KEY)); } catch (e) { console.warn('删不掉备份文件夹的记录', e?.message ?? e); }
+    try { await mirrorDirForgotten(); } catch (e) { console.warn('关镜像失败', e?.message ?? e); }   // 镜像跟着关（文件夹里的文件不动）
 }
 
 // ───────────────────────────── 权限、写、列 ─────────────────────────────
@@ -167,7 +177,10 @@ export async function pickDir() {
         return null;
     }
     if (!handle) return null;
+    const prev = cached;
     cached = handle;
+    // 换了一个文件夹：镜像关掉（要用户在新文件夹上重新开）。同一个文件夹（isSameEntry）不动
+    if (prev && !(await prev.isSameEntry?.(handle).catch(() => false))) { try { await mirrorDirForgotten(); } catch { /* 无所谓 */ } }
     try { await idb('readwrite', os => os.put(handle, KEY)); } catch (e) {
         console.warn('记不住备份文件夹', e?.message ?? e);
         toast('这个浏览器记不住选的文件夹：刷新页面之前还能用，刷新后要重新选', 'error');
@@ -247,21 +260,27 @@ async function restoreFromDir() {
     if (why) return void toast(why, 'error');
     const dir = await getDir();
     if (!dir) return;
-    let files;
+    let files, mirrors = [];
     try { files = await listDirBackups(dir); } catch (e) { return void toast(`读不了备份文件夹「${dir.name}」：${destErrorText(e)}`, 'error'); }
-    if (!files.length) return void toast(`备份文件夹「${dir.name}」里没有认得出的备份文件（名字以「${NAME_PREFIX}」开头的 .json / .json.gz / .zip）`, 'error');
-    const f = await askPickFile(dir.name, files);
-    if (f) await importBackupFile(f.file);
+    try { mirrors = await listMirrorFolders(dir); } catch (e) { console.warn('列不出镜像子文件夹', e?.name); }
+    if (!files.length && !mirrors.length) return void toast(`备份文件夹「${dir.name}」里没有认得出的备份文件（名字以「${NAME_PREFIX}」开头的 .json / .json.gz / .zip），也没有镜像`, 'error');
+    const f = await askPickFile(dir.name, files, mirrors);
+    if (f?.mirror) await restoreFromMirror(f.mirror.handle);
+    else if (f) await importBackupFile(f.file);
 }
 
 /** 选一个备份文件的小框：每行一个按钮（名字、修改时间、大小）。取消返回 null */
-function askPickFile(dirName, files) {
+function askPickFile(dirName, files, mirrors = []) {
     // 外壳：ui/dialog.js（Esc / 点遮罩 / 后退 / 取消 = null）
     const { overlay, panel, close, result } = openShell({ fk: 'bkd-pick-dialog', title: '从备份文件夹恢复', cancelValue: null });
     const fmt = t => { const d = new Date(t); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
     const rows = files.map(f => h('button', { type: 'button', class: 'bkd-file', 'data-fk': 'bkd-file', 'data-name': f.name, onclick: () => close(f) },
         h('span', { class: 'bkd-file-name' }, f.name),
         h('span', { class: 'dim bkd-file-meta' }, `${fmt(f.lastModified)} · ${sizeText(f.size)}`)));
+    // 镜像子文件夹（2026-12-08）：排在前面，用散文件恢复（最新）；读不通时自动退回它里面的每日整包
+    rows.unshift(...mirrors.map(m => h('button', { type: 'button', class: 'bkd-file', 'data-fk': 'bkd-mirror', 'data-name': m.name, onclick: () => close({ mirror: m }) },
+        h('span', { class: 'bkd-file-name' }, `镜像：${m.name}`),
+        h('span', { class: 'dim bkd-file-meta' }, '散文件，最新；不含 API key'))));
     const cancel = h('button', { type: 'button', 'data-fk': 'bkd-pick-cancel', onclick: () => close(null) }, '取消');
     panel.append(
         h('div', { class: 'bk-body imp-body' },
@@ -304,5 +323,6 @@ async function fillSection(box) {
             h('button', { 'data-fk': 'bkd-restore', disabled: ro, title: ro ? (readOnlyText() ?? '这个标签页是只读的，不能恢复') : '列出这个文件夹里的备份，选一个恢复',
                 onclick: () => restoreFromDir() }, '从备份文件夹恢复'),
             h('button', { 'data-fk': 'bkd-change', onclick: async () => { if (await pickDir()) redraw(); } }, '换一个'),
-            h('button', { 'data-fk': 'bkd-forget', title: '只是不再往这里存，文件夹里的文件不动', onclick: async () => { await forgetDir(); redraw(); } }, '断开')));
+            h('button', { 'data-fk': 'bkd-forget', title: '只是不再往这里存，文件夹里的文件不动', onclick: async () => { await forgetDir(); redraw(); } }, '断开')),
+        mirrorBlock());
 }

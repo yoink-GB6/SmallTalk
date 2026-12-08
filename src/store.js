@@ -116,6 +116,21 @@ export async function claimWriter(t, { steal = false } = {}) {
     });
 }
 
+// ───────────────────────────── 变更通知（2026-12-08，镜像文件夹用；types.js「镜像文件夹」） ─────────────────────────────
+// 写事务【提交之后】把这次写 / 删了哪些键告诉登记的监听方（只有一个：ui/mirror.js）。只加通知，不改写入语义：
+//   · 在 tx.oncomplete 里、resolve 之后，用 queueMicrotask 调监听方——写入方的 await 先拿到结果，监听方晚一拍；
+//   · 监听方抛错被吞掉（只记一句），绝不冒到写入方；没有监听方时什么都不做。中止 / 失败的事务不通知。
+
+let onChanged = null;
+/** 登记「这些键刚写进去了」的监听方（只留一个；传 null 取消） */
+export function setOnStoreChanged(fn) { onChanged = typeof fn === 'function' ? fn : null; }
+function notifyChanged(ops) {
+    const fn = onChanged;
+    if (!fn || !ops.length) return;
+    const keys = ops.map(op => ('set' in op ? op.set : op.del));
+    queueMicrotask(() => { try { fn(keys); } catch (e) { console.warn('存储变更通知的监听方出错（不影响写入）', e?.message ?? e); } });
+}
+
 // ───────────────────────────── 读写 ─────────────────────────────
 
 /**
@@ -129,7 +144,7 @@ async function write(ops) {
         try { tx = openWriteTx(db); } catch (e) { reject(e); return; }
         const os = tx.objectStore(STORE);
         let f = null;
-        tx.oncomplete = () => resolve();
+        tx.oncomplete = () => { resolve(); notifyChanged(ops); };
         tx.onerror = tx.onabort = () => reject(f?.fenced() ? new WriterLostError() : (tx.error ?? new Error('事务被中止')));
         f = fence(tx, os, () => {
             try {
@@ -211,8 +226,8 @@ export const store = {
             let tx;
             try { tx = openWriteTx(db); } catch (e) { reject(e); return; }
             const os = tx.objectStore(STORE);
-            let wrote = false, f = null;
-            tx.oncomplete = () => resolve(wrote);
+            let wrote = false, f = null, written = [];
+            tx.oncomplete = () => { resolve(wrote); notifyChanged(written); };
             tx.onerror = tx.onabort = () => reject(f?.fenced() ? new WriterLostError() : (tx.error ?? new Error('事务被中止')));
             f = fence(tx, os, () => {
                 const values = new Array(keys.length);
@@ -222,6 +237,7 @@ export const store = {
                         const ops = fn(values) ?? [];
                         for (const op of ops) ('set' in op ? os.put(op.value, op.set) : os.delete(op.del));
                         wrote = ops.length > 0;
+                        written = ops;
                     } catch (e) {
                         try { tx.abort(); } catch { /* 已经中止 */ }
                         reject(e);

@@ -114,7 +114,8 @@ async function readSettings(zip, entry) {
  * @property {{dir: string, count: number, bytes: number}[]} orphans   没有对应角色卡的聊天目录（跳过）
  * @property {{name: string, fileName: string, entry: Object}[]} worlds
  * @property {{name: string, fileName: string, entry: Object}[]} presets
- * @property {{name: string, description: string, remark: string}[]} personas   remark = 酒馆的 title（备注），'' = 没有
+ * @property {{name: string, description: string, remark: string, avatar: string}[]} personas   remark = 酒馆的 title（备注），'' = 没有；
+ *           avatar = 酒馆里这个人设的头像文件名（它的键），转换聊天时认锁定的人设用
  * @property {Object[]} regexScripts          extractTavernSettings 的 regexScripts（只有白名单字段）
  * @property {string[]} globalWorlds          酒馆里全局选中的世界书名字（extractTavernSettings 的 globalWorlds；可能有 zip 里没有的书）
  * @property {number} globalWorldCount        worlds 里名字在 globalWorlds 中的本数（预览框用）
@@ -163,7 +164,8 @@ export async function analyzeTavernZip(zip) {
         cards, shadowed, duplicates, orphans,
         worlds: c.worlds,
         presets: c.presets,
-        personas: (settings?.personas ?? []).map(p => ({ name: p.name, description: p.description, remark: cleanRemark(p.title) })),
+        // avatar：酒馆里这个人设的键（头像文件名）。只在转换时用来认聊天文件里锁定的人设（chat_metadata.persona），不写进任何记录
+        personas: (settings?.personas ?? []).map(p => ({ name: p.name, description: p.description, remark: cleanRemark(p.title), avatar: p.avatar })),
         regexScripts: settings?.regexScripts ?? [],
         globalWorlds: settings?.globalWorlds ?? [],
         globalWorldCount: c.worlds.filter(w => (settings?.globalWorlds ?? []).includes(w.name)).length,
@@ -273,6 +275,10 @@ export async function convertTavernZip(zip, a, selection, { onProgress, isCancel
     const cardOut = new Map();     // 分析结果里的卡对象 → {rec, chats: []}
     const books = [], presets = [];
     let done = 0;
+    // 聊天文件里锁定的人设（酒馆 chat_metadata.persona = 头像文件名）→ 这份备份对象里那个人设的临时 id（和下面拼 global 时的 tavern-persona-<i> 一致）。
+    // 恢复流程再按内容换算成本机的 id（backup.js planBackupImport → personas.js remapChatPersonas）。没勾人设就没有可对的，聊天上不记
+    const lockedPersona = new Map();
+    if (sel.personas) a.personas.forEach((p, i) => { if (typeof p.avatar === 'string' && !lockedPersona.has(p.avatar)) lockedPersona.set(p.avatar, `tavern-persona-${i}`); });
 
     for (const w of work) {
         if (isCancelled?.()) return { cancelled: true };
@@ -296,6 +302,8 @@ export async function convertTavernZip(zip, a, selection, { onProgress, isCancel
                 const bad = parsed.warnings.filter(x => !x.startsWith('文件没有头'));
                 if (bad.length) warnings.push(`聊天「${label}」：${bad.length} 处问题已跳过（${bad.slice(0, 2).join('；')}${bad.length > 2 ? '……' : ''}）`);
                 const out = cardOut.get(w.card);
+                const lock = parsed.stHeader.chat_metadata?.persona;
+                const personaId = (typeof lock === 'string' && lockedPersona.get(lock)) || parsed.personaId;
                 out.chats.push({
                     id: `${out.rec.id}-chat-${out.chats.length}`, cardId: out.rec.id,
                     // 存档名 = 聊天文件名去掉扩展名（和单个 .jsonl 导入一致）
@@ -304,6 +312,8 @@ export async function convertTavernZip(zip, a, selection, { onProgress, isCancel
                     messages: parsed.messages, variables: parsed.variables, stHeader: parsed.stHeader,
                     // 作者注释（头的 chat_metadata.note_*，和单个 .jsonl 导入一致）：默认值时不写
                     ...(parsed.authorNote ? { authorNote: parsed.authorNote } : {}),
+                    // 锁定的人设（ChatRecord.personaId）：认得出才写
+                    ...(personaId ? { personaId } : {}),
                 });
             } else if (kind === 'world') {
                 const json = JSON.parse(utf8(bytes));

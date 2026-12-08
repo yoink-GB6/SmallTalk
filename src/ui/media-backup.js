@@ -156,8 +156,12 @@ export async function fileIsZip(file) {
 const ZIP_TEXT = { 'not-zip': '这不是一个完整的 zip 文件，可能下载不完整或已损坏', zip64: '这个 zip 太大或文件太多（需要 ZIP64），暂不支持', 'multi-volume': '这是分卷压缩包，暂不支持' };
 
 /** 读一个小的 JSON 条目（清单、标记）。失败抛 Error（中文） */
+// 「虚拟 zip」（2026-12-08，镜像文件夹恢复，ui/mirror.js readMirror）：zip.virtual 为真时条目自带 readBytes / blob，内容来自文件夹里的散文件。
+// 只有读条目的这两处换了来源，下面的检查、指纹、并集、事务一点不变
+const readBytes = (zip, entry, o) => (zip.virtual ? entry.readBytes(o) : readEntry(zip, entry, o));
+
 async function readJsonEntry(zip, entry, maxSize) {
-    const bytes = await readEntry(zip, entry, { maxSize });
+    const bytes = await readBytes(zip, entry, { maxSize });
     try { return JSON.parse(new TextDecoder('utf-8').decode(bytes)); } catch { throw new Error(`「${entry.path}」不是合法的 JSON`); }
 }
 
@@ -200,6 +204,7 @@ function pathMap(zip) {
 
 /** 一个条目的内容当 Blob：stored 的直接切片（不读进内存），deflate 的（不是我们写的，宽容一下）解出来。verify：校验 CRC */
 async function asBlob(zip, entry, { maxSize, type = '', verify = true }) {
+    if (zip.virtual) return entry.blob({ maxSize, type });
     if (entry.method === 0) return entryBlob(zip, entry, { maxSize, type, verify });
     return new Blob([await readEntry(zip, entry, { maxSize })], { type });
 }
@@ -298,7 +303,7 @@ async function importMusic(zip, byPath, out, onProgress) {
             const ce = t.cover ? byPath.get(t.cover) : null;
             if (ce && ce.size > 0 && ce.size <= MAX_COVER_BYTES) {
                 try {
-                    const bytes = await readEntry(zip, ce, { maxSize: MAX_COVER_BYTES });
+                    const bytes = await readBytes(zip, ce, { maxSize: MAX_COVER_BYTES });
                     const it = sniffImage(bytes);
                     if (it) cover = new Blob([bytes], { type: it });
                 } catch { /* 封面坏了：这首歌照样进来，只是没有封面 */ }
@@ -306,7 +311,7 @@ async function importMusic(zip, byPath, out, onProgress) {
             const le = t.lyric ? byPath.get(t.lyric) : null;
             if (le && le.size > 0 && le.size <= MAX_LRC_BYTES) {
                 try {
-                    const txt = new TextDecoder('utf-8').decode(await readEntry(zip, le, { maxSize: MAX_LRC_BYTES })).slice(0, LYRIC_MAX_CHARS);
+                    const txt = new TextDecoder('utf-8').decode(await readBytes(zip, le, { maxSize: MAX_LRC_BYTES })).slice(0, LYRIC_MAX_CHARS);
                     if (txt.trim()) lyric = txt;
                 } catch { /* 歌词坏了：同上 */ }
             }

@@ -1,0 +1,504 @@
+// 镜像文件夹（2026-12-08，types.js「镜像文件夹」）的纯逻辑：哪些存储键进镜像、每个键拆成哪几个文件、文件名（安全、稳定、撞名加序号）、
+// 内容指纹、清单的形状、「已删除」的路径、每日整包该不该写、恢复时把散文件拼回存储键值。
+// 不碰 DOM / IndexedDB / 文件系统，Node 里可测（test/mirror.test.mjs）。写文件、对账、权限、界面在 src/ui/mirror.js。
+//
+// 为什么 JSON 文件是「信封」{format, v, key, part?, order?, data}：恢复时不靠清单（清单可能比文件旧：写了文件、还没来得及写清单就关了页面），
+// 扫一遍目录、认信封就知道每个文件是哪个存储键的；二进制文件（图片、音频、封面、歌词）的存储键从文件名里的 id 读出来。
+// data 是存储里的值去掉「当前选择 / 本机状态」后的原样（不另造格式）：恢复时拼回键值表，再交给现成的 buildBackup → importBackupFile。
+//
+// 为什么没用酒馆格式（.png 卡 / .jsonl 聊天）当恢复依据：酒馆的 .jsonl 装不下划线（serializeChatFile 不写）、卡记录里的开关 / 停在哪个存档也没处放，
+// 拿它恢复会丢东西、还会让判重认不出同一个存档（多出重复的）。要给酒馆用，手机 Settings 里「导出成酒馆目录 zip」照旧能用。
+
+import { globalForBackup } from './backup.js';
+import { sanitizePreset, isSensitivePresetField } from './preset-sanitize.js';
+import { safeFileName } from './card-export.js';
+import { fnv1a } from './backup-remind.js';
+import { cleanBackupEndpoints } from './backup.js';
+import { cleanBackupImgSearch } from './phone-imgsearch.js';
+
+export const MIRROR_FORMAT = 'smalltalk-mirror';
+export const ITEM_FORMAT = 'smalltalk-mirror-item';
+export const MIRROR_VERSION = 1;
+export const MANIFEST_NAME = '.smalltalk-mirror.json';
+export const README_NAME = '镜像说明.txt';
+export const TRASH_DIR = '已删除';
+export const BUNDLE_DIR = '整体备份';
+export const BUNDLE_NAME = 'SmallTalk 整体备份.json.gz';
+export const BUNDLE_NAME_PLAIN = 'SmallTalk 整体备份.json';   // 浏览器不支持压缩时
+/** 默认的时长（测试里可以调小，见 ui/mirror.js 的测试钩子） */
+export const QUIET_MS = 8000;
+export const MAX_WAIT_MS = 60000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
+/** 名字截到多少个字（路径太长 Windows 会写不进去） */
+const NAME_CHARS = 60;
+
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// ───────────────────────────── 哪些键进镜像 ─────────────────────────────
+
+/**
+ * 存储键 → 它在镜像里的种类；不进镜像 = null。和整体备份的白名单一致（ui/backup.js isBackupKey + 音乐 / 书 + 两种接口列表），
+ * 不进的：meta、writer、index:*、phoneindex、musicstate、ideasCache、state / state.v1.bak*（data-inventory.js 里 backup: 'no' 的）。
+ * 'endpoints'（网页版接口，含 key）和 'imgsearch'（图片搜索接口，含 key）不按存储里的值写：ui/mirror.js 换成去掉 key 的导出列表。
+ * @param {string} key
+ */
+export function mirrorKind(key) {
+    if (typeof key !== 'string') return null;
+    if (key === 'global') return 'global';
+    if (key === 'phone') return 'phone';
+    if (key === 'phonemoments') return 'phonemoments';
+    if (key === 'phonecal') return 'phonecal';
+    if (key === 'endpoints') return 'endpoints';
+    if (key === 'imgsearch') return 'imgsearch';
+    if (key === 'musicindex') return 'musicindex';
+    if (key === 'bookindex') return 'bookindex';
+    for (const p of ['card', 'cardvars', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta']) {
+        if (key.startsWith(p + ':') && key.length > p.length + 1) return p;
+    }
+    return null;
+}
+
+/**
+ * data-inventory.js 里每一种「进整体备份」的数据在镜像里的去处（给人看 + 测试守住「进备份的都有去处」：
+ * test/mirror.test.mjs 遍历 GLOBAL_FIELDS / STORE_KEYS 里 backup = 'yes' 的条目，这里必须有同名的一项）。
+ */
+export const MIRROR_PLACES = Object.freeze({
+    // GLOBAL_FIELDS（global 去掉当前选择后拆开写）
+    preset: '其它/全局设置和变量.json（旧版本 global 里的预设本体，sanitizePreset 过）',
+    presetName: '其它/全局设置和变量.json',
+    books: '世界书/<书名>.json（一本一个）',
+    globalRegex: '全局正则/全局正则.json',
+    persona: '人设/人设.json',
+    personas: '人设/人设.json',
+    notes: '其它/便签.json',
+    ideasMine: '其它/Ideas 私人条目.json',
+    globalVariables: '其它/全局设置和变量.json',
+    wi: '其它/全局设置和变量.json',
+    memory: '其它/全局设置和变量.json（去掉 modelRef 等当前选择）',
+    contextLimit: '其它/全局设置和变量.json',
+    // STORE_KEYS
+    card: '角色卡/<卡名>.json + 角色卡/头像/<卡 id>.<扩展名>',
+    cardvars: '角色卡/<卡名>（变量）.json',
+    chat: '聊天记录/<卡名>/<存档名>.json',
+    endpoints: '其它/接口列表（不含 key）.json',
+    imgSearch: '其它/图片搜索接口（不含 key）.json',
+    serverConfig: '其它/接口列表（不含 key）.json',
+    phone: '手机/手机设置.json + 手机/聊天预设/<名字>.json',
+    phoneWallpaper: '手机/手机设置.json（wallpaper 里的图 id）+ 图片/',
+    phoneProfile: '手机/手机设置.json（profile）+ 图片/',
+    phoneChat: '手机/手机设置.json（rules / defaultPresetId）',
+    phonechat: '手机/会话/<会话名>.json',
+    phoneGroup: '手机/会话/<群名>.json',
+    phoneimg: '图片/<图 id>_<宽>x<高>.<扩展名>',
+    phonemoments: '手机/朋友圈.json',
+    phonecal: '手机/日历.json',
+    bookindex: '书/书架.json',
+    book: '书/正文/<书 id>.json',
+    bookmeta: '书/划线/<书 id>.json',
+    music: '音乐/<歌 id>.<扩展名>',
+    musicindex: '音乐/曲库.json',
+    musicart: '音乐/封面/<歌 id>.<扩展名>',
+    musiclrc: '音乐/歌词/<歌 id>.lrc',
+});
+
+// ───────────────────────────── 文件名 ─────────────────────────────
+
+/** 一段名字 → 安全的文件名（不带扩展名）：截到 60 个字、NFC、过 safeFileName（去非法字符、首尾点和空格、保留名加下划线） */
+export function safeStem(name, fallback = '未命名') {
+    const s = String(name ?? '').normalize('NFC');
+    return safeFileName([...s].slice(0, NAME_CHARS).join(''), '', fallback);
+}
+
+/** id 能不能直接放进文件名（我们生成的 id 是 uuid；别的形状的 id 换成摘要，免得路径里出现奇怪的字符） */
+export const safeId = id => (typeof id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(id) ? id : `id-${fnv1a(String(id))}`);
+
+/** 相对路径的每一段都安全：不空、不是 . / ..、没有 \ / : * ? " < > | 和控制字符、不以点或空格结尾、单段 ≤ 200 字节。不安全返回 false */
+export function safeRel(path) {
+    if (typeof path !== 'string' || !path || path.length > 1000) return false;
+    const enc = new TextEncoder();
+    return path.split('/').every(seg => seg && seg !== '.' && seg !== '..' && !/[\\:*?"<>|\x00-\x1f]/.test(seg) && !/[ .]$/.test(seg) && enc.encode(seg).length <= 200);
+}
+
+/** 在扩展名前加「 (n)」：角色卡/A.json → 角色卡/A (2).json；聊天记录/A/B.json → 聊天记录/A/B (2).json */
+export function withSuffix(path, n) {
+    const slash = path.lastIndexOf('/');
+    const dir = path.slice(0, slash + 1), file = path.slice(slash + 1);
+    const dot = file.lastIndexOf('.');
+    return dot > 0 ? `${dir}${file.slice(0, dot)} (${n})${file.slice(dot)}` : `${dir}${file} (${n})`;
+}
+
+/** 路径的文件名去掉扩展名（角色卡/A (2).json → A (2)） */
+export const stemOf = path => { const f = path.slice(path.lastIndexOf('/') + 1); const d = f.lastIndexOf('.'); return d > 0 ? f.slice(0, d) : f; };
+
+/** 比较路径时用的样子：Windows / macOS 默认不分大小写 */
+export const pathKey = p => p.normalize('NFC').toLowerCase();
+
+/**
+ * 给一个条目定路径（稳定）：清单里它原来的理想路径（want）没变 → 照用原来的路径；变了（改名）或是新的 → 从理想路径起找一个没被别的条目占的（不分大小写），
+ * 占了就加「 (2)」「 (3)」……。taken：路径（pathKey）→ 条目 id，调用方维护（定好后要更新）。
+ * @param {string} id
+ * @param {string} want
+ * @param {Record<string, {path: string, want: string}>} items   清单里的条目
+ * @param {Map<string, string>} taken
+ */
+export function assignPath(id, want, items, taken) {
+    const cur = items[id];
+    if (cur && cur.want === want && taken.get(pathKey(cur.path)) === id) return cur.path;
+    let p = want, n = 2;
+    while (taken.has(pathKey(p)) && taken.get(pathKey(p)) !== id) p = withSuffix(want, n++);
+    return p;
+}
+
+// ───────────────────────────── 指纹 ─────────────────────────────
+
+/** 文字的指纹：长度 + FNV-1a（整段） */
+export const textFp = s => `t${s.length}:${fnv1a(s)}`;
+/** 大字符串（data URL）的指纹：长度 + 均匀抽 64 段（每段 256 个字符）的摘要——图换了长度或内容几乎一定变，又不用整段算 */
+export function sampleFp(s) {
+    const n = s.length, parts = [];
+    if (n <= 64 * 256) parts.push(s);
+    else for (let i = 0; i < 64; i++) { const at = Math.floor((n - 256) * i / 63); parts.push(s.slice(at, at + 256)); }
+    return `s${n}:${fnv1a(parts.join(''))}`;
+}
+/** Blob 的指纹：大小 + 类型（同一个键的音频 / 封面写进去之后不会改，换了就是新的键） */
+export const blobFp = b => `b${b?.size ?? 0}:${b?.type ?? ''}`;
+
+// ───────────────────────────── data URL / 扩展名 ─────────────────────────────
+
+const IMAGE_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/avif': 'avif', 'image/bmp': 'bmp' };
+const EXT_TYPE = Object.fromEntries(Object.entries(IMAGE_EXT).map(([t, e]) => [e, t]));
+const AUDIO_EXT = { 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/aac': 'aac', 'audio/ogg': 'ogg',
+    'audio/opus': 'opus', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/webm': 'weba' };
+/** data URL 的 MIME 类型（不是 base64 的 data URL 返回 null：只认 data:<type>;base64,） */
+export function dataUrlType(s) {
+    const m = typeof s === 'string' ? /^data:([\w.+/-]{1,80});base64,/i.exec(s) : null;
+    return m ? m[1].toLowerCase() : null;
+}
+export const imageExtOf = type => IMAGE_EXT[String(type ?? '').toLowerCase()] ?? 'bin';
+export const imageTypeOfExt = ext => EXT_TYPE[String(ext ?? '').toLowerCase()] ?? 'application/octet-stream';
+export const audioExtOf = type => AUDIO_EXT[String(type ?? '').toLowerCase().split(';')[0].trim()] ?? 'bin';
+
+// ───────────────────────────── 一个键 → 几个文件 ─────────────────────────────
+
+/**
+ * @typedef {Object} MirrorItem
+ * @property {string} id        条目 id（= 存储键，一个键拆成几个文件时加 #部分）
+ * @property {string} key       存储键（endpoints / imgsearch 是假的键）
+ * @property {string} want      理想路径（按现在的名字算；真正的路径由 assignPath 定）
+ * @property {'json'|'text'|'dataurl'|'blob'} type
+ * @property {string|Blob} body JSON / 文字是要写的字符串；dataurl 是 data URL；blob 是 Blob
+ * @property {string} fp
+ * @property {string} [card]    这个文件的路径跟着哪张卡的名字（卡改名时要重算的那些：存档、变量）
+ */
+
+const envelope = (key, data, extra = {}) => JSON.stringify({ format: ITEM_FORMAT, v: MIRROR_VERSION, key, ...extra, data }, null, 1);
+const jsonItem = (id, key, want, data, extra) => { const body = envelope(key, data, extra); return { id, key, want, type: 'json', body, fp: textFp(body) }; };
+
+/** 'chat:<卡 id>:<存档 id>' → 卡 id（按记录里的 id 切，同 backup.js buildBackup） */
+export function chatCardId(key, value) {
+    if (!isObj(value) || typeof value.id !== 'string') return null;
+    const cardId = key.slice(5, key.length - value.id.length - 1);
+    return cardId && `chat:${cardId}:${value.id}` === key ? cardId : null;
+}
+
+/** 'phone' 记录里不进镜像的部分（当前选择 / 本机状态，data-inventory.js phoneSelection / phoneAuto / phoneAutoUsage） */
+const PHONE_DROP = ['presets', 'modelRef', 'lastPresetId', 'auto', 'autoUsage'];
+
+/**
+ * 一个存储键的值 → 它在镜像里的文件（值是 undefined / 不认识 = 没有文件：原来有的会被挪进「已删除」）。
+ * @param {string} key
+ * @param {any} value
+ * @param {{cardStem: (cardId: string) => string|null, cardName: (cardId: string) => string|null}} ctx
+ *        cardStem：这张卡在镜像里的文件名主体（存档的文件夹名、变量文件名跟着它）；cardName：卡名（会话起名用）
+ * @returns {MirrorItem[]}
+ */
+export function itemsForKey(key, value, ctx) {
+    const kind = mirrorKind(key);
+    if (!kind || value === undefined || value === null) return [];
+    const stemOfCard = cid => ctx.cardStem(cid) ?? `未知角色卡（${String(cid).slice(0, 8)}）`;
+    switch (kind) {
+        case 'card': {
+            if (!isObj(value) || `card:${value.id}` !== key) return [];
+            const cid = value.id;
+            const { avatar, ...rec } = value;
+            const out = [];
+            const type = dataUrlType(avatar);
+            if (type) {
+                out.push({ id: `${key}#avatar`, key, want: `角色卡/头像/${safeId(cid)}.${imageExtOf(type)}`, type: 'dataurl', body: avatar, fp: sampleFp(avatar) });
+                out.unshift(jsonItem(key, key, `角色卡/${safeStem(value.card?.name, '未命名角色卡')}.json`, rec, { avatarFile: true }));
+            } else {
+                out.unshift(jsonItem(key, key, `角色卡/${safeStem(value.card?.name, '未命名角色卡')}.json`, { ...rec, ...(avatar !== undefined ? { avatar } : {}) }));
+            }
+            return out;
+        }
+        case 'cardvars': {
+            const cid = key.slice('cardvars:'.length);
+            return [{ ...jsonItem(key, key, `角色卡/${stemOfCard(cid)}（变量）.json`, value), card: cid }];
+        }
+        case 'chat': {
+            const cid = chatCardId(key, value);
+            if (!cid) return [];
+            return [{ ...jsonItem(key, key, `聊天记录/${stemOfCard(cid)}/${safeStem(value.name, '未命名存档')}.json`, value), card: cid }];
+        }
+        case 'preset': {
+            if (!isObj(value) || `preset:${value.id}` !== key || !isObj(value.preset)) return [];
+            const s = sanitizePreset(value.preset);
+            return [jsonItem(key, key, `预设/${safeStem(value.name, '未命名预设')}.json`, s.removed.length ? { ...value, preset: s.preset } : value)];
+        }
+        case 'global': {
+            const g = globalForBackup(value);
+            if (!g) return [];
+            const out = [];
+            const { books, personas, persona, globalRegex, notes, ideasMine, ...rest } = g;
+            if (Array.isArray(books)) {
+                const seen = new Map();
+                books.forEach((b, i) => {
+                    const name = typeof b?.name === 'string' ? b.name : '';
+                    const n = (seen.get(name) ?? 0) + 1;
+                    seen.set(name, n);
+                    out.push(jsonItem(`global#book:${name}#${n}`, key, `世界书/${safeStem(name, '未命名世界书')}.json`, b, { part: 'book', order: i }));
+                });
+            }
+            if (persona !== undefined || personas !== undefined) out.push(jsonItem('global#personas', key, '人设/人设.json', { ...(persona !== undefined ? { persona } : {}), ...(personas !== undefined ? { personas } : {}) }, { part: 'personas' }));
+            if (globalRegex !== undefined) out.push(jsonItem('global#regex', key, '全局正则/全局正则.json', globalRegex, { part: 'regex' }));
+            if (notes !== undefined) out.push(jsonItem('global#notes', key, '其它/便签.json', notes, { part: 'notes' }));
+            if (ideasMine !== undefined) out.push(jsonItem('global#ideasMine', key, '其它/Ideas 私人条目.json', ideasMine, { part: 'ideasMine' }));
+            out.push(jsonItem('global#rest', key, '其它/全局设置和变量.json', rest, { part: 'rest' }));
+            return out;
+        }
+        case 'phone': {
+            if (!isObj(value)) return [];
+            const rest = {};
+            for (const [k, v] of Object.entries(value)) if (!PHONE_DROP.includes(k)) rest[k] = v;
+            const out = [jsonItem('phone#rest', key, '手机/手机设置.json', rest, { part: 'rest' })];
+            if (Array.isArray(value.presets)) {
+                value.presets.forEach((p, i) => {
+                    if (!isObj(p)) return;
+                    out.push(jsonItem(`phone#preset:${typeof p.id === 'string' ? p.id : i}`, key, `手机/聊天预设/${safeStem(p.name, '未命名聊天预设')}.json`, p, { part: 'preset', order: i }));
+                });
+            }
+            return out;
+        }
+        case 'phonechat': {
+            if (!isObj(value) || `phonechat:${value.id}` !== key) return [];
+            const { handledUntil: _h, ...s } = value;
+            const cards = Array.isArray(value.cards) ? value.cards : [];
+            const name = (typeof value.title === 'string' && value.title.trim()) || (typeof value.group?.name === 'string' && value.group.name.trim())
+                || cards.map(c => ctx.cardName(c) ?? '').filter(Boolean).join('、') || `会话 ${String(value.id).slice(0, 8)}`;
+            return [jsonItem(key, key, `手机/会话/${safeStem(name, '未命名会话')}.json`, s)];
+        }
+        case 'phonemoments':
+            return isObj(value) && Array.isArray(value.posts) ? [jsonItem(key, key, '手机/朋友圈.json', { posts: value.posts })] : [];
+        case 'phonecal':
+            return isObj(value) ? [jsonItem(key, key, '手机/日历.json', value)] : [];
+        case 'phoneimg': {
+            if (!isObj(value) || `phoneimg:${value.id}` !== key) return [];
+            const type = dataUrlType(value.dataUrl);
+            if (!type) return [];
+            const size = Number.isInteger(value.w) && Number.isInteger(value.h) && value.w > 0 && value.h > 0 ? `_${value.w}x${value.h}` : '';
+            return [{ id: key, key, want: `图片/${safeId(value.id)}${size}.${imageExtOf(type)}`, type: 'dataurl', body: value.dataUrl, fp: sampleFp(value.dataUrl) }];
+        }
+        case 'endpoints':
+            return Array.isArray(value) ? [jsonItem(key, key, '其它/接口列表（不含 key）.json', cleanBackupEndpoints(value, { allowKeys: false }))] : [];
+        case 'imgsearch':
+            return Array.isArray(value) ? [jsonItem(key, key, '其它/图片搜索接口（不含 key）.json', cleanBackupImgSearch(value, { allowKeys: false }))] : [];
+        case 'musicindex':
+            return [jsonItem(key, key, '音乐/曲库.json', value)];
+        case 'music': {
+            if (!(value instanceof Blob)) return [];
+            return [{ id: key, key, want: `音乐/${safeId(key.slice(6))}.${audioExtOf(value.type)}`, type: 'blob', body: value, fp: blobFp(value) }];
+        }
+        case 'musicart': {
+            if (!(value instanceof Blob)) return [];
+            return [{ id: key, key, want: `音乐/封面/${safeId(key.slice(9))}.${imageExtOf(value.type)}`, type: 'blob', body: value, fp: blobFp(value) }];
+        }
+        case 'musiclrc':
+            return typeof value === 'string' ? [{ id: key, key, want: `音乐/歌词/${safeId(key.slice(9))}.lrc`, type: 'text', body: value, fp: textFp(value) }] : [];
+        case 'bookindex':
+            return [jsonItem(key, key, '书/书架.json', value)];
+        case 'book':
+            return [jsonItem(key, key, `书/正文/${safeId(key.slice(5))}.json`, value)];
+        case 'bookmeta':
+            return [jsonItem(key, key, `书/划线/${safeId(key.slice(9))}.json`, value)];
+        default:
+            return [];
+    }
+}
+
+// ───────────────────────────── 写之前的最后一道：不许出现 key ─────────────────────────────
+
+const MIN_SECRET = 8;   // 同 backup.js exportSelfCheck：太短的 key 搜了只会误拦
+/**
+ * 要写的文字（JSON / 歌词）能不能写：里面出现了某个 key（原样或 JSON 转义后的形式）→ 'key-in-text'；
+ * 接口列表 / 图片搜索接口的条目里还带着 apiKey 字段 → 'apikey-field'；预设本体顶层有酒馆连接信息字段 → 'preset-sensitive'。能写 → null。
+ * @param {MirrorItem} item
+ * @param {string[]} secrets
+ */
+export function itemLeak(item, secrets) {
+    if (item.type !== 'json' && item.type !== 'text') return null;
+    const text = item.body;
+    for (const k of secrets) {
+        if (typeof k !== 'string' || k.length < MIN_SECRET) continue;
+        if (text.includes(k) || text.includes(JSON.stringify(k).slice(1, -1))) return 'key-in-text';
+    }
+    if (item.key === 'endpoints' || item.key === 'imgsearch') {
+        try { const d = JSON.parse(text).data; if (Array.isArray(d) && d.some(e => isObj(e) && 'apiKey' in e)) return 'apikey-field'; } catch { return 'apikey-field'; }
+    }
+    if (item.key.startsWith('preset:') || item.id.startsWith('phone#preset:')) {
+        try {
+            const d = JSON.parse(text).data;
+            const body = item.key.startsWith('preset:') ? d?.preset : d;
+            if (isObj(body) && Object.keys(body).some(isSensitivePresetField)) return 'preset-sensitive';
+        } catch { return 'preset-sensitive'; }
+    }
+    return null;
+}
+
+// ───────────────────────────── 清单 ─────────────────────────────
+
+/**
+ * 读进来的清单 → 规范化（坏的 / 不是我们的 = 空清单；条目的路径不安全的丢掉）。
+ * 卡的条目多一个 nm（卡名：会话文件起名用）。
+ * @returns {{format: string, v: number, device: string, name: string, items: Record<string, {key: string, path: string, want: string, fp: string, at: number, card?: string, nm?: string}>, at: number}}
+ */
+export function normalizeManifest(raw, { device = '', name = '' } = {}) {
+    const out = { format: MIRROR_FORMAT, v: MIRROR_VERSION, device: '', name: '', items: {}, at: 0 };
+    if (!isObj(raw) || raw.format !== MIRROR_FORMAT) return { ...out, device, name };
+    out.device = typeof raw.device === 'string' ? raw.device.slice(0, 80) : device;
+    out.name = typeof raw.name === 'string' ? raw.name.slice(0, 200) : name;
+    out.at = Number.isFinite(raw.at) ? raw.at : 0;
+    if (isObj(raw.items)) {
+        for (const [id, it] of Object.entries(raw.items)) {
+            if (!isObj(it) || typeof it.key !== 'string' || !mirrorKind(it.key) || !safeRel(it.path) || isReservedPath(it.path)) continue;
+            out.items[id] = { key: it.key, path: it.path, want: typeof it.want === 'string' ? it.want : it.path, fp: typeof it.fp === 'string' ? it.fp : '', at: Number.isFinite(it.at) ? it.at : 0,
+                ...(typeof it.card === 'string' ? { card: it.card } : {}), ...(typeof it.nm === 'string' ? { nm: it.nm.slice(0, 200) } : {}) };
+        }
+    }
+    return out;
+}
+
+/** 镜像自己管的、不会是某个条目的路径（清单、说明、整体备份、已删除） */
+export const isReservedPath = p => p === MANIFEST_NAME || p === README_NAME || p.startsWith(TRASH_DIR + '/') || p.startsWith(BUNDLE_DIR + '/');
+
+/** 「已删除」里的路径：已删除/<本地日期 YYYY-MM-DD>/<原路径> */
+export function trashPath(path, now) {
+    const d = new Date(now);
+    const p = n => String(n).padStart(2, '0');
+    return `${TRASH_DIR}/${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}/${path}`;
+}
+
+/** 每日整包该不该写：开着、距上次 ≥ 一天（从没写过 = 该写）、这期间有过改动 */
+export const bundleDue = ({ lastAt = 0, dirty = false, now, dayMs = DAY_MS }) => !!dirty && (!lastAt || now - lastAt >= dayMs);
+
+/** 退避：第 n 次连续失败后等多久再试（30 秒起翻倍，最长 10 分钟） */
+export const backoffMs = n => Math.min(10 * 60 * 1000, 30 * 1000 * 2 ** Math.max(0, n - 1));
+/** 连续失败几次就暂停、等用户点 */
+export const FAIL_PAUSE = 5;
+
+/** 设备子文件夹的默认名字：SmallTalk 镜像（Edge 3f9a） */
+export function defaultSubName(userAgent, code) {
+    const ua = String(userAgent ?? '');
+    const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '浏览器';
+    const os = /Android/.test(ua) ? ' 安卓' : /Windows/.test(ua) ? ' Windows' : /Mac OS X/.test(ua) ? ' Mac' : /Linux/.test(ua) ? ' Linux' : '';
+    return `SmallTalk 镜像（${browser}${os} ${code}）`;
+}
+
+/** 镜像说明.txt 的内容 */
+export function readmeText(name) {
+    return [
+        `这个文件夹（${name}）是 SmallTalk 自动写的「镜像」：页面里的数据按类别拆成一个个文件，改了哪个就重写哪个。`,
+        '',
+        '· 只从页面往这里写，这里的文件改了不会读回页面。要把数据拿回 SmallTalk：手机 Settings →「备份」→「从备份文件夹恢复」，选这个镜像。',
+        '· 内容是明文，不含任何 API key（接口只记了名字、地址和模型名单）。恢复后要到「接口」页重新填 key。带 key 的加密备份请用页面里的「完整备份」。',
+        '· 页面里删掉的东西，这里对应的文件挪进「已删除」文件夹（按日期分），不会直接删掉；不需要了可以自己清。',
+        '· 「整体备份」文件夹里是每天最多更新一次的一整份备份（.json.gz，带上一份），不含音乐和书。',
+        '· .smalltalk-mirror.json 是清单（记着哪个文件对应哪条数据），请不要改它。',
+        '· 每台设备 / 每个浏览器用自己的子文件夹；别让两台设备往同一个子文件夹里写。',
+        '',
+    ].join('\r\n');
+}
+
+// ───────────────────────────── 恢复：散文件 → 存储键值 ─────────────────────────────
+
+/**
+ * 镜像里一个二进制文件的路径 → 它是什么（id 从文件名读）；不认识 = null。
+ * @param {string} rel  相对设备子文件夹的路径
+ */
+export function classifyBinary(rel) {
+    let m;
+    if ((m = /^角色卡\/头像\/([A-Za-z0-9_-]{1,80})\.([a-z0-9]{2,5})$/i.exec(rel))) return { kind: 'avatar', id: m[1], ext: m[2] };
+    if ((m = /^图片\/([A-Za-z0-9_-]{1,80}?)(?:_(\d{1,6})x(\d{1,6}))?\.([a-z0-9]{2,5})$/i.exec(rel))) return { kind: 'phoneimg', id: m[1], w: m[2] ? +m[2] : 0, h: m[3] ? +m[3] : 0, ext: m[4] };
+    if ((m = /^音乐\/封面\/([A-Za-z0-9_-]{1,80})\.([a-z0-9]{2,5})$/i.exec(rel))) return { kind: 'musicart', id: m[1], ext: m[2] };
+    if ((m = /^音乐\/歌词\/([A-Za-z0-9_-]{1,80})\.lrc$/i.exec(rel))) return { kind: 'musiclrc', id: m[1] };
+    if ((m = /^音乐\/([A-Za-z0-9_-]{1,80})\.([a-z0-9]{2,5})$/i.exec(rel))) return { kind: 'music', id: m[1], ext: m[2] };
+    return null;
+}
+
+/**
+ * 读进来的信封们 + 二进制文件 → 存储键值表（给 buildBackup）+ 接口列表 + 媒体（给虚拟 zip）。
+ * @param {Array<{path: string, env: any}>} jsons     解析好的 JSON 文件（不是信封的会被跳过并记一条）
+ * @param {{avatars: Map<string, string>, images: Map<string, {dataUrl: string, w?: number, h?: number}>}} bins
+ *        avatars：卡 id → data URL；images：图 id → 图
+ * @returns {{entries: Record<string, any>, endpoints: Object[], imgSearch: Object[], media: {musicindex: any, bookindex: any, books: Map<string, {rec?: any, meta?: any}>}, skipped: string[]}}
+ */
+export function assembleEntries(jsons, bins) {
+    const entries = {}, skipped = [];
+    let endpoints = [], imgSearch = [];
+    const media = { musicindex: undefined, bookindex: undefined, books: new Map() };
+    const globalParts = { rest: null, books: [], personas: null, regex: undefined, notes: undefined, ideasMine: undefined };
+    let phoneRest = null;
+    const phonePresets = [];
+    let anyGlobal = false;
+    const book = id => { if (!media.books.has(id)) media.books.set(id, {}); return media.books.get(id); };
+    for (const { path, env } of jsons) {
+        if (!isObj(env) || env.format !== ITEM_FORMAT || typeof env.key !== 'string' || !mirrorKind(env.key)) { skipped.push(`${path}：不是镜像写的文件，跳过`); continue; }
+        if (Number.isInteger(env.v) && env.v > MIRROR_VERSION) { skipped.push(`${path}：是更新版本的 SmallTalk 写的，跳过`); continue; }
+        const { key, data } = env;
+        const order = Number.isFinite(env.order) ? env.order : 0;
+        switch (mirrorKind(key)) {
+            case 'card': {
+                if (!isObj(data) || `card:${data.id}` !== key) { skipped.push(`${path}：卡记录的形状不对`); break; }
+                const avatar = bins.avatars.get(data.id) ?? (typeof data.avatar === 'string' ? data.avatar : '');
+                if (env.avatarFile && !bins.avatars.has(data.id)) skipped.push(`${path}：头像文件不见了，这张卡恢复后没有头像`);
+                entries[key] = { ...data, avatar };
+                break;
+            }
+            case 'global':
+                anyGlobal = true;
+                if (env.part === 'book') globalParts.books.push({ order, data });
+                else if (env.part === 'personas') globalParts.personas = isObj(data) ? data : null;
+                else if (env.part === 'regex') globalParts.regex = data;
+                else if (env.part === 'notes') globalParts.notes = data;
+                else if (env.part === 'ideasMine') globalParts.ideasMine = data;
+                else if (env.part === 'rest') globalParts.rest = isObj(data) ? data : null;
+                break;
+            case 'phone':
+                if (env.part === 'preset') { if (isObj(data)) phonePresets.push({ order, data }); }
+                else if (isObj(data)) phoneRest = data;
+                break;
+            case 'endpoints': endpoints = Array.isArray(data) ? cleanBackupEndpoints(data, { allowKeys: false }) : []; break;
+            case 'imgsearch': imgSearch = Array.isArray(data) ? cleanBackupImgSearch(data, { allowKeys: false }) : []; break;
+            case 'musicindex': media.musicindex = data; break;
+            case 'bookindex': media.bookindex = data; break;
+            case 'book': book(key.slice(5)).rec = data; break;
+            case 'bookmeta': book(key.slice(9)).meta = data; break;
+            default:
+                // card vars / chat / preset / phonechat / phonemoments / phonecal：原样
+                entries[key] = data;
+        }
+    }
+    if (anyGlobal) {
+        const g = { ...(globalParts.rest ?? {}) };
+        if (globalParts.books.length) g.books = globalParts.books.sort((a, b) => a.order - b.order).map(b => b.data);
+        if (globalParts.personas) Object.assign(g, globalParts.personas);
+        if (globalParts.regex !== undefined) g.globalRegex = globalParts.regex;
+        if (globalParts.notes !== undefined) g.notes = globalParts.notes;
+        if (globalParts.ideasMine !== undefined) g.ideasMine = globalParts.ideasMine;
+        entries.global = g;
+    }
+    if (phoneRest || phonePresets.length) {
+        entries.phone = { ...(phoneRest ?? {}), ...(phonePresets.length ? { presets: phonePresets.sort((a, b) => a.order - b.order).map(p => p.data) } : {}) };
+    }
+    for (const [id, img] of bins.images) entries[`phoneimg:${id}`] = { id, dataUrl: img.dataUrl, ...(img.w ? { w: img.w } : {}), ...(img.h ? { h: img.h } : {}) };
+    return { entries, endpoints, imgSearch, media, skipped };
+}

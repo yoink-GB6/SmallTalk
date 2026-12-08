@@ -208,6 +208,10 @@
           <input type="checkbox" id="split-think" checked> 把回复开头的思考折叠起来（不再发回给模型）
         </label>
         <div class="dim misc-note">默认开着：聊天区里思考收进正文上方的「思考」折叠块，发给模型的历史和外置记忆的摘要都不带它；聊天记录里的原文不改，关掉就完全回到原样。只是这台设备上的偏好，不进备份。手机聊天里本来就不显示思考，不受这个开关管。</div>
+        <label class="inline" id="think-tags-row" title="除了 &lt;think&gt;、&lt;thinking&gt; 以外，还要当成思考的标签名">
+          还要当成思考的标签 <input type="text" id="think-tags" placeholder="blend, 思考" autocomplete="off" spellcheck="false" maxlength="200">
+        </label>
+        <div class="dim misc-note">填标签名，用逗号或空格隔开；<code>&lt;名字&gt;…&lt;/名字&gt;</code> 写在回复开头时会和 <code>&lt;think&gt;</code> 一样折叠、不发回模型。</div>
         <div id="misc-rest-misc" class="misc-rest"></div>
       </section>
       <section class="ph-set-page" data-page="reset" hidden>

@@ -14,6 +14,7 @@ import { h } from './dom.js';
 import { ui, persist } from './state.js';
 import { quickBackup, restoreActive } from './backup.js';   // 循环依赖：只在函数体里调用
 import { isPhoneBusy } from './phone/phone-gen.js';          // 同上
+import { mirrorCoversRemind } from './mirror.js';              // 同上
 import { globalForBackup } from '../backup.js';
 import { PREFS_KEY, STATE_KEY, parsePrefs, serializePrefs, parseState, serializeState, shouldRemind, fingerprintOf, SNOOZE_DAYS, DAY_MS } from '../backup-remind.js';
 
@@ -112,6 +113,8 @@ async function check() {
     if (hasContent && !state.at && !state.firstAt) { saveState({ ...state, firstAt: t }); status = 'first-sight'; return; }
     const persisted = await persistedNow();
     if (persisted === true) { status = 'persisted'; return; }
+    // 镜像文件夹（2026-12-08）开着、7 天内成功写过：等于一直在备份，不提醒（暂停超过 7 天才会再提醒）
+    if (await mirrorCoversRemind(t)) { status = 'mirror'; return; }
     const sig = hasContent ? await dataFingerprint(keys) : '';
     const r = shouldRemind({ state, now: t, hasContent, sig, persisted });
     if (!r.show) { status = r.why; return; }

@@ -22,7 +22,7 @@ const isBuiltinEp = e => isObj(e) && (isBuiltinId(e.id) || CLI_TYPES.includes(e.
 import { isEncryptedBackup, encryptedHeaderProblem } from './backup-crypto.js';
 import { normalizeNotes, mergeNotes } from './notes.js';
 import { normalizeMineList, mergeMine } from './ideas.js';   // Ideas 的「仅自己可见」条目（global.ideasMine，内容类，和便签同一套并集）
-import { alignPersonas, mergePersonas, switchPersona } from './personas.js';
+import { alignPersonas, mergePersonas, switchPersona, remapChatPersonas } from './personas.js';
 import { bookContent, bookScopeOf, remapBookCards, setBookScope, setBookName, isBookActiveFor } from './books.js';
 import { storedAuthorNote } from './author-note.js';
 import { storedHighlights, mergeHighlights, chatDoc } from './highlight.js';
@@ -52,7 +52,8 @@ export function canonical(v) {
 //     导出再导入、或者在两边各自用过之后都会不一样，但卡还是那张卡。
 //     卡被改过（比如在正则页切了一个开关）就是不同的卡：宁可多出一张，也不把存档并到内容不一样的卡下面。
 // 存档：只比「名字 + 消息（含每条消息上的记忆摘要、swipes、st 等全部字段）+ 局部变量 + 作者注释（有的话）」。
-//     不比 id、cardId、createdAt、updatedAt、greeting、stHeader、划线（highlights：相同的存档之间划线取并集，见 chatSig）。
+//     不比 id、cardId、createdAt、updatedAt、greeting、stHeader、划线（highlights：相同的存档之间划线取并集，见 chatSig）、
+//     记的人设（personaId：是状态不是内容，只差它的两个存档算同一个，本机的为准）。
 //     同一个存档在一边接着聊了几句，消息就不同了，会作为另一个存档导入（旧的不动），不会覆盖。
 // 预设：只比预设本体，并且是「一字不差」（JSON.stringify 原样比较，和 migrate.js planPresetMigration 一致）。
 //     名字不算内容：内容一样、名字不一样也算重复。名字一样、内容不一样的，新的名字后面加序号。
@@ -1138,6 +1139,8 @@ export function planBackupImport(backup, existing, { newId, now, fresh = false, 
         // 备份里没有全局记录（以前「勾选导出」得到的部分文件）：空浏览器里恢复进来了预设的话，当前预设照样是第一个，其余全用默认值
         if (fresh && out.presets.length) out.global = { activePresetId: out.presets[0].id };
         // 备份里没有世界书，也就没有「因为一起来了绑定的书才关掉」的卡，不用做 keepEmbeddedWorlds
+        // 存档上记的人设（ChatRecord.personaId）：备份里没有人设列表可对，只有本机正好有这个 id 的才留着
+        remapChatPersonas(out.chats, null, fresh ? null : existing?.global);
         return out;
     }
     // 备份的 global 先过 safeGlobalCopy：属于当前卡 / 存档的键、会改原型的键都不要
@@ -1164,6 +1167,10 @@ export function planBackupImport(backup, existing, { newId, now, fresh = false, 
         changed ||= summary.settingsApplied.length > 0;
     }
     if (changed) out.global = g;
+    // 新进来的存档上记的人设（ChatRecord.personaId，「人设跟着存档走」）：人设按内容判重、新加的换了新 id，
+    // 所以按内容换算成导入后本机列表里的 id，换算不上的去掉（personas.js remapChatPersonas）。
+    // 判重（chatSig）不看这个字段：同一个存档只差「记的是哪个人设」算重复、跳过，本机那份的记录不动
+    remapChatPersonas(out.chats, backupG, changed ? g : existing?.global);
     // 最终的书列表：写了新 global 就是它的；没写（内容没变化）就是本机原来的
     keepEmbeddedWorlds(out.cards, backup.cards, backupG.books, changed ? g.books : existing?.global?.books, cardIdMap, summary);
     return out;

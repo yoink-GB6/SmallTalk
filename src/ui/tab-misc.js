@@ -14,10 +14,11 @@ import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，
 import { state, ui, save, stopSaving, persist, readOnlyText } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { renderAll } from './shell.js';   // 循环依赖：只在函数体里调用（「思考」开关改了重画聊天区）
-import { splitThinkOn, SPLIT_THINK_KEY } from '../reasoning.js';
+import { splitThinkOn, SPLIT_THINK_KEY, thinkTags, normalizeThinkTags, THINK_TAGS_KEY } from '../reasoning.js';
 import { backendKind } from '../llm.js';
 import { backupSection, exportAll } from './backup.js';   // 「整体备份」一节（备份全部数据 / 从备份恢复；逻辑都在 backup.js）；exportAll 给「先备份再清空」用（只在函数体里调用）
-import { forgetDir } from './backup-dest.js';   // 「清空所有数据」时连记住的备份文件夹一起忘掉（只在函数体里调用）
+import { forgetDir } from './backup-dest.js';
+import { stopMirrorNow } from './mirror.js';   // 「清空所有数据」时先断开镜像（只在函数体里调用）   // 「清空所有数据」时连记住的备份文件夹一起忘掉（只在函数体里调用）
 import { tavernSection } from './tavern-ui.js'; // 「和酒馆整体互通」一节（酒馆整体备份 zip 的导入 / 导出成酒馆目录结构；逻辑都在 tavern-ui.js）
 import { pwaSection } from './pwa-ui.js';       // 「安装到主屏幕」一节（只在网页版显示；逻辑在 pwa-ui.js / src/pwa.js）
 import { renderProviderTab } from './tab-provider.js';   // 「接口」页（和 tab-provider.js 有循环依赖：这里只在函数体里调用）
@@ -51,8 +52,24 @@ function initSplitThink() {
     const box = $('#split-think');
     if (!box) return;
     box.checked = splitThinkOn();
+    // 「还要当成思考的标签」输入框（#think-tags）：存规范化后的逗号分隔字符串，空 = 删键；开关关着时置灰
+    const tagsInput = $('#think-tags');
+    const syncTags = () => { if (tagsInput) { tagsInput.disabled = !box.checked; $('#think-tags-row')?.classList.toggle('dim', !box.checked); } };
+    if (tagsInput) {
+        tagsInput.value = thinkTags().join(', ');
+        const commit = () => {
+            const names = normalizeThinkTags(tagsInput.value);
+            try { if (names.length) localStorage.setItem(THINK_TAGS_KEY, names.join(',')); else localStorage.removeItem(THINK_TAGS_KEY); } catch { /* 存不了：thinkTags 读不到，只有内置两组 */ }
+            tagsInput.value = names.join(', ');   // 回显规范化后的结果（非法的项被丢掉了用户看得见）
+            renderAll();
+            refreshPreview();
+        };
+        tagsInput.addEventListener('change', commit);
+    }
+    syncTags();
     box.addEventListener('change', () => {
         try { if (box.checked) localStorage.removeItem(SPLIT_THINK_KEY); else localStorage.setItem(SPLIT_THINK_KEY, '0'); } catch { /* 存不了：splitThinkOn 读不到，按默认开 */ }
+        syncTags();
         renderAll();
         refreshPreview();
     });
@@ -167,6 +184,8 @@ export async function resetAll({ backedUp = false } = {}) {
     if (persist.readOnly) return toast(readOnlyText(), 'error');
     // 先停掉保存（包括关页面时的那次），否则刷新前 state 又会被写回去
     await stopSaving();
+    // 镜像文件夹（2026-12-08）先断开：同步置位，下面删键产生的通知一律不管，文件夹里的镜像文件一个不动（那正是最需要它们的时候）
+    stopMirrorNow();
     // 新布局的所有键（meta / global / card:* / chat:*）以及可能残留的旧 'state'：库里的东西全是我们的，一次删光
     const keys = await store.keys('');
     await store.batch(keys.map(k => ({ del: k })));

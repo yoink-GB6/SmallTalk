@@ -91,7 +91,8 @@ let importing = false;
 
 // cardvars:<cardId>（脚本变量、角色卡变量，cardvars.js）跟着卡进备份（buildBackup 把它挂在卡那一项的 vars 上）
 // 手机的数据（'phone'、'phonechat:*'、'phoneimg:*'；目录 'phoneindex' 能重建、不带）也跟着整体备份走（buildBackup 拼成顶层的 phone 字段）
-const isBackupKey = k => k === 'global' || k.startsWith('card:') || k.startsWith('chat:') || k.startsWith('preset:') || k.startsWith(CARDVARS_PREFIX) || isPhoneBackupKey(k);
+// 镜像文件夹的每日整包（ui/mirror.js）用同一份白名单
+export const isBackupKey = k => k === 'global' || k.startsWith('card:') || k.startsWith('chat:') || k.startsWith('preset:') || k.startsWith(CARDVARS_PREFIX) || isPhoneBackupKey(k);
 const isLegacyKey = k => k === 'state' || k.startsWith('state.v1.bak');
 const MIN_PW_WITH_KEYS = 8;
 
@@ -791,8 +792,14 @@ function askPassword(file, fileName) {
     });
 }
 
-/** 选中了一个备份文件 */
-export async function importBackupFile(file) {
+/**
+ * 选中了一个备份文件。
+ * o（2026-12-08，镜像文件夹，ui/mirror.js restoreFromMirror）：media = 现成的 {zip, marker}（虚拟 zip：音乐和书来自镜像的散文件），
+ * 普通那份成功之后照 zip 形态的路子并进来；notes = 追加进结果摘要的几句话（比如「key 要重新填」）。普通用法不传，行为不变。
+ * @param {File} file
+ * @param {{media?: {zip: Object, marker: Object}|null, notes?: string[]}} [o]
+ */
+export async function importBackupFile(file, { media: givenMedia = null, notes: extraNotes = [] } = {}) {
     if (importing) return;
     const why = importBlocked();
     if (why) return void toast(why, 'error');
@@ -801,7 +808,7 @@ export async function importBackupFile(file) {
     let parsed = null;
     // 带音乐 / 书的 zip（2026-11-30）：按文件头认（不看扩展名）。里面那份普通备份照下面的老路走（问密码、问设置、一个事务写入），
     // 它成功之后再把音乐和书一首一首 / 一本一本并进来（顺序的理由见 ui/media-backup.js 文件头）
-    let media = null;
+    let media = givenMedia;
     try {
         let text;
         // 认文件头（不看扩展名）：PK = zip、1F 8B = gzip（2026-12-02 起的明文备份 .json.gz）、否则当 JSON 文字
@@ -878,7 +885,7 @@ export async function importBackupFile(file) {
         // 正在用的接口 + 模型（2026-12-03，backup-selection.js）：接口合并完之后，只给本机还空着的那几处按地址补上
         const selFilled = backup.selection ? await applyBackupSelection(backup.selection) : [];
         delete backup.selection;
-        plan.summary.notes.push(...parsed.notes);
+        plan.summary.notes.push(...parsed.notes, ...extraNotes);
         if (fresh) plan.summary.notes.push(selFilled.includes('chat')
             ? '当前用的预设、人设没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；聊天用的接口和模型已按备份选好'
             : '当前用的预设、人设、接口和模型没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；'

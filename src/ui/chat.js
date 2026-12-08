@@ -12,6 +12,7 @@ import { ensureMemories, renderMemoryIfActive } from './memory.js';
 import { invalidateTurnAt, markTurnEdited, turnReplyIndex, isHidden, setHidden, invalidateBeforeTruncate } from '../memory-fold.js';
 import { restoreActive } from './backup.js';   // 循环依赖（backup.js 经 archive.js 间接导入本文件）：只在函数体里调用
 import { frameHostFor } from './frame-host.js';
+import { branchChat } from './archive.js';   // 循环依赖（archive.js 导入本文件）：只在函数体里调用
 import { readSwipes, swipeTarget, selectSwipe, appendSwipe, ensureSwipes, syncSwipeSlot } from '../chatfile.js';
 import { renderAll } from './shell.js';
 import { chatChanged } from './chat-search.js';
@@ -98,6 +99,7 @@ export function renderChat() {
                     ),
                     h('span', { class: 'mes_actions mes_buttons' },
                         h('button', { class: 'ghost', title: '编辑', onclick: () => editMessage(i, epoch) }, '✎'),
+                        h('button', { class: 'ghost', 'data-fk': 'mes-branch', title: '从这一楼分出一个新存档（这一楼及之前的内容复制过去）', onclick: () => branchChat(i, epoch) }, '分支'),
                         // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
                         h('button', { class: 'ghost mes_hide_btn', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }),
                         h('button', { class: 'ghost', 'data-fk': 'mes-hide-upto', title: '隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）', onclick: () => hideUpTo(i, epoch) }, '隐藏至此'),

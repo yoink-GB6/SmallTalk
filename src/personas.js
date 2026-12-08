@@ -59,6 +59,30 @@ const copyOf = e => fields(e);
 /** 判重用的键：名字 + 描述 + 备注。备注算内容——名字、描述相同而备注不同的是两个人设（用户就是靠备注区分重名的） */
 export const personaSig = p => JSON.stringify([p.name, p.description, p.remark ?? '']);
 
+/**
+ * 恢复整体备份 / 导入酒馆 zip 时，新进来的存档上记的人设 id（ChatRecord.personaId）换算成本机的 id（backup.js planBackupImport 调）。
+ * 人设恢复时按内容判重（personaSig）、新加的换新 id，所以按「内容」对：备份里那个 id 的人设，和导入后本机列表里内容相同的那一个。
+ * 备份里没有这个 id、但本机列表里正好有（同一个浏览器导出又导回来；或者 .jsonl 里认出的就是本机的 id）→ 原样留着。
+ * 换算不上的（备份里那个人设没进来、本机只有一个人设……）→ 删掉这个字段（= 没有记录，切过去时人设不动）。原地改 chats。
+ * @param {Object[]} chats   要写进存储的新存档记录
+ * @param {Object|null} backupG  备份里的全局层（只看人设字段）
+ * @param {Object|null} finalG   导入后本机的全局层（只看人设字段）
+ */
+export function remapChatPersonas(chats, backupG, finalG) {
+    const mine = alignPersonas(finalG);
+    const local = new Map();
+    for (const p of mine.personas ?? []) { const s = personaSig(p); if (!local.has(s)) local.set(s, p.id); }
+    const localIds = new Set((mine.personas ?? []).map(p => p.id));
+    const map = new Map();
+    for (const p of (isObj(backupG) ? alignPersonas(backupG).personas : null) ?? []) map.set(p.id, local.get(personaSig(p)) ?? null);
+    for (const rec of chats) {
+        if (!isObj(rec) || !Object.hasOwn(rec, 'personaId')) continue;
+        const v = rec.personaId;
+        const id = typeof v !== 'string' || !v ? null : map.has(v) ? map.get(v) : localIds.has(v) ? v : null;
+        if (id) rec.personaId = id; else delete rec.personaId;
+    }
+}
+
 /** 结果对象：只有真有列表时才带 personas / activePersonaId */
 function result(persona, list, activeId) {
     return list && list.length ? { persona, personas: list, activePersonaId: activeId } : { persona };
@@ -179,8 +203,37 @@ export function personasFileName(date = new Date()) {
 }
 
 /**
+ * 我们的人设在酒馆里的「头像文件名」（酒馆用它当人设的键）：smalltalk-<id>.png（id 里字母数字、_、- 以外的字符换成 _；
+ * 只有一个人设、没有 id 时是 smalltalk-current.png）。人设文件导出（exportPersonasFile）和聊天文件里「锁定的人设」
+ * （chatfile.js：酒馆 chat_metadata.persona）用的是同一个公式，所以两样一起拿到酒馆去，酒馆认得出这个聊天锁的是哪个人设。
+ */
+export const personaAvatarKey = id => `smalltalk-${(id || 'current').replace(/[^\w-]/g, '_')}.png`;
+
+/**
+ * personaAvatarKey 的反方向：smalltalk-<id>.png → id；别的形状（酒馆自己的头像文件名、smalltalk-current.png、不是字符串）→ null。
+ * 只认得出「我们自己导出过去的」：酒馆原生人设的头像文件名和我们的 id 没有对应关系（导入酒馆人设时 id 是新生成的）。
+ * 认出来的 id 在这个浏览器里不一定有对应的人设——用的地方（state.js 读档、backup.js 恢复）还要核对。
+ */
+export function personaIdFromAvatarKey(key) {
+    if (typeof key !== 'string') return null;
+    const m = /^smalltalk-([\w-]+)\.png$/.exec(key);
+    return m && m[1] !== 'current' ? m[1] : null;
+}
+
+/**
+ * 存档里记的人设（ChatRecord.personaId，「人设跟着存档走」，types.js ChatRecord.personaId）还能不能用：
+ * 是非空字符串、而且 rec（全局层的人设字段）有多人设列表、列表里有这个 id → 返回它；否则 null（当作没有记录）。
+ * 只有一个人设（没有 personas 列表）时一律 null：没有 id 可对。
+ */
+export function chatPersonaId(v, rec) {
+    if (typeof v !== 'string' || !v) return null;
+    const list = isObj(rec) && Array.isArray(rec.personas) ? rec.personas : null;
+    return list && list.some(p => isObj(p) && p.id === v) ? v : null;
+}
+
+/**
  * 导出成酒馆的人设备份对象。
- * 头像文件名是酒馆里人设的键，我们没有头像，所以每个人设生成一个稳定且不重复的键：smalltalk-<id>.png
+ * 头像文件名是酒馆里人设的键，我们没有头像，所以每个人设生成一个稳定且不重复的键：smalltalk-<id>.png（personaAvatarKey）
  * （只有一个人设、没有 id 时用 smalltalk-current.png）。酒馆恢复时发现这些头像不存在会自动补默认头像，所以不带头像是可行的。
  * default_persona 一律 null：我们的「当前人设」只是此刻在用哪个，不等于酒馆的「默认人设」（新开酒馆聊天时自动选中的那个）。
  */
@@ -189,7 +242,7 @@ export function exportPersonasFile(rec, ids = null) {
     const pick = ids ? new Set(ids) : null;   // 批量导出只导勾选的那几个（一个文件里放多个人设，酒馆的格式本来就是这样）
     for (const p of listPersonas(rec)) {
         if (pick && !pick.has(p.id)) continue;
-        let key = `smalltalk-${(p.id || 'current').replace(/[^\w-]/g, '_')}.png`;
+        let key = personaAvatarKey(p.id);
         for (let n = 2; key in personas; n++) key = key.replace(/(-\d+)?\.png$/, `-${n}.png`);   // 清洗后撞键时加序号，保证不重复
         personas[key] = p.name;
         persona_descriptions[key] = { description: p.description, ...ST_PERSONA_DEFAULTS, title: p.remark ?? '' };

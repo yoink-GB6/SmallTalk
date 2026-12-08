@@ -11,7 +11,7 @@
 
 import { store, isWriterLost } from '../store.js';
 import { toast, uid } from './dom.js';
-import { alignPersonas } from '../personas.js';
+import { alignPersonas, switchPersona, chatPersonaId } from '../personas.js';
 import { normalizeNotes } from '../notes.js';
 import { normalizeMineList } from '../ideas.js';
 import {
@@ -107,7 +107,7 @@ export const persist = {
     cardId: null,       // null = 没卡状态（还没有任何卡记录对应当前聊天）
     chatId: null,
     cardMeta: null,     // CardRecord 去掉 card / avatar：{id, createdAt, activeChatId, usedAt}
-    chatMeta: null,     // ChatRecord 去掉 messages / variables：{id, cardId, name, createdAt, updatedAt, stHeader?, greeting?, authorNote?, highlights?}
+    chatMeta: null,     // ChatRecord 去掉 messages / variables：{id, cardId, name, createdAt, updatedAt, stHeader?, greeting?, authorNote?, highlights?, personaId?}
     // 「还没存档的新对话」（草稿，2026-12-08，types.js「草稿」）：chatId / chatMeta 照常有（id 是将来建档时用的那个，建档前后不变），
     // 但存储里没有这条存档、目录里没有它、cardMeta.activeChatId 不指向它。buildWrites 发现「有了开场白以外的东西」才把它转成真存档
     //（promoteDraft），和那一刻的改动在同一个写入批次里落盘。只在内存里，从不写进任何记录；applyCardChat 每次都重置它
@@ -410,6 +410,8 @@ export function applyCardChat(cardRec, chatRec, { freshCard = false, freshChat =
             const hl = storedHighlights(meta.highlights, chatDoc(state.chat));
             if (hl) meta.highlights = hl; else delete meta.highlights;
         }
+        // 人设跟着存档走（types.js ChatRecord.personaId）：记的人设还在就换成它。见下面 followChatPersona
+        if ('personaId' in meta) followChatPersona(meta, { draft: persist.draft });
         state.variables = { local: isObj(variables) ? variables : {}, global: state.variables.global };
         persist.chatId = chatRec.id;
         persist.chatMeta = meta;
@@ -429,6 +431,46 @@ export function applyCardChat(cardRec, chatRec, { freshCard = false, freshChat =
         // 和换 state 在同一个同步块里拆掉旧存档的界面：之后旧楼层上的按钮、旧 iframe 的调用都碰不到新存档
         persist.onSwap?.();
     }
+}
+
+// ───────────────────────────── 人设跟着存档走（types.js ChatRecord.personaId） ─────────────────────────────
+// 每个存档记着「在它里面最后用的是哪个人设」（persist.chatMeta.personaId，默认不写）。规则（2026-12-08 用户定）：
+//   - 切到一个存档（applyCardChat：启动、切存档、切卡、导入聊天记录、删存档后落到下一个、恢复备份后的落点……全经过这里）：
+//     记的人设还在 → 全局的当前人设换成它；没记录 / 记的人设已被删 / 只有一个人设 → 当前人设不动。这一步只改内存，不写盘
+//     （换了人设，下一次保存会因为 global 的 activePersonaId 变了而写 global，那是本来就要存的「当前人设」）。
+//   - 记录什么时候写：手动换人设（tab-persona.js 调 notePersonaInChat）、存档里有了新内容（buildWrites：消息变了而还没有记录）、
+//     草稿建档（promoteDraft）。单纯切过去看一眼不写任何东西。
+//   - 草稿里换人设只改内存里的记录（草稿不落盘），不算「动过」（draftPristine 不看它）。
+//   - 只有一个人设（state 上没有 personas）：没有 id 可记，整个功能不生效、不写字段。
+
+/** 切存档时有没有在换了人设之后提示一句（启动时恢复当前存档不提示）：archive.js initArchive 结束时打开 */
+export const personaNotice = { on: false };
+
+/**
+ * applyCardChat 里调（meta 是刚装进来的存档元数据，还没记快照）：
+ * 记的人设不存在了 / 不是字符串 / 只有一个人设 → 从 meta 上去掉这个键（快照按去掉之后的记，所以不会因此多写一次；
+ * 存储里的旧值等这条记录因别的改动被写时换掉——和作者注释、划线的读入容错同一个规矩）；
+ * 还在、又不是当前人设 → 换过去（草稿除外：草稿刚建，不会带记录）。
+ */
+function followChatPersona(meta, { draft }) {
+    const id = chatPersonaId(meta.personaId, state);
+    if (!id) { delete meta.personaId; return; }
+    if (draft || id === state.activePersonaId) return;
+    setPersonaFields(switchPersona(state, id));
+    ui.rendered.clear();
+    if (personaNotice.on) toast(`人设换成了「${state.persona.remark ? `${state.persona.remark}（${state.persona.name}）` : state.persona.name}」（跟着这个存档）`);
+}
+
+/**
+ * 当前存档改记现在的人设（手动换了人设之后调：人设页「用它」、新建人设、删掉了当前人设落到别的上）。
+ * 只改 persist.chatMeta（调用方自己 save()；草稿不落盘，建档时 promoteDraft 照样记现在的）。只有一个人设 / 没有当前存档：什么都不做。
+ * @returns {boolean} 有没有改
+ */
+export function notePersonaInChat() {
+    if (!persist.chatMeta || !state.personas || typeof state.activePersonaId !== 'string') return false;
+    if (persist.chatMeta.personaId === state.activePersonaId) return false;
+    persist.chatMeta.personaId = state.activePersonaId;
+    return true;
 }
 
 /**
@@ -625,6 +667,9 @@ function draftPristine() {
 function promoteDraft() {
     const fresh = newChatRecord(persist.cardId, card().name);
     Object.assign(persist.chatMeta, { name: fresh.name, createdAt: fresh.createdAt, updatedAt: fresh.updatedAt });
+    // 人设跟着存档走：记下建档这一刻的人设（和上面默认名里的人设名是同一个）；只有一个人设时不写
+    if (state.personas && typeof state.activePersonaId === 'string') persist.chatMeta.personaId = state.activePersonaId;
+    else delete persist.chatMeta.personaId;
     persist.draft = false;
     if (persist.cardMeta) persist.cardMeta.activeChatId = persist.chatId;
 }
@@ -660,6 +705,11 @@ function buildWrites() {
         const msgs = JSON.stringify(state.chat);
         // updatedAt 只在消息变了的时候更新（改设置引起的保存不算「用过这个存档」）
         if (snap.chatMsgs !== null && msgs !== snap.chatMsgs) persist.chatMeta.updatedAt = new Date().toISOString();
+        // 人设跟着存档走：存档里有了新内容（消息变了，或这是一条还没写过的存档）而还没记人设 → 记下现在的。
+        // 只是切过来看一眼（消息没变）不会走到这里，所以不会因为打开就改动旧存档
+        if (msgs !== snap.chatMsgs && persist.chatMeta.personaId === undefined && state.personas && typeof state.activePersonaId === 'string') {
+            persist.chatMeta.personaId = state.activePersonaId;
+        }
         const vars = JSON.stringify(state.variables.local ?? {});
         const chatMeta = JSON.stringify(persist.chatMeta);
         if (msgs !== snap.chatMsgs || vars !== snap.chatVars || chatMeta !== snap.chatMeta) {

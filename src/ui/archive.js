@@ -12,15 +12,15 @@ import { store, claimWriter, revokeWrites, setOnWritesRevoked } from '../store.j
 import { takeStealMark, canTakeOver, takeOverButton } from './writer-takeover.js';   // 只导入 dom.js，没有循环
 import {
     migrateV1, fingerprint, normalizeCard, cardKey, chatKey, chatPrefix, indexKey, buildIndex, isPristineGlobal,
-    V1_BACKUP_KEY, SCHEMA_VERSION,
+    V1_BACKUP_KEY, SCHEMA_VERSION, uniquePresetName,
 } from '../migrate.js';
 import { unmountMessage } from '../render.js';
 import { parseChatFile, serializeChatFile, legacyHiddenFloors } from '../chatfile.js';
-import { setHidden } from '../memory-fold.js';
+import { setHidden, invalidateBeforeTruncate } from '../memory-fold.js';
 import { $, h, toast, uid, download } from './dom.js';
 import { confirmBox, promptBox, askChoice } from './dialog.js';   // 页内确认框 / 输入框（叶子模块，代替原生 confirm / prompt）
 import {
-    state, ui, card, persist, save, flushNow, applyGlobal, applyCardChat, applyIndex, markMetaSaved, ensureCardRecord,
+    state, ui, card, persist, save, flushNow, applyGlobal, applyCardChat, applyIndex, markMetaSaved, ensureCardRecord, personaNotice,
     newChatRecord, queueDelete, STOPPED_TEXT, globalWriteOp, editChatHighlights, restoreChatHighlights, writeStoredHighlights, readOnlyText,
     loseWriteAccess,
 } from './state.js';
@@ -380,8 +380,15 @@ async function resolveLeftover(meta, old) {
     if (bak) backupNotice(bak, why);
 }
 
-/** 启动：先拿写入锁，再读 meta（必要时迁移），把上次停留的卡和存档装进 state */
+/**
+ * 启动：先拿写入锁，再读 meta（必要时迁移），把上次停留的卡和存档装进 state。
+ * 结束后（不管从哪里返回）才打开「切存档换了人设就提示一句」（state.js personaNotice）：启动时恢复当前存档换了人设不提示
+ */
 export async function initArchive() {
+    try { await bootArchive(); } finally { personaNotice.on = true; }
+}
+
+async function bootArchive() {
     // 「更新」/「在这里用」重新加载出来的页面带着一个标记（sessionStorage，读完立刻清掉）：拿不到锁就 steal（见 acquireWriterLock）
     const stealWhy = takeStealMark();
     const { lock, stole } = await acquireWriterLock(!!stealWhy);
@@ -1070,6 +1077,9 @@ export const importChatFile = (file, cardId = persist.cardId, { quiet = false, o
         messages: parsed.messages, variables: parsed.variables, stHeader: parsed.stHeader,
         // 作者注释（头的 chat_metadata.note_*）：全是默认值时 parsed.authorNote 为 null，不写这个字段
         ...(parsed.authorNote ? { authorNote: parsed.authorNote } : {}),
+        // 锁定的人设（头的 chat_metadata.persona，只认我们导出的 smalltalk-<id>.png，见 chatfile.js 文件头）：
+        // 这里有这个人设 → 切过去时人设跟着换（applyCardChat）；没有 → applyCardChat 去掉它，建档时记成现在的人设
+        ...(parsed.personaId ? { personaId: parsed.personaId } : {}),
     };
     applyCardChat(currentCardRec(), rec, { freshChat: true });
     persist.cardMeta.activeChatId = rec.id;
@@ -1089,6 +1099,42 @@ export const importChatFile = (file, cardId = persist.cardId, { quiet = false, o
     if (parsed.warnings.length) console.warn(`导入「${file.name}」：`, parsed.warnings);
     toast(bits.join('；'), other || parsed.warnings.length ? 'error' : 'ok');
 });
+
+/**
+ * 「分支」（每楼操作按钮里；酒馆 bookmarks.js branchChat / createBranch）：把当前存档第 0..i 楼（含 i）深拷贝成同一张卡下的一个新存档，并切过去；
+ * 原存档不动。不弹确认（不破坏任何东西）。和建档 / 导入一样全程在 op 里：生成中、只读、停止保存、上一个操作没做完都被拒（op 里已提示）。
+ *   - 消息整条带过去（候选、隐藏标记、楼层变量、记忆摘要字段都在消息上）。不发任何请求、不重压：
+ *     截断点切进了一个外置记忆合并段（锚在后面被丢掉的楼里）→ 照「删这一楼及之后」同一个函数 invalidateBeforeTruncate 拆掉那一段，
+ *     留下的成员回到「待压缩」（和删楼一样；这里不主动触发压缩）。
+ *   - 存档级：作者注释、personaId、greeting、stHeader 原样带（stHeader.chat_metadata 里的 integrity 去掉、main_chat 记原存档名，同酒馆）；
+ *     划线【不带】（新存档从零条开始，免得 Clippings 里同一段话重复出现；原存档的划线不动）；局部变量带【当前值】（回不到那一楼时的值，酒馆也是带当前元数据）。
+ *   - 酒馆在原消息 extra.branches 里记分支名单，这里不记（从简）。
+ *   - 事件：切存档时 CHAT_CHANGED 自然会发（epoch 变了）；酒馆分支走 openCharacterChat，不发 CHAT_CREATED，这里也不发。
+ * 草稿（还没建档，只看着开场白）→ 提示一句不做事。epoch = 按钮所在那批楼层的存档，换了就不做。
+ */
+export const branchChat = (i, epoch = persist.epoch) => {
+    if (epoch !== persist.epoch) return Promise.resolve(false);
+    if (persist.draft || !persist.chatMeta) { toast('还没有内容可分支', 'error'); return Promise.resolve(false); }
+    return op(async () => {
+        if (epoch !== persist.epoch || !persist.chatMeta || persist.draft || !state.chat[i]) throw new Error('这一楼已经不在了');
+        const now = new Date().toISOString();
+        const messages = structuredClone(state.chat.slice(0, i + 1));
+        invalidateBeforeTruncate(messages, i + 1);
+        const meta = structuredClone(persist.chatMeta);
+        const base = String(meta.name ?? '').replace(/ 分支(?: \(\d+\))?$/, '') || card().name;
+        const taken = Object.values(persist.index?.chats ?? {}).map(c => c?.name).filter(n => typeof n === 'string');
+        const name = uniquePresetName(`${base} 分支`, taken);
+        const rec = { ...meta, id: uid(), cardId: persist.cardId, name, createdAt: now, updatedAt: now, messages, variables: structuredClone(state.variables.local ?? {}) };
+        delete rec.highlights;   // 划线不带（用户定：带过去的话 Clippings 里同一段话会在两个存档下各出现一条）
+        const hd = rec.stHeader?.chat_metadata;
+        if (hd && typeof hd === 'object') { delete hd.integrity; hd.main_chat = meta.name; }
+        applyCardChat(currentCardRec(), rec, { freshChat: true });
+        persist.cardMeta.activeChatId = rec.id;
+        await flushNow();
+        redraw();
+        toast(`已分支到新存档「${name}」`, 'ok');
+    });
+};
 
 // ───────────────────────────── 界面 ─────────────────────────────
 
