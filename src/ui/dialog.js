@@ -108,7 +108,8 @@ export function askConfirm({ title, text = '', ok = '确定', cancel = '取消',
     const { overlay, panel, close, result } = openShell({ fk, title, panelClass, cancelValue: false });
     const no = h('button', { type: 'button', 'data-fk': cancelFk, onclick: () => close(false) }, cancel);
     const yes = h('button', { type: 'button', class: danger ? 'danger' : 'primary', 'data-fk': okFk, onclick: () => close(true) }, ok);
-    panel.append(h('div', { class: 'bk-body imp-body' }, text ? h('p', preLine ? { style: 'white-space:pre-line' } : null, text) : null), h('div', { class: 'bk-foot' }, no, yes));
+    // 没有说明文字时不画正文块：空的 .bk-body 仍占上下内边距（多出一截空白，看着像没删干净的提示框）。标题就是问句，下面直接是按钮
+    panel.append(...(text ? [h('div', { class: 'bk-body imp-body' }, h('p', preLine ? { style: 'white-space:pre-line' } : null, text))] : []), h('div', { class: 'bk-foot' }, no, yes));
     document.body.append(overlay);
     no.focus();
     return result;

@@ -1,13 +1,21 @@
 // 手机 Settings 的「接口」页（原来右侧检查器的「接口」页）：接口列表面板（provider-panel.js），以及「聊天模型指向的接口现在能不能用」的健康灯和红点。
 // 接口列表的共享缓存（ui.endpoints）和选择器在 model-picker.js。
 
-import { checkHealth, setWriteGuard } from '../llm.js';
+import { checkHealth, setWriteGuard, setRetryListener } from '../llm.js';
 import { renderProviderPanel } from './provider-panel.js';
-import { $ } from './dom.js';
-import { setSettingsBadge } from './phone/phone.js';
+import { $, h } from './dom.js';
+import { setSettingsBadge, closePhone } from './phone/phone.js';
 import { state, persist, save, STOPPED_TEXT, readOnlyText } from './state.js';
-import { renderInspector, renderTopbar } from './shell.js';   // 与 shell.js 循环依赖：只在函数体里用，顶层不调用
-import { loadEndpoints, setEndpoints, endpointById, endpointsUnavailable, refProblem, refUnpicked } from './model-picker.js';
+import { loadEndpoints, setEndpoints, endpointById, endpointsUnavailable, refProblem, refUnpicked, refVacant } from './model-picker.js';
+import { renderTopbar, renderInspector } from './shell.js';   // 与 shell.js 循环依赖：只在函数体里用，顶层不调用
+
+// RunPod 网关超时自动重发时（llm.js post）往杂项页的日志里记一行：只有次数，不含 key、不含提示内容。
+// setRetryListener 是 llm.js 的函数（不是兄弟 ui 模块），顶层调用安全；frame-host.js 在回调里才动态加载
+setRetryListener(({ attempt, total }) => {
+    const text = `网关超时（RunPod），自动重发第 ${attempt - 1} 次（最多 ${total - 1} 次）`;
+    console.info('smalltalk: ' + text);
+    import('./frame-host.js').then((m) => m.frameHost.log({ scriptId: null, scriptName: '接口', level: 'warn', text })).catch(() => {});
+});
 
 // 网页版（direct 后端）的接口列表存在浏览器里，和存档一样受「同一时间只有一个标签页写」的约束：
 // 只读标签页、清空数据之后都不许增删改接口。setWriteGuard 是 llm.js 的函数（不是兄弟 ui 模块的），顶层调用是安全的；
@@ -61,8 +69,8 @@ export async function refreshHealth() {
         if (note) { note.hidden = !channelDown; note.textContent = channelDown ? '聊天通道现在用不了：' + title : ''; }
         paintChatWarn();
     };
-    if (!ep && refUnpicked(ref)) return set(false, '还没选聊天用的接口（到手机 Settings 的「接口」页添加一个接口，再在页面顶部选它）');
-    if (!ep) return set(false, '聊天模型指向的接口已被删除（到手机 Settings 的「接口」页检查，再在「接口」页顶部重新选择聊天模型）');
+    if (!ep && refUnpicked(ref)) return set(false, '还没选聊天用的接口（到手机 Settings 的「接口」页添加一个接口，再到右侧面板的「预设」页顶部选它）');
+    if (!ep) return set(false, '聊天模型指向的接口已被删除（到手机 Settings 的「接口」页检查，再到右侧面板的「预设」页顶部重新选择聊天模型）');
     if (ep.type === 'codex-cli') return set(ep.ready, ep.ready ? `Codex：${ep.detail}（只检查了可执行文件，没有检查登录状态）` : `Codex 不可用：${ep.detail}`);
     if (ep.type === 'claude-code') {
         if (endpointsUnavailable()) { // 读不到接口列表（旧服务）：照老办法问 /api/health
@@ -72,7 +80,7 @@ export async function refreshHealth() {
         return set(ep.ready, ep.ready ? `模型桥正常：${ep.detail}` : `模型桥不可用：${ep.detail}（可以用手动模式）`);
     }
     if (!ep.ready) return set(false, `接口「${ep.name}」还缺：${(ep.detail || '').replace(/^缺少/, '')}（在手机 Settings 的「接口」页补全）`);
-    if (!ref.model) return set(false, `接口「${ep.name}」已就绪，但还没选模型（在手机 Settings 的「接口」页顶部选择）`);
+    if (!ref.model) return set(false, `接口「${ep.name}」已就绪，但还没选模型（到右侧面板的「预设」页顶部选择）`);
     set(true, `接口「${ep.name}」已配置：${ref.model}（只检查配置，没有联网测试）`);
 }
 
@@ -81,21 +89,36 @@ export async function refreshHealth() {
 let built = false;
 
 export function renderProviderTab(force = false) {
-    if (built && !force) {
-        // 面板不重画，但聊天模型可能在别处被改过：通知各行重新高亮「聊天中」
-        $('#provider-panel').dispatchEvent(new Event('st-chatmodel'));
-        return;
-    }
+    if (built && !force) return;
     built = true;
-    // 面板画进自己的容器 #provider-panel：renderProviderPanel 会清空它的容器，而页面顶部的「聊天用的模型」选择器（#chat-model）要常驻
+    // 页顶一句指路：聊天用哪个接口 / 模型已经搬去右侧面板「预设」页顶部。点它 = 收起手机、打开右侧面板并切到「预设」页
+    const goto = $('#provider-goto');
+    if (goto) goto.replaceChildren('聊天用哪个接口和模型，在聊天页右侧面板的「',
+        h('button', { type: 'button', class: 'linkbtn', 'data-fk': 'provider-goto-preset', onclick: gotoPresetTab }, '预设'),
+        '」页顶部选。');
+    // 面板画进自己的容器 #provider-panel：renderProviderPanel 会清空它的容器。这里只管增删改接口，不选聊天模型
     renderProviderPanel($('#provider-panel'), {
         onChange: (list) => { setEndpoints(list); refreshHealth(); },
-        // 「用它聊天」：和页面顶部选择器的 onChange（shell.js）同一套动作，再多一步 renderTopbar 让那个选择器显示新值
-        chat: {
-            current: () => state.chatModel,
-            use: (ref) => { state.chatModel = ref; save(); refreshHealth(); renderTopbar(); renderInspector();
-                // renderInspector 在焦点还停在本页某个文本框里时会整个跳过，所以这里直接通知各行重新高亮
-                $('#provider-panel').dispatchEvent(new Event('st-chatmodel')); },
-        },
+        onAdded: autoPickAdded,
     });
+}
+
+/**
+ * 添加接口成功后：RP 还没选接口（model-picker.js refVacant：网页版的默认引用 / 指向已删的接口 / 本地版用不了的命令行通道）
+ * 就自动把聊天用的选择设成这个新接口；模型取它名单里的第一个（粘贴的连接信息带模型名时就是那个），还没有模型名就留空。
+ * 已经选了别的接口就不动。记忆压缩和手机的模型没设时本来就跟随 RP，这里不碰它们。
+ * @returns {'picked'|'picked-nomodel'|null}
+ */
+export function autoPickAdded(ep) {
+    if (!ep || persist.readOnly || persist.stopped || !refVacant(state.chatModel)) return null;
+    const model = Array.isArray(ep.models) && ep.models[0] ? ep.models[0] : '';
+    state.chatModel = { endpoint: ep.id, model };
+    save(); refreshHealth(); renderTopbar(); renderInspector();
+    return model ? 'picked' : 'picked-nomodel';
+}
+
+/** 收起手机（手机盖在聊天页上面），再点一下右侧面板的「预设」页签：drawer.js 兜住了「窄屏要先打开抽屉、宽屏收起着就展开」 */
+export function gotoPresetTab() {
+    closePhone();
+    $('#tabs button[data-tab="preset"]')?.click();
 }

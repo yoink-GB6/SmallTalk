@@ -37,7 +37,7 @@ import {
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset,
 } from '../phone-store.js';
 import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预设」面板里的编辑器（和 Me 里同一个）
-import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle } from '../phone-gen.js';
+import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
@@ -741,8 +741,8 @@ export async function startReply(id, { regenerate = false, auto = false, member 
     live = null;
     if (r.notes?.length && !hints.has(id)) hints.set(id, r.notes.join('；'));   // 兜底：onNotes 没来得及调到
     if (r.error && member) {
-        // 成员变动后的接话失败：不重试、不留「重试」提示（那个按钮会发一次平时的请求），只记日志
-        console.warn('[群聊] 成员变动后的接话请求没成（不重试）：', r.error);
+        // 成员变动后的接话失败：不重试、不留「重试」提示（那个按钮会发一次平时的请求）、不 toast，只记日志（2026-12-08：自动请求失败界面上什么都不出现；半截也不写，见 phone-gen.js）
+        logAutoFail('群成员变动后的接话', r.error);
     } else if (r.error) {
         // 浏览器认为断网：提示改成「连上后自动重发」，并等一次 online。只有断网才自动重试——接口报错、key 不对这类在线时的失败自动重试只会白花额度，照旧留手动的「重试」
         const offline = !auto && navigator.onLine === false;
@@ -1314,7 +1314,7 @@ function bubbleMenu(mid, at) {
             } } : null,
         { label: '删除', fk: 'bub-del', danger: true, disabled: !!blocked, why: blocked,
             onclick: async () => {
-                if (!await askConfirm({ title: photo ? '删除这张图片？' : '删除这条消息？', text: [photo ? '图片会从这台设备上删掉。' : '', fav ? '它上面的收藏也会一起没了。' : ''].join(''), ok: '删除' })) return;
+                if (!await askConfirm({ title: photo ? '删除这张图片？' : '是否删除这条消息？', text: [photo ? '图片会从这台设备上删掉。' : '', fav ? '它上面的收藏也会一起没了。' : ''].join(''), ok: '删除' })) return;
                 const j = gone(); if (j >= 0) run(() => deleteBubble(id, j));
             } },
         { label: '从这条往后全删', fk: 'bub-trunc', danger: true, disabled: !!blocked, why: blocked,
@@ -1425,7 +1425,7 @@ function roomMenu(btn) {
  * 会话菜单「聊天预设」的小面板（2026-12-05，docs/NOTES.md「手机：聊天预设库」；私聊群聊完全一样）：先选、再应用——
  *   列出所有预设，现在用的那套带「当前」标记；点一行 = 只是选中（高亮 / 打勾），不生效；选中的那套可以展开编辑（和 Me →「聊天预设」同一个编辑器，
  *   改的是库里那一份，影响所有用它的会话）；底部「应用于 {会话显示名}」点了才把这个会话改用选中的那套并关面板（选中的是现在用的那套 = 灰）。
- *   选的正好是全局默认 = 不写 presetId（跟全局默认，见 setSessionPreset）。「设为全局默认」只在 Me →「聊天预设」页里，这里没有。
+ *   选的写进 presetId，哪怕正好是全局默认（以后全局默认换了也不变，见 setSessionPreset）。「设为全局默认」只在 Me →「聊天预设」页里，这里没有。
  * 是一张页内弹框（openDialog = .bk-overlay）：点卡片外面 = 关闭；后退键由 app.js 的 overlay 层组自动接管（= 在遮罩上按一下），这里不碰历史。
  * 数据变了（自己的写、别处的写）就重画列表；展开着的编辑器不重建（重建会把正在输入的框弄没）。
  */
@@ -1475,8 +1475,10 @@ function openPresetPanel(sessionId) {
             editBox.hidden = false;
         } else { editBox.hidden = true; }
         applyBtn.textContent = `应用于 ${nameNow(s)}`;
-        applyBtn.disabled = !!blocked || sel === cur;
-        applyBtn.title = blocked || (sel === cur ? '这个会话现在就在用这套' : '');
+        // 灰：这个会话已经单独选了这一套。跟着全局默认的会话，选中当前这套也能点（= 把它钉住，以后全局默认怎么换都不变）
+        const pinned = sel === s.presetId;
+        applyBtn.disabled = !!blocked || pinned;
+        applyBtn.title = blocked || (pinned ? '这个会话已经单独选了这套' : '');
         note.hidden = !blocked; note.textContent = blocked ?? '';
     }
     panel.classList.add('ph-chat-presetpanel');

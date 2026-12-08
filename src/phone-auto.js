@@ -75,13 +75,16 @@ const clampMin = (v, daily) => Math.min(daily, typeof v === 'number' && Number.i
 const clampKeep = v => (typeof v === 'number' && Number.isFinite(v) ? Math.min(MOMENTS_KEEP_MAX, Math.max(MOMENTS_KEEP_MIN, Math.round(v))) : MOMENTS_KEEP_DEFAULT);
 
 /**
- * PhoneRecord.auto 的规范化：{off?: true, daily?: 整数, dailyMin?: 整数, moments?: 0, react?: false, keep?: 整数}。默认值不写（开、最多 5 次、最少 2 次；朋友圈开、发帖后让好友反应）；都是默认 = null（不写这个键）。
+ * PhoneRecord.auto 的规范化：{off?: true, proactive?: false, calendar?: false, daily?: 整数, dailyMin?: 整数, moments?: 0, react?: false, keep?: 整数}。默认值不写（开、最多 5 次、最少 2 次；朋友圈开、发帖后让好友反应）；都是默认 = null（不写这个键）。
  * off 只认 true（别的一律当开）；daily 不是数字 = 默认，超范围夹回来；react 只认 false（别的一律当开）。
  * moments（2026-12-03 改成开关语义）：只认数字 0 = 关（每天不自动刷朋友圈）；别的（以前存的 1–10 轮、不是数字）一律当开（默认，不写）。
  *   开着 = 每个好友每天最多一轮（phone-moments.js roundCandidates），不再有「每天总共几轮」的上限。
  * dailyMin（2026-12-03）：不是数字 = 默认 2；夹到 0…daily（daily 设成 0 / 1 时最少也跟着降）；夹完等于「默认 2 再夹到 0…daily」就不写——
  *   所以只存过 daily 的旧数据读出来最少 = min(2, daily)，存储形状不变。
- * moments / react（2026-11-29，types.js「朋友圈」）：朋友圈自己的两样设置，和主动消息的总开关互不相干（总开关关着不管朋友圈）。
+ * moments / react（2026-11-29，types.js「朋友圈」）：朋友圈自己的两样设置，存储上和 off 互不相干。
+ * 2026-12-08（用户定的）：off = 「自动消息」的总开关，下面三个勾选各管一种——proactive（主动消息，只认 false = 关）、calendar（日历到点，只认 false = 关）、
+ *   moments（刷朋友圈，沿用原来的 0 = 关）。总开关和三个勾选【只管这三种】；头像描述、群成员变动后的接话、用户发帖后的回应都不归它们管。
+ *   某一种允不允许看 autoKindOn。老数据：只存过 off / daily 的照旧（daily 0 = 不问，不迁移）。
  */
 export function normalizeAutoSettings(v) {
     if (!isObj(v)) return null;
@@ -91,6 +94,8 @@ export function normalizeAutoSettings(v) {
     if (d !== AUTO_DAILY_DEFAULT) out.daily = d;
     const lo = clampMin(v.dailyMin, d);
     if (lo !== clampMin(undefined, d)) out.dailyMin = lo;
+    if (v.proactive === false) out.proactive = false;   // 2026-12-08：「主动消息」勾选关（只认 false）
+    if (v.calendar === false) out.calendar = false;     // 2026-12-08：「日历到点」勾选关（只认 false）
     if (v.moments === 0) out.moments = 0;
     if (v.react === false) out.react = false;
     const k = clampKeep(v.keep);
@@ -98,7 +103,7 @@ export function normalizeAutoSettings(v) {
     return Object.keys(out).length ? out : null;
 }
 
-/** 朋友圈的设置（读 PhoneRecord；没有 = 默认）：{on: 每天自动刷朋友圈（每个好友每天最多一轮）, react: 用户发帖 / 评论后让好友回应, keep: 最多保留几条帖子} */
+/** 朋友圈的设置（读 PhoneRecord；没有 = 默认）：{on: 每天自动刷朋友圈（每个好友每天最多一轮；总开关 off 时调度照样不轮，这里不管）, react: 用户发帖 / 评论后让好友回应, keep: 最多保留几条帖子} */
 export function momentsSettings(record) {
     const s = normalizeAutoSettings(record?.auto) ?? {};
     return { on: s.moments !== 0, react: s.react !== false, keep: s.keep ?? MOMENTS_KEEP_DEFAULT };
@@ -109,6 +114,22 @@ export function autoSettings(record) {
     const s = normalizeAutoSettings(record?.auto) ?? {};
     const daily = s.daily ?? AUTO_DAILY_DEFAULT;
     return { on: s.off !== true, daily, dailyMin: s.dailyMin ?? clampMin(undefined, daily) };
+}
+
+/** 自动请求的三种（2026-12-08，「自动消息」一节的三个勾选） */
+export const AUTO_KINDS = Object.freeze(['proactive', 'calendar', 'moments']);
+
+/**
+ * 这一种自动请求现在允不允许：总开关开着 + 这一种的勾选开着（proactive / calendar 只有 false 才算关；moments 只有 0 才算关）。不认得的 kind = false。
+ * 只看开关，不看每天次数 / 好友开关 / 忙不忙。注意 appointOn（平时请求里拼不拼约定规则）【故意不看】calendar 勾选：只跟总开关走，提示逐字节不变（命中缓存）。
+ */
+export function autoKindOn(record, kind) {
+    const s = normalizeAutoSettings(record?.auto) ?? {};
+    if (s.off === true) return false;
+    if (kind === 'proactive') return s.proactive !== false;
+    if (kind === 'calendar') return s.calendar !== false;
+    if (kind === 'moments') return s.moments !== 0;
+    return false;
 }
 
 /** 本地日期 'YYYY-MM-DD'（每日次数按它翻日） */
@@ -150,7 +171,7 @@ export function forceToday(record, now) {
 /** 今天还能问几次（总开关关着 = 0） */
 export function remainingToday(record, now) {
     const s = autoSettings(record);
-    if (!s.on) return 0;
+    if (!s.on || !autoKindOn(record, 'proactive')) return 0;   // 「主动消息」勾选关着（2026-12-08）也 = 0
     return Math.max(0, s.daily - usageToday(record?.autoUsage, now).used);
 }
 
@@ -220,7 +241,7 @@ export const liveChat = (s, cardIds) => (isGroupChat(s) ? Array.isArray(s.cards)
  * @returns {Object[]}
  */
 export function proactiveCandidates(sessions, { now, record, cardIds, skip = new Set() }) {
-    if (!autoSettings(record).on) return [];
+    if (!autoKindOn(record, 'proactive')) return [];   // 总开关或「主动消息」勾选关着（2026-12-08）
     const t = now.getTime();
     const who = new Set(usageToday(record?.autoUsage, now).who);
     return (Array.isArray(sessions) ? sessions : [])

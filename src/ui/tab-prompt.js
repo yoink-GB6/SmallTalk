@@ -6,6 +6,7 @@ import { ui, state, save, preset, persist, setStableRandom, setPromptCache } fro
 import { chatEndpointType } from './tab-provider.js';
 import { refreshPreview, currentAuthorNote } from './pipeline.js';   // 循环依赖：只在函数体里调用
 import { resolveContextLimit } from '../assemble.js';
+import { modelCtxOf } from './model-picker.js';   // 只在函数体里调用
 import { breakdown, commonPrefix } from '../prompt-stats.js';
 import { estimateTokens } from '../tokens.js';
 import { lastSent, lastUsage } from './sent-log.js';
@@ -142,10 +143,16 @@ function setContextLimit(patch) {
  */
 function budgetBlock(p) {
     const setting = state.contextLimit ?? { ...DEFAULT_CONTEXT_LIMIT };
-    const li = p.limitInfo ?? resolveContextLimit(setting, preset());
+    const li = p.limitInfo ?? resolveContextLimit(setting, preset(), modelCtxOf(state.chatModel));
     const b = p.budget;
     const presetLabel = state.presetName || '内置默认预设';
-    const source = !li.limit ? li.why
+    // 按模型实际上下文封顶时（assemble.js resolveContextLimit 的 modelCap）：写明来源，例「14,000（模型实际上下文 16,384 的 85%）」
+    // 回复预留被夹过（resolveContextLimit 的 modelCap.replyWanted）：如实写夹过之后的数和原因（只影响预算，发给接口的 max_tokens 不变）
+    const source = li.modelCap ? `${li.modelCap.cap.toLocaleString()}（模型实际上下文 ${li.modelCap.ctx.toLocaleString()} 的 85%），`
+        + (li.modelCap.replyWanted
+            ? `回复预留 ${li.modelCap.replyWanted.toLocaleString()} 超过了它的四分之一，算预算时按 ${li.limit.maxTokens.toLocaleString()} 算（发给接口的 max_tokens 仍是 ${li.modelCap.replyWanted.toLocaleString()}）`
+            : `openai_max_tokens（回复预留）${li.limit.maxTokens.toLocaleString()}`)
+        : !li.limit ? li.why
         : li.mode === 'custom' ? `自定义 ${li.limit.maxContext.toLocaleString()} token；回复预留取预设里的 openai_max_tokens（${li.limit.maxTokens.toLocaleString()}）`
             : `来自预设「${presetLabel}」：openai_max_context ${li.limit.maxContext.toLocaleString()}，openai_max_tokens（回复预留）${li.limit.maxTokens.toLocaleString()}`;
     const out = [
@@ -159,6 +166,10 @@ function budgetBlock(p) {
                     onchange: e => setContextLimit({ maxContext: Math.max(0, Math.floor(Number(e.target.value) || 0)) }) }), 'token')
                 : null,
             h('span', { class: 'dim', id: 'ctx-source' }, `生效：${source}`)),
+        // 上限的主入口在「预设」页（预设里的 openai_max_context，跟着预设走）；上面这个下拉框只是个覆盖项，默认「跟随预设」
+        h('div', { class: 'dim ctx-note', id: 'ctx-where' }, '上限在「',
+            h('button', { type: 'button', class: 'linkbtn', 'data-fk': 'ctx-goto-preset', onclick: () => $('#tabs button[data-tab="preset"]')?.click() }, '预设'),
+            '」页改（和回复长度上限放在一起）；上面的选项只在想临时盖过预设时才用。'),
     ];
     if (!b) {
         out.push(h('div', { class: 'dim ctx-note' }, '超出上限时会像酒馆一样从最老的楼层开始不发（聊天记录本身不删）。'));

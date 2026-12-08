@@ -1813,6 +1813,16 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; color: var(-
 .mes.streaming .mes_text::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .mes_edit { display: flex; flex-direction: column; gap: 6px; }
+/* 回复开头的思考（ui/reasoning-block.js）：.mes_text 上方一个默认收起的折叠块，class 用酒馆的名字（卡的美化按这些名字找得到）。
+   选择器都限定在 .mes_reasoning* 上，卡自己输出的 <details>（状态栏之类）不受影响。思考只当纯文字，换行靠 pre-wrap。
+   编辑这一楼时（编辑框里是含思考的原文）、点名字折叠整楼时（.mes-folded）跟着藏 */
+.mes_reasoning_details { margin: 2px 0 4px; font-size: var(--font-size-sm); color: var(--dim); }
+.mes_reasoning_details > .mes_reasoning_summary { cursor: pointer; user-select: none; width: fit-content; padding: 1px 6px; border-radius: var(--radius-small); }
+.mes_reasoning_details > .mes_reasoning_summary:hover { color: var(--text); }
+.mes_reasoning_header_block, .mes_reasoning_header { display: inline; }
+.mes_reasoning_open .mes_reasoning_header_title { animation: blink 1.2s steps(2) infinite; }
+.mes_reasoning { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-chat); border-left: var(--bar-width-thin) solid var(--line); padding: 2px 0 2px 10px; margin: 4px 0 6px; max-height: 40vh; overflow: auto; }
+.mes.editing .mes_reasoning_details, .mes.mes-folded > .mes_block > .mes_reasoning_details { display: none; }
 #send_form { display: flex; gap: 8px; padding: 10px 14px; border-top: var(--border-width) solid var(--line); background: var(--panel); }
 /* 输入框默认一行高，随内容变高（chat.js fitInput 定高度），最高半个可见屏幕（dvh：手机软键盘弹出后按剩下的可见区域算；不认 dvh 的旧浏览器用 vh）。
    发送 / 停止占同一个位置（同一时刻只显示一个），和一行的输入框等高，输入框变高时贴在底部、不跟着拉长 */
@@ -2109,9 +2119,11 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 /* 聊天区空状态里可点的「存档」 */
 .linkbtn { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; }
 #chat-empty { padding: 18px 14px; border-bottom: var(--border-width) solid var(--line); }
-/* 「接口」页顶部的「聊天用的模型」；手机 Settings 里的说明文字 */
-#chat-model-section { margin-bottom: 14px; padding-bottom: 12px; border-bottom: var(--border-width) solid var(--line); display: grid; gap: 6px; justify-items: start; }
-#chat-model-section .section-title { margin: 0; }
+/* 右侧面板「预设」页顶部的「接口和模型」块；手机 Settings「接口」页顶上的指路文字 */
+#model-box { margin-bottom: 14px; padding-bottom: 10px; border-bottom: var(--border-width) solid var(--line); display: grid; gap: 6px; justify-items: start; }
+#model-box .section-title { margin: 0; }
+#model-box .model-box-note { font-size: var(--font-size-sm); }
+#provider-goto { margin-bottom: 10px; }
 /* 选择器换接口时会多 / 少一个「⚠ 还没选模型」告警，容器高度跟着变；页面滚动过的话，浏览器的滚动锚定会因此补偿 scrollTop，
    触发 scroll 事件，而模型浮层遇到页面滚动会自动关闭（model-picker.js 的 onScroll）。关掉滚动锚定，浮层才不会被这种「假滚动」关掉 */
 #tab-provider { overflow-anchor: none; }
@@ -2254,16 +2266,29 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .hidden-note .hidden-unhide-all { padding: 0 6px; font-size: var(--font-size-sm); color: var(--warn); }
 #chat-info { min-width: 0; overflow-wrap: anywhere; }
 #tab-memory tr.mem-hidden-row { opacity: .6; }
+#tab-memory .badge[role="button"] { cursor: pointer; }   /* 每一轮的状态标识点一下切换「发原文 / 发摘要」（ui/memory.js rawToggle） */
 
 /* 界面精简：聊天区 */
 /* 楼层号 + 深度、前端卡的「查看源码」只在手动模式开着时显示。用 :has 直接看常驻的 #manual-mode 勾选框，
    切换时立即生效，不用重画楼层（勾选框的值由 shell.js renderTopbar 和 app.js 的 change 事件和 state.manual 保持一致） */
-body:not(:has(#manual-mode:checked)) .mes_idx,
-body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none; }
-/* 脚注行：左下角重新生成，右边候选箭头 */
+:root[data-hide-floor] .mes_idx,
+body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none; }   /* 楼层号：默认显示，设置里「显示楼层号」关掉才藏（tab-misc.js initShowFloor）；「查看源码」仍只在手动模式下显示 */
+/* 脚注行：左边重新生成 + 候选箭头，右边这一楼的操作按钮（编辑 / 隐藏 / 隐藏至此 / 删除，原来在名字那一行的右侧）。每一楼都有这一行 */
 .mes_foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.mes_foot:has(> [hidden]:first-child):has(> .mes_swipes[hidden]) { display: none; }
-.mes_foot .mes_swipes { margin-left: auto; }
+.mes_foot .mes_swipes { margin-left: 0; margin-top: 0; }
+.mes_foot .mes_actions { margin-left: auto; }
+/* 不是最后一楼：脚注行左边没有东西（重说 / 候选只有最后一楼有），不留占位行——整行改绝对定位浮在这一楼右下角，不占高度，悬停 / 聚焦才出现（带底色，免得和正文糊在一起）。
+   最后一楼：行照旧在流里（左边「↻」常驻），右边四个按钮悬停 / 聚焦才出现。 */
+.mes { position: relative; }
+.mes:not(.last_mes) > .mes_block > .mes_foot { position: absolute; right: 8px; bottom: 6px; }
+.mes:not(.last_mes) .mes_foot .mes_actions { background: var(--panel); border-radius: var(--radius-small); box-shadow: 0 1px 5px rgba(0, 0, 0, .3); padding: 2px; pointer-events: none; }
+.mes:not(.last_mes):hover .mes_foot .mes_actions, .mes:not(.last_mes):focus-within .mes_foot .mes_actions { pointer-events: auto; }
+/* 折叠时按钮组被 chat.js toggleFold 挪到名字行（.mes_head）里，靠右、常显 */
+.mes.mes-folded .mes_head .mes_actions { opacity: 1; }
+/* 点名字那一行折叠这一楼：只是样式，DOM 不动（iframe 不重载）。折叠后只剩名字行，名字后面一个「…」 */
+#chat .mes_head { cursor: pointer; }
+.mes.mes-folded > .mes_block > :is(.mes_text, .mes_foot) { display: none; }
+.mes.mes-folded .mes_name::after { content: " …"; color: var(--dim); font-weight: 400; }
 .mes_regen { margin-top: 4px; padding: 2px 8px; font-size: 15px; line-height: 1.2; }
 .mes_regen[hidden] { display: none; }
 /* 界面精简：预设正则接口拼装 */

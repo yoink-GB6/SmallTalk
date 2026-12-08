@@ -24,7 +24,7 @@
 
 import { generate } from '../../llm.js';
 import { state } from '../state.js';
-import { phoneGen, phonePromptFor, AUTO_TIMEOUT_ERROR, phoneAutoBlocked, phoneBusyReason, claimPhone } from './phone-gen.js';
+import { phoneGen, phonePromptFor, AUTO_TIMEOUT_ERROR, phoneAutoBlocked, phoneBusyReason, claimPhone, logAutoFail } from './phone-gen.js';
 import { phoneMem, ensurePhoneLoaded, getSession, sessionLocked, phoneWriteBlocked, bumpAutoSent } from './phone-store.js';
 import { momMem, ensureMomentsLoaded, takePending, clearPending, applyActions, cardNames, authorsOf, requeuePending, mentionRoster } from './moments-store.js';
 import { searchWebImage } from './web-image.js';
@@ -91,10 +91,12 @@ function remember(r) { classify(r); results.push(r); if (results.length > 50) re
  */
 export async function momentsRequest(job, { clock, rand }) {
     const out = { kind: job.kind, cardId: job.cardId, ok: false, sent: false };
-    // 和别的自动请求同一个判断（phone-gen.js phoneAutoBlocked，2026-12-07；不查主动消息的总开关——朋友圈不归它管）。
+    // 和别的自动请求同一个判断（phone-gen.js phoneAutoBlocked，2026-12-07）。
+    // 「自动消息」的开关（2026-12-08）：只管 'round'（每天自动刷朋友圈 = 总开关 +「刷朋友圈」勾选，即 auto.moments）；
+    // 'react' / 'reply' / 'mention' 是用户发帖 / 评论引起的，归「让好友回应」开关管，总开关不管。
     // 以前这里只查写入闸和 phoneGen.busy、别的靠调用方先查（调用方查完到这里之间有 await）；现在紧挨着占手机再全查一遍，只会更保守。
     // busy：「忙」（手机在回复 / 用户消息在排队 / RP 在生成或切存档 / 接口列表还在读）= 没发、只是被占了（回应清单据此放回去等下一次）
-    const blocked = phoneAutoBlocked();
+    const blocked = phoneAutoBlocked({ kind: job.kind === 'round' ? 'moments' : null });
     if (blocked) return { ...out, error: blocked, ...(phoneBusyReason() || endpointsLoading() ? { busy: true } : {}) };
     const sessionId = sessionForCard(job.cardId);
     if (!sessionId) return { ...out, error: '不是好友了' };
@@ -166,7 +168,7 @@ export async function momentsRequest(job, { clock, rand }) {
 export async function runMomentsRound(cardId, { now, rand = () => autoClock.rand() }) {
     const r = await momentsRequest({ kind: 'round', cardId }, { clock: () => now, rand });
     remember(r);
-    if (r.error) console.warn(`[朋友圈] 这一轮没成（不重试）：${r.error}`);
+    if (r.error) logAutoFail('刷朋友圈的一轮', r.error);   // 界面上什么都不出现（2026-12-08）：只这一行 console
     return r;
 }
 

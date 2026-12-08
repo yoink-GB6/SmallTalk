@@ -30,6 +30,29 @@
 //     改段的文字（不清空）= 用户手动更新了这一段，成员上的标记一起清。待换上的段被拆时成员的标记不清：成员自己的行还在、仍然是旧原文压的。
 //   - 读档（normalizeMerged 末尾的 normalizeStale）：值不是 true 的、挂在一条「没压好」的楼上的（孤儿标记）删掉。
 //   - 默认不写：只有打了标记才有这个键，清掉就删键。没改过原文的存档存储形状和以前逐字相同。
+//
+// ───── 这一轮发原文（ChatMessage.memoryRaw = true，2026-12-08） ─────
+// 意思：「这一轮我要模型看原文，别拿摘要顶替」。用户在「记忆」页点这一行的状态标识切换（ui/memory.js toggleRaw）。
+//   - 挂在哪：这一轮的回复上（和 memory 同一条）。只认 true；默认不写，取消就删键。
+//   - 摘要【不删】：标了以后摘要照旧存着（也照旧能在「记忆」页改），只是不进记忆块；取消标记立刻回到用摘要，不重压、不花额度。
+//   - 发送（foldCut + 下面的 foldSendFloors / placeMemory，ui/pipeline.js computePrompt 只调这几个，「拼装」页看到的就是真发的）：
+//       · 这一轮在切点之后：本来就发原文，标记不改变发送内容（只是以后折叠到它时它仍发原文）。
+//       · 这一轮在切点之前：记忆块里没有它那一行，它的原文（这一轮的输入 + 回复，没隐藏的那几楼）按时间顺序放进聊天记录，
+//         记忆块在它的位置断开：它前面那几轮的摘要在它前面、后面那几轮的摘要（标题带「续」、编号接着数）在它后面。
+//         同一轮要么只发原文、要么只发摘要，不会两样都发，也不会两样都不发（隐藏、上下文上限除外，见下）。
+//   - 折叠切点：标了原文的轮算「已处理」（foldCut 第 2 条不被它挡住）——不然一条没摘要的标记轮会让它后面所有楼永远发原文。
+//   - 压缩：标了原文的轮不是「待压缩」（turnPending），不会被自动压缩（不白花额度）；「记忆」页那一行的「重压」也禁用。
+//     压缩请求已经在路上时标的：结果回来照常写进 memory（不用，只是存着；取消标记就能直接用）。取消标记后没摘要的回到待压缩，照常排队。
+//   - 合并段：标了原文的轮不会被选进合并组（mergeGroups 在它这里断开，同已在段里的轮）；合并请求在路上时标的，
+//     mergeFingerprint 带着这个标记，结果对不上就不写、按现在的样子重新挑。已经合并进一段的轮【不能单独切换】：
+//     「记忆」页那一段只占一行、不可点；段在用时整段只发段文字（成员身上就算有标记也不看），不会出现半段摘要半段原文。
+//     读档时（normalizeMerged → normalizeRaw）挂在已换上的段的成员 / 锚上的标记删掉（只可能来自外部数据）。
+//   - 隐藏：标了原文、楼又隐藏着 → 那几楼照样不发（隐藏只看原文发不发；它的摘要也不发，因为标了原文）。
+//   - 上下文上限：标记轮的原文和别的原文一样进上限的计算，超了照旧从最老的开始丢（它们是聊天记录里最老的那几楼，最先被丢）。
+//     不因为标记绕过上限。被丢的那一轮这次既没原文也没摘要——和上限丢掉最近的原文同一个规矩（酒馆也是这样）。
+//   - 编辑原文 / 换候选 / 重新生成 / 删楼：标记跟着回复走。编辑不碰它；换候选、重新生成（回复对象还是那一个）摘要作废但标记留着
+//     （它说的是「这一轮我要原文」，不针对哪个候选）；回复被删，标记跟着没；删楼让两轮并成一轮时，留下的那条回复上的标记照旧。
+//   - 提示缓存：切换会改变历史前缀，这是用户主动操作，正常。
 
 //
 // ───── 隐藏楼层（ChatMessage.hidden，酒馆的 is_system）和记忆（2026-11-23 用户定：隐藏不碰记忆） ─────
@@ -133,8 +156,11 @@ export function turnFullyHidden(chat, r) {
  */
 export function turnPending(chat, r) {
     const m = chat[r];
-    return m?.role === 'assistant' && !m.memory && !m.memoryError && !coveredByMerge(m) && !turnFullyHidden(chat, r);
+    return m?.role === 'assistant' && !m.memory && !m.memoryError && !coveredByMerge(m) && !turnFullyHidden(chat, r) && !isMemoryRaw(m);
 }
+
+/** 这一轮设成了发原文（ChatMessage.memoryRaw，只认 true、只看回复；规则见文件头「这一轮发原文」） */
+export const isMemoryRaw = m => m?.role === 'assistant' && m.memoryRaw === true;
 
 /**
  * 把一批楼设成隐藏 / 取消隐藏（原地改 chat）。只改标记，【不碰记忆】（文件头「隐藏楼层」）。
@@ -239,16 +265,21 @@ export function batchSize(memory) {
  * 劈开了就把切点再退到这一段开头之前。摘要行里，用上了的段只占一行（在锚的位置），带 merged = {from, to, count}；
  * 待换上（还没到时候）的段照旧按成员各自的行发。没有合并段时这些都不发生，结果和以前逐字相同。
  *
- * @param {{role: string, memory?: string, hidden?: boolean, memoryMerged?: object, memoryIn?: true}[]} chat
+ * 这一轮发原文（memoryRaw，见文件头）：标了的轮算已处理（第 2 条不被它挡住）；它在切点之前时不出摘要行，
+ * 它这一轮的楼层号（输入 + 回复，含隐藏的，调用方再去掉隐藏的）放进 raw。在用的合并段里的成员不看标记（整段发段文字）。
+ * 没有标记时不带 raw 这个键，结果和以前逐字相同。
+ *
+ * @param {{role: string, memory?: string, hidden?: boolean, memoryMerged?: object, memoryIn?: true, memoryRaw?: true}[]} chat
  * @param {{enabled?: boolean, keep?: number, batch?: number} | null | undefined} memory  GlobalRecord.memory（运行时调用方要把 batch 盖成 MEMORY_BATCH_DEFAULT，见上）
- * @returns {{cut: number, rows: {index: number, text: string, merged?: {from: number, to: number, count: number}}[]}}
+ * @returns {{cut: number, rows: {index: number, text: string, merged?: {from: number, to: number, count: number}}[], raw?: number[]}}
+ *   raw：切点之前要发原文的楼（旧 → 新），只在有的时候出现
  */
 export function foldCut(chat, memory) {
     if (!memory?.enabled) return { cut: 0, rows: [] };
     const segs = hasMergeFields(chat) ? mergedSegments(chat).segs : [];
     const segOf = new Map();   // 楼层号 → 它所在的段
     for (const s of segs) for (const k of s.members) segOf.set(k, s);
-    const done = i => Boolean(chat[i].memory) || segOf.get(i)?.pending === false || turnFullyHidden(chat, i);
+    const done = i => Boolean(chat[i].memory) || segOf.get(i)?.pending === false || turnFullyHidden(chat, i) || isMemoryRaw(chat[i]);
     let cut = Math.max(0, chat.length - Math.max(0, Number(memory.keep) || 0));
     const firstMissing = chat.findIndex((m, i) => m.role === 'assistant' && !done(i));
     if (firstMissing >= 0) cut = Math.min(cut, firstMissing);
@@ -268,7 +299,7 @@ export function foldCut(chat, memory) {
             toTurnEnd();
         }
     }
-    const rows = [];
+    const rows = [], raw = [];
     for (let i = 0; i < cut; i++) {
         const m = chat[i];
         if (m.role !== 'assistant') continue;
@@ -277,18 +308,108 @@ export function foldCut(chat, memory) {
             if (i === s.anchor) rows.push({ index: s.anchor, text: s.text, merged: { from: segmentStart(chat, s), to: s.anchor, count: s.members.length } });
             continue;
         }
+        // 这一轮发原文：不出摘要行，这一轮的楼进 raw（文件头「这一轮发原文」）
+        if (isMemoryRaw(m)) { raw.push(...turnInputs(chat, i), i); continue; }
         // 没有摘要的只可能是整轮隐藏的那种（它算已处理，见上面第 2 条）：什么都不发
         if (typeof m.memory === 'string' && m.memory && m.memory !== MEMORY_SKIP) rows.push({ index: i, text: m.memory });
     }
-    return { cut, rows };
+    return raw.length ? { cut, rows, raw } : { cut, rows };
 }
 
-/** 把若干行摘要拼成发给模型的记忆块。没有合并段时和以前逐字相同；有合并段时开头那句说明多半句 */
-export function memoryBlock(rows) {
+/**
+ * 发给 assemble 的聊天记录是完整记录里的哪几楼（旧 → 新）：切点之前标了「发原文」的轮（fold.raw）+ 切点之后的楼，都去掉隐藏的。
+ * ui/pipeline.js computePrompt 在有隐藏楼或有 fold.raw 时用它（两样都没有时直接 chat.slice(cut)，结果相同）。
+ * @param {object[]} chat
+ * @param {{cut: number, raw?: number[]}} fold  foldCut 的结果
+ * @returns {number[]}
+ */
+export function foldSendFloors(chat, fold) {
+    const out = [];
+    for (const i of fold.raw ?? []) if (!isHidden(chat[i])) out.push(i);
+    for (let i = fold.cut; i < chat.length; i++) if (!isHidden(chat[i])) out.push(i);
+    return out;
+}
+
+/**
+ * 把若干行摘要拼成发给模型的记忆块。没有合并段时和以前逐字相同；有合并段时开头那句说明多半句。
+ * start > 0 = 被「发原文」的轮断开后的续块（标题带「续」，编号从 start + 1 接着数，见文件头「这一轮发原文」）
+ */
+export function memoryBlock(rows, { start = 0 } = {}) {
+    const cont = start > 0 ? '（续）' : '';
     const head = rows.some(r => r.merged)
-        ? '[此前剧情的记忆：按先后顺序，每行是一轮的摘要；较早的若干轮合并成了一段]'
-        : '[此前剧情的记忆：按先后顺序，每行是一轮的摘要]';
-    return head + '\n' + rows.map((r, k) => `${k + 1}. ${r.text}`).join('\n');
+        ? `[此前剧情的记忆${cont}：按先后顺序，每行是一轮的摘要；较早的若干轮合并成了一段]`
+        : `[此前剧情的记忆${cont}：按先后顺序，每行是一轮的摘要]`;
+    return head + '\n' + rows.map((r, k) => `${start + k + 1}. ${r.text}`).join('\n');
+}
+
+/**
+ * 摘要行按「发原文」的轮断开成几块（旧 → 新）：相邻两行之间夹着 raw 里的楼就断开。没有 raw 时只有一块（= 以前的整个记忆块）。
+ * @param {{index: number}[]} rows  foldCut 的 rows
+ * @param {number[]} [raw]           foldCut 的 raw
+ * @returns {{index: number}[][]}
+ */
+export function memoryChunks(rows, raw) {
+    if (!rows.length) return [];
+    if (!raw?.length) return [rows];
+    const out = [[rows[0]]];
+    for (let k = 1; k < rows.length; k++) {
+        const a = rows[k - 1].index, b = rows[k].index;
+        if (raw.some(f => f > a && f < b)) out.push([rows[k]]);
+        else out.at(-1).push(rows[k]);
+    }
+    return out;
+}
+
+/** 每块记忆块的文字（给上下文上限先占预算用；编号接着数）。没有 raw 时 = [memoryBlock(rows)] */
+export function memoryChunkTexts(rows, raw) {
+    let start = 0;
+    return memoryChunks(rows, raw).map(rs => { const t = memoryBlock(rs, { start }); start += rs.length; return t; });
+}
+
+/** 一条拼好的消息是第几楼的聊天记录（sources 里 kind 'chat' 的 id）；不是聊天记录返回 null */
+const chatFloorOf = m => {
+    const s = Array.isArray(m?.sources) ? m.sources.find(x => x?.kind === 'chat') : null;
+    return s ? Number(s.id) : null;
+};
+
+/**
+ * 把记忆块插进 assemble 拼好的 messages（原地改）。每一块插在「楼层号比这一块最后一行大的第一条聊天记录」前面；
+ * 没有这样的聊天记录就插在最后一条聊天记录后面，一条聊天记录都没有就放最后。
+ * 两块落在同一个位置（中间那一轮发原文的被上下文上限丢掉了）就并成一块，所以不会出现两块摘要紧挨着。
+ * 没有 raw 时只有一块、插在第一条聊天记录前面——和以前 ui/pipeline.js 的写法逐字相同（标签、id、文字都一样）。
+ * @param {{role: string, content: string, sources: {kind: string, id: string}[]}[]} messages
+ * @param {{index: number, text: string, merged?: {count: number}}[]} rows
+ * @param {number[]} [raw]
+ * @returns {{at: number, rows: object[], text: string}[]} 实际插进去的块（at 是插入前的位置）
+ */
+export function placeMemory(messages, rows, raw) {
+    const chunks = memoryChunks(rows, raw);
+    if (!chunks.length) return [];
+    const floorsAt = messages.map(chatFloorOf);
+    const lastChat = floorsAt.findLastIndex(f => f !== null);
+    const posOf = rs => {
+        const last = rs.at(-1).index;
+        const k = floorsAt.findIndex(f => f !== null && f > last);
+        return k >= 0 ? k : lastChat >= 0 ? lastChat + 1 : messages.length;
+    };
+    const groups = [];
+    for (const rs of chunks) {
+        const at = posOf(rs), g = groups.at(-1);
+        if (g && g.at === at) g.rows.push(...rs);
+        else groups.push({ at, rows: [...rs] });
+    }
+    let start = 0;
+    for (const g of groups) { g.text = memoryBlock(g.rows, { start }); start += g.rows.length; }
+    for (let k = groups.length - 1; k >= 0; k--) {
+        const g = groups[k];
+        // 合并段（记忆再压缩）一行顶好几轮：标签里数的是轮数。没有合并段时 = 行数，和以前一样
+        const turnCount = g.rows.reduce((n, r) => n + (r.merged ? r.merged.count : 1), 0);
+        messages.splice(g.at, 0, {
+            role: 'system', content: g.text,
+            sources: [{ kind: 'memory', id: k ? `memory-${k + 1}` : 'memory', label: `外置记忆${k ? '（续）' : ''}（${turnCount} 轮）`, chars: g.text.length }],
+        });
+    }
+    return groups;
 }
 
 // ───────────────────────────── 记忆再压缩：合并段（规则见文件头「合并段」） ─────────────────────────────
@@ -433,7 +554,8 @@ export function normalizeMerged(chat) {
     if (!Array.isArray(chat)) return false;
     // 合并段先清（清掉坏段会让一些成员变回「没压好」），再清孤儿的「原文改过」
     const merged = hasMergeFields(chat) ? normalizeSegments(chat) : false;
-    return normalizeStale(chat) || merged;
+    const stale = normalizeStale(chat);
+    return normalizeRaw(chat) || stale || merged;
 }
 
 /** normalizeMerged 的合并段那一半 */
@@ -465,6 +587,21 @@ function normalizeStale(chat) {
         if (m?.memoryStale === undefined) continue;
         if (m.memoryStale === true && turnHasSummary(m)) continue;
         delete m.memoryStale;
+        changed = true;
+    }
+    return changed;
+}
+
+/**
+ * 「发原文」的读档清洗（文件头「这一轮发原文」）：值不是 true、挂在非回复楼上、挂在已换上的合并段的成员 / 锚上（coveredByMerge）的，删掉。
+ * 要在合并段清洗之后做。@returns {boolean} 改没改
+ */
+function normalizeRaw(chat) {
+    let changed = false;
+    for (const m of chat) {
+        if (m?.memoryRaw === undefined) continue;
+        if (m.memoryRaw === true && m.role === 'assistant' && !coveredByMerge(m)) continue;
+        delete m.memoryRaw;
         changed = true;
     }
     return changed;
@@ -561,7 +698,8 @@ export function mergeGroups(chat, memory, every, limit = Infinity) {
     for (let i = 0; i < cut && out.length < limit; i++) {
         const m = chat[i];
         if (m?.role !== 'assistant') continue;
-        if (inSeg.has(i) || typeof m.memory !== 'string' || !m.memory) { run = []; rows = 0; continue; }
+        // 标了「发原文」的轮不进合并组（文件头「这一轮发原文」）：和已在段里的轮一样把连续的一串断开
+        if (inSeg.has(i) || isMemoryRaw(m) || typeof m.memory !== 'string' || !m.memory) { run = []; rows = 0; continue; }
         run.push(i);
         if (m.memory !== MEMORY_SKIP) rows++;
         if (rows >= every) { out.push(run); run = []; rows = 0; }
@@ -582,7 +720,9 @@ export function mergeFingerprint(chat, members) {
     for (let k = lo; k <= hi && k < chat.length; k++) if (chat[k]?.role === 'assistant') replies.push(k);
     return JSON.stringify([replies, members.map(k => {
         const m = chat[k];
-        return m ? [m.role, m.memory ?? null, turnInputs(chat, k)] : null;
+        // 「发原文」的标记也算（合并请求在路上时标了某一轮：结果不写，按现在的样子重挑，标了的轮不会被合并进去）。
+        // 指纹只在这次运行里比，不存盘，所以多一项不影响任何旧数据
+        return m ? [m.role, m.memory ?? null, turnInputs(chat, k), isMemoryRaw(m)] : null;
     })]);
 }
 
@@ -609,6 +749,7 @@ export function commitMerged(chat, memory) {
         for (const k of s.members) {
             delete chat[k].memory;
             delete chat[k].memoryError;
+            delete chat[k].memoryRaw;   // 只可能来自外部数据（标了的轮不会被选进合并组）；段在用时本来就不看它
             if (k !== s.anchor) chat[k].memoryIn = true;
         }
         const { wait: _w, ...rest } = chat[s.anchor].memoryMerged;

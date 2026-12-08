@@ -10,6 +10,7 @@
 // 只 import phone-web.js（搜图气泡的地址清洗）和 phone-auto.js（时间、本地日期、模拟时间戳）：phone-reply.js / phone-prompt.js / phone-backup.js 都要 import 这里，反过来会成环。
 
 import { cleanWebImg, parseSourced, BUILTIN_SOURCES } from './phone-web.js';
+import { stripThinking } from './reasoning.js';
 import { isPrivateChat } from './phone-kind.js';   // 群聊不参与朋友圈（2026-11-30 拉群：群不是朋友圈里的角色，成员各自作为好友照旧参与）
 import { localDay, phoneTimeText, simulatedAt, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings } from './phone-auto.js';
 
@@ -844,8 +845,9 @@ function marksInLine(line) {
 
 /** 去掉思维链 / 状态栏（<think>…</think>、<details>…</details>，没写完的从开头到末尾都不算）和整段的代码块外壳 */
 function stripNoise(text) {
-    let s = String(text ?? '');
-    for (const tag of ['think', 'details']) {
+    // 思考交给 reasoning.js stripThinking（2026-12-08：补上 <thinking> 和「只有结尾 </think>」，和 RP、手机聊天同一套规则）
+    let s = stripThinking(String(text ?? ''));
+    for (const tag of ['details']) {
         s = s.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?</${tag}>`, 'gi'), '');
         const open = s.search(new RegExp(`<${tag}\\b`, 'i'));
         if (open >= 0) s = s.slice(0, open);

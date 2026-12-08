@@ -332,7 +332,7 @@ async function editPicked(cardId) {
 /**
  * 删除选中的：先统一确认一次（几张卡连同它们的全部存档、几个单独的存档），再
  *   1. 逐个删单独的存档：archive.js deleteChat（confirmed：不再逐个问）。删的是当前存档 / 这张卡最后一个存档时它怎么做就怎么做
- *      （当前存档：切到这张卡最近的另一个；最后一个：当前卡新开一个空的，别的卡就变成没有存档、切到它时再新开）；
+ *      （当前存档：切到这张卡最近的另一个；最后一个：当前卡进草稿（显示开场白、不存档），别的卡就变成没有存档、切到它时也是草稿）；
  *   2. 逐张删卡：deleteCard（confirmed：不再逐张问，但带启用正则的卡照旧弹三选一框）。
  * 先存档后卡：存档都是用户一个个点出来的，先把它们做完；卡那一步可能停在正则的三选一框上。
  * 任何一步被拒（只读、生成中、切换中、恢复备份中——op 会弹原因）或取消、失败，就在那一步停下，提示删了什么、停在哪，剩下的不动、勾选留着。
@@ -409,7 +409,7 @@ function cardBlock(c, ro) {
         h('span', { class: 'arch-text' }, h('b', { class: 'arch-name' }, c.name), h('span', { class: 'dim arch-sub' }, sub))),
         // 以前这里有个「当前」小标记：当前卡已经有 .current 的高亮边框（Princesse 主题是左侧一条线），用户定的去掉；
         // 读屏的信息留在 aria-current 和卡名按钮的 title（「当前角色卡：…」）上
-        actionBtn('新对话', `给「${c.name}」新开一个存档并切过去`, `new:${c.id}`, ro, () => act(() => newChat(c.active ? (Number($('#greeting-select').value) || 0) : 0, c.id)).then(enterRp)),
+        actionBtn('新对话', `和「${c.name}」开一段新对话：先显示开场白，发了第一条消息才存成存档`, `new:${c.id}`, ro, () => act(() => newChat(c.active ? (Number($('#greeting-select').value) || 0) : 0, c.id)).then(enterRp)),
         // 当前卡这一行的开场白下拉框落脚处（draw 里把 #greeting-select 挪进来；只有一个开场白时它自己是 hidden 的）
         c.active ? h('span', { class: 'arch-greeting-slot' }) : null,
         // 每卡的「编辑」挪到了选择模式的工具条（只勾一张卡时出现），导出 / 删除也在那里。这个位置显示这张卡最后聊天的日期（没有存档记录就不显示）
@@ -429,7 +429,7 @@ function cardBlock(c, ro) {
     if (isOpen) {
         body = h('div', { class: 'body' },
             c.chats === null ? h('div', { class: 'dim' }, '读取中…')
-                : !c.chats.length ? h('div', { class: 'dim' }, '这张卡还没有存档（点「新对话」开一个）')
+                : !c.chats.length ? h('div', { class: 'dim' }, '这张卡还没有存档（点「新对话」看开场白，发了消息才存档）')
                     : h('div', { class: 'plist' }, c.chats.map(x => chatRow(c, x, ro))));
     }
     return h('div', { class: `card arch-card${c.active ? ' current' : ''}`, 'data-card': c.id, 'aria-current': c.active ? 'true' : null }, head, body);

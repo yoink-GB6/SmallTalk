@@ -13,6 +13,7 @@
 // 不 import phone-data.js：phone-data.js 规范化会话 / 个人资料时要用这里的函数，反过来会成环。（phone-web.js 不 import 任何东西，可以用）
 
 import { parseSourced, BUILTIN_SOURCES } from './phone-web.js';
+import { stripThinking } from './reasoning.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyStr = v => typeof v === 'string' && v !== '';
@@ -220,7 +221,7 @@ export const AVATAR_DESC_PARAMS = Object.freeze({ temperature: 0.3, max_tokens: 
 
 /** 模型的回答 → 描述：去掉思维链、取第一行有字的、去掉「描述：」之类的前缀，再 cleanAvatarDesc；什么都没有 = undefined */
 export function descFromReply(text) {
-    const t = String(text ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '');
+    const t = stripThinking(String(text ?? ''));   // 思考的规则在 reasoning.js（含 <thinking>、只有结尾 </think>）
     const line = t.split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? '';
     return cleanAvatarDesc(line.replace(/^(描述|头像|画面)\s*[:：]\s*/, ''));
 }

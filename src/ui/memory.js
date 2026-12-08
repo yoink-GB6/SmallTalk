@@ -4,15 +4,16 @@ import { substitute } from '../macros.js';
 import { foldCut, memorySystem, MEMORY_SKIP, MEMORY_BATCH_DEFAULT, MEMORY_SUMMARY_LEN_DEFAULT, MEMORY_SUMMARY_LEN_MAX, summaryLenOf, turnInputs, isHidden,
     turnFullyHidden, turnPending, mergeEveryOf, MERGE_EVERY_MIN, MERGE_EVERY_MAX, mergeLenOf, mergeSystem, mergeBody, mergedSegments, segmentStart, coveredByMerge,
     normalizeMerged, commitMerged, nextMergeGroup, mergeGroups, mergeFingerprint, applyMerge, dissolveMerged,
-    isMemoryStale, segmentStale, clearSegmentStale } from '../memory-fold.js';
+    isMemoryStale, segmentStale, clearSegmentStale, isMemoryRaw } from '../memory-fold.js';
 import { createMemoryQueue, MEMORY_REQUEST_GAP_MS, MEMORY_MAX_FAILS } from '../memory-queue.js';
 import { runRegexScripts } from '../regex.js';
 import { complete, backendKind } from '../llm.js';
-import { $, h } from './dom.js';
+import { $, h, toast } from './dom.js';
+import { chatWriteBlocked } from './chat.js';   // 循环依赖（chat.js 导入本文件）：只在函数体里调用
 import { mountMemoryTab } from './chat-search.js';   // 记忆页最上面的搜索块（每次重画要重新挂回去）
 import { state, ui, save, persist, idsOfEpoch, patchStoredChat } from './state.js';
 import { renderModelPicker, refUnpicked, endpointById, endpointsLoading, onEndpointsChange } from './model-picker.js';
-import { allScripts, macroContext, placementOf, displayText, refreshPreview } from './pipeline.js';
+import { allScripts, macroContext, placementOf, displayText, displaySplit, promptContent, refreshPreview } from './pipeline.js';
 import { restoreActive } from './backup.js';   // 循环依赖（backup.js 经 archive.js 间接导入本文件）：只在函数体里调用
 
 // ───────────────────────────── 外置记忆 ─────────────────────────────
@@ -61,11 +62,15 @@ export async function mergeRows(texts) {
 /** 合并失败的原因（只在这次打开页面期间记着，不存盘）：有值时不再自动合并，等用户点「补全 / 重试」，免得每轮都白花一次额度 */
 export const mergeWork = { error: null };
 
-/** 压缩前先过一遍发送侧正则，把预设要求隐藏的东西（思考块之类）去掉再交给压缩模型 */
+/**
+ * 压缩前先过一遍发送侧正则，把预设要求隐藏的东西（思考块之类）去掉再交给压缩模型。
+ * 回复开头的思考（<think>…</think>）先拆掉（pipeline.js promptContent，和发给聊天模型的同一条规则、同样在正则之前；开关关着 = 原文）：
+ * 摘要不该记住角色的内心草稿，也不该让它挤占下面 8000 字的截断上限。已经压好的摘要不重压。
+ */
 function turnCleaner() {
     const scripts = allScripts();
     const ctx = macroContext(state.chat, structuredClone(state.variables));
-    return m => runRegexScripts(m.content, scripts, {
+    return m => runRegexScripts(promptContent(m), scripts, {
         placement: placementOf(m), isPrompt: true, depth: 0, substitute: t => substitute(t, ctx),
     }).trim().slice(0, 8000);
 }
@@ -91,8 +96,9 @@ async function summarizeTurnInfo(i) {
     if (reply.length < SHORT_REPLY) {
         // 本来就很短，不值得花一次调用。其中一种是「占位符」：原文只有几个字，显示时被正则换成一整张卡片
         // （比如开场白 【xxx的intro】 → 首页前端卡）。它没有剧情内容，记成 MEMORY_SKIP，不进记忆块。
-        const shown = displayText(msg, i);
-        if (!reply || (shown !== msg.content && shown.length > msg.content.length * 5)) return { line: MEMORY_SKIP, sent: false };
+        // 比的是去掉开头思考后的正文（displayText 也只显示正文；开关关着时两者都是原文，和以前一样）
+        const shown = displayText(msg, i), body = displaySplit(msg).content;
+        if (!reply || (shown !== body && shown.length > body.length * 5)) return { line: MEMORY_SKIP, sent: false };
         return { line: reply, sent: false };
     }
     // 这一轮的输入：紧挨在前面的那串用户输入。隐藏的也算（隐藏只管原文发不发，规则见 memory-fold.js 文件头「隐藏楼层」）
@@ -265,7 +271,7 @@ export function memoryQueueCounts() {
     for (let i = 0; i < state.chat.length; i++) {
         const m = state.chat[i];
         // 旧的「接口没配好」错误（staleErr）在列表里也显示成「待压缩」，这里一起数
-        if (pendingAt(i) || (m.role === 'assistant' && staleErr(m) && !m.memory && !coveredByMerge(m) && !turnFullyHidden(state.chat, i))) turns++;
+        if (pendingAt(i) || (m.role === 'assistant' && staleErr(m) && !m.memory && !coveredByMerge(m) && !turnFullyHidden(state.chat, i) && !isMemoryRaw(m))) turns++;
     }
     const merges = mergeWork.error ? 0 : mergeGroups(state.chat, foldMem(), mergeEveryOf(state.memory)).length;
     return { turns, merges };
@@ -504,6 +510,34 @@ export function renderMemoryTab() {
     // 只是提示，不影响发送、不触发重压；改这一行的摘要或点「重压」就消失。没有标记的行和以前完全一样
     const staleBadge = what => h('span', { class: 'badge', 'data-fk': 'mem-stale',
         title: `${what}的原文在压缩之后改过，摘要没有跟着更新；需要的话点「重压」或直接改摘要` }, '原文改过');
+    // 「这一轮发原文」（memory-fold.js 文件头）：每一轮那一行的状态标识点一下 = 在「发摘要 / 照现有规则」和「固定发原文」之间切换。
+    //   - 标上：写 memoryRaw = true。摘要（有的话）不删；没摘要的不再自动压缩；在切点之前的这一轮改发原文。
+    //   - 取消：删键。有摘要的立刻回到用摘要（不重压、不发请求）；没摘要的回到待压缩，照常排队（ensureMemories）。
+    //   - 正在生成 / 正在切换存档（旧画面）/ 恢复中 / 停止保存 / 只读：不改，给出和隐藏楼层同一套拒绝提示（chat.js chatWriteBlocked）。
+    // 标识本身用现成的 .badge，加 role=button 让它能点、能用键盘；原来标识上没有点击功能（重压在右边的「↻」），所以不冲突
+    const epoch = persist.epoch;
+    const toggleRaw = msg => {
+        const why = chatWriteBlocked(epoch, '切换这一轮发原文还是发摘要');
+        if (why === '') return;                       // 旧画面 / 正在切换：静默不做（同编辑、隐藏）
+        if (why) { toast(why, 'error'); return; }
+        if (state.chat.indexOf(msg) < 0) return renderMemoryTab();
+        if (isMemoryRaw(msg)) delete msg.memoryRaw; else msg.memoryRaw = true;
+        changed();
+        if (!isMemoryRaw(msg)) ensureMemories();      // 没摘要的回到待压缩：照常排队（有摘要的什么都不发）
+    };
+    const rawToggle = (badge, msg, raw, folded) => {
+        const has = typeof msg.memory === 'string' && msg.memory !== '';
+        const tip = raw
+            ? (has ? '这一轮手动设成了发原文：摘要留着但不发。点一下改回发摘要' : '这一轮手动设成了发原文：不会自动压缩。点一下恢复正常（之后会自动压缩，压好后折叠时发摘要）')
+            : (folded ? '现在发的是摘要。' : '') + '点一下：这一轮固定发原文（即使有摘要也发原文，也不再自动压缩；摘要留着，再点一下就换回来）';
+        badge.title = (badge.title ? badge.title + '\n' : '') + (locked ? lockedTitle : tip);
+        badge.setAttribute('role', 'button');
+        badge.setAttribute('tabindex', '0');
+        badge.setAttribute('aria-pressed', String(raw));
+        badge.dataset.fk = 'mem-mode';
+        badge.addEventListener('click', () => toggleRaw(msg));
+        badge.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleRaw(msg); } });
+    };
     const segRow = s => {
         const anchorMsg = state.chat[s.anchor];
         const redo = () => { const a = state.chat.indexOf(anchorMsg); if (a >= 0) dissolveMerged(state.chat, a); };
@@ -520,7 +554,9 @@ export function renderMemoryTab() {
             } });
         return h('tr', { class: s.pending ? '' : 'hit', 'data-fk': 'mem-merged-row' },
             h('td', { class: 'dim mono' }, `${segmentStart(state.chat, s)}–${s.anchor}`),
-            h('td', null, h('span', { class: 'badge on', title: s.pending ? '已合并，下一批原文换成摘要时一起换上（免得多打断一次缓存）' : `${s.members.length} 轮的摘要已合并成这一段` }, '已合并'),
+            // 合并段里的轮不能单独切成发原文（段是一整段文字，没法只拿掉其中一轮；memory-fold.js 文件头「这一轮发原文」）：这个标识不可点
+            h('td', null, h('span', { class: 'badge on', 'data-fk': 'mem-merged-badge', title: (s.pending ? '已合并，下一批原文换成摘要时一起换上（免得多打断一次缓存）' : `${s.members.length} 轮的摘要已合并成这一段`)
+                + '。合并进一段的轮不能单独切换成发原文；要发原文，先点右边的「↻」把这一段拆回逐轮' }, '已合并'),
                 segmentStale(state.chat, s) ? staleBadge('这一段里有一轮') : null),
             h('td', { style: 'width:100%' }, input),
             h('td', { class: 'dim' }, `${orig}→${s.text.length}`),
@@ -537,16 +573,21 @@ export function renderMemoryTab() {
         // 隐藏的楼照常列出它的摘要（隐藏不碰记忆，摘要照发，见 memory-fold.js 文件头「隐藏楼层」），另加一个小小的「已隐藏」。
         // 整轮隐藏、还没压过的：不压、不算待压缩，只显示「已隐藏」；隐藏的回复在切点之后不发原文，不显示「原文发送」
         const hid = isHidden(msg), wholeHidden = turnFullyHidden(state.chat, i);
-        const status = pending ? h('span', { class: 'badge' }, '压缩中…')
+        // 「这一轮发原文」（memory-fold.js 文件头）：标了的行状态标识是「原文（手动）」，压缩中 / 失败 / 待压缩 / 已折叠这些都让位给它
+        // （标了就不压缩、不用摘要，那些状态这时没有意义；取消后原样回来）。别的状态标识点一下 = 标上，见 toggleRaw
+        const raw = isMemoryRaw(msg);
+        const status = raw ? h('span', { class: 'badge role-user' }, '原文（手动）')   // 借现成的有色徽章：和「已折叠」（绿）、「失败」（红）分得开
+            : pending ? h('span', { class: 'badge' }, '压缩中…')
             : msg.memoryError && !staleErr(msg) ? h('span', { class: 'badge bad', title: msg.memoryError }, '失败')   // 旧的「接口没配好」错误当作待压缩
                 : !msg.memory ? (wholeHidden ? null : h('span', { class: 'badge' }, '待压缩'))
                     : i < cut ? h('span', { class: 'badge on' }, '已折叠') : hid ? null : h('span', { class: 'badge' }, '原文发送');
-        return h('tr', { class: [i < cut ? 'hit' : '', hid ? 'mem-hidden-row' : ''].filter(Boolean).join(' ') },
+        if (status) rawToggle(status, msg, raw, i < cut);
+        return h('tr', { class: [i < cut && !raw ? 'hit' : '', hid ? 'mem-hidden-row' : ''].filter(Boolean).join(' '), ...(raw ? { 'data-raw': '1' } : {}) },
             h('td', { class: 'dim mono' }, `#${i}`),
             h('td', null, status, isMemoryStale(msg) ? staleBadge('这一轮') : null, hid ? h('span', { class: 'badge', 'data-fk': 'mem-hidden' }, '已隐藏') : null),
             h('td', { style: 'width:100%' }, input),   // 失败原因不在行里重复，见页顶 mem-fail-summary
             h('td', { class: 'dim' }, `${msg.content.length}→${(msg.memory ?? '').length}`),
-            h('td', null, h('button', { class: 'ghost', title: locked ? lockedTitle : wholeHidden ? '整轮都隐藏着：不压缩，取消隐藏后才能重压' : '重新压缩这一轮', disabled: pending || wholeHidden || locked,
+            h('td', null, h('button', { class: 'ghost', title: locked ? lockedTitle : raw ? '这一轮设成了发原文，不压缩：先点状态标识改回发摘要，才能重压' : wholeHidden ? '整轮都隐藏着：不压缩，取消隐藏后才能重压' : '重新压缩这一轮', disabled: pending || wholeHidden || locked || raw,
                 // 一点就清「原文改过」：旧摘要这一刻就丢了（重压失败也只剩失败记录，没有摘要可「过时」）
                 onclick: () => { delete msg.memory; delete msg.memoryError; delete msg.memoryStale; changed(); redoFirst(msg); } }, '↻')),
         );

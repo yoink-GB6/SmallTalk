@@ -775,6 +775,13 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
 .ph-me-preset-caret { color: var(--dim); width: 1em; text-align: center; }
 .ph-me-badge { padding: 1px 6px; border-radius: var(--radius-pill); font-size: var(--font-size-sm); color: var(--accent-text); background: var(--accent); white-space: nowrap; }
 .ph-me-preset-body { padding: 0 12px 6px; border-top: var(--border-width) solid var(--line); }
+/* 预设的条目列表（2026-12-08 条目式，me-preset.js blocksField）：框沿用 .plist / .pitem（各主题都照顾到），这里只补布局 */
+.ph-me-blocklist { margin: 6px 0; }
+.ph-me-blocklist .pitem > header { min-height: 36px; }
+.ph-me-blocklist .pitem > header .name { white-space: normal; overflow-wrap: anywhere; }
+.ph-me-blocklist .pitem.marker > header .name { font-style: italic; color: var(--dim); cursor: default; }
+.ph-me-blocklist .pitem.section > header .name { font-weight: 600; }
+.ph-me-blocklist .pitem > .body .ph-me-input { width: 100%; box-sizing: border-box; }
 /* 会话菜单「聊天预设」面板（chat-room.js openPresetPanel）：盖在整页上的弹框，列表 + 选中那套的「展开编辑」 */
 .ph-chat-presetpanel { max-height: 86vh; display: flex; flex-direction: column; }
 .ph-chat-presetpanel .bk-body { overflow-y: auto; }
@@ -2051,6 +2058,10 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ideas-drawer-foot { flex: none; padding: 8px 12px 12px; }
 .ideas-drawer-foot > button { width: 100%; box-sizing: border-box; }
 .ideas-grid { display: flex; flex-direction: column; }
+/* 下拉刷新（2026-12-08）：滚动容器不让浏览器接管下拉；提示条浮在标题栏下面、不占位（出现 / 消失不会挤动列表），只写布局 */
+.ph-view[data-view="ideas"] .ph-app-body { overscroll-behavior-y: contain; }
+.ideas-ptr { position: absolute; top: calc(var(--ph-status-h) + 46px); left: 50%; z-index: 4; transform: translate(-50%, 0); pointer-events: none; white-space: nowrap; }
+.ideas-ptr[hidden] { display: none; }
 .ideas-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .ideas-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .ideas-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

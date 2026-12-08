@@ -74,10 +74,13 @@ export async function cardChats(cardId) {
     return indexList((await loadIndex(cardId)).index);
 }
 
-/** 当前卡的存档列表：用内存里的目录，当前存档的楼数 / 名字 / 时间用 state 里的（它们随时在变，目录要等下次保存才更新） */
+/**
+ * 当前卡的存档列表：用内存里的目录，当前存档的楼数 / 名字 / 时间用 state 里的（它们随时在变，目录要等下次保存才更新）。
+ * 草稿（persist.draft，还没存档的新对话）不在里面：它还不是存档
+ */
 export function liveChats() {
     const items = indexList(persist.index).filter(c => c.id !== persist.chatId);
-    if (persist.chatId) {
+    if (persist.chatId && !persist.draft) {
         const hl = persist.chatMeta?.highlights?.length ?? 0;   // 划线条数（同 migrate.js indexEntry：有才写）
         items.push({ id: persist.chatId, name: persist.chatMeta?.name ?? '新对话', count: state.chat.length,
             updatedAt: persist.chatMeta?.updatedAt ?? '', createdAt: persist.chatMeta?.createdAt ?? '', ...(hl ? { hl } : {}) });
@@ -545,7 +548,10 @@ function markGreeting(index) {
     persist.chatMeta.greeting = { index, text: state.chat[0]?.content ?? '', vars: JSON.stringify(state.variables.local ?? {}) };
 }
 
-/** 让 state 指向这张卡（以及它上次停留的存档；没有存档就新开一个）。调用前必须已经 flush 过。 */
+/**
+ * 让 state 指向这张卡（以及它上次停留的存档；一个存档都没有就进草稿：显示开场白，发第一条消息时才建档，见 types.js「草稿」）。
+ * 调用前必须已经 flush 过。
+ */
 async function activateCard(cardRec, { chatId, quiet = false } = {}) {
     cardRec = { ...cardRec, card: normalizeCard(cardRec.card) };
     const { index, fresh } = await loadIndex(cardRec.id);
@@ -557,13 +563,15 @@ async function activateCard(cardRec, { chatId, quiet = false } = {}) {
     if (chat) {
         applyCardChat(cardRec, chat);
         applyIndex(index, { fresh });
+        persist.cardMeta.activeChatId = persist.chatId;
     } else {
-        applyCardChat(cardRec, newChatRecord(cardRec.id, cardRec.card.name), { freshChat: true });
+        applyCardChat(cardRec, newChatRecord(cardRec.id, cardRec.card.name), { freshChat: true, draft: true });
         applyIndex(index, { fresh });
         startChat(0);
         markGreeting(0);
+        // 草稿不进 activeChatId（它还不是存档）；原来指着的存档已经不在了就清掉
+        persist.cardMeta.activeChatId = null;
     }
-    persist.cardMeta.activeChatId = persist.chatId;
     if (!quiet) persist.cardMeta.usedAt = new Date().toISOString();
     await flushNow();
     redraw();
@@ -594,7 +602,8 @@ export const switchChat = chatId => op(async () => {
  * 换卡时和 switchCard 走同一个 op / activateCard，只是指定了落在哪个存档上（而不是那张卡上次停留的）。
  */
 export const openChat = (cardId, chatId) => {
-    if (cardId === persist.cardId) return switchChat(chatId);
+    // chatId 为空（备份 / 酒馆 zip 里的卡一个存档都没有）：同一张卡就什么都不用做，别的卡按「上次停留的 / 没有就草稿」切过去
+    if (cardId === persist.cardId) return chatId ? switchChat(chatId) : Promise.resolve(true);
     return op(async () => {
         const rec = await store.get(cardKey(cardId));
         if (!rec) throw new Error('这张卡已经不在了');
@@ -622,9 +631,12 @@ function untouched() {
 }
 
 /**
- * 「新对话」和换开场白：当前存档没动过就原地换开场白，否则给当前卡新开一个存档并切过去，旧存档留着。
- * 给另一张卡新开（cardId）：同一个 op 里先切到那张卡（activateCard，和切换卡一样），再照上面的规则办——
- * 新对话的结果本来就是「切过去」，所以不另写一套。
+ * 「新对话」和换开场白（2026-12-08 起，types.js「草稿」）：进一个【还没存档的新对话】（草稿）——显示第 greetingIndex 个开场白，
+ * 存储里不写存档、目录里没有它、卡的 activeChatId 不指向它；用户发出第一条消息（或别的「有了开场白以外的内容」）时，
+ * state.js buildWrites 才把它建成存档（promoteDraft，和那条消息同一个写入批次）。当前存档（不管动没动过）原样留着、不碰；
+ * 当前已经是草稿就扔掉它换一个新的（换开场白也是这样：草稿本来就没东西可丢）。
+ * 以前「没动过的存档原地换开场白」那一支只留给没卡状态下的空聊天（没有 chatMeta）。
+ * 给另一张卡新开（cardId）：同一个 op 里先切到那张卡（activateCard，和切换卡一样），再照上面的规则办。
  */
 export const newChat = (greetingIndex = 0, cardId = persist.cardId) => op(async () => {
     if (cardId && cardId !== persist.cardId) {
@@ -632,9 +644,10 @@ export const newChat = (greetingIndex = 0, cardId = persist.cardId) => op(async 
         if (!rec) throw new Error('这张卡已经不在了');
         await activateCard(rec);
     }
-    // 酒馆里新对话就是一个新聊天文件：CHAT_CHANGED、CHAT_CREATED、（只有开场白时）first_message。「原地换开场白」时存档 id 不变，也照这样发
+    // 酒馆里新对话就是一个新聊天文件：CHAT_CHANGED、CHAT_CREATED、（只有开场白时）first_message。草稿对脚本来说就是一个只有开场白的普通聊天：
+    // 这组事件在进草稿时发；之后建档（promoteDraft）不换 id、不换聊天数组，不再发
     noteChatOpened({ created: true });
-    if (untouched()) {
+    if (!persist.chatMeta && untouched()) {
         $('#chat').replaceChildren();
         startChat(greetingIndex);
         markGreeting(greetingIndex);
@@ -643,10 +656,10 @@ export const newChat = (greetingIndex = 0, cardId = persist.cardId) => op(async 
     }
     ensureCardRecord();
     const rec = newChatRecord(persist.cardId, card().name);
-    applyCardChat(currentCardRec(), rec, { freshChat: true });
+    applyCardChat(currentCardRec(), rec, { freshChat: true, draft: true });
     startChat(greetingIndex);
     markGreeting(greetingIndex);
-    persist.cardMeta.activeChatId = rec.id;
+    // activeChatId 不动：刷新 / 离开后回到原来那个存档（草稿没了）
     await flushNow();
     redraw();
 });
@@ -658,7 +671,7 @@ export const newChat = (greetingIndex = 0, cardId = persist.cardId) => op(async 
 export async function renameChat(cardId = persist.cardId, chatId = persist.chatId) {
     const blocked = () => persist.readOnly ? '存储处于只读状态，不能改名' : persist.stopped ? STOPPED_TEXT : null;   // 改别的存档是直接写存储的，不经过 op
     if (blocked()) return toast(blocked(), 'error');
-    if (!chatId) return toast('这段聊天还没保存过（发一条消息后就会保存）', 'error');
+    if (!chatId || (persist.draft && cardId === persist.cardId && chatId === persist.chatId)) return toast('这段聊天还没保存过（发一条消息后就会保存）', 'error');
     const isCurrent = () => cardId === persist.cardId && chatId === persist.chatId;
     let oldName;
     if (isCurrent()) oldName = persist.chatMeta.name;
@@ -808,7 +821,7 @@ export const deleteChat = (cardId = persist.cardId, chatId = persist.chatId, { c
 });
 
 async function deleteCurrentChat(confirmed = false) {
-    if (!persist.chatId) { toast('这段聊天还没保存过，不用删', 'error'); return; }
+    if (!persist.chatId || persist.draft) { toast('这段聊天还没保存过，不用删', 'error'); return; }
     const n = state.chat.length;
     if (!confirmed) {
         const askedId = persist.chatId;
@@ -822,21 +835,22 @@ async function deleteCurrentChat(confirmed = false) {
     const rest = indexList(persist.index).filter(c => c.id !== oldId);
     const next = rest[0] ? await store.get(chatKey(persist.cardId, rest[0].id)) : null;
     // 先让 state 离开要删的存档（之后任何保存都不会再写回它），再把「删存档 + 改目录」放进同一次保存
+    // 删的是最后一个：进草稿（显示开场白，发消息才建档；types.js「草稿」），卡的 activeChatId 清空
     if (next) applyCardChat(currentCardRec(), next);
-    else { applyCardChat(currentCardRec(), newChatRecord(persist.cardId, card().name, new Date(), oldId), { freshChat: true }); startChat(Number($('#greeting-select').value) || 0); markGreeting(Number($('#greeting-select').value) || 0); }
-    persist.cardMeta.activeChatId = persist.chatId;
+    else { applyCardChat(currentCardRec(), newChatRecord(persist.cardId, card().name, new Date(), oldId), { freshChat: true, draft: true }); startChat(Number($('#greeting-select').value) || 0); markGreeting(Number($('#greeting-select').value) || 0); }
+    persist.cardMeta.activeChatId = next ? persist.chatId : null;
     if (persist.index) delete persist.index.chats[oldId];
     queueDelete(chatKey(persist.cardId, oldId));
     if (!await flushNow()) throw new Error('删除没能保存');
     noteChatOpened({ deleted: oldId, created: !next });   // 酒馆：CHAT_DELETED(被删的)，再按打开了另一个存档发 CHAT_CHANGED …
     redraw();
-    toast(next ? `已删除，切到「${persist.chatMeta.name}」` : '已删除；这张卡没有别的存档了，开了一个新的', 'ok');
+    toast(next ? `已删除，切到「${persist.chatMeta.name}」` : '已删除；这张卡没有别的存档了，现在显示的是开场白（发消息后才会存成新存档）', 'ok');
 }
 
 // ───────────────────────────── 角色卡操作 ─────────────────────────────
 
 /**
- * 导入一张角色卡：加一张新卡并切过去（新存档带开场白），不动任何已有的卡和存档。
+ * 导入一张角色卡：加一张新卡并切过去（0 个存档，聊天区是显示开场白的草稿，发第一条消息才建档），不动任何已有的卡和存档。
  * 同名卡已存在时问一下（页内三选一框）：「更新那张卡」= 更新那张卡的定义、保留它的存档；「另存一张」= 作为另一张卡导入；
  * 「取消」/ Esc / 点遮罩 / 后退 = 这次不导入（以前用原生 confirm 时取消等于另存一张；换成页内框后取消一律是什么都不做）。
  * 返回：真的导入 / 更新了 = true；被拒、失败、取消 = false（importer.js setCard 据此决定提示不提示「已导入」）。
@@ -883,11 +897,11 @@ export const addCard = async (parsed, avatar) => {
         return;
     }
     const now = new Date().toISOString();
+    // 新卡 0 个存档：卡记录照写，聊天区是草稿（显示开场白，发第一条消息才建档；types.js「草稿」），activeChatId 留空
     const cardRec = { id: uid(), card: parsed, avatar: avatar ?? '', createdAt: now, usedAt: now, activeChatId: null };
     const chat = newChatRecord(cardRec.id, parsed.name);
-    cardRec.activeChatId = chat.id;
     $('#greeting-select').replaceChildren();
-    applyCardChat(cardRec, chat, { freshCard: true, freshChat: true });
+    applyCardChat(cardRec, chat, { freshCard: true, freshChat: true, draft: true });
     startChat(0);
     markGreeting(0);
     await flushNow();

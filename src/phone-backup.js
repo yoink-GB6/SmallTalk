@@ -20,7 +20,7 @@
 import {
     normalizePhoneRecord, normalizeSession, normalizeChatPreset, normalizeImage, normalizeStickers, normalizeWallpaper, normalizeProfile, cleanStickerName, cleanFolderName, cleanStickerUrl,
     stickerNamer, buildPhoneIndex, phoneDoc, phoneRecordHasContent, usedImageIds, builtinPreset, WALLPAPER_SLOTS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, MAX_STICKERS,
-    normalizeChatRules, legacyRulesFrom, globalPresetId,
+    normalizeChatRules, legacyRulesFrom, globalPresetId, FIXED_BLOCKS,
 } from './phone-data.js';
 import { isGroupChat, isGroupTarget, targetSessionId, groupTarget } from './phone-kind.js';
 import { mergeHighlights } from './highlight.js';
@@ -190,12 +190,17 @@ export function canonical(v) {
     return JSON.stringify(v, (_k, x) => (isObj(x) ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x));
 }
 
-/** 聊天预设的「内容」：去掉 id、名字、时间（名字不算内容，同 RP 预设） */
+/**
+ * 聊天预设的「内容」：去掉 id、名字、时间（名字不算内容，同 RP 预设）。
+ * 条目（2026-12-08 blocks）：比顺序、每条的名字 / 内容 / 开关、占位的种类；条目自己的 id 不比（两台设备上各自加的同样内容的条目 id 不同），
+ * 只有三个固定 id（sys / traits / format，群聊里有特别的意义）算内容。旧形状的预设先经 normalizeChatPreset 迁移，所以旧备份里没改过的那套和本机迁移过的认成同一套。
+ */
 export function chatPresetSig(p) {
     const n = normalizeChatPreset(p);
     if (!n) return null;
-    const { id: _i, name: _n, createdAt: _c, updatedAt: _u, ...rest } = n;
-    return canonical(rest);
+    const { id: _i, name: _n, createdAt: _c, updatedAt: _u, blocks, ...rest } = n;
+    const sigBlocks = blocks.map(b => (b.marker ? { marker: b.marker } : { fixed: FIXED_BLOCKS[b.id] ? b.id : '', name: b.name, content: b.content, enabled: b.enabled }));
+    return canonical({ ...rest, blocks: sigBlocks });
 }
 
 /**

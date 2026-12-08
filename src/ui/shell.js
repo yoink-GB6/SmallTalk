@@ -29,13 +29,11 @@ export function renderTopbar() {
     if (document.activeElement !== nameInput) nameInput.value = state.persona.name;
     $('#manual-mode').checked = state.manual;
     paintManualBadge();
-    // 聊天用的「接口 + 模型」选择器现在在手机 Settings 的「接口」页顶部（#chat-model 仍是同一个元素，常驻 DOM）。
+    // 聊天用的「接口 + 模型」选择器现在在右侧面板「预设」页顶部（#chat-model 仍是同一个元素，常驻 DOM，见 tab-preset.js 的 modelBox）。
     // value 没变时重复调用什么也不做，不会打断正在输入的模型名
     renderModelPicker($('#chat-model'), { value: state.chatModel,
         onChange: ref => {
             state.chatModel = ref; save(); refreshHealth(); renderInspector();
-            // 接口页下面各模型行的「聊天中」高亮要跟着变（renderInspector 在焦点停在本页文本框里时会跳过，所以直接通知）
-            $('#provider-panel').dispatchEvent(new Event('st-chatmodel'));
         } });
     paintChatWarn();   // 顶栏上那个只在有问题时出现的小告警
     const greetings = [c.firstMes, ...c.alternateGreetings].filter(Boolean);

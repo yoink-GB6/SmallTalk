@@ -8,7 +8,7 @@
 // 判定：页面启动后第一次调用时探一次 GET /api/health，返回 JSON 且带布尔型 ok → server；否则 → direct。
 // 结果在这次页面生命周期内缓存。地址栏加 ?backend=direct / ?backend=server 可以强制（测试用）。
 
-import { isBuiltinId } from './openai-shared.js';
+import { isBuiltinId, GATEWAY_RETRY_MAX, gatewayGiveUpNote } from './openai-shared.js';
 
 // ───────────────────────────── 选后端 ─────────────────────────────
 
@@ -110,7 +110,7 @@ export function serializeMessages(messages) {
  *        params 只对 openai 类接口生效（见 samplerParamsFromPreset）
  * @type {import('./types.js').Generate}
  */
-export function generate(messages, { onDelta, onUsage, signal, endpoint, model, params, promptCache, usageLog } = {}) {
+export function generate(messages, { onDelta, onUsage, onRetry, signal, endpoint, model, params, promptCache, usageLog } = {}) {
   // 只有「聊天生成」（generate）报用量，记忆压缩（complete）不报：上次请求的缓存命中说的是聊天那一次。
   // usageLog === false：这次请求【不】报给 setUsageListener 登记的监听（手机聊天用：「拼装」页的「上次请求」说的是 RP，
   // 手机的请求不能把它顶掉）。调用方自己的 onUsage 照常调；两样都没有时连用量都不去取（不带 usageId）。usageLog 本身不进请求体
@@ -120,8 +120,15 @@ export function generate(messages, { onDelta, onUsage, signal, endpoint, model, 
   // 真正加不加标记由后端按接口地址和模型名判断（openai-shared.js applyPromptCache）
   const body = { messages, endpoint, model, params };
   if (promptCache === false) body.promptCache = false;
-  return post(body, { onDelta, onUsage: both, signal });
+  return post(body, { onDelta, onUsage: both, onRetry, signal });
 }
+
+let retryListener = () => {};
+/**
+ * 登记一个「RunPod 网关超时，自动重发了」的监听（tab-provider.js 用它往杂项页的日志里记一行）。参数 {attempt, total}：
+ * 接下来是第 attempt 次请求、最多 total 次。只有数字，不含 key、不含提示内容。
+ */
+export function setRetryListener(fn) { retryListener = typeof fn === 'function' ? fn : () => {}; }
 
 let usageListener = () => {};
 /**
@@ -195,14 +202,15 @@ export async function deleteEndpoint(id) {
  * 两种后端都不含 id、不含内置的 Claude Code。
  * 恢复不需要新通道：用现成的 createEndpoint({name, baseUrl, apiKey}) / updateEndpoint(id, {apiKey, models})，
  * 它们在两种后端下都是「页面把 key 交出去」的正常路径（网页版导出的带 key 备份因此也能恢复到本地服务版）。
- * @returns {Promise<{name: string, baseUrl: string, models: string[], apiKey?: string}[]>}
+ * modelCtx（可选，每个模型实际的上下文，不是秘密）有就照带。
+ * @returns {Promise<{name: string, baseUrl: string, models: string[], modelCtx?: Record<string, number>, apiKey?: string}[]>}
  */
 export async function exportEndpointsForBackup() {
   const d = await directOrNull();
   if (d) return d.exportEndpointsForBackup();
   return (await listEndpoints())
     .filter((e) => e.type === 'openai')
-    .map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models] }));
+    .map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], ...(e.modelCtx ? { modelCtx: { ...e.modelCtx } } : {}) }));
 }
 
 /** 向该接口的 /models 查询并写入缓存（服务端配置 / 浏览器存储）→ 更新后的 PublicEndpoint；失败抛 Error（缓存不动） */
@@ -239,7 +247,29 @@ export function samplerParamsFromPreset(preset) {
   return out;
 }
 
-async function post(body, { onDelta, onUsage, signal }) {
+/**
+ * 发一次生成请求；RunPod 网关超时就自动重发（规则见 openai-shared.js「RunPod 网关超时后自动重发」）。
+ * 两种后端都在这里重发：网页版由 llm-direct.js、本地版由服务端（错误 JSON 里的 gatewayRetry: true）判断「这次能不能重发」，
+ * 判断条件里已经包括「是 RunPod 的代理地址、一个字没收到、网关超时类的失败、不是用户停止」，这里只数次数。
+ * 重发 = 同一个请求体原样再发一次（key 的去向和第一次完全一样）；每次立刻发、不等。
+ * 算同一次生成：调用方只看到一个结果（「拼装」页的发送记录、用量都只有一份）；onRetry({attempt, total}) 给界面换一句「重新连接中」。
+ * 用户点停止（signal 中止）立刻停：在途的那次抛 AbortError，不再发下一次。
+ */
+async function post(body, { onDelta, onUsage, onRetry, signal } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await postOnce(body, { onDelta, onUsage, signal });
+    } catch (e) {
+      if (!e || e.gatewayRetry !== true || (signal && signal.aborted)) throw e;
+      if (attempt > GATEWAY_RETRY_MAX) throw new Error(`${e.message}\n${gatewayGiveUpNote(GATEWAY_RETRY_MAX)}`);
+      const info = { attempt: attempt + 1, total: GATEWAY_RETRY_MAX + 1 };
+      try { retryListener(info); } catch {}
+      if (onRetry) { try { onRetry(info); } catch {} }
+    }
+  }
+}
+
+async function postOnce(body, { onDelta, onUsage, signal }) {
   const d = await directOrNull();
   if (d) return d.post(body, { onDelta, onUsage, signal });
   // 用量怎么从服务端回到页面：回复正文是纯文本流，没有「消息」这种信封，往里夹东西会改变已有格式。
@@ -254,12 +284,13 @@ async function post(body, { onDelta, onUsage, signal }) {
     signal,
   });
   if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
+    let msg = `HTTP ${res.status}`, retry = false;
     try {
       const j = await res.json();
       if (j && j.error) msg = String(j.error);
+      retry = !!j && j.gatewayRetry === true;   // 服务端判断过：RunPod 网关超时、一个字没收到（server.mjs handleOpenAI）
     } catch {}
-    throw new Error(msg);
+    throw retry ? Object.assign(new Error(msg), { gatewayRetry: true }) : new Error(msg);
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder('utf-8'); // stream 模式：跨 chunk 的多字节字符不会被截坏

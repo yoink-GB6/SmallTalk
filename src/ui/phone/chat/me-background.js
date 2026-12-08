@@ -1,11 +1,12 @@
 // 「Me」→「聊天设置」（2026-11-29 以前叫「设置聊天背景」）：上面是聊天背景（预览一小块聊天画面、选图片、恢复默认），
-// 下面是「自动消息」一组（主动消息的总开关、每天问几次的范围「最少–最多」（2026-12-03）；规则见 types.js「主动消息、约定」和 docs/NOTES.md；朋友圈的三项：让好友每天刷朋友圈（开关，2026-12-03） / 发帖评论后让好友回应 / 最多保留多少条，规则见 types.js「朋友圈」）。
+// 下面是「自动消息」一组（最上面是总开关（字段仍是 auto.off），下面三个勾选：主动消息 / 日历到点 / 刷朋友圈（2026-12-08）；每天问几次的范围「最少–最多」（2026-12-03）；规则见 types.js「主动消息、约定」和 docs/NOTES.md；朋友圈的三项：让好友每天刷朋友圈（开关，2026-12-03） / 发帖评论后让好友回应 / 最多保留多少条，规则见 types.js「朋友圈」）。
 // 自动消息的两样存在 PhoneRecord.auto（当前选择：存本机、不进备份），读写走 phone-store.js setAutoSettings。
 // 聊天背景是所有好友共用的一张图（存成 'chat' 位置的壁纸）。预览直接用 #phone 上的 CSS 变量 --ph-wall-chat（wallpaper.js 维护，
 // 换图 / 恢复默认 / 恢复备份后它自己会更新），所以这里不用自己读图；没设这个变量时 var(…, none) 退成纯色底，也就是「跟随主题」的样子。
 
 import { h, toast } from '../../dom.js';
-import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, setChatRule } from '../phone-store.js';
+import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, setChatRule, setHandledUntil, phoneWriteBlocked } from '../phone-store.js';
+import { autoClock } from '../phone-auto.js';   // 循环依赖：只在函数体里用
 import { ruleOn, STICKER_HINT } from '../../../phone-data.js';
 import { TRANSFER_RULE } from '../../../phone-transfer.js';
 import { TAKEOUT_RULE } from '../../../phone-takeout.js';
@@ -14,7 +15,7 @@ import { avatarRule, groupAvatarRule } from '../../../phone-avatar.js';
 import { MOMENT_CHAT_RULE, GROUP_MOMENT_CHAT_RULE } from '../../../phone-moments.js';
 import { MEMBER_RULE } from '../../../phone-group.js';
 import { webImageRule } from '../../../phone-web.js';
-import { autoSettings, usageToday, AUTO_DAILY_MIN, AUTO_DAILY_MAX, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX } from '../../../phone-auto.js';
+import { autoSettings, autoKindOn, normalizeAutoSettings, usageToday, AUTO_DAILY_MIN, AUTO_DAILY_MAX, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX } from '../../../phone-auto.js';
 import { momentsSettingsNow, setMomentsSettings } from '../moments-store.js';
 import { fileToPhoneImage } from '../pick-image.js';
 import { applyBlocked, attempt, blockNote } from './me-common.js';
@@ -30,11 +31,34 @@ export function makeBackground() {
         h('div', { class: 'ph-me-bub them' }, '在吗？'),
         h('div', { class: 'ph-me-bub me' }, '在呢'));
     // ── 自动消息 ──
-    const autoOn = h('input', { type: 'checkbox', 'aria-label': '让好友主动给我发消息', 'data-w': '', 'data-fk': 'me-auto-on' });
+    // 总开关 + 三个勾选（2026-12-08，用户定的）：总开关沿用原来「让好友主动给我发消息」那个开关和字段 PhoneRecord.auto.off（data-fk 不变），一键全关 / 全开；
+    // 下面三个勾选各管一种：「主动消息」auto.proactive、「日历到点」auto.calendar、「刷朋友圈」auto.moments（原来的「让好友每天刷朋友圈」并成这个，data-fk 沿用 me-mom-daily）。
+    // 它们【只管这三种】（phone-gen.js phoneAutoBlocked kind）；换头像后的描述、拉人 / 移人后的接话一直开着、不给选项。
+    // 总开关关着时三个勾选和主动消息的数字项灰掉、值留着；「主动消息」没勾时它下面的数字项灰掉。「让好友回应」「最多保留多少条」不归它们管。
+    const autoOn = h('input', { type: 'checkbox', 'aria-label': '自动消息（总开关）', 'data-w': '', 'data-fk': 'me-auto-on' });
+    const proOn = h('input', { type: 'checkbox', 'aria-label': '主动消息', 'data-w': '', 'data-fk': 'me-auto-proactive' });
+    const calOn = h('input', { type: 'checkbox', 'aria-label': '日历到点', 'data-w': '', 'data-fk': 'me-auto-calendar' });
     // 每天问几次是个范围（2026-12-03）：「最多」= auto.daily（沿用原来的 data-fk）、「最少」= auto.dailyMin（今天「发了」的不到它时，问的时候不给对方「不发」的选项）
     const dailyMin = h('input', { type: 'number', class: 'ph-me-input', min: AUTO_DAILY_MIN, max: AUTO_DAILY_MAX, step: 1, 'aria-label': '每天至少真的发几次', 'data-w': '', 'data-fk': 'me-auto-daily-min' });
     const daily = h('input', { type: 'number', class: 'ph-me-input', min: AUTO_DAILY_MIN, max: AUTO_DAILY_MAX, step: 1, 'aria-label': '每天最多问几次', 'data-w': '', 'data-fk': 'me-auto-daily' });
-    autoOn.addEventListener('change', async () => { await attempt(() => setAutoSettings({ on: autoOn.checked })); syncAuto(true); });
+    /**
+     * 存一个会影响「日历到点」能不能触发的开关（总开关或日历勾选）。日历从不允许变成允许时：【先】把每个会话的「已处理到」推到现在
+     * （只往后推、不动 updatedAt），关着期间到点的事就算过去了——不然重新打开后的第一次检查会给每个有积压事项的好友各补发一次。
+     * 先推再存：推完到存之间不会有检查抢在前面按旧的「已处理到」发。写不成的那个会话照旧（最坏它补发一次）；开关没存成也无妨（推过了只会更少发）。
+     */
+    async function saveAuto(patch) {
+        const was = autoKindOn(phoneMem.record, 'calendar');
+        const will = autoKindOn({ auto: { ...(phoneMem.record?.auto ?? {}), ...('on' in patch ? { off: !patch.on } : {}), ...('calendar' in patch ? { calendar: patch.calendar } : {}) } }, 'calendar');
+        if (will && !was) {
+            const t = autoClock.now().getTime();
+            for (const id of Object.keys(phoneMem.index.sessions ?? {})) await setHandledUntil(id, t).catch(e => console.warn('[日历] 打开日历到点时「已处理到」没推成', e?.message ?? e));
+        }
+        await attempt(() => setAutoSettings(patch));
+        syncAuto(true);
+    }
+    autoOn.addEventListener('change', () => saveAuto({ on: autoOn.checked }));
+    proOn.addEventListener('change', () => saveAuto({ proactive: proOn.checked }));
+    calOn.addEventListener('change', () => saveAuto({ calendar: calOn.checked }));
     const autoNumber = (input, key) => {
         input.addEventListener('change', async () => {
             const v = input.value.trim();
@@ -47,8 +71,8 @@ export function makeBackground() {
     autoNumber(daily, 'daily');
     autoNumber(dailyMin, 'dailyMin');
     // ── 朋友圈的三项（也在「自动消息」这一组里；存在同一个 PhoneRecord.auto 上，读写走 moments-store.js）──
-    // 刷朋友圈（2026-12-03 改成开关）：开 = 每个好友每天最多一轮；data-fk 沿用原来的 me-mom-daily
-    const momDaily = h('input', { type: 'checkbox', 'aria-label': '让好友每天刷朋友圈', 'data-w': '', 'data-fk': 'me-mom-daily' });
+    // 刷朋友圈（2026-12-03 改成开关；2026-12-08 成了「自动消息」下面的第三个勾选）：开 = 每个好友每天最多一轮；data-fk 沿用原来的 me-mom-daily
+    const momDaily = h('input', { type: 'checkbox', 'aria-label': '刷朋友圈', 'data-w': '', 'data-fk': 'me-mom-daily' });
     const momReact = h('input', { type: 'checkbox', 'aria-label': '我发朋友圈 / 评论后让好友回应', 'data-w': '', 'data-fk': 'me-mom-react' });
     const momKeep = h('input', { type: 'number', class: 'ph-me-input', min: MOMENTS_KEEP_MIN, max: MOMENTS_KEEP_MAX, step: 1, 'aria-label': '朋友圈最多保留多少条', 'data-w': '', 'data-fk': 'me-mom-keep' });
     const numberInput = (input, key) => {
@@ -66,19 +90,33 @@ export function makeBackground() {
     // 今天已经问了几次（只是把 PhoneRecord.autoUsage 念出来：没收到主动消息时，能分清是「没轮到」还是「问了、对方决定不发」）
     const used = h('p', { class: 'ph-me-dim', 'data-fk': 'me-auto-used' });
     const range = h('p', { class: 'ph-me-dim', 'data-fk': 'me-auto-range' });   // 「每天最多问 N 次，其中至少 M 次要真的发」（按存下来的值现拼）
-    const autoBox = h('section', { class: 'ph-me-autobox', 'data-fk': 'me-auto' },
-        h('h3', { class: 'ph-me-label ph-me-sechead' }, '自动消息'),
-        h('label', { class: 'ph-me-field check' }, autoOn, h('span', { class: 'ph-me-label' }, '让好友主动给我发消息'),
-            h('span', { class: 'ph-me-hint' }, '开着时，每次打开这个页面（或从别处切回来）会看看有没有好友该主动找你了：轮到的角色会被问一次要不要给你发消息，'
-                + '问一次就是一次请求（花一次额度），它也可能决定不发。页面没打开时什么都不会发生。关掉后一个都不问。每个好友还可以在聊天右上角的菜单里单独关。')),
+    const masterNote = h('p', { class: 'ph-me-dim', 'data-fk': 'me-auto-master-note', hidden: true }, '总开关关着：下面灰掉的几项暂时不起作用，打开后照原来的设置恢复。');
+    // 主动消息下面的数字项（「主动消息」没勾或总开关关着时灰掉、值留着）
+    const proGroup = h('div', { 'data-fk': 'me-auto-pro-under' },
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每天最多问几次'), daily),
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '其中至少真的发几次'), dailyMin,
             h('span', { class: 'ph-me-hint' }, `问一次就是一次请求；同一个好友一天最多被问一次，和你聊过之后至少隔几个小时才会被问。今天真的发过的还不够「至少」那么多次时，被问到的好友不能选择不发。`
                 + `好友刷朋友圈时发了帖也算真的发了一次。最多 0 = 不问；至少不会超过最多。（${AUTO_DAILY_MIN}–${AUTO_DAILY_MAX}）`)),
         range,
-        used,
-        h('label', { class: 'ph-me-field check' }, momDaily, h('span', { class: 'ph-me-label' }, '让好友每天刷朋友圈'),
-            h('span', { class: 'ph-me-hint' }, '开着时，每个好友每天最多被问一次要不要发朋友圈 / 点赞 / 评论（一次一个、至少隔半小时，页面开着才会问），问一次就是一次请求（花一次额度），它也可能决定什么都不做。不占上面「每天问几次」的次数。')),
+        used);
+    // 受总开关管的三个勾选（关着时灰掉、值留着）
+    const masterGroup = h('div', { 'data-fk': 'me-auto-under' },
+        h('label', { class: 'ph-me-field check' }, proOn, h('span', { class: 'ph-me-label' }, '主动消息'),
+            h('span', { class: 'ph-me-hint' }, '每次打开这个页面（或从别处切回来）会看看有没有好友该主动找你了，轮到的角色会被问一次要不要给你发消息，'
+                + '问一次就是一次请求（花一次额度），它也可能决定不发。页面没打开时什么都不会发生。每个好友还可以在聊天右上角的菜单里单独关。')),
+        proGroup,
+        h('label', { class: 'ph-me-field check' }, calOn, h('span', { class: 'ph-me-label' }, '日历到点'),
+            h('span', { class: 'ph-me-hint' }, '日历上给好友的事到点了，那个好友会被问一次（每个好友每次最多一次请求）。没勾时事项照样记在日历里、角色在聊天里照样能订，只是到点不自动发；'
+                + '没勾期间到点的事，重新勾上后不补发。')),
+        h('label', { class: 'ph-me-field check' }, momDaily, h('span', { class: 'ph-me-label' }, '刷朋友圈'),
+            h('span', { class: 'ph-me-hint' }, '每个好友每天最多被问一次要不要发朋友圈 / 点赞 / 评论（一次一个、至少隔半小时，页面开着才会问），问一次就是一次请求（花一次额度），它也可能决定什么都不做。不占上面「每天问几次」的次数。')));
+    const autoBox = h('section', { class: 'ph-me-autobox', 'data-fk': 'me-auto' },
+        h('h3', { class: 'ph-me-label ph-me-sechead' }, '自动消息'),
+        h('label', { class: 'ph-me-field check' }, autoOn, h('span', { class: 'ph-me-label' }, '自动消息（总开关）'),
+            h('span', { class: 'ph-me-hint' }, '一键开关下面三种：主动消息、日历到点、刷朋友圈。关掉后这三种都不会自己发请求；也可以只勾其中几种。'
+                + '你自己点发送 / 重新生成 / 重试照常；你发朋友圈 / 评论后好友的回应归下面的「让好友回应」管，不受这个开关影响。')),
+        masterNote,
+        masterGroup,
         h('label', { class: 'ph-me-field check' }, momReact, h('span', { class: 'ph-me-label' }, '我发朋友圈 / 评论后让好友回应'),
             h('span', { class: 'ph-me-hint' }, '开着时，你发一条朋友圈，每个看得见它的好友会被问一次要不要点赞 / 评论，一个好友一次请求（发帖页会写明几次）；你评论好友的朋友圈，那个好友会被问一次要不要回你。关掉后你在朋友圈的操作不会发任何请求。')),
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '朋友圈最多保留多少条'), momKeep,
@@ -150,6 +188,25 @@ export function makeBackground() {
         momReact.checked = m.react;
         momDaily.checked = m.on;
         if (force || document.activeElement !== momKeep) momKeep.value = String(m.keep);
+        const s = normalizeAutoSettings(phoneMem.record?.auto) ?? {};
+        proOn.checked = s.proactive !== false;   // 勾选显示的是它自己的值（总开关关着时也照实显示，只是灰掉）
+        calOn.checked = s.calendar !== false;
+        syncMaster();
+    }
+
+    /**
+     * 灰掉：总开关关着 → 三个勾选和主动消息的数字项都灰（值留着、不能改），出一行说明；「主动消息」没勾 → 它下面的数字项灰。
+     * 其余时候能不能改照写入闸（只读 / 停止保存 / 正在恢复时灰，同 applyBlocked）
+     */
+    function syncMaster() {
+        const on = autoSettings(phoneMem.record).on;
+        const pro = on && proOn.checked;
+        masterNote.hidden = on;
+        masterGroup.style.opacity = on ? '' : '.5';
+        proGroup.style.opacity = pro || !on ? '' : '.5';   // 总开关关着时外层已经半透明，不再叠一层
+        const blocked = !!phoneWriteBlocked();
+        for (const c of [proOn, calOn, momDaily]) c.disabled = !on || blocked;
+        for (const c of [daily, dailyMin]) c.disabled = !pro || blocked;
     }
 
     input.addEventListener('change', async () => {
@@ -177,6 +234,7 @@ export function makeBackground() {
         syncRules();
         status.textContent = hasWall() ? '现在用的是你选的图片。' : '现在跟随主题（没有设置图片）。';
         applyBlocked(el);
+        syncMaster();   // 写在 applyBlocked 之后：总开关关着时那几项不被它重新放开
         if (!hasWall()) resetBtn.disabled = true;   // 没有可恢复的：灰掉（写在 applyBlocked 之后，不被它覆盖）
     }
 

@@ -17,7 +17,9 @@ import { findCodex, codexArgs, codexEnv, codexInstructions, createCodexReader, c
 import {
   FIRST_BYTE_TIMEOUT_MS, MODELS_TIMEOUT_MS, scrub, extractErrorMessage, eventErrorText,
   pickParams, toUpstreamMessages, createSseParser, contentOf, normalizeUsage, isStreamOptionsRejection, STREAM_OPTIONS, applyPromptCache, isMessageContent, hasImageContent,
+  parseModelList, parseModelCtx, isRunpodProxyUrl, gatewayRetryable, GATEWAY_FIRST_BYTE_MS, GATEWAY_SLOW_MS,
 } from './server/openai.mjs';
+import { cleanModelCtx } from './src/openai-shared.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 5178;
@@ -79,7 +81,7 @@ function readBody(req, max = MAX_BODY) {
 }
 
 // ───────── /api/generate ─────────
-const NO_ENDPOINT = '找不到这个接口（可能已被删除）：聊天用的请到手机 Settings 的「接口」页重新选，压缩用的在「记忆」页重新选。';
+const NO_ENDPOINT = '找不到这个接口（可能已被删除）：聊天用的请到右侧面板的「预设」页顶部重新选，压缩用的在「记忆」页重新选。';
 
 async function handleGenerate(req, res) {
   let body;
@@ -159,7 +161,7 @@ async function handleOpenAI(res, ep, body, raw) {
   if (missing.length) return sendJson(res, 400, { error: `接口「${scrub(ep.name, apiKey)}」还没配置好：缺${missing.join('、')}。请到手机 Settings 的「接口」页补全。` });
   // 模型名不再有服务端默认值：由使用方（顶栏 / 记忆页）在每次请求里指明
   const model = body.model;
-  if (!model) return sendJson(res, 400, { error: '没有选择模型：聊天用的请到手机 Settings 的「接口」页选，压缩用的在「记忆」页选。' });
+  if (!model) return sendJson(res, 400, { error: '没有选择模型：聊天用的请到右侧面板的「预设」页顶部选，压缩用的在「记忆」页选。' });
 
   // 聊天请求经 OpenRouter 调 anthropic/ 模型时，发送前最后一步加 1 小时缓存标记（规则见 src/openai-shared.js applyPromptCache）。
   // 页面在「拼装」页关掉开关时带 promptCache: false；没带 = 开。直通请求（记忆压缩，raw）不加。不满足条件时 messages 原样不变
@@ -170,14 +172,20 @@ async function handleOpenAI(res, ep, body, raw) {
   const payloadOf = (withUsage) => JSON.stringify({ model, messages, stream: true, ...(withUsage ? { stream_options: STREAM_OPTIONS } : {}), ...pickParams(body.params) });
   const usageId = typeof body.usageId === 'string' && USAGE_ID.test(body.usageId) ? body.usageId : null;
 
+  // RunPod 代理地址（规则见 src/openai-shared.js「RunPod 网关超时后自动重发」）：首字节超时放宽到 120 秒（让网关那 100 秒用满）；
+  // 失败时如果是「网关超时类、一个字没写给页面」，在错误 JSON 里加 gatewayRetry: true，页面（llm.js post）据此原样重发。服务端自己不重发
+  const gateway = isRunpodProxyUrl(baseUrl);
+  const fbMs = gateway ? Math.max(FIRST_BYTE_TIMEOUT_MS, GATEWAY_FIRST_BYTE_MS) : FIRST_BYTE_TIMEOUT_MS;
+  const t0 = Date.now();
+  const retryOk = (info) => gatewayRetryable({ gateway, received: false, elapsedMs: Date.now() - t0, slowMs: GATEWAY_SLOW_MS, ...info });
   // 客户端断开 → 中止上游请求（正常结束后再 abort 无副作用）
   const ac = new AbortController();
   res.on('close', () => ac.abort());
   // 只给「连接 + 等到响应头」设超时；生成本身不限时
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; ac.abort(); }, FIRST_BYTE_TIMEOUT_MS);
+  const timer = setTimeout(() => { timedOut = true; ac.abort(); }, fbMs);
   let timer2 = null;   // 重试那一次的首字节超时
-  const fail = (code, msg) => { if (!res.headersSent && !res.destroyed) sendJson(res, code, { error: msg }); else res.end(); };
+  const fail = (code, msg, retry = false) => { if (!res.headersSent && !res.destroyed) sendJson(res, code, retry ? { error: msg, gatewayRetry: true } : { error: msg }); else res.end(); };
 
   const sendUpstream = (withUsage) => fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
@@ -198,7 +206,7 @@ async function handleOpenAI(res, ep, body, raw) {
         noStreamOptions.add(baseUrl);
         clearTimeout(timer);
         timedOut = false;
-        timer2 = setTimeout(() => { timedOut = true; ac.abort(); }, FIRST_BYTE_TIMEOUT_MS);
+        timer2 = setTimeout(() => { timedOut = true; ac.abort(); }, fbMs);
         errText = null;
         up = await sendUpstream(false);
       }
@@ -207,7 +215,8 @@ async function handleOpenAI(res, ep, body, raw) {
     clearTimeout(timer2);
     clearTimeout(timer);
     if (res.destroyed) return;
-    return fail(502, timedOut ? `连接上游超时（${FIRST_BYTE_TIMEOUT_MS / 1000} 秒内没有响应），请检查接口地址和网络。` : `无法连接上游接口：${upstreamFailText(e, apiKey)}`);
+    return fail(502, timedOut ? `连接上游超时（${fbMs / 1000} 秒内没有响应），请检查接口地址和网络。` : `无法连接上游接口：${upstreamFailText(e, apiKey)}`,
+      retryOk(timedOut ? { timedOut: true } : { networkError: true }));
   }
   clearTimeout(timer); clearTimeout(timer2);
 
@@ -216,7 +225,7 @@ async function handleOpenAI(res, ep, body, raw) {
     if (errText === null) { try { text = (await up.text()).slice(0, 65536); } catch {} }
     if (up.status >= 300 && up.status < 400) return fail(502, `上游返回了重定向（HTTP ${up.status}），请检查接口地址是否正确（协议 http/https、结尾的 /v1）。`);
     const msg = extractErrorMessage(text, apiKey) || up.statusText;
-    return fail(502, `上游返回 HTTP ${up.status}${msg ? '：' + msg : ''}`);
+    return fail(502, `上游返回 HTTP ${up.status}${msg ? '：' + msg : ''}`, retryOk({ status: up.status }));
   }
 
   let started = false, stop = false, streamErr = null, usage = null;
@@ -271,7 +280,7 @@ async function handleOpenAI(res, ep, body, raw) {
     else { usage = normalizeUsage(o.usage) ?? usage; emit(contentOf(o)); }
   }
   if (started) { putUsage(usageId, usage); return res.end(); }   // 先存用量再结束响应：页面读完流立刻来取，不能取空 // 已经开始流式：出任何问题都只是结束
-  if (readErr) return fail(502, `读取上游响应失败：${upstreamFailText(readErr, apiKey)}`);
+  if (readErr) return fail(502, `读取上游响应失败：${upstreamFailText(readErr, apiKey)}`, retryOk({ networkError: true }));   // 响应头到了、一个字没收到就断了
   if (streamErr) return fail(502, `上游报错：${streamErr}`);
   return fail(502, '上游没有返回任何正文（可能只返回了推理内容，或被内容审核拦截）');
 }
@@ -418,16 +427,17 @@ async function handleEndpoints(req, res, url) {
     const text = (await up.text()).slice(0, 4 * 1024 * 1024);
     if (!up.ok) return bad(502, up.status >= 300 && up.status < 400 ? `上游返回了重定向（HTTP ${up.status}），请检查接口地址。` : `上游返回 HTTP ${up.status}：${extractErrorMessage(text, apiKey) || up.statusText}`);
     let j; try { j = JSON.parse(text); } catch { return bad(502, '上游返回的不是合法 JSON'); }
-    const list = Array.isArray(j) ? j : j && Array.isArray(j.data) ? j.data : null;
-    if (!list) return bad(502, '上游返回的格式不认识（期望 {data:[{id}]} 或数组）');
-    const ids = cleanModels(list.map((x) => (typeof x === 'string' ? x : x && typeof x.id === 'string' ? x.id : '')).map((s) => scrub(s, apiKey)));
-    ids.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const ids = parseModelList(j, apiKey);   // 和网页版同一个解析（src/openai-shared.js）
+    if (!ids) return bad(502, '上游返回的格式不认识（期望 {data:[{id}]} 或数组）');
+    const ctx = parseModelCtx(j, baseUrl, apiKey);   // 顺带记下每个模型实际开的上下文（认不出就没有），见 openai-shared.js「modelCtx」
     // 查询期间配置可能变了：重新读，只有「接口还在、地址和 key 都没变」才写缓存，否则把旧结果写进别人的配置就错了
     cfg = loadConfig(); i = known(cfg);
     if (i < 0) return sendJson(res, 404, { error: '没有这个接口（查询期间被删除了）' });
     const cur = cfg.endpoints[i];
     if (cur.baseUrl !== baseUrl || cur.apiKey !== apiKey) return sendJson(res, 409, { error: '查询期间接口的地址或 key 被修改了，请重新获取' });
     cur.models = ids.slice(0, MAX_MODELS); cur.modelsFetchedAt = new Date().toISOString();
+    const c = cleanModelCtx(ctx, cur.models);
+    if (c) cur.modelCtx = c; else delete cur.modelCtx;   // 这次没认出来 = 不再有（旧数不可信）
     if (!saveOr500(res, cfg)) return;
     return sendJson(res, 200, publicEndpoint(cur));
   } catch (e) {

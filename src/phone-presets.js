@@ -6,25 +6,32 @@
 //   defaultPresetId:  全局默认用哪一套（不写 = 'default'）
 //   会话上的 presetId: 这个会话单独选的那套（不写 = 跟全局默认）
 //
-// 文件格式（一次一套）：{type: 'smalltalk-phone-preset', version: 1, name, preset: {system, traits, format, maxBubbles, history, contextTokens, timeHint, params}}
-//   只有正文字段（PRESET_BODY_KEYS）：文字、数字、一个开关、采样参数。手机聊天预设本来就没有 key / 连接信息；导入时也只挑这几个键，别的一律丢掉。
-//   和 RP 预设（酒馆格式）不互通：别的文件一律拒收。
+// 文件格式（一次一套）：{type: 'smalltalk-phone-preset', version: 2, name, preset: {blocks, maxBubbles, history, contextTokens, timeHint, params}}
+//   （version 1 = 2026-12-08 以前：preset 里是 system / traits / format 三格文字；仍能导入，规范化时迁移成条目）
+//   只有正文字段（PRESET_BODY_KEYS）：条目、数字、一个开关、采样参数。手机聊天预设本来就没有 key / 连接信息；导入时也只挑这几个键，别的一律丢掉。
+//   另外认另一个手机聊天应用导出的聊天预设（phone-preset-import.js）。和 RP 预设（酒馆格式）不互通：别的文件一律拒收。
 
-import { normalizeChatPreset, PRESET_BODY_KEYS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME } from './phone-data.js';
+import { normalizeChatPreset, PRESET_BODY_KEYS, PRESET_LEGACY_TEXT_KEYS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME } from './phone-data.js';
 import { chatPresetSig } from './phone-backup.js';
 import { makeUniqueNamer } from './migrate.js';
+import { isNuojijiPreset, parseNuojijiPreset } from './phone-preset-import.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 export const PHONE_PRESET_FILE_TYPE = 'smalltalk-phone-preset';
-export const PHONE_PRESET_FILE_VERSION = 1;
+/** 2：preset 里是条目 blocks（2026-12-08）；1：旧的三格文字 system / traits / format（仍能导入，走同一个迁移） */
+export const PHONE_PRESET_FILE_VERSION = 2;
+const READABLE_VERSIONS = Object.freeze([1, 2]);
 export const PRESET_NAME_MAX = 40;
 
-/** 只挑正文字段（不改输入）。导出、导入、复制都只经这里拿正文 */
+/**
+ * 只挑正文字段（不改输入）。导出、导入、复制都只经这里拿正文。
+ * 旧形状的三格文字（PRESET_LEGACY_TEXT_KEYS）也挑出来：旧文件 / 旧调用交来的是它们，交给 normalizeChatPreset 迁移成条目；规范化过的预设上没有它们，所以导出不会带
+ */
 export function presetBody(p) {
     const out = {};
     if (!isObj(p)) return out;
-    for (const k of PRESET_BODY_KEYS) if (k in p) out[k] = structuredClone(p[k]);
+    for (const k of [...PRESET_BODY_KEYS, ...PRESET_LEGACY_TEXT_KEYS]) if (k in p) out[k] = structuredClone(p[k]);
     return out;
 }
 
@@ -43,23 +50,42 @@ export function presetFile(p) {
 /** 下载用的文件名：「手机聊天预设-名字.json」（名字里文件系统不认的字符换成 -） */
 export const presetFileName = name => `手机聊天预设-${String(name ?? '').replace(/[\\/:*?"<>|\r\n]+/g, '-').trim() || '未命名'}.json`;
 
-const NOT_OURS = '这不是 SmallTalk 的手机聊天预设文件（酒馆预设 / RP 预设请到右侧面板的「预设」页导入）';
+const NOT_OURS = '这不是 SmallTalk 的手机聊天预设文件，也不是能认的别的应用的聊天预设（酒馆预设 / RP 预设请到右侧面板的「预设」页导入）';
+const TAVERN = '这不是 SmallTalk 的手机聊天预设文件：它是酒馆 / RP 的预设，手机聊天不认（请到右侧面板的「预设」页导入）';
+
+/** 规范化过的预设里有几条文字条目、开着几条（导入完的提示用） */
+export function blockStats(p) {
+    const texts = (p?.blocks ?? []).filter(b => !b.marker);
+    return { count: texts.length, enabled: texts.filter(b => b.enabled).length };
+}
 
 /**
- * 读一个手机聊天预设文件。只认 {type: PHONE_PRESET_FILE_TYPE, version: 1, preset: {…}}；别的（酒馆预设、RP 预设、表情包文件、坏 JSON）一律拒收。
- * 成功 = {ok: true, name, preset: 规范化过的正文（id 先空着）}；失败 = {ok: false, error: 给人看的一句}。
+ * 读一个手机聊天预设文件。认两种：
+ *   自家的 {type: PHONE_PRESET_FILE_TYPE, version: 1 | 2, preset: {…}}（version 1 是旧的三格文字，规范化时迁移成条目）；
+ *   另一个手机聊天应用导出的聊天预设（顶层 __nuojijiChatPreset: true，phone-preset-import.js）。
+ * 别的（酒馆预设、RP 预设、表情包文件、坏 JSON）一律拒收。
+ * 成功 = {ok: true, name, preset: 规范化过的正文（id 先空着）, notes: 给人看的几句补充（可能是空数组）, count, enabled}；失败 = {ok: false, error: 给人看的一句}。
  */
 export const PRESET_FILE_MAX_BYTES = 1024 * 1024;
 export function parsePresetFile(text) {
-    // 大小上限：一套手机预设只有几段文字，正常远小于 1 MB；超了多半是选错了文件
+    // 大小上限：一套手机预设只有些文字，正常远小于 1 MB；超了多半是选错了文件
     if (typeof text !== 'string' || new Blob([text]).size > PRESET_FILE_MAX_BYTES) return { ok: false, error: '文件太大了（手机聊天预设文件不会超过 1 MB），没有导入' };
     let d;
     try { d = JSON.parse(text); } catch { return { ok: false, error: '这个文件不是 JSON' }; }
-    if (!isObj(d) || d.type !== PHONE_PRESET_FILE_TYPE || !isObj(d.preset)) return { ok: false, error: NOT_OURS };
-    if (d.version !== PHONE_PRESET_FILE_VERSION) return { ok: false, error: '手机聊天预设文件的版本不认识（可能是更新的版本导出的）' };
-    const n = normalizeChatPreset({ ...presetBody(d.preset), id: 'import' });
+    let name, raw, notes = [];
+    if (isNuojijiPreset(d)) {
+        const r = parseNuojijiPreset(d);
+        if (!r.ok) return r;
+        ({ name, preset: raw, notes } = r);
+    } else {
+        if (isObj(d) && Array.isArray(d.prompts) && (Array.isArray(d.prompt_order) || 'temperature' in d)) return { ok: false, error: TAVERN };
+        if (!isObj(d) || d.type !== PHONE_PRESET_FILE_TYPE || !isObj(d.preset)) return { ok: false, error: NOT_OURS };
+        if (!READABLE_VERSIONS.includes(d.version)) return { ok: false, error: '手机聊天预设文件的版本不认识（可能是更新的版本导出的）' };
+        name = d.name; raw = d.preset;
+    }
+    const n = normalizeChatPreset({ ...presetBody(raw), id: 'import' });
     const body = presetBody(n);
-    return { ok: true, name: cleanPresetName(d.name) || '导入的聊天预设', preset: body };
+    return { ok: true, name: cleanPresetName(name) || '导入的聊天预设', preset: body, notes, ...blockStats(n) };
 }
 
 /**

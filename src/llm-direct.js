@@ -25,6 +25,7 @@ import {
   sanitizeEndpoints, publicEndpoint, newEndpoint, patchEndpoint, parseModelList,
   scrub, extractErrorMessage, pickParams, toUpstreamMessages, createCompletionReader,
   STREAM_OPTIONS, isStreamOptionsRejection, applyPromptCache, isMessageContent,
+  parseModelCtx, cleanModelCtx, isRunpodProxyUrl, gatewayRetryable, GATEWAY_FIRST_BYTE_MS, GATEWAY_SLOW_MS,
 } from './openai-shared.js';
 
 /** IndexedDB 里存接口列表的键（不要放进 global：global 会被整体备份原样带走，key 不能走那条不加密也照样写出的路） */
@@ -34,8 +35,8 @@ export const STORE_KEY = 'endpoints';
 // 已保存的引用默认指向 claude-code，对网页版的用户来说那就是「还没选接口」（界面上的说法见 model-picker.js 的 refUnpicked）。
 export const CLAUDE_DIRECT_DETAIL = '网页版需要先添加一个 OpenAI 兼容接口';
 // 文字里带「还没选聊天用的接口」：聊天区的报错提示（chat.js showGenError）据此给出建议
-const CLAUDE_DIRECT_SEND = '还没选聊天用的接口：到手机 Settings 的「接口」页添加一个 OpenAI 兼容接口，再在页面顶部选它。';
-const NO_ENDPOINT = '找不到这个接口（可能已被删除）：聊天用的请到手机 Settings 的「接口」页重新选，压缩用的在「记忆」页重新选。';
+const CLAUDE_DIRECT_SEND = '还没选聊天用的接口：到手机 Settings 的「接口」页添加一个 OpenAI 兼容接口，再到右侧面板的「预设」页顶部选它。';
+const NO_ENDPOINT = '找不到这个接口（可能已被删除）：聊天用的请到右侧面板的「预设」页顶部重新选，压缩用的在「记忆」页重新选。';
 const BUILTIN = '这是本地版才有的内置接口，网页版里不能修改、删除或获取模型列表';
 const GONE = '没有这个接口（可能已被删除）';
 
@@ -50,6 +51,9 @@ const abortError = () => new DOMException('The operation was aborted.', 'AbortEr
  *   canWrite?: () => string|null,        返回 null = 可以写；否则是不能写的原因（只读标签页等）
  *   pageUrl?: () => string,              当前页面地址（判断 https 页面请求 http 地址的情况）
  *   firstByteTimeoutMs?: number, modelsTimeoutMs?: number,
+ *   gatewayFirstByteMs?: number,         RunPod 代理地址的首字节超时（默认 120 秒，见 openai-shared.js「RunPod 网关超时后自动重发」）
+ *   gatewaySlowMs?: number,              网络错误要等了这么久才算网关超时（默认 60 秒）
+ *   now?: () => number,                  测试用
  * }} deps
  */
 export function createDirectBackend({
@@ -59,6 +63,9 @@ export function createDirectBackend({
   pageUrl = () => globalThis.location?.href ?? '',
   firstByteTimeoutMs = DEFAULT_FIRST_BYTE_TIMEOUT_MS,
   modelsTimeoutMs = DEFAULT_MODELS_TIMEOUT_MS,
+  gatewayFirstByteMs = GATEWAY_FIRST_BYTE_MS,
+  gatewaySlowMs = GATEWAY_SLOW_MS,
+  now = () => Date.now(),
 } = {}) {
   // 不认识 stream_options 的接口（按 baseUrl）：只记在内存里（页面刷新就忘，不写存储），之后的请求不再带这个字段
   const noStreamOptions = new Set();
@@ -117,7 +124,7 @@ export function createDirectBackend({
    * 不含 id。返回新建的对象，不和存储里那份共享可变部分。
    */
   async function exportEndpointsForBackup() {
-    return (await readList()).map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], apiKey: e.apiKey }));
+    return (await readList()).map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], ...(e.modelCtx ? { modelCtx: { ...e.modelCtx } } : {}), apiKey: e.apiKey }));
   }
 
   async function deleteEndpoint(id) {
@@ -179,8 +186,9 @@ export function createDirectBackend({
     } catch (e) {
       clearTimeout(timer); cleanup();
       if (signal && signal.aborted) throw abortError();
-      if (timedOut) throw new Error(timeoutText);
-      throw new Error(networkFailText(e, url, key));
+      // gwKind：给 post 判断「是不是网关超时类的失败」用（gatewayRetryable），不进报错文字
+      if (timedOut) throw Object.assign(new Error(timeoutText), { gwKind: 'timeout' });
+      throw Object.assign(new Error(networkFailText(e, url, key)), { gwKind: 'network' });
     }
     clearTimeout(timer);
     return { res, ac, cleanup };
@@ -210,6 +218,7 @@ export function createDirectBackend({
     let j; try { j = JSON.parse(text); } catch { throw bad('上游返回的不是合法 JSON'); }
     const ids = parseModelList(j, apiKey);
     if (!ids) throw bad('上游返回的格式不认识（期望 {data:[{id}]} 或数组）');
+    const ctx = parseModelCtx(j, baseUrl, apiKey);   // 顺带记下每个模型实际开的上下文（认不出就没有），见 openai-shared.js「modelCtx」
     // 查询期间配置可能变了：同一个事务里重新读，只有「接口还在、地址和 key 都没变」才写缓存
     return mutate((list) => {
       const i = findIndex(list, id);
@@ -217,6 +226,8 @@ export function createDirectBackend({
       const cur = list[i];
       if (cur.baseUrl !== baseUrl || cur.apiKey !== apiKey) throw new Error('查询期间接口的地址或 key 被修改了，请重新获取');
       cur.models = ids; cur.modelsFetchedAt = new Date().toISOString();
+      const c = cleanModelCtx(ctx, ids);
+      if (c) cur.modelCtx = c; else delete cur.modelCtx;   // 这次没认出来 = 不再有（换了服务端 / 换了上下文，旧数不可信）
       return { list, result: publicEndpoint(cur) };
     });
   }
@@ -251,7 +262,7 @@ export function createDirectBackend({
     if (!apiKey) missing.push('API Key');
     if (missing.length) throw new Error(`接口「${scrub(ep.name, apiKey)}」还没配置好：缺${missing.join('、')}。请到手机 Settings 的「接口」页补全。`);
     const model = body.model;
-    if (!model) throw new Error('没有选择模型：聊天用的请到手机 Settings 的「接口」页选，压缩用的在「记忆」页选。');
+    if (!model) throw new Error('没有选择模型：聊天用的请到右侧面板的「预设」页顶部选，压缩用的在「记忆」页选。');
 
     // 和服务端 handleOpenAI 同一条规则：聊天请求经 OpenRouter 调 anthropic/ 模型时加缓存标记（openai-shared.js applyPromptCache），
     // promptCache: false = 「拼装」页关掉了；直通（记忆压缩）不加。不满足条件时 messages 原样不变
@@ -261,10 +272,19 @@ export function createDirectBackend({
     // 请求体：带 stream_options 才能让上游在流末尾报用量；这个接口拒绝过就不带
     const payloadOf = (withUsage) => JSON.stringify({ model, messages, stream: true, ...(withUsage ? { stream_options: STREAM_OPTIONS } : {}), ...pickParams(body.params) });
     const fail = (msg) => new Error(scrub(msg, apiKey));
+    // RunPod 代理地址（openai-shared.js「RunPod 网关超时后自动重发」）：首字节超时放宽到 120 秒；失败时判断要不要让 llm.js 自动重发。
+    // 这里只在错误对象上打一个 gatewayRetry 标记（不改报错文字），真正的重发循环在 llm.js post（两种后端共用）
+    const gateway = isRunpodProxyUrl(baseUrl);
+    const fbMs = gateway ? Math.max(firstByteTimeoutMs, gatewayFirstByteMs) : firstByteTimeoutMs;
+    const t0 = now();
+    const mark = (err, info) => {
+      if (gatewayRetryable({ gateway, received: false, aborted: !!(signal && signal.aborted), elapsedMs: now() - t0, slowMs: gatewaySlowMs, ...info })) err.gatewayRetry = true;
+      return err;
+    };
     const send = (withUsage) => upstream(`${baseUrl}/chat/completions`, {
-      method: 'POST', key: apiKey, body: payloadOf(withUsage), signal, timeoutMs: firstByteTimeoutMs,
-      timeoutText: `连接上游超时（${firstByteTimeoutMs / 1000} 秒内没有响应），请检查接口地址和网络。`,
-    });
+      method: 'POST', key: apiKey, body: payloadOf(withUsage), signal, timeoutMs: fbMs,
+      timeoutText: `连接上游超时（${fbMs / 1000} 秒内没有响应），请检查接口地址和网络。`,
+    }).catch((e) => { throw e && e.gwKind ? mark(e, { timedOut: e.gwKind === 'timeout', networkError: e.gwKind === 'network' }) : e; });
 
     const withUsage = !noStreamOptions.has(baseUrl);
     let up = await send(withUsage);
@@ -286,7 +306,7 @@ export function createDirectBackend({
       if (!res.ok) {
         const text = errText ?? await readText(res, 65536);
         const msg = extractErrorMessage(text, apiKey) || res.statusText;
-        throw fail(`上游返回 HTTP ${res.status}${msg ? '：' + msg : ''}`);
+        throw mark(fail(`上游返回 HTTP ${res.status}${msg ? '：' + msg : ''}`), { status: res.status });
       }
 
       let text = '';
@@ -310,7 +330,8 @@ export function createDirectBackend({
       if (!readErr) reader.finish();
       if (onUsage && reader.usage) { try { onUsage(reader.usage); } catch {} }   // 用量只是展示用的，回调出错不能影响回复
       if (text) return text;              // 已经开始出字：后面出任何问题都只是结束（和服务端一致）
-      if (readErr) throw fail(`读取上游响应失败：${(readErr && readErr.message) || readErr}`);
+      // 响应头到了、一个字没收到就断了（网关等不到正文掐断连接也是这个样子）：等了够久才算网关超时
+      if (readErr) throw mark(fail(`读取上游响应失败：${(readErr && readErr.message) || readErr}`), { networkError: true });
       if (reader.error) throw fail(`上游报错：${reader.error}`);
       throw fail('上游没有返回任何正文（可能只返回了推理内容，或被内容审核拦截）');
     } finally { cleanup(); }

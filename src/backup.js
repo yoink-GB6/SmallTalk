@@ -15,7 +15,7 @@
 
 import { normalizeCard, makeUniqueNamer, buildIndex, indexEntry, isLegacyGlobal, isPristineGlobal, NON_GLOBAL_KEYS, UNSAFE_KEYS, cleanBooks, cleanRegexList, cleanPresetBody } from './migrate.js';
 import { sanitizePreset, isSensitivePresetField, sensitiveCategories } from './preset-sanitize.js';
-import { normalizeBaseUrl, cleanModels, plain, LIMITS, MAX_ENDPOINTS, isBuiltinId, CLI_TYPES } from './openai-shared.js';
+import { normalizeBaseUrl, cleanModels, cleanModelCtx, plain, LIMITS, MAX_ENDPOINTS, isBuiltinId, CLI_TYPES } from './openai-shared.js';
 
 /** 内置的命令行类接口（claude-code、codex）：按 id 或类型认，规则在 openai-shared.js，和服务端、llm-direct.js、model-picker.js 同一份 */
 const isBuiltinEp = e => isObj(e) && (isBuiltinId(e.id) || CLI_TYPES.includes(e.type));
@@ -445,6 +445,9 @@ function cleanOneEndpoint(e, allowKeys) {
     if (!baseUrl || baseUrl.length > LIMITS.baseUrl) return null;
     const name = (typeof e.name === 'string' ? plain(e.name) : '').slice(0, LIMITS.name) || baseUrl.slice(0, LIMITS.name);
     const out = { name, baseUrl, models: cleanModels(e.models) };
+    // modelCtx（可选，2026-12-08）：每个模型实际开的上下文，只是数字、不是秘密；只留名单里有的模型，坏的 / 空的不带
+    const ctx = cleanModelCtx(e.modelCtx, out.models);
+    if (ctx) out.modelCtx = ctx;
     // key 只做和 newEndpoint 一样的 trim；超长的丢掉（写进接口层时也会被拒）
     if (allowKeys && typeof e.apiKey === 'string') {
         const k = e.apiKey.trim();

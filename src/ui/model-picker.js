@@ -1,4 +1,4 @@
-// 「接口 + 模型」选择器：两个联动的控件（先选接口，再选该接口的模型），「接口」页顶部（聊天）和「记忆」页（压缩）各用一个。
+// 「接口 + 模型」选择器：两个联动的控件（先选接口，再选该接口的模型），右侧面板「预设」页顶部（聊天）和「记忆」页（压缩）各用一个。
 // 接口列表来自一份共享的运行期缓存 ui.endpoints（启动时读、「接口」页每次改动后更新），
 // 所以接口页增删 / 重新获取模型后，所有还挂在页面上的选择器会跟着更新。
 // 引用指向的接口被删了 / 没就绪：不悄悄换成别的，而是在选择器上标红，发送时由服务端报错并指向「接口」页。
@@ -12,7 +12,7 @@
 // 网页版（direct）的接口列表里没有内置接口，而已保存引用的默认值就是 claude-code：这种「指向内置接口、但列表里没有它」的引用
 // 当作【还没选接口】来呈现（不说「已删除」，也不提 Claude Code），引用本身不改写——同一份数据拿回本地版照常可用。
 import { listEndpoints } from '../llm.js';
-import { isBuiltinId, CLI_TYPES } from '../openai-shared.js';
+import { isBuiltinId, CLI_TYPES, modelCtxFor } from '../openai-shared.js';
 import { h } from './dom.js';
 import { ui } from './state.js';
 import { openSettings } from './phone/phone.js';   // 警告按钮跳去手机 Settings 的「接口」页（phone.js 不导入本模块，没有循环）
@@ -67,6 +67,26 @@ export async function loadEndpoints() {
  * 列表还在读的时候不下结论（返回 false）。
  */
 export const refUnpicked = (ref) => isBuiltinId(ref?.endpoint) && !endpointById(ref.endpoint) && !endpointsLoading();
+/**
+ * 这个引用指向的模型，服务端报的【实际】上下文（接口的 modelCtx，拉模型列表时顺带记下的，见 openai-shared.js「modelCtx」）；
+ * 没有 / 接口不在 / 列表还没读回来 → null（调用方就按原规则算上限）
+ */
+export const modelCtxOf = (ref) => modelCtxFor(endpointById(ref?.endpoint)?.modelCtx, ref?.model);
+
+/**
+ * 聊天这一路「还没选接口」（添加第一个接口时据此自动选上它，tab-provider.js）：
+ *   网页版：引用指向内置接口（默认值 claude-code，网页版没有它）或指向的接口已不在列表里；
+ *   本地版：指向的接口不在列表里（被删了），或指向的是【用不了】的命令行类内置接口（默认的 claude-code 但本机没找到 claude）。
+ *   本地版里指向一个能用的 Claude Code / Codex 不算——分不清是默认值还是用户有意选的，宁可不动。
+ * 接口列表还在读 / 读失败时一律 false（不下结论）。
+ */
+export function refVacant(ref) {
+    if (ui.endpoints == null) return false;
+    const ep = endpointById(ref?.endpoint);
+    if (!ep) return true;
+    return isCli(ep) && !ep.ready;
+}
+
 /** 列表里有没有用户自己加的接口（没有 → 说「还没添加接口」） */
 const hasUserEndpoints = () => endpointList().some((e) => !isBuiltinId(e.id));
 
@@ -208,8 +228,8 @@ const memoOf = (c) => { let m = lastModels.get(c); if (!m) lastModels.set(c, m =
  * 把选择器画进 container。value 是 ModelRef；onChange(ref) 在用户改了接口或模型后调用。
  * 重复调用是廉价的：value 和接口缓存都没变就什么也不做（所以可以放心在 renderTopbar 里每次都调，不会打断浮层）。
  */
-export function renderModelPicker(container, { value, onChange, compact = false, fixAt = '#chat-model-section' }) {
-    // fixAt：告警按钮跳去 Settings「接口」页的哪个位置。默认是页顶的「聊天用的模型」（RP 的选择器）；
+export function renderModelPicker(container, { value, onChange, compact = false, fixAt = '#provider-panel' }) {
+    // fixAt：告警按钮跳去 Settings「接口」页的哪个位置。默认是接口列表（RP 的选择器已搬去右侧面板「预设」页，那里没有 Settings 的节点可跳）；
     // 手机 Me 页的选择器传 '#tab-provider'（2026-12-02：它的问题和 RP 的选择器无关，跳去 RP 那一行会让人以为得先配 RP）
     const opts = { value, onChange, compact, fixAt };
     pickers.set(container, opts);
@@ -271,7 +291,7 @@ export function renderModelPicker(container, { value, onChange, compact = false,
         compact || inPlace ? `⚠ ${problem}` : `⚠ ${problem}，请到手机 Settings 的「接口」页处理`);
     container.classList.toggle('compact', compact);
     container.classList.toggle('bad', !!problem);
-    // 「接口」页顶上那个（#chat-model，带 data-sentence）嵌在一句话里：「使用 [接口] 的 [模型]」，所以两个控件之间补一个「的」
+    // 「预设」页顶上那个（#chat-model，带 data-sentence）嵌在一句话里：「使用 [接口] 的 [模型]」，所以两个控件之间补一个「的」
     const joiner = modelCtl && container.hasAttribute('data-sentence') ? [document.createTextNode(' 的 ')] : [];
     container.replaceChildren(epSel, ...joiner, ...(modelCtl ? [modelCtl] : []), ...(warn ? [warn] : []));
 }

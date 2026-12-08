@@ -87,10 +87,14 @@ export function sanitizeEndpoints(list) {
     if (!isEndpointId(e.id) || seen.has(e.id)) continue;
     seen.add(e.id);
     const s = (k) => (typeof e[k] === 'string' ? e[k].slice(0, LIMITS[k]) : '');
-    out.push({
+    const models = cleanModels(e.models);
+    const ep = {
       id: e.id, name: plain(s('name')) || '未命名接口', type: 'openai', baseUrl: s('baseUrl').trim(), apiKey: s('apiKey').trim(),
-      models: cleanModels(e.models), modelsFetchedAt: typeof e.modelsFetchedAt === 'string' ? e.modelsFetchedAt.slice(0, 40) : null,
-    });
+      models, modelsFetchedAt: typeof e.modelsFetchedAt === 'string' ? e.modelsFetchedAt.slice(0, 40) : null,
+    };
+    const ctx = cleanModelCtx(e.modelCtx, models);   // 可选：每个模型实际开的上下文（2026-12-08），坏数据 / 空 = 不写这个字段
+    if (ctx) ep.modelCtx = ctx;
+    out.push(ep);
   }
   return out;
 }
@@ -102,8 +106,119 @@ export function publicEndpoint(e) {
     id: e.id, name: e.name, type: 'openai', baseUrl: e.baseUrl, hasKey: e.apiKey.length > 0,
     models: [...e.models], modelsFetchedAt: e.modelsFetchedAt, ready: missing.length === 0,
   };
+  if (e.modelCtx) out.modelCtx = { ...e.modelCtx };   // 不是秘密（只是数字），照原样给页面；没有就不带这个字段
   if (missing.length) out.detail = `缺少${missing.join('、')}`;
   return out;
+}
+
+// ───────── 每个模型实际开了多大的上下文（modelCtx，2026-12-08）─────────
+// 为什么：自己跑的模型（llama.cpp 的 llama-server）上下文开多大是服务端定的（runpod.sh 里每个模型一个数），
+// SmallTalk 的「上下文上限」超过它，请求必然被拒。以前要在预设里再抄一遍，用户嫌重复（"不能只有一个地方写吗"）。
+// 现在：拉模型列表时（只在原本就会拉的时机，不新增请求）顺带记下每个模型【实际开的】上下文，发送时按它的 85% 封顶（modelCtxCap）。
+// 只认「实际」的数，不认理论上限 / 训练长度（认不出就当没有，绝不猜）。来源，按顺序（2026-12-08 读 llama.cpp b12994 源码核对）：
+//   ① meta.n_ctx：llama-server 单模型模式的 /v1/models（server-context.cpp get_res_model_info：n_ctx = meta.slot_n_ctx，
+//      即每个槽实际的上下文，已按训练长度封顶）；路由模式里已经装进显卡的模型，路由会把子进程报的信息并进来（loaded_info），可能也带它。
+//   ② status.args 里的 --ctx-size N / -c N：llama-server 路由模式（server-models.cpp：status.args = 路由给这个模型拼好的子进程命令行，
+//      common/preset.cpp to_args 用长名字 --ctx-size，值是单独一项；没装进显卡的模型也有）。
+//      同时给了 --parallel N（N > 1）又没 --kv-unified 时，每个槽只分到一部分，算不准 → 当没有。-c 0（= 用模型自己的）也当没有。
+//   ③ context_length：只在接口是 OpenRouter 时认（它报的是实际可用的上限）。llama.cpp 路由模式也报 context_length，
+//      但那是 GGUF 里的训练长度（n_ctx_train），不是实际开的 → 别的主机一律不认。
+const CTX_MIN = 256, CTX_MAX = 10000000;
+/** 合法的上下文长度（整数 256..10000000；数字或纯数字串），否则 null */
+function ctxInt(v) {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*\d{1,9}\s*$/.test(v) ? Number(v) : NaN;
+  return Number.isInteger(n) && n >= CTX_MIN && n <= CTX_MAX ? n : null;
+}
+
+/** llama-server 的启动参数数组 → 实际上下文（读不准返回 null）。同一个参数出现多次以最后一次为准（和 llama.cpp 的解析一致） */
+export function ctxFromArgs(args) {
+  if (!Array.isArray(args) || args.length > 2000 || !args.every((a) => typeof a === 'string')) return null;
+  let ctx, parallel = null, unified = false;
+  for (let i = 0; i < args.length; i++) {
+    let name = args[i], val;
+    const eq = name.indexOf('=');
+    if (name.startsWith('--') && eq > 2) { val = name.slice(eq + 1); name = name.slice(0, eq); }
+    const next = () => (val !== undefined ? val : args[i + 1]);
+    if (name === '-c' || name === '--ctx-size') ctx = ctxInt(next());
+    else if (name === '-np' || name === '--parallel') parallel = Number(next());
+    else if (name === '-kvu' || name === '--kv-unified') unified = true;
+    else if (name === '-no-kvu' || name === '--no-kv-unified') unified = false;
+  }
+  if (!ctx) return null;
+  if (parallel !== null && !(Number.isInteger(parallel) && parallel <= 1) && !unified) return null;
+  return ctx;
+}
+
+/** 接口地址是不是 OpenRouter（主机 openrouter.ai 或它的子域；openrouter.ai.evil.com 不算） */
+export function isOpenRouterUrl(baseUrl) {
+  let host;
+  try { host = new URL(String(baseUrl)).hostname.toLowerCase().replace(/\.$/, ''); } catch { return false; }
+  return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+}
+
+/**
+ * /models 的响应正文 → {模型名: 实际上下文}（只含认得出的模型）；一个都没有返回 null。模型名的处理和 parseModelList 一样（过 scrub、trim）。
+ * @param {any} j
+ * @param {string} baseUrl  只用来判断是不是 OpenRouter（见上面来源 ③）
+ * @param {string} [key]
+ * @returns {Record<string, number>|null}
+ */
+export function parseModelCtx(j, baseUrl, key) {
+  const list = Array.isArray(j) ? j : j && Array.isArray(j.data) ? j.data : null;
+  if (!list) return null;
+  const openRouter = isOpenRouterUrl(baseUrl);
+  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+  const out = [];
+  for (const x of list.slice(0, MAX_MODELS * 2)) {
+    if (!isObj(x) || typeof x.id !== 'string') continue;
+    const name = scrub(x.id, key).trim();
+    if (!name || name.length > LIMITS.model) continue;
+    let c = isObj(x.meta) ? ctxInt(x.meta.n_ctx) : null;
+    if (c == null && isObj(x.status)) c = ctxFromArgs(x.status.args);
+    if (c == null && openRouter) c = ctxInt(x.context_length);
+    if (c != null) out.push([name, c]);
+  }
+  return out.length ? Object.fromEntries(out) : null;   // fromEntries 建的是自有属性（"__proto__" 这种名字也不会改原型）
+}
+
+/**
+ * 存储 / 备份 / 修改请求里的 modelCtx → 干净的小表：只留模型名单里有的名字、值是合法上下文；空 = null（不写这个字段）。绝不抛错。
+ * @param {any} raw
+ * @param {string[]} models
+ */
+export function cleanModelCtx(raw, models) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const allowed = new Set(Array.isArray(models) ? models : []);
+  const out = [];
+  for (const [k, v] of Object.entries(raw)) {
+    const c = ctxInt(v);
+    if (allowed.has(k) && c != null) out.push([k, c]);
+    if (out.length >= MAX_MODELS) break;
+  }
+  return out.length ? Object.fromEntries(out) : null;
+}
+
+/** 从一个接口的 modelCtx 里查某个模型（只认自有属性：模型名叫 constructor 之类时不会读到原型上的东西）；没有返回 null */
+export function modelCtxFor(modelCtx, model) {
+  if (!modelCtx || typeof modelCtx !== 'object' || typeof model !== 'string' || !model) return null;
+  return Object.prototype.hasOwnProperty.call(modelCtx, model) ? ctxInt(modelCtx[model]) : null;
+}
+
+/**
+ * 模型实际上下文 C → SmallTalk 该用的上限：C × 0.85 四舍五入到千（和 docs/local-model/runpod.sh 的 suggest_limit 同一个算式：
+ * (C*85/100 + 500) / 1000 * 1000，整数运算）。例：16384 → 14000，12288 → 10000，4096 → 3000。C 不合法返回 null。
+ * ×0.85 是给 token 估算误差留的余量（SmallTalk 按字节估，真实分词器常有出入）。
+ * 小上下文时四舍五入会往上跳得太多（C = 600 → 1000，比实际上下文还大）：取整后的数超过 C × 0.9 就不取整，用 floor(C × 0.85)
+ * （C ≥ 10000 时取整最多多 500，不会超过 0.9；上面几个例子都不受影响）。结果不到 MIN_CTX_CAP（256）= 当作没有（不封顶）——那么小的上下文聊不了，封了也只会让请求一楼历史都不带。
+ */
+const MIN_CTX_CAP = 256;
+export function modelCtxCap(C) {
+  const c = ctxInt(C);
+  if (!c) return null;
+  const floor85 = Math.floor(c * 85 / 100);
+  const rounded = Math.floor((floor85 + 500) / 1000) * 1000;
+  const l = rounded > 0 && rounded <= Math.floor(c * 90 / 100) ? rounded : floor85;
+  return l >= MIN_CTX_CAP ? l : null;
 }
 
 const need = (cond, msg) => { if (!cond) throw new Error(msg); };
@@ -145,6 +260,10 @@ export function patchEndpoint(cur, patch) {
   if ('baseUrl' in patch) next.baseUrl = strField(patch, 'baseUrl', normalizeBaseUrl);
   if ('apiKey' in patch) next.apiKey = strField(patch, 'apiKey', (s) => s.trim());
   if ('models' in patch) { next.models = cleanModels(patch.models, true); next.modelsFetchedAt = cur.modelsFetchedAt; }
+  // modelCtx（每个模型实际的上下文）：恢复备份时随模型名单一起写回；不合规的项悄悄丢掉（它只是个封顶用的数字，不值得报错）。
+  // 不管给没给，都只留新名单里还在的模型（手动删掉一个模型名，它的上下文也跟着没）
+  const ctx = cleanModelCtx('modelCtx' in patch ? patch.modelCtx : cur.modelCtx, next.models);
+  if (ctx) next.modelCtx = ctx; else delete next.modelCtx;
   // key 是「给某个站点的凭证」，不能跟着地址走：地址换到另一个站点（协议 + 主机 + 端口不同）时，
   // 如果这次请求没有同时给新的 key，就把旧 key 清掉，要求重新填。
   // 否则只要有什么东西能改掉 baseUrl，下一次请求就会把你的 key 当作 Bearer 发到别人的服务器上。
@@ -154,7 +273,7 @@ export function patchEndpoint(cur, patch) {
   const gaveKey = typeof patch.apiKey === 'string' && patch.apiKey.trim() !== '';
   if (site(next.baseUrl) !== site(cur.baseUrl)) {
     if (cur.apiKey && !gaveKey) next.apiKey = '';
-    if (!('models' in patch)) { next.models = []; next.modelsFetchedAt = null; }
+    if (!('models' in patch)) { next.models = []; next.modelsFetchedAt = null; delete next.modelCtx; }
   }
   return next;
 }
@@ -516,3 +635,52 @@ export function createCompletionReader(onText, key) {
     get error() { return error; },
   };
 }
+
+// ───────────────────────── RunPod 网关超时后自动重发（2026-12-08）─────────────────────────
+// 现象：在 RunPod 上自己跑模型时"经常没回复，重试几次才能说"。原因：RunPod 的 HTTP 代理（经 Cloudflare）一次请求约 100 秒
+// 没等到响应就掐断（524，也可能 502 / 504 / 522 或连接被重置）；提示很长 / 刚换模型时 llama-server 先要读很久提示才回响应头。
+// 这个 100 秒我们改不了，但 llama-server 读过的提示留在缓存里，马上再发同样的请求会从断点接着读——所以把"手动重试"自动化。
+//
+// 只对自己跑的模型做，绝不让付费接口多扣钱：下面的条件【全部】满足才重发（gatewayRetryable）——
+//   a. 接口地址的主机名以 .proxy.runpod.net 结尾（isRunpodProxyUrl，只认这一种）；
+//   b. 这次一个字的正文都没收到（收到过内容就是另一种失败，照原样处理）；
+//   c. 失败的样子是网关超时类：HTTP 502 / 504 / 522 / 524；或我们自己的首字节超时到点；
+//      或等了很久（≥ GATEWAY_SLOW_MS）之后因网络错误中断（立刻失败的断网 / 地址错不算）；
+//   d. 不是用户点了停止。
+// 最多重发 GATEWAY_RETRY_MAX 次，每次立刻发、不加等待；循环在 llm.js post（两种后端共用），这里只放判定。
+// 另外：这类主机的首字节超时放宽到 GATEWAY_FIRST_BYTE_MS（120 秒），让每次都能用满网关那 100 秒，而不是被我们自己 60 秒的超时先掐断。
+
+export const GATEWAY_RETRY_MAX = 3;
+export const GATEWAY_STATUSES = Object.freeze([502, 504, 522, 524]);
+export const GATEWAY_SLOW_MS = 60000;
+export const GATEWAY_FIRST_BYTE_MS = 120000;
+const RUNPOD_SUFFIX = '.proxy.runpod.net';
+
+/**
+ * 接口地址是不是 RunPod 的 HTTP 代理（https://<编号>-<端口>.proxy.runpod.net/...）。大小写不论、末尾的点去掉、端口不影响；
+ * proxy.runpod.net 本身、evil.proxy.runpod.net.example.com、evilproxy.runpod.net 都不算。不是合法 URL → false。
+ */
+export function isRunpodProxyUrl(baseUrl) {
+  let host;
+  try { host = new URL(String(baseUrl)).hostname.toLowerCase().replace(/\.$/, ''); } catch { return false; }
+  return host.length > RUNPOD_SUFFIX.length && host.endsWith(RUNPOD_SUFFIX);
+}
+
+/**
+ * 这次失败要不要自动重发。纯函数，判定表见上面 a–d。
+ * @param {{gateway: boolean, received?: boolean, aborted?: boolean, status?: number, timedOut?: boolean,
+ *          networkError?: boolean, elapsedMs?: number, slowMs?: number}} f
+ *   gateway = isRunpodProxyUrl(接口地址)；status = 上游回的 HTTP 状态（没回就不给）；timedOut = 我们自己的首字节超时到点；
+ *   networkError = 连接 / 读流因网络错误中断；elapsedMs = 从发出请求到失败过了多久
+ */
+export function gatewayRetryable(f) {
+  if (!f || !f.gateway || f.received || f.aborted) return false;
+  if (typeof f.status === 'number') return GATEWAY_STATUSES.includes(f.status);
+  if (f.timedOut) return true;
+  const slow = typeof f.slowMs === 'number' && f.slowMs >= 0 ? f.slowMs : GATEWAY_SLOW_MS;
+  return !!f.networkError && typeof f.elapsedMs === 'number' && f.elapsedMs >= slow;
+}
+
+/** 自动重发用完仍失败时，接在报错后面的一句说明 */
+export const gatewayGiveUpNote = (n = GATEWAY_RETRY_MAX) =>
+  `模型读提示太久，被 RunPod 的网关掐断了（已自动重试 ${n} 次）。可以把预设里的上下文上限调小，或再发一次。`;

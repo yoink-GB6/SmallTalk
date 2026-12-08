@@ -9,8 +9,8 @@
 // 和别的页一样，不整页重画：数据层写完会通知「变了」，这时如果重画，用户正点向下一个框，新框会被弄没。
 // 所以列表只在「结构」变了（增删、改名、全局默认、展开、在用的会话数）时才重画，否则只让各编辑器把数据填回没有焦点的框。
 
-import { h, toast, download } from '../../dom.js';
-import { PRESET_NUMBERS, DEFAULT_PRESET_ID, presetLibrary, globalPresetId, effectivePresetId } from '../../../phone-data.js';
+import { h, toast, download, uid } from '../../dom.js';
+import { PRESET_NUMBERS, DEFAULT_PRESET_ID, presetLibrary, globalPresetId, effectivePresetId, MARKER_LABELS, BLOCK_NAME_MAX } from '../../../phone-data.js';
 import { sessionsUsing, PRESET_FILE_MAX_BYTES } from '../../../phone-presets.js';
 import { phoneMem, saveChatPreset, deleteChatPreset, resetDefaultPreset, createChatPreset, setGlobalPreset, exportChatPreset, importChatPresetText, sessionsUsingPreset, chatPresets } from '../phone-store.js';
 import { applyBlocked, attempt, blockNote } from './me-common.js';
@@ -52,12 +52,102 @@ export function makePresetEditor(id) {
         return chain;
     }
 
-    // ── 三段文字 ──
-    function textField(key, label, hint) {
-        const ta = h('textarea', { class: 'ph-me-textarea', rows: key === 'system' ? 9 : key === 'traits' ? 7 : 5, spellcheck: false, 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
-        ta.addEventListener('change', () => save({ [key]: ta.value }, [key]));
-        fields[key] = { sync: (p, force) => { if (force || document.activeElement !== ta) ta.value = p[key]; } };
-        return h('label', { class: 'ph-me-field' }, h('span', { class: 'ph-me-label' }, label), ta, h('span', { class: 'ph-me-hint' }, hint));
+    // ── 条目列表（2026-12-08 条目式，phone-data.js「条目式预设」）──
+    // 样子照 RP「预设」页的条目列表（tab-preset.js renderPresetTab：.plist / .pitem、勾选框 = 启用、↑ ↓ 排序、✕ 删除、点名字展开编辑）。
+    // 那边的函数绑着 state.preset（当前 RP 预设），不能直接拿来用，这里照同样的交互、用同一套 class 写一份薄的。
+    // 每次开关 / 排序 / 增删 / 改名 / 改内容（离开输入框）都把整个 blocks 交给 saveChatPreset（先读「现在的」再改，排在 save 的队里）。
+    // 列表只在「结构」变了（顺序、开关、名字、空不空、展开）时重画；重画时把焦点还给原来那个框（不然用户正点向下一个框会被弄没）。
+    const openBlocks = new Set();   // 展开着的条目 id（只在内存里；默认都收起，80 条时也能用）
+    const blockList = h('div', { class: 'plist ph-me-blocklist', 'data-fk': 'me-preset-blocks' });
+    let blockShape = '';
+    /** 改条目：fn(现在的 blocks 拷贝) 返回新的 blocks */
+    const editBlocks = (fn, force = []) => save(() => ({ blocks: fn((current()?.blocks ?? []).map(b => ({ ...b }))) }), ['blocks', ...force]);
+    const move = (bid, dir) => editBlocks(list => {
+        const i = list.findIndex(b => b.id === bid), j = i + dir;
+        if (i < 0 || j < 0 || j >= list.length) return list;
+        [list[i], list[j]] = [list[j], list[i]];
+        return list;
+    });
+    const patchBlock = (bid, patch) => editBlocks(list => list.map(b => (b.id === bid ? { ...b, ...patch } : b)));
+    async function removeBlock(b) {
+        if (!await askConfirm({ title: `删除条目「${b.name || '（未命名条目）'}」？`, text: '内容会一并删掉（改的是这一套本身，所有用它的会话一起变）。', ok: '删除' })) return;
+        openBlocks.delete(b.id);
+        await editBlocks(list => list.filter(x => x.id !== b.id));
+    }
+    function addBlock() {
+        const nb = { id: uid(), name: '新条目', content: '', enabled: true };
+        openBlocks.add(nb.id);
+        // 加在「聊天记录」占位前面（进第一条 system，最常见的用法）；要放到后面可以再往下移
+        editBlocks(list => { const at = list.findIndex(b => b.marker === 'history'); list.splice(at < 0 ? list.length : at, 0, nb); return list; });
+    }
+    const markerHint = {
+        profile: '程序在这里放世界书；预设里没有「开头设定」这条时，还会先放一段出厂的角色介绍（角色卡、你的资料）。只能移动。',
+        rules: '程序在这里放搜图、日历、换头像、转账、外卖、群成员、朋友圈的规则和表情清单（开关在「聊天设置」→「规则」）。只能移动。',
+        history: '它上面的条目拼成最前面的系统提示；下面的条目放在聊天记录之后（每次请求的最后一条系统说明里）。只能移动。',
+    };
+    function blockRow(b, i, n) {
+        // 到头了的箭头标 data-off：applyBlocked 放开 data-w 之后再灰回去（见 sync）
+        const arrow = (fk, label, off, dir) => h('button', { class: 'ghost', type: 'button', title: label, 'data-w': '', 'data-fk': fk, ...(off ? { 'data-off': '' } : {}), disabled: off, onclick: () => move(b.id, dir) }, dir < 0 ? '↑' : '↓');
+        const arrows = [arrow('me-preset-block-up', '上移', i === 0, -1), arrow('me-preset-block-down', '下移', i === n - 1, 1)];
+        if (b.marker) {
+            // class 别叫 ph-me-block：那是「现在不能改」说明条的 class，applyBlocked 会把它藏起来、清空
+            return h('div', { class: 'pitem ph-me-pblock marker', 'data-fk': 'me-preset-block', 'data-bid': b.id, 'data-marker': b.marker },
+                h('header', null, h('span', { class: 'name', title: markerHint[b.marker] }, MARKER_LABELS[b.marker]), h('span', { class: 'badge' }, '占位'), ...arrows));
+        }
+        const isOpen = openBlocks.has(b.id);
+        const section = !b.content.trim();   // 空内容 = 分节标题（别的应用里的用法），不出字
+        const toggle = () => { if (openBlocks.has(b.id)) openBlocks.delete(b.id); else openBlocks.add(b.id); renderBlocks(true); };
+        const item = h('div', { class: `pitem ph-me-pblock${b.enabled ? '' : ' disabled'}${section ? ' section' : ''}${isOpen ? ' open' : ''}`, 'data-fk': 'me-preset-block', 'data-bid': b.id },
+            h('header', null,
+                h('input', { type: 'checkbox', checked: b.enabled, 'aria-label': '启用', 'data-w': '', 'data-fk': 'me-preset-block-on', onchange: e => patchBlock(b.id, { enabled: e.target.checked }) }),
+                // 名字只当文字显示（导入的别人的预设也一样，不当 HTML）
+                h('span', { class: 'name', role: 'button', tabindex: 0, 'aria-expanded': String(isOpen), 'data-fk': 'me-preset-block-name', onclick: toggle,
+                    onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } }, b.name || '（未命名条目）'),
+                section ? h('span', { class: 'badge' }, '空') : null,
+                ...arrows,
+                h('button', { class: 'ghost', type: 'button', title: '删除条目', 'data-w': '', 'data-fk': 'me-preset-block-del', onclick: () => removeBlock(b) }, '✕')));
+        if (isOpen) {
+            const title = h('input', { type: 'text', class: 'ph-me-input', value: b.name, maxlength: BLOCK_NAME_MAX, 'aria-label': '条目名', 'data-w': '', 'data-fk': 'me-preset-block-title', 'data-bid': b.id });
+            title.addEventListener('change', () => patchBlock(b.id, { name: title.value }));
+            const ta = h('textarea', { class: 'ph-me-textarea', rows: 6, spellcheck: false, 'aria-label': `${b.name || '条目'}的内容`, 'data-w': '', 'data-fk': 'me-preset-block-text', 'data-bid': b.id });
+            ta.value = b.content;
+            ta.addEventListener('change', () => patchBlock(b.id, { content: ta.value }));
+            const note = b.id === 'traits' ? '群聊里这条原样带上（不换 {{char}} 这类占位符），所以写「你」「对方」。'
+                : b.id === 'sys' || b.id === 'format' ? '群聊里这条的位置换成程序写的群版本（这里的内容和开关只管私聊）。' : '';
+            item.append(h('div', { class: 'body' }, title, ta, note ? h('span', { class: 'ph-me-hint' }, note) : null));
+        }
+        return item;
+    }
+    /** 画条目列表。force：不管结构变没变都重画（展开 / 收起时） */
+    function renderBlocks(force = false) {
+        const p = current();
+        if (!p) return;
+        const shape = JSON.stringify([...openBlocks, '|', ...p.blocks.map(b => (b.marker ? b.id : [b.id, b.name, b.enabled, !b.content.trim()]))]);
+        if (force || shape !== blockShape) {
+            blockShape = shape;
+            const a = document.activeElement;
+            const keep = a && blockList.contains(a) ? { fk: a.dataset.fk, bid: a.dataset.bid ?? a.closest('[data-bid]')?.dataset.bid, s: a.selectionStart, e: a.selectionEnd } : null;
+            blockList.replaceChildren(...p.blocks.map((b, i) => blockRow(b, i, p.blocks.length)));
+            if (keep?.fk) {
+                const again = [...blockList.querySelectorAll(`[data-fk="${keep.fk}"]`)].find(x => (x.dataset.bid ?? x.closest('[data-bid]')?.dataset.bid) === keep.bid);
+                if (again) { again.focus(); try { if (keep.s != null) again.setSelectionRange(keep.s, keep.e); } catch { /* 勾选框没有选区 */ } }
+            }
+            blocked();
+            return;
+        }
+        // 结构没变：只把内容填回没有焦点的框
+        for (const ta of blockList.querySelectorAll('[data-fk="me-preset-block-text"]')) {
+            const b = p.blocks.find(x => x.id === ta.dataset.bid);
+            if (b && document.activeElement !== ta) ta.value = b.content;
+        }
+    }
+    fields.blocks = { sync: () => renderBlocks() };
+    function blocksField() {
+        return h('div', { class: 'ph-me-field ph-me-blockfield' },
+            h('span', { class: 'ph-me-label' }, '条目'),
+            h('span', { class: 'ph-me-hint' }, '从上到下就是拼进提示的顺序；勾选框 = 启用，点名字展开编辑。条目里可以用 {{char}}（角色名）、{{user}}（你的名字）、{{description}}、{{personality}}、{{scenario}}、{{persona}} 和其他酒馆宏，还有 {{maxBubbles}}（换成下面「一次最多几条」的数字）。内容空着的条目不发（可以当分节标题）。'),
+            blockList,
+            h('div', { class: 'ph-me-btnrow' }, h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-preset-block-add', onclick: addBlock }, '＋ 新增条目')));
     }
 
     // ── 整数 ──
@@ -111,9 +201,7 @@ export function makePresetEditor(id) {
     }
 
     const el = h('div', { class: 'ph-me-preset-editor', 'data-fk': 'me-preset-editor', 'data-id': id },
-        textField('system', '系统提示', '给模型的开场设定：它是谁、对方是谁。可用占位符：{{char}}（角色名）、{{user}}（你的名字）、{{description}}、{{personality}}、{{scenario}}、{{persona}}；其他酒馆宏也照常替换。'),
-        textField('traits', '性子和习惯', '私聊和群聊都会带上，紧跟在上面那段后面：角色懂多少、有没有脾气、留不留意时间之类。群里是好几个角色，所以这里写「你」和「对方」，不要用 {{char}}、{{user}}。留空 = 不带。'),
-        textField('format', '怎么回', '告诉模型怎么回：发短消息、一行一条。只认一个占位符：{{maxBubbles}}（换成下面「一次最多几条」的数字）。'),
+        blocksField(),
         // 总长度上限（contextTokens）没有输入框（2026-11-29 用户定的）：它只是个很大的保险丝，和上面的「气泡数」不该一起管
         h('div', { class: 'ph-me-group' }, intField('maxBubbles', '一次最多几条', '对方一次最多回几条短消息')),
         boolField('timeHint', '带上现在的时间', '在最后加一句现在是几月几日几点（放在最后，不会让接口的缓存失效）。'),
@@ -126,7 +214,12 @@ export function makePresetEditor(id) {
         const p = current();
         if (!p) return;
         for (const [key, f] of Object.entries(fields)) f.sync(p, forceKeys.includes(key));
+        blocked();
+    }
+    /** 「现在不能改」时灰掉；到头了的排序箭头（data-off）一直灰着 */
+    function blocked() {
         applyBlocked(el);
+        for (const b of el.querySelectorAll('[data-off]')) b.disabled = true;
     }
     sync();
     return { el, sync };
@@ -153,7 +246,12 @@ export function makePreset() {
         const r = await attempt(async () => importChatPresetText(await file.text()));
         if (!r) return;
         if (r.dup) toast(`已经有一样的「${r.name}」了，没有重复导入`);
-        else { open.add(r.preset.id); toast(r.renamed ? `已导入，名字撞了，叫「${r.preset.name}」` : `已导入「${r.preset.name}」`); }
+        else {
+            open.add(r.preset.id);
+            // 「导入了 N 条（开着 M 条）」+ 补充（回复长度沿用默认、正则没导入……）；新的一套只是加进库里，不切换任何会话
+            const head = r.renamed ? `已导入，名字撞了，叫「${r.preset.name}」` : `已导入「${r.preset.name}」`;
+            toast([`${head}：${r.count} 条（开着 ${r.enabled} 条）`, ...(r.notes ?? [])].join('；'));
+        }
         sync();
     });
 
@@ -161,7 +259,7 @@ export function makePreset() {
         const p = await attempt(() => createChatPreset());
         if (p) { open.add(p.id); sync(); }
     } }, '新建');
-    const importBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-preset-import', title: '导入从 SmallTalk 手机里导出的聊天预设文件（.json）；酒馆 / RP 预设不认', onclick: () => fileInput.click() }, '导入');
+    const importBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-preset-import', title: '导入从 SmallTalk 手机里导出的聊天预设文件（.json），也认别的手机聊天应用导出的聊天预设；酒馆 / RP 预设不认', onclick: () => fileInput.click() }, '导入');
 
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'preset' }, note,
         h('p', { class: 'ph-me-dim' }, '每个会话用哪套，在聊天右上角菜单的「聊天预设」里选；没单独选过的会话用标着「全局默认」的那套。改完离开输入框就保存，改的是那一套本身，所有用它的会话一起变。'),
@@ -202,7 +300,7 @@ export function makePreset() {
                 ? btn('me-preset-reset', '恢复出厂', async () => {
                     if (!await askConfirm({ title: '把默认聊天预设恢复成出厂的样子？', text: '你改过的内容会丢掉，用它的会话都会跟着回到出厂的文字。', ok: '恢复出厂' })) return;
                     await attempt(() => resetDefaultPreset());
-                    editors.get(p.id)?.sync(['system', 'traits', 'format', 'maxBubbles', 'timeHint', 'history', ...[...PARAMS_MAIN, ...PARAMS_MORE].map(x => `p-${x[0]}`)]);
+                    editors.get(p.id)?.sync(['blocks', 'maxBubbles', 'timeHint', 'history', ...[...PARAMS_MAIN, ...PARAMS_MORE].map(x => `p-${x[0]}`)]);
                     sync();
                 }, { danger: true, disabled: !chatPresets().some(x => x.id === DEFAULT_PRESET_ID) })
                 : btn('me-preset-delete', '删除', async () => {

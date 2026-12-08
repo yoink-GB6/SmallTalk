@@ -11,6 +11,7 @@
 //   - 生成开始时记下会话 id；写回时按 id 走 phone-store.js（事务里读最新的记录、接在末尾），不管现在打开的是哪个会话、RP 那边在干什么。
 //   - 写回的规矩：一个字没收到（出错 / 马上停止）或回复切完是空的 → 什么都不写，用户的气泡留着，可以空发送或重新生成；
 //     收到了内容（正常结束、中途停止、流到一半出错）→ 收到的全部留下（同 RP「停止时留下收到的部分」）。
+//     自动请求例外（2026-12-08）：出错（含总超时）就什么都不写——自动请求失败在界面上什么都不出现。
 //   - 重新生成（2026-11-29 改的）：发请求之前【不删】旧的一批，只记下它们的 id；拼提示时从历史里去掉；
 //     按上一条的规矩真要写回时，在同一次写里删掉旧的、接上新的（phone-store.js appendReply 的 replaceIds）。什么都不写的情况下旧回复和收藏原样都在。
 // 用户量：generate 带 usageLog: false，手机的请求不顶掉「拼装」页「上次请求」那一行（那是 RP 的）。
@@ -52,13 +53,13 @@ import { phoneTimeText } from '../../phone-auto.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds, ruleOn as presetRuleOn } from '../../phone-data.js';
 import { isPhotoMessage, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
-import { appointOn, isSkipBubble, autoSettings } from '../../phone-auto.js';
+import { appointOn, isSkipBubble, autoSettings, autoKindOn } from '../../phone-auto.js';
 import { parseCalendarMark, calendarPromptNote } from '../../phone-calendar.js';
 import { calMem, ensureCalendarLoaded } from './calendar-store.js';   // 循环依赖：只在函数体里调用
 import { searchWebImage, webSourcesNow } from './web-image.js';
 import { avatarNoteDue, avatarChangedNote, pickAvatarAction, recentUserPhoto, avatarDescMessages, AVATAR_DESC_PARAMS, descFromReply } from '../../phone-avatar.js';
 import { dataUrlToAvatarImage, webHitToAvatarImage } from './avatar-image.js';
-import { endpointById, endpointsLoading, endpointsUnavailable, refProblem } from '../model-picker.js';
+import { endpointById, endpointsLoading, endpointsUnavailable, refProblem, modelCtxOf } from '../model-picker.js';
 import { fetchWebPages } from './web-page.js';
 import { state, persist, ui } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc, existingCardIds } from './phone-store.js';
@@ -145,8 +146,20 @@ export function armAutoTimeout(ctl) {
 
 // ───────────────────────────── 「手机现在能不能发自动请求」和「占住手机」（2026-12-07 收成一份） ─────────────────────────────
 // 以前 phone-auto.js（baseGate / gate）、memberChangeBlocked、moments-gen.js（回应清单的等待 + momentsRequest）、头像描述各写一遍，条件不完全一样。
-// 现在都调下面两个；各处只是选项不同（要不要查主动消息的总开关、有没有额外条件）。用户亲手发的 phoneReply 不走 phoneAutoBlocked
+// 现在都调下面两个；各处只是选项不同（属于「自动消息」的哪一种 kind、有没有额外条件）。用户亲手发的 phoneReply 不走 phoneAutoBlocked
 // （它只查写入闸和手机自己的忙碌标记：RP 正在生成时手机照样能发，是用户定的）。
+
+/** 总开关关着时 phoneAutoBlocked 给的原因（日志 / 测试看；测试按「总开关」三个字认） */
+export const AUTO_MASTER_OFF = '自动消息的总开关关着';
+
+/**
+ * 自动请求失败时记的那一行（2026-12-08，用户定的「自动请求失败界面上什么都不出现」）：只进 console，报错文字最多前 200 字。
+ * 报错文字来自 llm.js / 服务端，本来就不带 key（它们各自抹过）；这里不带提示内容。
+ */
+export function logAutoFail(what, error) {
+    const t = String(error ?? '').replace(/\s+/g, ' ').trim();
+    console.warn(`[自动请求] ${what}没成（不重试、界面上不提示）：${t.length > 200 ? `${t.slice(0, 200)}…` : t}`);
+}
 
 /** 有没有「忙」：手机正在回复 / 有用户消息在排队 / RP 正在生成 / RP 正在切换存档。不忙 = null。这几样都是「等一会儿就好」的 */
 export function phoneBusyReason() {
@@ -158,18 +171,27 @@ export function phoneBusyReason() {
 
 /**
  * 现在能不能发一个【自动】请求（主动消息、日历到点、朋友圈、成员变动后的接话、头像描述）：能 = null，否则是原因（只给日志 / 测试看）。
- * 顺序固定：写入闸（只读 / 停止保存 / 正在恢复）→ 忙（phoneBusyReason）→ [master] 主动消息的总开关 → [extra] 调用方的额外条件 → 手机用的模型。
- * @param {{master?: boolean, extra?: () => (string|null)}} [o]
- *   master：要不要查主动消息的总开关（主动消息 / 日历 / 接话要；朋友圈、头像描述不归它管）；
+ * 顺序固定：写入闸（只读 / 停止保存 / 正在恢复）→ 忙（phoneBusyReason）→ [kind] 自动消息的开关 → [extra] 调用方的额外条件 → 手机用的模型。
+ * @param {{kind?: 'proactive'|'calendar'|'moments'|null, extra?: () => (string|null)}} [o]
+ *   kind（2026-12-08）：这条路径属于「自动消息」的哪一种——Me →「聊天设置」最上面的总开关（PhoneRecord.auto.off）+ 下面三个勾选（auto.proactive / calendar / moments）
+ *     只管这三种：主动消息传 'proactive'、日历到点传 'calendar'、刷朋友圈的每日轮传 'moments'。
+ *     不受它们管的传 null（默认）：头像描述、群成员变动后的接话（都是用户自己换头像 / 拉人直接引起的）、用户发帖 / 评论后好友的回应（归「让好友回应」）；
  *   extra：额外条件（在查模型之前），返回原因或 null。
  */
-export function phoneAutoBlocked({ master = false, extra = null } = {}) {
+export function phoneAutoBlocked({ kind = null, extra = null } = {}) {
     return phoneWriteBlocked()
         ?? phoneBusyReason()
-        ?? (master && !autoSettings(phoneMem.record).on ? '主动消息的总开关关着' : null)
+        ?? (kind ? autoKindBlocked(kind) : null)
         ?? (extra ? extra() : null)
         ?? phoneModelProblem();
 }
+
+/** 这一种自动请求被开关挡住的原因（总开关优先说）；允许 = null */
+function autoKindBlocked(kind) {
+    if (!autoSettings(phoneMem.record).on) return AUTO_MASTER_OFF;
+    return autoKindOn(phoneMem.record, kind) ? null : `「${AUTO_KIND_LABEL[kind] ?? kind}」没勾`;
+}
+const AUTO_KIND_LABEL = { proactive: '主动消息', calendar: '日历到点', moments: '刷朋友圈' };
 
 /**
  * 占住手机（整个手机同一时间只有一个请求）：设 phoneGen 的忙碌标记 / 会话 id / AbortController，按需挂总超时。
@@ -346,6 +368,8 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     const avatarNoteAt = avatarNoteDue(profile, session);
     if (avatarNoteAt) args.avatarNote = avatarChangedNote(profile.avatarDesc);
     const modelRef = phoneModelRef(phoneMem.record, state.chatModel);
+    const mctx = modelCtxOf(modelRef);   // 模型在服务端实际的上下文（有就让 buildPhonePrompt 按 85% 封顶，没有 = 请求不变）
+    if (mctx) args.modelCtx = mctx;
     // 自动请求不带图（图只在用户发它的那一次请求里给模型看；自动请求不是那一次）
     const fresh = new Set(freshMsgs.filter(isPhotoMessage).map(m => m.image));
     if (fresh.size) {
@@ -404,9 +428,10 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
     // 用户亲手发的请求【故意】只查写入闸和手机自己的忙碌标记、不走 phoneAutoBlocked：RP 生成 / 切存档时手机照样能发（用户定的）。
     if (phoneGen.busy) return { ok: false, added: 0, replaced: 0, error: '手机里正在回复，等这次结束再发', notes: [] };
     // 自动请求（opts.auto：主动消息 / 日历 / 成员变动后的接话）：调用方已经查过 phoneAutoBlocked（phone-auto.js gate / memberChangeBlocked），
-    // 但查完到这里之间有 await（落盘计数、读会话），这里紧挨着占手机之前再查一次（2026-12-07，只会更保守：期间 RP 开始生成 / 总开关被关 = 这次不发）
+    // 但查完到这里之间有 await（落盘计数、读会话），这里紧挨着占手机之前再查一次（2026-12-07，只会更保守：期间 RP 开始生成 / 开关被关 = 这次不发）。
+    // 主动消息、日历各查自己那一种的开关（2026-12-08）；接话（'member'）不受「自动消息」的开关管（这个群自己的开关由 memberChangeBlocked 查过）
     if (auto) {
-        const why = phoneAutoBlocked({ master: true });
+        const why = phoneAutoBlocked({ kind: auto.kind === 'proactive' || auto.kind === 'calendar' ? auto.kind : null });
         if (why) return { ok: false, added: 0, replaced: 0, error: why, notes: [] };
     }
     // 自动请求：总超时（见 AUTO_TIMEOUT_MS）。超时 = abort，下面按「出错」处理（error 换成 AUTO_TIMEOUT_ERROR）；finally 里 release（disarm、清忙碌标记、通知排队）
@@ -461,6 +486,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
             else if (!aborted) error = scrubImageData(e?.message ?? String(e));
             if (error && prompt.photos) error = photoErrorHint(error);
         }
+        // 自动请求（主动消息 / 日历 / 成员变动后的接话）出错（含总超时）：流到一半收到的也【不写】（2026-12-08，用户定的「自动请求失败界面上什么都不出现」：
+        // 半截气泡 + 顶部通知就是一种冒出来的失败）。不影响花费：请求已经发过了，计数照旧算用掉、不重试。用户亲手发的仍按「收到多少存多少」
+        if (auto && error) return { ok: false, added: 0, replaced: 0, error, notes };
         // 结束（或停止 / 出错）：收到多少存多少。最后一行也算写完了（不带 partial）
         const split = splitReply(text, opts);
         // 模型回的 [不发] 行（含全角括号）去掉：自动请求里只剩它 = 不想发，下面按「什么都不写」走，但不算出错；
@@ -529,12 +557,13 @@ export const phoneModelProblem = () => modelProblem(phoneModelRef(phoneMem.recor
 /**
  * 群里加人 / 移人之后，那一次「让成员接话」的请求现在能不能发（2026-12-03）：能 = null，否则是原因（只记日志，不打扰用户）。
  * 通知条不管这里，照写；这里不行 = 这次不发、不排队、不补发。条件同自动请求的「不发」：只读 / 停止保存 / 正在恢复、手机或 RP 正在生成 / 切换存档、
- * 主动消息的总开关或这个群的「主动消息」开关关着（用户关了 = 不想它们自己说话）、手机用的模型没配好。不算每日主动消息次数。
+ * 这个群的「主动消息」开关关着（用户关了 = 不想它们自己说话）、手机用的模型没配好。不算每日主动消息次数。
+ * 2026-12-08（用户定的）：【不归「自动消息」的总开关和三个勾选管】——拉人 / 移人是用户自己的动作直接引起的，一直开着、界面上不给选项（线上版本以前受总开关管）。
+ * 失败（2026-12-08）：只记 console（chat-room.js startReply），收到的半截也不写（phoneReply 里自动请求出错不写）。
  * @param {Object} session   规范化过的群会话
  */
 export function memberChangeBlocked(session) {
     return phoneAutoBlocked({
-        master: true,
         extra: () => (!isGroupChat(session) ? '不是群聊' : null) ?? (session.autoMsg === false ? '这个群的主动消息关着' : null),
     });
 }
@@ -558,6 +587,7 @@ export const AVATAR_DESC_WAIT_MS = 120000;
  *   - 一次换头像最多一次请求：发之前先把「这张头像问过了」写进个人资料（phone-store.js markAvatarAsked，写成功才发）；已经问过 / 头像又换了 = 不发。
  *     只有换头像那一下会调到这里，启动 / 刷新时不会补问，所以刷新、崩溃都不会重发；
  *   - 手机或 RP 正在生成 / 切存档、有用户消息在排队（phoneBusyReason）：每秒看一次，等它们结束（最多 AVATAR_DESC_WAIT_MS），等不到就放弃这一次（不再问，没有描述）；
+ *   - 不受「自动消息」的总开关管（2026-12-08）；
  *   - 不发：只读 / 停止保存 / 正在恢复、手机用的模型没配好、这个接口不能看图（phone-photo.js canSeeImages）、图读不出来（判断同别的自动请求，phoneAutoBlocked）；
  *   - 和别的自动请求一样（2026-12-07）：发的时候占住手机（phoneGen.busy，claimPhone）——这期间别的自动请求不发、用户发的消息进排队、结束后排着的接上；
  *     总超时 AUTO_TIMEOUT_MS（测试可用 autoLimits.timeoutMs 改短），到点 abort、当失败；写入权被顶走时一并 abort；
@@ -567,7 +597,7 @@ export const AVATAR_DESC_WAIT_MS = 120000;
  * @returns {Promise<'done'|'skipped'|'failed'>}
  */
 export function describeMyAvatar(avatarId) {
-    const p = runDescribe(avatarId).catch(e => { console.warn('[头像] 描述没写成（不重试）', scrubImageData(e?.message ?? String(e))); return 'failed'; });
+    const p = runDescribe(avatarId).catch(e => { logAutoFail('头像描述', scrubImageData(e?.message ?? String(e))); return 'failed'; });
     avatarDescWork = p;
     p.finally(() => { if (avatarDescWork === p) avatarDescWork = null; });
     return p;
@@ -580,7 +610,8 @@ async function runDescribe(avatarId) {
     const prof = phoneMem.record?.profile;
     if (!avatarId || prof?.avatar !== avatarId || prof.avatarAsked === avatarId) return 'skipped';
     const ref = phoneModelRef(phoneMem.record, state.chatModel);
-    // 和别的自动请求同一个判断（2026-12-07）：写入闸 + 忙 + 模型；外加这个接口要能看图。不归主动消息的总开关管（用户自己换的头像）
+    // 和别的自动请求同一个判断（2026-12-07）：写入闸 + 忙 + 模型；外加这个接口要能看图。
+    // 不归「自动消息」的总开关和三个勾选管（2026-12-08 用户定的：换头像是用户自己的动作直接引起的，一直开着、界面上不给选项）
     if (phoneAutoBlocked({ extra: () => (ref && !canSeeImages(ref.endpoint) ? '这个接口不能看图' : null) })) return 'skipped';
     // 占住手机（2026-12-07，以前不占：它在跑时自动检查 / 排队 / 朋友圈回应都看不见它，可能同时再发一个）：查完到这里没有 await。
     // 占着时用户发的消息照常写、回复进排队（replyQueue），release 里的 phoneWentIdle 让排着的接上。总超时同别的自动请求（AUTO_TIMEOUT_MS），到点 abort、当失败。
@@ -598,7 +629,7 @@ async function runDescribe(avatarId) {
             });
         } catch (e) {
             // 超时 / 被停（写入权被顶走）/ 出错：没有描述，不重试（已经记了「问过」，不会再发）
-            console.warn('[头像] 描述没写成（不重试）', claim.timedOut() ? AUTO_TIMEOUT_ERROR : scrubImageData(e?.message ?? String(e)));
+            logAutoFail('头像描述', claim.timedOut() ? AUTO_TIMEOUT_ERROR : scrubImageData(e?.message ?? String(e)));
             return 'failed';
         }
         const desc = descFromReply(text);

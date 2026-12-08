@@ -9,7 +9,10 @@
 //   - 请求一律走 phone-gen.js phoneReply（opts.auto），不另写发请求的代码：同一个模型、同一套 key 规矩。
 //   - 朋友圈的自动轮次（2026-11-29，types.js「朋友圈」；2026-12-03 起每个好友每天最多一轮、没有总轮数，两轮之间至少 30 分钟）也并在这次检查里（第 3 步，在日历事项和主动消息之后）：每次检查最多一轮、轮到谁在本地定
 //     （phone-moments.js roundCandidates），先把轮次落盘（moments-store.js bumpRoundCount）再发（moments-gen.js runMomentsRound）。
-//     【主动消息的总开关不管它】（用户定的）：总开关关着时只跳过第 1、2 步；朋友圈自己的开关 = auto.moments 设 0（「聊天设置」里的开关）。其余「不检查」的条件（只读、忙、模型没配好）照样挡它。
+//   - 「自动消息」的开关（2026-12-08，用户定的）：总开关（auto.off）+ 三个勾选——主动消息（auto.proactive）、日历到点（auto.calendar）、刷朋友圈（auto.moments，以前「总开关不管朋友圈」）。
+//     总开关关着 = 整次检查什么都不做、什么都不写；某个勾选没勾 = 只跳过那一步，另两步照常。头像描述、拉人移人后的接话不归这些开关管（不在这里）。
+//     其余「不检查」的条件（只读、忙、模型没配好）照样挡它们。
+//   - 自动请求失败（2026-12-08）：界面上什么都不出现（不写气泡——phoneReply 里自动请求出错连半截都不写——、不通知、不 toast、不亮红点），只记一行 console（phone-gen.js logAutoFail）。
 //   - 每天的次数是范围「最少–最多」（2026-12-03）：「问」的池子只有主动消息（上限 auto.daily，计 autoUsage.used，先落盘再发）；
 //     「发了」（autoUsage.sent）由主动消息写入气泡、刷朋友圈那一轮真的发了帖各 +1（写入之后记，写失败无所谓；只点赞评论、回应用户的帖子都不算）。今天 sent < dailyMin 时主动消息的说明用强制版
 //     （phone-auto.js proactiveNote force：不给 [不发] 选项）；模型仍回 [不发] / 空就照常不写，算问过没发，不重试。朋友圈和日历不占「问」的次数。
@@ -21,10 +24,10 @@
 import { endpointsLoading, onEndpointsChange } from '../model-picker.js';
 import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, bumpAutoUsage, bumpAutoSent, setHandledUntil } from './phone-store.js';
 import { calMem, ensureCalendarLoaded } from './calendar-store.js';
-import { phoneReply, phoneAutoBlocked } from './phone-gen.js';
+import { phoneReply, phoneAutoBlocked, logAutoFail, AUTO_MASTER_OFF } from './phone-gen.js';
 import { momMem, ensureMomentsLoaded, bumpRoundCount } from './moments-store.js';
 import { runMomentsRound, reactionsBusy } from './moments-gen.js';
-import { roundCandidates, momentsSettings } from '../../phone-moments.js';
+import { roundCandidates } from '../../phone-moments.js';
 import { isShowingSession } from './chat/chat-app.js';
 import { roomRefresh, noticeFor } from './chat/chat-room.js';
 import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
@@ -32,7 +35,7 @@ import { showPhoneNotice } from './chat/chat-notify.js';
 import { cardInfo, themAvatarUrl } from './chat/chat-ui.js';
 import { previewOf } from '../../phone-data.js';
 import {
-    autoSettings, remainingToday, proactiveCandidates, simulatedAt, lastActivityAt, proactiveNote, forceToday, AUTO_RECHECK_MS,
+    autoSettings, autoKindOn, AUTO_KINDS, remainingToday, proactiveCandidates, simulatedAt, lastActivityAt, proactiveNote, forceToday, AUTO_RECHECK_MS,
 } from '../../phone-auto.js';
 import { dueSessions, dueFor, handledAt, dueBubbleAt, calendarDueNote, CAL_PER_CHECK, calendarHeld } from '../../phone-calendar.js';
 
@@ -50,14 +53,11 @@ export const lastAutoCheck = () => last;
 export const autoIdle = () => !running;
 
 /**
- * 现在能不能自动发一个请求（不看主动消息的总开关）：能 = null，否则是原因。每个请求之前都查一遍。
- * 朋友圈的轮次只看它（2026-11-29：主动消息的总开关不管朋友圈）；主动消息和日历事项再加上总开关（gate）。
- * 判断本身在 phone-gen.js phoneAutoBlocked（2026-12-07 收成一份：只读 / 停止保存 / 正在恢复、手机正忙、用户消息在排队、RP 生成 / 切存档、模型没配好）。
+ * 现在能不能自动发这一种请求：能 = null，否则是原因。每个请求之前都查一遍。kind = 'proactive' | 'calendar' | 'moments'。
+ * 2026-12-08 起三样都看「自动消息」的总开关 + 各自的勾选（以前朋友圈的轮次不看总开关）。
+ * 判断本身在 phone-gen.js phoneAutoBlocked（2026-12-07 收成一份：只读 / 停止保存 / 正在恢复、手机正忙、用户消息在排队、RP 生成 / 切存档、开关、模型没配好）。
  */
-const baseGate = () => phoneAutoBlocked();
-const OFF = '主动消息的总开关关着';
-/** 主动消息 / 日历事项的请求之前：baseGate + 总开关 */
-const gate = () => phoneAutoBlocked({ master: true });
+const gate = kind => phoneAutoBlocked({ kind });
 
 /**
  * 现在有哪些会话能进轮换（会话 id；按目录算，不用把会话整条读出来）：私聊好友 + 群聊（2026-11-30 拉群：群整体当一个会话加入同一个轮换、共用每日次数）。
@@ -79,7 +79,7 @@ async function sendAuto(id, auto) {
     let r;
     try { r = await p; } catch (e) { r = { ok: false, added: 0, error: e?.message ?? String(e) }; }
     try { roomRefresh(); } catch (e) { console.error(e); }   // 忙完了：发送键恢复
-    if (r.error) console.warn(`[主动消息] ${auto.kind === 'calendar' ? '日历事项' : '主动消息'}的请求没成（不重试）：${r.error}`);
+    if (r.error) logAutoFail(auto.kind === 'calendar' ? '日历事项的请求' : '主动消息的请求', r.error);   // 失败界面上什么都不出现（2026-12-08）：只这一行 console
     if (r.added > 0 && !isShowingSession(id)) notify(id, r.added).catch(() => {});
     return { kind: auto.kind, sessionId: id, added: r.added ?? 0, skipped: !!r.skipped, ...(r.error ? { error: r.error } : {}) };
 }
@@ -104,25 +104,25 @@ async function doCheck({ now, rand, reason }) {
     try {
         await ensurePhoneLoaded();
         const stop = why => { out.stop = why; return out; };
-        let why = baseGate();
+        let why = phoneAutoBlocked();   // 只读 / 忙 / 模型没配好……
         if (why) return stop(why);
+        // 「自动消息」的总开关（2026-12-08，管这次检查里的全部三步）关着 / 三个勾选都没勾：什么都不做、什么都不写（计数、「已处理到」、朋友圈轮次都不动）
+        if (!autoSettings(phoneMem.record).on) return stop(AUTO_MASTER_OFF);
+        if (!AUTO_KINDS.some(k => autoKindOn(phoneMem.record, k))) return stop('主动消息、日历到点、刷朋友圈都没勾');
         const ids = chatIds();
         if (!ids.length) return stop('一个好友都没有');
-        // 主动消息的总开关关着、朋友圈的轮次也是 0（或今天用完了）：什么都不用做
-        const autoOn = autoSettings(phoneMem.record).on;
         await ensureMomentsLoaded();
-        const momentsWanted = momentsSettings(phoneMem.record).on;   // 开着 = 每个好友每天最多一轮（今天还有没有没轮到的，roundCandidates 自己算）
-        if (!autoOn && !momentsWanted) return stop(`${OFF}，朋友圈的自动轮次也关着`);
+        const momentsWanted = autoKindOn(phoneMem.record, 'moments');   // 总开关 +「刷朋友圈」勾选（auto.moments）；开着 = 每个好友每天最多一轮（roundCandidates 自己算）
         const cardIds = await existingCardIds();
         const load = async () => (await Promise.all(ids.map(id => getSession(id).catch(() => null)))).filter(Boolean);
         const skip = () => new Set(ids.filter(id => isShowingSession(id)));   // 正显示在屏幕上的好友这次跳过（用户正看着 / 正在打字）
-        if (autoOn) {
+        {
             const r = await proactivePart({ out, clock, random, load, skip, cardIds });
             if (r) return stop(r);
         }
         // ── 3. 朋友圈的一轮（2026-11-29，types.js「朋友圈」）：每次检查最多一轮、轮到谁在本地定；先把轮次落盘再发；它的回复不触发任何别的请求 ──
         if (momentsWanted) {
-            if ((why = baseGate())) return stop(why);
+            if ((why = gate('moments'))) return stop(why);
             if (reactionsBusy()) return out;   // 用户刚发的帖子还在一个一个等回应：这次不轮（下次检查再说）
             const t = clock();
             const pick = roundCandidates(await load(), { now: t, phoneRecord: phoneMem.record, moments: momMem.record, cardIds })[0];
@@ -142,7 +142,7 @@ async function doCheck({ now, rand, reason }) {
 }
 
 /**
- * 检查里的第 1、2 步：日历上到点的事、主动消息判断（总开关开着才走到这里）。返回 null = 做完了（往下走朋友圈）；字符串 = 停下整次检查的原因。
+ * 检查里的第 1、2 步：日历上到点的事、主动消息判断（总开关开着才走到这里；每发一个之前 gate 再查一次）。返回 null = 做完了（往下走朋友圈）；字符串 = 停下整次检查的原因。
  */
 async function proactivePart({ out, clock, random, load, skip, cardIds }) {
     let why;
@@ -150,10 +150,11 @@ async function proactivePart({ out, clock, random, load, skip, cardIds }) {
     const triggered = new Set();   // 这次检查里因事项发过请求的好友：同一次检查里不再问它主动消息（一个好友一次检查最多一次请求）
     try { await ensureCalendarLoaded(); } catch (e) { console.warn('[日历] 读不出来，这次不看到点的事', e?.message ?? e); }
     const events = () => calMem.record?.events ?? [];
-    if (events().length) {
+    // 「日历到点」勾选没勾（2026-12-08）：这一步整个跳过、不推进「已处理到」（重新勾上时由界面先把它推到现在，关着期间到点的不补发，见 me-background.js）
+    if (autoKindOn(phoneMem.record, 'calendar') && events().length) {
         let sent = 0;
         for (const d of dueSessions(events(), await load(), { now: clock(), record: phoneMem.record, cardIds, skip: skip(), max: CAL_PER_CHECK })) {
-            if ((why = gate())) return why;
+            if ((why = gate('calendar'))) return why;
             if (sent >= CAL_PER_CHECK) break;
             if (isShowingSession(d.sessionId)) continue;   // 正看着这个会话：这次不插进去、也不推进（之后用户发了消息，事项自然算已结束）
             // 前面的请求花了点时间：按现读的会话再算一次（期间用户可能发了消息 = 已经越过了）
@@ -172,12 +173,12 @@ async function proactivePart({ out, clock, random, load, skip, cardIds }) {
         }
     }
 
-    // ── 2. 主动消息判断：轮到谁在本地定；先记次数（落盘）再发 ──
+    // ── 2. 主动消息判断：轮到谁在本地定；先记次数（落盘）再发。「主动消息」勾选没勾（2026-12-08）时 remainingToday = 0，整步跳过 ──
     if (remainingToday(phoneMem.record, clock()) <= 0) return null;
     const skipNow = () => new Set([...skip(), ...triggered]);
     const order = proactiveCandidates(await load(), { now: clock(), record: phoneMem.record, cardIds, skip: skipNow() });
     for (const s0 of order) {
-        if ((why = gate())) return why;
+        if ((why = gate('proactive'))) return why;
         if (remainingToday(phoneMem.record, clock()) <= 0) break;
         // 前面的请求花了点时间：按现读的会话再确认一次资格（期间用户可能回了消息 / 关了开关）
         const s = await getSession(s0.id).catch(() => null);

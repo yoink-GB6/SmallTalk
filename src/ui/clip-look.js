@@ -40,7 +40,8 @@ import { cardKey, chatKey } from '../migrate.js';
 import { formatMessage, isFrontend, LOOK_STYLE_PREFIX, THEME_ALIAS_VARS } from '../render.js';
 import { normalizeAuthorNote } from '../author-note.js';
 import { chatDoc, mapFloor, rawToVisible, visibleHighlights } from '../highlight.js';
-import { allScripts, macroContext, displayMapFor } from './pipeline.js';   // 循环依赖：只在函数体里调用
+import { allScripts, macroContext, displayMapFor, displaySplit } from './pipeline.js';   // 循环依赖：只在函数体里调用
+import { paintReasoning } from './reasoning-block.js';   // 楼层里「思考」的折叠块（叶子模块）
 import { collectText, makeRange, SKIP } from './highlight-ui.js';         // 同上
 import { chatSurfaceColor, floorLayerColor } from './topbar-tint.js';                     // 这个模块不导入任何东西
 
@@ -138,10 +139,12 @@ function renderFloor(chatId, data, floor) {
     const key = `${chatId}/${floor}`;
     const hit = src.renders.get(key);
     // 楼数也比：楼数变了楼层深度就变（显示正则的 minDepth / maxDepth 看它）
-    if (hit && hit.sig === sig && hit.content === msg.content && hit.len === data.messages.length) return hit;
+    // 开头的思考（pipeline.js displaySplit）：「杂项」页的开关变了也要重画
+    const split = displaySplit(msg);
+    if (hit && hit.sig === sig && hit.content === msg.content && hit.len === data.messages.length && hit.split.offset === split.offset) return hit;
     const dm = displayMapFor(msg, floor, { chat: data.messages, scripts, ctx: data.ctx });
     const html = formatMessage(dm.text, { stylePrefix: LOOK_STYLE_PREFIX });
-    const out = { sig, content: msg.content, len: data.messages.length, html, dm, fm: null, visible: null };
+    const out = { sig, content: msg.content, len: data.messages.length, html, dm, fm: null, visible: null, split };
     src.renders.set(key, out);
     return out;
 }
@@ -179,7 +182,7 @@ function rootVarsFor(host) {
  * 和聊天区同样的 class（不带 mesid 等酒馆属性、没有操作按钮），所以同一套样式规则生效。静态：前端卡换占位，媒体不自动播。
  * 返回 {mes, body}
  */
-function buildFloor(html, msg) {
+function buildFloor(html, msg, split = null) {
     const tpl = document.createElement('template');
     tpl.innerHTML = html;   // <template> 的内容是惰性文档：这一步不执行、不加载任何东西
     const root = tpl.content;
@@ -194,10 +197,12 @@ function buildFloor(html, msg) {
     body.style.contain = 'paint';
     body.style.isolation = 'isolate';
     body.append(root);
-    const mes = h('div', { class: 'mes clip-look-mes', 'data-role': msg.role === 'user' ? 'user' : 'assistant' },
-        h('div', { class: 'mes_block' },
-            h('div', { class: 'mes_head' }, h('span', { class: 'mes_name' }, String(msg.name ?? ''))),
-            body));
+    const block = h('div', { class: 'mes_block' },
+        h('div', { class: 'mes_head' }, h('span', { class: 'mes_name' }, String(msg.name ?? ''))),
+        body);
+    const mes = h('div', { class: 'mes clip-look-mes', 'data-role': msg.role === 'user' ? 'user' : 'assistant' }, block);
+    // 开头的思考：和聊天区同一个折叠块，收起着（整楼 inert，点不开——要看思考回聊天里看）
+    if (split) paintReasoning(block, split);
     mes.inert = true;   // 整楼只读：里面的按钮 / 链接 / 表单 / details 都点不着、拿不到焦点
     return { mes, body };
 }
@@ -225,7 +230,7 @@ async function mount(el, chatId, hl, onFail) {
     let r = null;
     try { r = data && renderFloor(chatId, data, floor); } catch (e) { console.warn('原貌：渲染失败', e?.message ?? e); }
     if (!r) { el.remove(); onFail?.(); return; }   // 那一楼不在了 / 对不上：不出原貌，调用方退回纯文字行
-    const { mes, body } = buildFloor(r.html, data.messages[floor]);
+    const { mes, body } = buildFloor(r.html, data.messages[floor], r.split);
     for (const [n, v] of rootVarsFor(el.parentElement ?? el)) el.style.setProperty(n, v);
     el.replaceChildren(mes);
     // 窗口底色（用户定的顺序）：① 这一楼自己画出来的卡的层（这张卡自己的正则 / <style> 给大块上的底色，非当前卡也跟它自己的走）；

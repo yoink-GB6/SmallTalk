@@ -6,7 +6,8 @@ import { generate, samplerParamsFromPreset } from '../llm.js';
 import { $, h, toast } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, card, save, preset, persist, STOPPED_TEXT, highlightsAfterEdit, highlightsAfterDelete, highlightsAfterTruncate, clearChatHighlights } from './state.js';
-import { macroContext, permanentRegex, displayText, computePrompt, displayDepth, hiddenSummary } from './pipeline.js';
+import { macroContext, permanentRegex, displayText, displaySplit, computePrompt, displayDepth, hiddenSummary } from './pipeline.js';
+import { paintReasoning } from './reasoning-block.js';   // 楼层里「思考」的折叠块（叶子模块）
 import { ensureMemories, renderMemoryIfActive } from './memory.js';
 import { invalidateTurnAt, markTurnEdited, turnReplyIndex, isHidden, setHidden, invalidateBeforeTruncate } from '../memory-fold.js';
 import { restoreActive } from './backup.js';   // 循环依赖（backup.js 经 archive.js 间接导入本文件）：只在函数体里调用
@@ -35,6 +36,30 @@ export function startChat(greetingIndex = 0) {
     renderAll();
 }
 
+// ───────────────────────────── 点名字那一行折叠这一楼 ─────────────────────────────
+// 只是样式：给 .mes 加 / 去 class mes-folded，style.css 用它把正文和脚注行 display:none 掉。DOM 不拆（前端卡 iframe 不销毁、不重载），
+// 状态不存任何地方——行节点只活在页面里，刷新 / 切存档 / 删楼整体重画后都是展开的。流式生成、滚动跟随不受影响（正文照常往里写，只是看不见）。
+function toggleFold(row) {
+    const folded = row.classList.toggle('mes-folded');
+    const head = $('.mes_head', row);
+    if (head) head.setAttribute('aria-expanded', String(!folded));
+    // 操作按钮组只有一份节点：折叠时挪到名字行右侧（脚注行被藏了），展开时挪回脚注行；节点本身不换，onclick / data-fk / 焦点都跟着走
+    const acts = $('.mes_actions', row);
+    const foot = $('.mes_foot', row);
+    if (acts && head && foot) (folded ? head : foot).append(acts);
+}
+function foldClick(e) {
+    // 点的是楼层号 / 「已隐藏」标记 / 里面的按钮，或者正在拖选文字：不折叠
+    if (e.target.closest('.mes_idx, .mes_hidden_tag, button, a, input')) return;
+    if (!getSelection()?.isCollapsed) return;
+    toggleFold(e.currentTarget.closest('.mes'));
+}
+function foldKey(e) {
+    if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    toggleFold(e.currentTarget.closest('.mes'));
+}
+
 export function renderChat() {
     const box = $('#chat');
     // 这一批楼层属于哪个存档：按钮和前端卡 iframe 都绑着它，存档换了就失效（见 archive.js 开头的不变式 3）
@@ -56,27 +81,27 @@ export function renderChat() {
             // 左右两侧，我们的在正文下面一行，放外面反而会被美化给 .mes 设的 flex 横排挤到旁边去。
             // 楼层内的元素一律按 class 在 row 里找（$('.mes_text', row) 之类），不按 children 下标找，所以多一层不影响代码
             row = h('div', { class: 'mes' }, h('div', { class: 'mes_block' },
-                h('div', { class: 'mes_head ch_name' },
+                h('div', { class: 'mes_head ch_name', role: 'button', tabindex: '0', 'aria-expanded': 'true', title: '点这一行折叠 / 展开这一楼（只是样式，不保存）', onclick: foldClick, onkeydown: foldKey },
                     h('span', { class: 'mes_name name_text' }),
                     h('span', { class: 'mes_idx' }),
                     // 隐藏楼层的标记（酒馆是一个幽灵图标 .mes_ghost，title「This message is invisible for the AI」）。用文字，不依赖图标字体
                     h('span', { class: 'mes_hidden_tag', 'data-fk': 'mes-hidden-tag', hidden: true, title: '这一楼已隐藏：留在记录里、能看能改，但不会发给模型' }, '已隐藏'),
-                    h('span', { class: 'mes_actions mes_buttons' },
-                        h('button', { class: 'ghost', title: '编辑', onclick: () => editMessage(i, epoch) }, '✎'),
-                        // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
-                        h('button', { class: 'ghost mes_hide_btn', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }),
-                        h('button', { class: 'ghost', 'data-fk': 'mes-hide-upto', title: '隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）', onclick: () => hideUpTo(i, epoch) }, '隐藏至此'),
-                        h('button', { class: 'ghost', title: '删除这一楼及之后', onclick: () => deleteFrom(i, epoch) }, '✕'),
-                    ),
                 ),
                 h('div', { class: 'mes_text' }),
-                // 脚注行：左下角「重新生成」（只在最后一楼显示），右边是候选箭头
+                // 脚注行：左边「重新生成」（只在最后一楼显示）和候选箭头，右边是这一楼的操作按钮（编辑 / 隐藏 / 隐藏至此 / 删除；原来在名字那一行的右侧，2026-12 挪下来）
                 h('div', { class: 'mes_foot' },
                     h('button', { class: 'ghost mes_regen', 'data-fk': 'mes-regen', type: 'button', title: '重新生成', 'aria-label': '重新生成', hidden: true, onclick: () => regenerate(i, epoch) }, '↻'),
                     h('div', { class: 'mes_swipes', hidden: true },
                         h('button', { class: 'ghost swipe_left', title: '上一个候选（第一个时绕回最后一个）', onclick: () => swipe(i, -1, epoch) }, '◀'),
                         h('span', { class: 'swipes_counter swipes-counter' }),
                         h('button', { class: 'ghost swipe_right', title: '下一个候选', onclick: () => swipe(i, 1, epoch) }, '▶'),
+                    ),
+                    h('span', { class: 'mes_actions mes_buttons' },
+                        h('button', { class: 'ghost', title: '编辑', onclick: () => editMessage(i, epoch) }, '✎'),
+                        // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
+                        h('button', { class: 'ghost mes_hide_btn', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }),
+                        h('button', { class: 'ghost', 'data-fk': 'mes-hide-upto', title: '隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）', onclick: () => hideUpTo(i, epoch) }, '隐藏至此'),
+                        h('button', { class: 'ghost', title: '删除这一楼及之后', onclick: () => deleteFrom(i, epoch) }, '✕'),
                     ),
                 ),
             ));
@@ -103,6 +128,11 @@ export function renderChat() {
         updateSwipeControls(row, i);
         if (row.classList.contains('editing')) return;
 
+        // 回复开头的思考：拆出来画成 .mes_text 上方收起的折叠块（reasoning-block.js；规则 pipeline.js displaySplit）。正在流式的楼由 generateReply 自己画。
+        // 放在下面「显示内容没变就不动」之前：只改了思考、正文没变时也要更新折叠块
+        if (!row.classList.contains('streaming')) {
+            try { paintReasoning($('.mes_block', row), displaySplit(msg)); } catch (e) { console.error(e); }
+        }
         let text;
         try { text = displayText(msg, i); } catch (e) { console.error(e); text = msg.content; }
         if (ui.rendered.get(i) === text) return;   // 显示内容没变就不动，iframe 不用重建
@@ -276,7 +306,12 @@ const nearEnd = box => box.scrollHeight - box.scrollTop - box.clientHeight <= FO
 function watchChatScroll(box) {
     if (watchedBox === box) return;
     watchedBox = box;
-    box.addEventListener('scroll', () => { following = nearEnd(box); lastTop = box.scrollTop; lastHeight = box.scrollHeight; }, { passive: true });
+    box.addEventListener('scroll', () => {
+        // 程序刚滚到底（scrollChatToEnd / followChatToEnd）时 scroll 事件要等下一帧才派发，那时新一楼的占位可能已经长出来了：位置没变（还是程序设的 lastTop）
+        // 就说明不是用户动的，不能按"现在离底多远"改判成不跟随（否则刚发完消息、占位楼一出现就丢了跟随；每楼的脚注行常驻后占位楼更高，这个问题才露出来）
+        if (box.scrollTop === lastTop) return;
+        following = nearEnd(box); lastTop = box.scrollTop; lastHeight = box.scrollHeight;
+    }, { passive: true });
 }
 
 /** 明确的定位动作（发送、切存档、编辑 / 删楼之后、刚打开页面）：无条件滚到底，并恢复跟随 */
@@ -419,6 +454,11 @@ export function fitInput() {
 export async function send() {
     // switching：archive.js 正在切换卡 / 存档（中间有异步读写）。这时发出的消息会落进即将被换掉的那个存档，干脆不让发
     if (ui.busy || ui.switching) return;
+    // 草稿（还没存档的新对话，types.js「草稿」）：只读 / 停止保存时发出去也建不了档，直接拒绝（别让人以为聊上了）
+    if (persist.draft && (persist.readOnly || persist.stopped)) {
+        toast(persist.stopped ? STOPPED_TEXT : '这个标签页是只读的（见页面顶上的说明）：这里发不了消息，也开不了新存档', 'error');
+        return;
+    }
     const text = $('#send_textarea').value.trim();
     // 酒馆 Generate('normal')：第一件事就发 GENERATION_STARTED（~4299），然后 sendMessageAsUser 把用户消息放进聊天、
     // 发 MESSAGE_SENT(楼层号)、画出来、发 USER_MESSAGE_RENDERED(楼层号)（~5917）
@@ -445,7 +485,7 @@ export function showGenError(message) {
     $('#gen-error-text').textContent = text;
     // 网页版专属的几条放最前面（网页版的报错和建议里都不提 Claude Code / Codex：网页版根本没有它们）
     $('#gen-error-hint').textContent = /还没选聊天用的接口|还没选接口/.test(text)
-        ? '到手机 Settings 的「接口」页添加一个 OpenAI 兼容接口，再在页面顶部的「聊天用的模型」里选它。'
+        ? '到手机 Settings 的「接口」页添加一个 OpenAI 兼容接口，再到右侧面板的「预设」页顶部选它。'
         : /不允许网页直接访问/.test(text)
             ? '这个接口可能不允许网页直连；可以换一个接口，或改用压缩包版。'
         // Codex 没登录（报错文字来自 server/cli-codex.mjs 的 explainCodexError）
@@ -454,13 +494,13 @@ export function showGenError(message) {
         : /找不到 codex|SMALLTALK_CODEX/.test(text)
             ? '没找到 Codex：先安装 OpenAI 的 Codex CLI 并运行 codex login，然后重启本地服务；或者先换一个接口 / 用「手动模式」。'
             : /HTTP 404/.test(text) && /model/i.test(text)
-                ? '这个模型在该接口上不可用，到手机 Settings 的「接口」页顶部换一个模型。'
+                ? '这个模型在该接口上不可用，到右侧面板「预设」页顶部换一个模型。'
         : /safeguards flagged|usage policy|legal\/aup/i.test(text)
         ? '这是模型一侧拒绝了这次请求的内容，不是程序出错。常见原因是预设里的条目；可以在右侧面板的「预设」页关掉部分条目后重试，或换一个预设。'
         : /找不到 claude|SMALLTALK_CLAUDE/.test(text)
             ? '模型桥没找到 claude 可执行文件。可以先开手机 Settings 里的「手动模式」。'
             : /找不到这个接口|还没配置好|没有选择模型/.test(text)
-                ? '到手机 Settings 的「接口」页检查这个接口（地址 / API Key 是否填全、接口是否还在），再在「接口」页顶部的「聊天用的模型」里重新选一个模型，然后点「重新生成」。'
+                ? '到手机 Settings 的「接口」页检查这个接口（地址 / API Key 是否填全、接口是否还在），再到右侧面板「预设」页顶部重新选一个模型，然后点「重新生成」。'
             : '可以点「重新生成」再试一次；拼好的内容在右侧「拼装」页，也可以用「手动模式」。';
     $('#gen-error').hidden = false;
 }
@@ -519,28 +559,35 @@ export async function generateReply({ swipe = false, type = null, started = fals
     const row = $('#chat').children[index];
     const body = $('.mes_text', row);
     row.classList.add('streaming');
+    followChatToEnd();   // 占位楼刚长出来：发送那一下已滚到底的话，把它也带进视野（不等第一个片段）
     setBusy(true);
     ui.abort = new AbortController();
     let streamed = '';
     let received = false; // 回复（或中断时收到的那部分）写进了聊天：结束时给脚本发 MESSAGE_RECEIVED
     let removedAt = -1;   // 失败后删掉的占位原来在第几楼（finally 里决定渲染缓存作废多少）
     let aborted = false, errored = false;
-    if (target) { unmountMessage(body); body.innerHTML = '…'; }   // 旧候选里可能有前端卡 iframe，先释放；酒馆这时也先显示「...」
+    const block = $('.mes_block', row);
+    if (target) { unmountMessage(body); body.innerHTML = '…'; paintReasoning(block, { reasoning: '' }); }   // 旧候选里可能有前端卡 iframe，先释放；酒馆这时也先显示「...」；旧候选的思考块拿掉
     try {
         const wire = prompt.messages.map(({ role, content, name }) => (name ? { role, content, name } : { role, content }));
         const full = await generate(wire, {
             signal: ui.abort.signal,
-            // 聊天模型 = 「接口」页顶部选的「接口 + 模型」。接口被删了也照发：服务端会报错并指向「接口」页，不会悄悄换别的接口
+            // 聊天模型 = 右侧面板「预设」页顶部选的「接口 + 模型」。接口被删了也照发：服务端会报错并指向「接口」页，不会悄悄换别的接口
             endpoint: state.chatModel.endpoint,
             model: state.chatModel.model || undefined,   // claude-code 下 '' = 默认模型，不传
             params: samplerParamsFromPreset(preset()),   // 只有 openai 类接口会用；claude-code 忽略
             promptCache: state.promptCache !== false,     // 「拼装」页的开关；只有 OpenRouter + anthropic/ 模型才真的加标记
+            // RunPod 网关超时、llm.js 自动重发时：占位楼里换一句轻提示（只画在界面上，不写进 msg；一个字都还没收到才会重发）
+            onRetry: ({ attempt, total }) => { if (!streamed) body.textContent = `模型还在读提示，重新连接中（${attempt}/${total}）…`; },
             onDelta: (soFar) => {
                 streamed = soFar;
                 emitStreamToken(soFar);   // STREAM_TOKEN_RECEIVED(到目前为止的全文)，最多 100ms 一次（script-host.js）
                 if (!target) msg.content = soFar;   // 新候选在生成完之前不碰 msg（见函数说明）
-                // 流式期间只做 markdown，不挂 iframe；结束后再完整渲染一次
-                try { body.innerHTML = formatMessage(soFar); } catch { body.textContent = soFar; }
+                // 流式期间只做 markdown，不挂 iframe；结束后再完整渲染一次。
+                // 开头的思考（开关开着时）：思考阶段只更新折叠块（收起的，标题「思考中…」），正文一开始出现就照常画正文
+                const sp = displaySplit({ role: 'assistant', content: soFar }, { streaming: true });
+                paintReasoning(block, sp, { streaming: true });
+                try { body.innerHTML = formatMessage(sp.content); } catch { body.textContent = sp.content; }
                 followChatToEnd();
             },
         });

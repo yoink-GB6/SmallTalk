@@ -43,8 +43,7 @@ export function openPreview(item, { onEdit }) {
     const meta = h('div', { class: 'ideas-meta' },
         item.tags.map(t => h('span', { class: 'badge ideas-tag' }, t)),
         item.author ? h('span', { class: 'ideas-by dim' }, `by ${item.author}`) : null,
-        item.mine ? h('span', { class: 'badge ideas-lock' }, icon('ideas-lock'), ' 仅自己可见') : null,
-        item.mine ? null : h('span', { class: 'ideas-likes dim' }, `♥ ${item.likes}`));
+        item.mine ? h('span', { class: 'badge ideas-lock' }, icon('ideas-lock'), ' 仅自己可见') : null);   // 2026-12-08：不显示点赞数
 
     const swap = h('button', { type: 'button', 'data-fk': 'ideas-swap', onclick: () => { text = swapUserChar(current()); show(); toast('已互换', 'ok'); } }, 'user⇌char');
     const copy = h('button', { type: 'button', 'data-fk': 'ideas-copy', onclick: async () => { toast((await copyText(current())) ? '已复制到剪贴板' : '复制失败，请手动复制', 'ok'); } }, '复制文本');

@@ -108,6 +108,10 @@ export const persist = {
     chatId: null,
     cardMeta: null,     // CardRecord 去掉 card / avatar：{id, createdAt, activeChatId, usedAt}
     chatMeta: null,     // ChatRecord 去掉 messages / variables：{id, cardId, name, createdAt, updatedAt, stHeader?, greeting?, authorNote?, highlights?}
+    // 「还没存档的新对话」（草稿，2026-12-08，types.js「草稿」）：chatId / chatMeta 照常有（id 是将来建档时用的那个，建档前后不变），
+    // 但存储里没有这条存档、目录里没有它、cardMeta.activeChatId 不指向它。buildWrites 发现「有了开场白以外的东西」才把它转成真存档
+    //（promoteDraft），和那一刻的改动在同一个写入批次里落盘。只在内存里，从不写进任何记录；applyCardChat 每次都重置它
+    draft: false,
     index: null,        // 当前卡的存档目录 'index:<cardId>'：{cardId, chats: {chatId: {name, count, updatedAt, createdAt}}}
     meta: { version: SCHEMA_VERSION, activeCardId: null },
     epoch: 0,           // 每换一次「state 指向的存档」就 +1。异步回来的操作拿它判断「还是不是当初那个存档」
@@ -359,8 +363,11 @@ export async function reloadGlobalFromStore() {
 /**
  * 让 state 指向这张卡、这个存档。fresh = 这条记录还没写进存储（下次保存时会写）。
  * 传 null 表示「没卡」/「没存档」。换了存档时（聊天数组换了）epoch +1 并同步调用 onSwap。
+ * draft = 这是一个「还没存档的新对话」（persist.draft，见上面 persist 的注释；必须同时 freshChat）。不给就不是草稿——
+ * 所以任何别的切换（切存档、切卡、导入聊天记录……）都会自然地把草稿扔掉，不留存储痕迹。
  */
-export function applyCardChat(cardRec, chatRec, { freshCard = false, freshChat = false } = {}) {
+export function applyCardChat(cardRec, chatRec, { freshCard = false, freshChat = false, draft = false } = {}) {
+    persist.draft = !!(chatRec && cardRec && draft);
     const swapped = !chatRec || chatRec.messages !== state.chat;
     if (cardRec && cardRec.id === persist.cardId && cardRec.card === state.card && !freshCard) {
         // 同一张卡只换存档：卡的快照不动（要是刚才有还没落盘的卡改动，下次保存照样会写）
@@ -589,6 +596,39 @@ export function ensureCardRecord() {
     applyCardChat(cardRec, chat, { freshCard: true, freshChat: true });
 }
 
+/**
+ * 草稿还是「只是看了一眼开场白」吗（types.js「草稿」）。全部满足才算：
+ *   - 聊天只有开场白那一楼（或者卡没有开场白、0 楼），文字和建的时候（chatMeta.greeting.text，archive.js markGreeting 记的）一字不差，
+ *     而且那一楼上除了 role / name / content / variables 没有别的东西（隐藏标记、记忆摘要、候选……任何一样出现都算动过）；
+ *   - 没有划线、没有作者注释（这两样是存档级的，挂在 chatMeta 上）。
+ * 局部变量【不算】：很多卡的脚本 / 前端卡一打开就写变量，算的话这类卡一打开就建档，草稿等于没有。
+ * 变量照旧在内存里，建档时随存档一起落盘；没建档就离开 / 刷新，下次打开时脚本会重新初始化（换卡、切存档时本来也是这样）。
+ */
+function draftPristine() {
+    const meta = persist.chatMeta;
+    if (!meta) return true;
+    if (meta.highlights?.length || meta.authorNote) return false;
+    const text = meta.greeting?.text ?? '';
+    if (state.chat.length > 1) return false;
+    const m = state.chat[0];
+    if (!m) return text === '';
+    if (m.role !== 'assistant' || (m.content ?? '') !== text) return false;
+    // 楼层变量（ChatMessage.variables，脚本 insertOrAssignVariables({type:'message'}) 写的）和局部变量同理，不算
+    return Object.keys(m).every(k => k === 'role' || k === 'name' || k === 'content' || k === 'variables');
+}
+
+/**
+ * 草稿转成真存档（buildWrites 里调，紧接着的同一次写入就把它写进存储）：id 不变（脚本拿到的 getCurrentChatId 前后一致），
+ * 名字和时间按【这一刻】重新起（newChatRecord 的默认名规则：卡名 + 现在的人设名 + 日期，和这张卡已有的存档重名就加序号）——
+ * 和以前「点新对话就建档」走的是同一套规则，只是时机挪到了第一次有内容的时候。卡记录的 activeChatId 这时才指向它。
+ */
+function promoteDraft() {
+    const fresh = newChatRecord(persist.cardId, card().name);
+    Object.assign(persist.chatMeta, { name: fresh.name, createdAt: fresh.createdAt, updatedAt: fresh.updatedAt });
+    persist.draft = false;
+    if (persist.cardMeta) persist.cardMeta.activeChatId = persist.chatId;
+}
+
 /** 同步地把 state 拆成要写的记录（结构化拷贝在这里做，之后 state 再怎么变都不影响这次写入） */
 function buildWrites() {
     const ops = [], next = {};
@@ -601,6 +641,9 @@ function buildWrites() {
         const { messages, variables, ...meta } = rec;
         persist.chatId = rec.id; persist.chatMeta = meta; persist.cardMeta.activeChatId = rec.id;
     }
+    // 草稿（还没存档的新对话）：有了开场白以外的东西就在这一次保存里建档（和这次的改动同一个写入批次）；还是原样就不写存档、不进目录
+    if (persist.cardId && persist.draft && !draftPristine()) promoteDraft();
+    const draft = !!(persist.cardId && persist.draft);
 
     // 预设记录排在 global 前面：在内置默认预设上第一次改动时，这里才给它分配 id，global 要记下这个 id
     presetWrites(ops, next);
@@ -613,7 +656,7 @@ function buildWrites() {
         if (gJson !== snap.global) { ops.push({ set: 'global', value: structuredClone(g) }); next.global = gJson; }
     }
 
-    if (persist.cardId) {
+    if (persist.cardId && !draft) {
         const msgs = JSON.stringify(state.chat);
         // updatedAt 只在消息变了的时候更新（改设置引起的保存不算「用过这个存档」）
         if (snap.chatMsgs !== null && msgs !== snap.chatMsgs) persist.chatMeta.updatedAt = new Date().toISOString();
@@ -623,10 +666,13 @@ function buildWrites() {
             ops.push({ set: chatKey(persist.cardId, persist.chatId), value: { ...structuredClone(persist.chatMeta), messages: structuredClone(state.chat), variables: structuredClone(state.variables.local ?? {}) } });
             Object.assign(next, { chatMsgs: msgs, chatVars: vars, chatMeta });
         }
+    }
+    if (persist.cardId) {
         // 存档目录：和存档写在同一个事务里，切换时只读它就能列出存档，不用把每个存档整条读出来。
         // 只有目录确实是这张卡的（已经读进来或刚新建）才写，绝不拿半份目录覆盖存储里的整份
+        // 草稿不进目录（卡和目录本身照写：刚导入的卡要落盘，只是 0 个存档）
         if (persist.index?.cardId === persist.cardId) {
-            persist.index.chats[persist.chatId] = indexEntry({ ...persist.chatMeta, messages: state.chat });
+            if (!draft) persist.index.chats[persist.chatId] = indexEntry({ ...persist.chatMeta, messages: state.chat });
             const idx = JSON.stringify(persist.index);
             if (idx !== snap.index) { ops.push({ set: indexKey(persist.cardId), value: structuredClone(persist.index) }); next.index = idx; }
         }

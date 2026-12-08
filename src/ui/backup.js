@@ -882,7 +882,7 @@ export async function importBackupFile(file) {
         if (fresh) plan.summary.notes.push(selFilled.includes('chat')
             ? '当前用的预设、人设没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；聊天用的接口和模型已按备份选好'
             : '当前用的预设、人设、接口和模型没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；'
-            + '聊天用的接口和模型请在页面顶部选一下（外置记忆压缩用的在「记忆」页选）');
+            + '聊天用的接口和模型请到右侧面板的「预设」页顶部选一下（外置记忆压缩用的在「记忆」页选）');
         else if (selFilled.length) plan.summary.notes.push('本机还没选的接口和模型按备份补上了');
         if (plan.summary.skipped.length || plan.summary.renamed.length) console.warn('从备份恢复：', { 跳过: plan.summary.skipped, 改名: plan.summary.renamed });
         // 音乐和书：普通那份成功之后才并（一首 / 一本一个事务；失败只记原因、接着下一个；存储满了停下）。同样盖着遮罩、保存照常（它们不经过 state）
@@ -996,7 +996,7 @@ async function importEndpoints(items) {
         hosts.push({ host: endpointHost(c.baseUrl), hasKey: !!c.apiKey });
         if (c.renamed) renamed++;
         if (!c.apiKey) addedNoKey++;
-        if (c.models.length) { try { await updateEndpoint(ep.id, { models: c.models }); } catch (e) { console.warn('写入接口的模型名单失败', c.name, e?.message ?? e); modelsFailed++; } }
+        if (c.models.length) { try { await updateEndpoint(ep.id, { models: c.models, ...(c.modelCtx ? { modelCtx: c.modelCtx } : {}) }); } catch (e) { console.warn('写入接口的模型名单失败', c.name, e?.message ?? e); modelsFailed++; } }
     }
     for (const f of fill) {
         try { await updateEndpoint(f.id, { apiKey: f.apiKey }); filled++; } catch (e) { console.warn('给接口补 key 失败', f.name, e?.message ?? e); failed++; }

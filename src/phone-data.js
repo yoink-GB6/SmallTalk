@@ -182,30 +182,145 @@ export function legacyRulesFrom(presets) {
     return normalizeChatRules(off);
 }
 
-/** 内置默认预设（草稿，暂定；见 types.js ChatPreset 下面的原文）。冻结，不要原地改它 */
+/** 出厂的「开头设定」（2026-12-08 以前叫 system）：只是框架，角色卡 / 人设靠宏填进来 */
+export const DEFAULT_SYSTEM = [
+    '你是{{char}}，正在用手机和{{user}}发消息聊天。',
+    '',
+    '关于{{char}}：',
+    '{{description}}',
+    '{{personality}}',
+    '',
+    '{{scenario}}',
+    '',
+    '关于{{user}}：',
+    '{{persona}}',
+].join('\n');
+
+/** 出厂的「怎么回」（2026-12-08 以前叫 format）。{{maxBubbles}} 换成预设的「一次最多几条」 */
+export const DEFAULT_FORMAT = '像真人用手机发消息那样回：口语、简短、自然。每条消息单独占一行。发几条看这次想说多少：很多时候一两条就够，话多的时候才多发几条，最多 {{maxBubbles}} 条；不要为了凑数把一句话拆开，也不要每次都发满。\n'
+    + '不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。\n'
+    // 2026-11-29 用户要求「只输出模仿真实聊天软件里会出现的消息」：RP 卡的设定常要求带状态栏 / 折叠块 / 固定格式，
+    // 这里明说「即使设定要求也不要」，切气泡（phone-reply.js）那边另有兜底去掉 <details> 之类
+    + '只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。';
+
+// ─────────── 条目式预设（blocks，2026-12-08，types.js「补记 2026-12-08：条目式聊天预设」） ───────────
+//
+// 预设的文字是一个有序数组 blocks：
+//   文字条目 {id, name, content, enabled}：都当 system 文字；关掉的、内容空的不出字（空内容的条目在别的应用里当「分节标题」用，保留成列表里的一行）。
+//   占位 {id, marker}：程序在这里放东西，各恰好一个、不能删、不能改内容，可以上下移动：
+//     profile  「角色与资料」：世界书（位置 0–3 的条目）；预设里【没有】id 'sys' 那条时，还在最前面放一段出厂的角色介绍（私聊 = DEFAULT_SYSTEM 过宏；群聊 = 群开头那段）
+//     rules    「程序规则」：搜图规则、日历 / 换头像 / 转账 / 外卖 / 群成员 / 朋友圈的固定规则、表情提示（受 PhoneRecord.rules 开关管）
+//     history  「聊天记录」：它【前面】的东西拼成第一条 system；【后面】的拼进最后一条 system 的最前面（平时 / 自动请求一模一样）
+// 为什么是三个占位（而不是一个）：改造前第一条 system 的真实顺序是
+//   system 文字 → traits → 世界书 → format → 搜图规则 → 固定规则 → 表情提示
+// 用户文字（format）夹在两段程序内容之间，要让迁移后的默认预设逐字节不变，就得在 format 前后各放一个占位。
+// 三个固定 id 的文字条目有额外的意义（只在群聊里）：'sys' 的位置放群开头那段（群名、成员、成员描述、我），'format' 的位置放群的格式说明（每行「名字：内容」）——
+//   和改造前一样，这两条的内容和开关在群聊里都不起作用；'traits' 在群里原样（不过宏，改造前就是这样），别的条目在群里也过宏（{{char}} = 成员名字用顿号连起来）。
+export const BLOCK_MARKERS = Object.freeze(['profile', 'rules', 'history']);
+/** 占位的固定 id（存下来的占位 id 不认，一律换成这个；文字条目不能用这几个 id） */
+export const MARKER_IDS = Object.freeze({ profile: 'm-profile', rules: 'm-rules', history: 'm-history' });
+/** 界面上占位那一行显示的字 */
+export const MARKER_LABELS = Object.freeze({ profile: '角色与资料（程序填）', rules: '程序规则（程序填）', history: '聊天记录从这里开始' });
+/** 三个固定 id 的文字条目（出厂的那三段；迁移旧的 system / traits / format 也变成它们） */
+export const FIXED_BLOCKS = Object.freeze({ sys: '开头设定', traits: '性子和习惯', format: '怎么回' });
+/** 固定 id → 出厂文字（恢复出厂、导入时补「怎么回」用） */
+export const DEFAULT_BLOCK_TEXT = Object.freeze({ sys: DEFAULT_SYSTEM, traits: DEFAULT_TRAITS, format: DEFAULT_FORMAT });
+/** 固定 id → 以前出过厂的原文（存下来的那条内容【恰好等于】其中之一 = 没改过，读入时换成现在的出厂文字；改过一个字都原样不动）。以后改出厂文案：把旧原文加进这里 */
+const LEGACY_BLOCK_TEXT = Object.freeze({ sys: LEGACY_SYSTEMS, format: LEGACY_FORMATS });
+/** 上限：一套最多几条（含占位）、一条内容最多多少字（按 UTF-16 长度截）、名字最长多少字 */
+export const BLOCKS_MAX = 300;
+export const BLOCK_TEXT_MAX = 100000;
+export const BLOCK_NAME_MAX = 80;
+
+/** 旧的三格文字 → 条目（顺序见上面「为什么是三个占位」）。空的旧格也生成条目：空内容不出字，和改造前「空格不拼」一样；群聊里 'sys' / 'format' 的位置照样要在 */
+export function blocksFromTexts({ system, traits, format }) {
+    return [
+        { id: 'sys', name: FIXED_BLOCKS.sys, content: system, enabled: true },
+        { id: 'traits', name: FIXED_BLOCKS.traits, content: traits, enabled: true },
+        { id: MARKER_IDS.profile, marker: 'profile' },
+        { id: 'format', name: FIXED_BLOCKS.format, content: format, enabled: true },
+        { id: MARKER_IDS.rules, marker: 'rules' },
+        { id: MARKER_IDS.history, marker: 'history' },
+    ];
+}
+
+/** 出厂的 blocks（每次新造一份，可以改） */
+export const defaultBlocks = () => blocksFromTexts({ system: DEFAULT_SYSTEM, traits: DEFAULT_TRAITS, format: DEFAULT_FORMAT });
+
+/** 条目名：压成一行、去首尾空白、最长 BLOCK_NAME_MAX 字（按码点） */
+export function cleanBlockName(v) {
+    if (typeof v !== 'string') return '';
+    return Array.from(v.replace(/\s+/g, ' ').trim()).slice(0, BLOCK_NAME_MAX).join('').trim();
+}
+
+/** 固定 id 的条目内容恰好是旧出厂原文 → 换成现在的出厂文字 */
+const unLegacy = (id, text) => (LEGACY_BLOCK_TEXT[id]?.includes(text) ? DEFAULT_BLOCK_TEXT[id] : text);
+
+/**
+ * blocks 的规范化（容错，不抛）：不是数组 / 一项能用的都没有 → null（调用方退回旧字段迁移或出厂）。
+ * 文字条目：id 不是非空字符串 / 重复 / 撞了占位 id → 换一个不撞的（'b1'、'b2'…）；name 清洗（固定 id 空名 = 出厂名）；content 不是字符串 = ''、超长截掉；enabled 不是布尔 = true。
+ * 占位：不认识的丢掉；重复的只留第一个；缺的补上：history 补在最后、rules 补在 history 前、profile 补在 rules 前。条目数超过 BLOCKS_MAX 的后面丢掉（补占位不受限）。
+ */
+function normalizeBlocks(raw) {
+    if (!Array.isArray(raw)) return null;
+    const rawIds = new Set(raw.filter(b => isObj(b) && isNonEmptyStr(b.id)).map(b => b.id));
+    const markerIds = new Set(Object.values(MARKER_IDS));
+    const used = new Set(), seen = new Set();
+    let k = 0;
+    const freshId = () => { let id; do id = `b${++k}`; while (rawIds.has(id) || used.has(id) || markerIds.has(id)); return id; };
+    const out = [];
+    for (const b of raw) {
+        if (!isObj(b)) continue;
+        if (b.marker !== undefined && b.marker !== false) {
+            if (!BLOCK_MARKERS.includes(b.marker) || seen.has(b.marker)) continue;
+            if (out.length >= BLOCKS_MAX) continue;
+            seen.add(b.marker);
+            out.push({ id: MARKER_IDS[b.marker], marker: b.marker });
+            continue;
+        }
+        if (out.length >= BLOCKS_MAX) continue;
+        let id = isNonEmptyStr(b.id) ? b.id.slice(0, 64) : '';
+        if (!id || used.has(id) || markerIds.has(id)) id = freshId();
+        used.add(id);
+        const content = isStr(b.content) ? b.content.slice(0, BLOCK_TEXT_MAX) : '';
+        out.push({ id, name: cleanBlockName(b.name) || FIXED_BLOCKS[id] || '', content: unLegacy(id, content), enabled: typeof b.enabled === 'boolean' ? b.enabled : true });
+    }
+    if (!out.length) return null;
+    if (!seen.has('history')) out.push({ id: MARKER_IDS.history, marker: 'history' });
+    if (!seen.has('rules')) out.splice(out.findIndex(b => b.marker === 'history'), 0, { id: MARKER_IDS.rules, marker: 'rules' });
+    if (!seen.has('profile')) out.splice(out.findIndex(b => b.marker === 'rules'), 0, { id: MARKER_IDS.profile, marker: 'profile' });
+    return out;
+}
+
+/** 旧形状的三格文字（改造前 normalizeChatPreset 的规则原样：不是字符串 = 出厂；system / format 恰好是旧出厂原文 = 换新出厂；traits 空串 = 用户清空了，尊重） */
+function oldTexts(p) {
+    return {
+        system: isStr(p.system) && !LEGACY_SYSTEMS.includes(p.system) ? p.system : DEFAULT_SYSTEM,
+        traits: isStr(p.traits) ? p.traits : DEFAULT_TRAITS,
+        format: isStr(p.format) && !LEGACY_FORMATS.includes(p.format) ? p.format : DEFAULT_FORMAT,
+    };
+}
+/** 预设里某个文字条目的内容（id 不在 = undefined）。测试和老代码按 id 取文字用 */
+export const blockText = (preset, id) => preset?.blocks?.find(b => b.id === id && !b.marker)?.content;
+
+/**
+ * 改预设里某个文字条目的内容，返回改过的新预设（不动原对象；id 不在 = 原样拷贝一份）。
+ * 要改「开头设定 / 性子和习惯 / 怎么回」就用它（id：sys / traits / format）——别往预设上写旧字段 system / traits / format：有 blocks 时旧字段一律被忽略。
+ */
+export function setBlockText(preset, id, text) {
+    const out = structuredClone(preset);
+    const b = out?.blocks?.find(x => x.id === id && !x.marker);
+    if (b) b.content = String(text ?? '');
+    return out;
+}
+
+/** 内置默认预设（见 types.js ChatPreset 下面的原文）。冻结，不要原地改它（builtinPreset() 给可以改的拷贝） */
 export const DEFAULT_CHAT_PRESET = Object.freeze({
     id: DEFAULT_PRESET_ID,
     name: DEFAULT_PRESET_NAME,
     createdAt: '',
     updatedAt: '',
-    system: [
-        '你是{{char}}，正在用手机和{{user}}发消息聊天。',
-        '',
-        '关于{{char}}：',
-        '{{description}}',
-        '{{personality}}',
-        '',
-        '{{scenario}}',
-        '',
-        '关于{{user}}：',
-        '{{persona}}',
-    ].join('\n'),
-    traits: DEFAULT_TRAITS,
-    format: '像真人用手机发消息那样回：口语、简短、自然。每条消息单独占一行。发几条看这次想说多少：很多时候一两条就够，话多的时候才多发几条，最多 {{maxBubbles}} 条；不要为了凑数把一句话拆开，也不要每次都发满。\n'
-        + '不写动作、神态、心理描写和旁白，不加引号，不在前面写名字。\n'
-        // 2026-11-29 用户要求「只输出模仿真实聊天软件里会出现的消息」：RP 卡的设定常要求带状态栏 / 折叠块 / 固定格式，
-        // 这里明说「即使设定要求也不要」，切气泡（phone-reply.js）那边另有兜底去掉 <details> 之类
-        + '只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。',
+    blocks: Object.freeze(defaultBlocks().map(b => Object.freeze(b))),
     maxBubbles: PRESET_NUMBERS.maxBubbles.def,
     history: PRESET_NUMBERS.history.def,
     contextTokens: PRESET_NUMBERS.contextTokens.def,
@@ -217,11 +332,14 @@ export const DEFAULT_CHAT_PRESET = Object.freeze({
 //   memory：手机聊天的外置记忆（用户的想法：复用 RP 那套，改成「每 10 轮对话压一段」，大概 {enabled, every: 10}）；
 //   proactive / moments / group：主动消息、朋友圈、拉群
 // stickers / webImage / webPage / rules（2026-12-05 搬到 PhoneRecord.rules）：预设上读到就丢，不当未知字段保留（搬家在 normalizePhoneRecord 里做）
-const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'system', 'traits', 'format', 'maxBubbles', 'history', 'contextTokens', 'timeHint', 'params',
+// system / traits / format（2026-12-08 换成 blocks）：读入时迁移成条目，之后不再写
+const PRESET_KNOWN = new Set(['id', 'name', 'createdAt', 'updatedAt', 'blocks', 'system', 'traits', 'format', 'maxBubbles', 'history', 'contextTokens', 'timeHint', 'params',
     'stickers', 'webImage', 'webPage', 'rules',
     'stickerHint' /* 已废弃：读到就丢，不当未知字段保留（表情提示现在是固定文字 STICKER_HINT） */]);
-/** 预设的「正文」字段（导出文件里只带这些；也是「编辑器」能改的全部）。文字 + 数字 + 一个开关 + 采样参数，没有任何连接信息 */
-export const PRESET_BODY_KEYS = Object.freeze(['system', 'traits', 'format', 'maxBubbles', 'history', 'contextTokens', 'timeHint', 'params']);
+/** 预设的「正文」字段（导出文件里只带这些；也是「编辑器」能改的全部）。条目 + 数字 + 一个开关 + 采样参数，没有任何连接信息 */
+export const PRESET_BODY_KEYS = Object.freeze(['blocks', 'maxBubbles', 'history', 'contextTokens', 'timeHint', 'params']);
+/** 旧形状（2026-12-08 以前）的三格文字：只在【输入】时认（旧的导出文件 version 1、旧备份、旧的调用），规范化时迁移成条目，规范化后的预设上不再有 */
+export const PRESET_LEGACY_TEXT_KEYS = Object.freeze(['system', 'traits', 'format']);
 
 /** 数字字段：不是有限数 = 默认值；有小数的取整；超范围夹回来 */
 function clampInt(v, { min, max, def }) {
@@ -238,15 +356,18 @@ function clampInt(v, { min, max, def }) {
 export function normalizeChatPreset(p) {
     if (!isObj(p) || !isNonEmptyStr(p.id)) return null;
     const d = DEFAULT_CHAT_PRESET;
+    // 条目（2026-12-08）：有能用的 blocks 就一律以它为准，旧的三格文字（system / traits / format）忽略、不保留；
+    // 没有能用的 blocks（旧形状 / 坏了）→ 才按旧的三格文字迁移（缺的格 = 出厂文字，所以什么都没写 = 出厂 blocks）。迁移是幂等的。
+    // 【不能让旧字段覆盖 blocks】同一浏览器里还没更新的旧版本页面（主屏幕应用、后台标签页）写一次 'phone' 记录，它的规范化会给预设
+    // 补上【出厂的】三格文字、并原样留着它不认识的 blocks；要是这里再把旧字段写进条目，用户在新界面改过的内容就被静默换回出厂文字。
+    let blocks = normalizeBlocks(p.blocks);
+    if (!blocks) blocks = blocksFromTexts(oldTexts(p));
     const out = {
         id: p.id,
         name: isStr(p.name) && p.name.trim() ? p.name.trim() : (p.id === DEFAULT_PRESET_ID ? DEFAULT_PRESET_NAME : '未命名聊天预设'),
         createdAt: isStr(p.createdAt) ? p.createdAt : '',
         updatedAt: isStr(p.updatedAt) ? p.updatedAt : '',
-        system: isStr(p.system) && !LEGACY_SYSTEMS.includes(p.system) ? p.system : d.system,
-        // traits：空字符串 = 用户清空了，尊重；缺了 / 不是字符串 = 默认
-        traits: isStr(p.traits) ? p.traits : d.traits,
-        format: isStr(p.format) && !LEGACY_FORMATS.includes(p.format) ? p.format : d.format,
+        blocks,
         maxBubbles: clampInt(p.maxBubbles, PRESET_NUMBERS.maxBubbles),
         history: clampInt(p.history, PRESET_NUMBERS.history),
         contextTokens: p.contextTokens === LEGACY_CONTEXT_TOKENS ? PRESET_NUMBERS.contextTokens.def : clampInt(p.contextTokens, PRESET_NUMBERS.contextTokens),
@@ -326,7 +447,7 @@ export function presetLibrary(record) {
 }
 
 /** 内置默认的一份可以改的拷贝（params 也拷一份） */
-export const builtinPreset = () => ({ ...DEFAULT_CHAT_PRESET, params: { ...DEFAULT_CHAT_PRESET.params } });
+export const builtinPreset = () => ({ ...DEFAULT_CHAT_PRESET, blocks: DEFAULT_CHAT_PRESET.blocks.map(b => ({ ...b })), params: { ...DEFAULT_CHAT_PRESET.params } });
 
 // ═══════════════════════════ 表情库、图片 ═══════════════════════════
 

@@ -11,6 +11,7 @@
 //   流式结束（或停止）时再调一次不带 partial 的：最后那行也算完整的，得到最终要存的气泡。
 
 import { findSticker, stickerToken, splitInput } from './phone-data.js';
+import { stripThinking } from './reasoning.js';
 import { parseWebImageMark, webImageToken, BUILTIN_SOURCES } from './phone-web.js';
 import { stripAppointTokens } from './phone-calendar.js';
 import { stripAvatarTokens, isAvatarTokenPrefix } from './phone-avatar.js';
@@ -32,7 +33,9 @@ const QUOTE_PAIRS = [['"', '"'], ['“', '”'], ['「', '」'], ['『', '』']]
 
 /**
  * 第 1 步：去掉思维链、状态栏和整段的代码围栏。
- *   <think>…</think> 整段去掉（不分大小写，可以有好几段）；剩下的里面还有 <think> 却没有结尾（还在想 / 被截断）→ 从那里到末尾都不算。
+ *   思考：交给 reasoning.js stripThinking（2026-12-08，和 RP 聊天区拆思考是同一套规则）——<think>…</think> / <thinking>…</thinking>
+ *     整段去掉（不分大小写，可以有好几段）；还有开头却没有结尾（还在想 / 被截断）→ 从那里到末尾都不算；
+ *     只有结尾 </think>、前面没有开头（模型模板把 <think> 放在提示里）→ 结尾之前的全部不算。
  *   <details>…</details> 同样处理（2026-11-29）：RP 卡的角色设定常要求模型在回复末尾带一个折叠的「状态栏」，手机里不该冒出来；
  *     只有开头没有结尾 = 从那里到末尾都不算（流式中状态栏写到一半，也不先冒半截）。
  *   之后单独出现的 <summary>…</summary>（没被 details 包着的）整段去掉。
@@ -40,12 +43,11 @@ const QUOTE_PAIRS = [['"', '"'], ['“', '”'], ['「', '」'], ['『', '』']]
  * 只认这几个具体的标签名，不做通用的 HTML 清洗：聊天里正常的尖括号（1 < 2、<3）不能被误伤。
  */
 export function stripWrappers(text) {
-    let t = String(text ?? '')
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    let t = stripThinking(String(text ?? ''))
         .replace(/<details\b[^>]*>[\s\S]*?<\/details\s*>/gi, '');
-    // 没写完的那一段：两种开头里先出现的那个起，后面都不算
-    const opens = [t.search(/<think>/i), t.search(/<details\b[^>]*>/i)].filter(i => i >= 0);
-    if (opens.length) t = t.slice(0, Math.min(...opens));
+    // 没写完的状态栏：从开头起后面都不算（没写完的思考 stripThinking 已经切掉了）
+    const open = t.search(/<details\b[^>]*>/i);
+    if (open >= 0) t = t.slice(0, open);
     t = t.replace(/<summary\b[^>]*>[\s\S]*?<\/summary\s*>/gi, '');
     const trimmed = t.trim();
     if (trimmed.startsWith('```')) {

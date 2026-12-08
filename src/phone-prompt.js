@@ -6,9 +6,10 @@
 //   这里只复用不绑 state 的纯函数：macros.js substitute、worldinfo.js scanWorldInfo、assemble.js messageTokens（token 估算的口径和 RP 一致）。
 //
 // 拼出来的样子（从上到下）：
-//   [system]  预设的 system（宏替换、压空行）+ 世界书（位置 0–3）+ format + 固定规则（fixedRules）+ 表情提示（STICKER_HINT，有表情才拼）
+//   [system]  预设的条目（preset.blocks，2026-12-08 条目式）从上到下、到「聊天记录」占位为止：出厂的是
+//             开头设定（宏替换、压空行）+ 性子和习惯 +【角色与资料】世界书（位置 0–3）+ 怎么回 +【程序规则】搜图规则、固定规则（fixedRules）、表情提示（STICKER_HINT，有表情才拼）
 //   [历史]    最近 history 个气泡；相邻同角色的合成一条、用换行连起来；@深度的世界书条目插在相应位置
-//   [system]  「现在是……」+ extras + 自动请求的说明（timeHint 关掉、约定功能没开、没有 extras 也不是自动请求时没有这一条）
+//   [system]  （预设里「聊天记录」占位后面的条目）+「现在是……」+ extras + 自动请求的说明（什么都没有时没有这一条）
 //   约定功能开着时（2026-11-29）第一条 system 里还多一段固定的约定规则（args.appointRule），见 types.js「主动消息、约定」
 //   2026-11-30：日历规则和换头像规则平时的请求、自动请求都拼（fixedRules），同一个会话的第一条 system 和历史逐字节一致，只有最后那条 system 不同（提示缓存）。
 //   头像（2026-11-29，types.js「头像」）：在约定规则之后再拼换头像的规则（args.avatarRule）；角色聊天头像的描述（args.charAvatarDesc）接在 {{description}} 后面；
@@ -23,7 +24,7 @@ import { substitute } from './macros.js';
 import { scanWorldInfo, effectiveWiSettings } from './worldinfo.js';
 import { messageTokens } from './assemble.js';
 import { estimateTokens as defaultEstimate } from './tokens.js';
-import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES, STICKER_HINT } from './phone-data.js';
+import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES, STICKER_HINT, DEFAULT_SYSTEM } from './phone-data.js';
 import { PHOTO_TOKENS } from './phone-photo.js';
 import { freshUserMessages } from './phone-queue.js';
 import { webImageRule, pagesBlock } from './phone-web.js';
@@ -35,6 +36,7 @@ import { mergeTimeline, MOMENT_CHAT_RULE, GROUP_MOMENT_CHAT_RULE } from './phone
 import { CALENDAR_RULE } from './phone-calendar.js';
 import { groupIntroText, groupAvatarLine, groupFormatText, groupMaxBubbles, normalizeNotice, noticePromptLine, MEMBER_RULE } from './phone-group.js';
 import { TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pace.js';
+import { modelCtxCap } from './openai-shared.js';
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -282,39 +284,60 @@ export function buildPhonePrompt(args) {
     if (worldInfo.activated?.length) info(`世界书：激活 ${worldInfo.activated.length} 条`);
     if ((worldInfo.examplesBefore?.length ?? 0) + (worldInfo.examplesAfter?.length ?? 0)) info('世界书里「示例对话前 / 后」位置的条目在手机聊天里不用，没发');
 
-    // 4. 第一条 system。我们自己的占位符先换掉，再交给宏（宏不认识它们）
-    const parts = [group ? groupHeadText(group, { ctx, persona, userName }) : squeezeBlankLines(sub(preset.system))];
-    // 性子和习惯（2026-12-03，预设的 traits）：私聊群聊都紧跟在开头那段后面；空 = 用户清空了，不拼。私聊过宏，群里是多个角色，原样
-    if (typeof preset.traits === 'string' && preset.traits.trim()) parts.push(group ? preset.traits.trim() : squeezeBlankLines(sub(preset.traits)));
-    if (wiText) parts.push(wiText);
+    // 4. 第一条 system：按预设的条目（preset.blocks，2026-12-08 条目式，phone-data.js「条目式预设」）从上到下拼，到「聊天记录」占位为止；
+    //    占位后面的条目拼进最后一条 system 的最前面（见第 6 步）。每条 / 每段程序内容是一段，段之间空一行（'\n\n'），空的段不出现——和改造前一样。
+    //    出厂的条目顺序 = 改造前的拼法：开头设定（sys）→ 性子和习惯（traits）→ [角色与资料：世界书] → 怎么回（format）→ [程序规则：搜图规则、固定规则、表情提示]
+    //    （宏的求值顺序也和改造前一样是从上到下：{{setvar}} 写在前面的条目里，后面的条目读得到）
+    const blocks = preset.blocks;
+    const hasSys = blocks.some(b => b.id === 'sys' && !b.marker);
+    const hasFmt = blocks.some(b => b.id === 'format' && !b.marker);
+    const maxB = group ? groupMaxBubbles(preset.maxBubbles) : preset.maxBubbles;
+    const gHead = () => groupHeadText(group, { ctx, persona, userName });
     // 群里「怎么回」：固定的群格式（每行「名字：内容」），不用预设的 format（那段写着「不在前面写名字」）。条数上限 = groupMaxBubbles(预设的 maxBubbles)
-    if (group) parts.push(groupFormatText(groupMaxBubbles(preset.maxBubbles), memberNames[0], userName));
-    else parts.push(squeezeBlankLines(sub(preset.format.replaceAll('{{maxBubbles}}', String(preset.maxBubbles)))));
-    // 角色搜图的规则（args.webImage，开关开着才有）：固定的字，放在「怎么回」后面、会变的表情列表前面——每次一样，不破坏前缀缓存。不写进聊天预设正文
-    // 2026-11-30：规则里列出这次能用的来源（args.webSources，phone-web.js buildWebSources；不给 = 只有必应和维基）。来源没变时一字不差
-    if (args.webImage) parts.push(webImageRule(args.webSources));
-    // 约定的规则（args.appointRule，2026-11-29：总开关和这个好友的开关都开着时 phone-gen.js 才传 phone-auto.js APPOINT_RULE）：同样是固定的字、固定的位置
-    if (typeof args.appointRule === 'string' && args.appointRule) parts.push(args.appointRule);
-    // 换头像的规则（args.avatarRule，phone-avatar.js avatarRule；2026-11-30 起平时的请求和自动请求都传，见 fixedRules）：同样是固定的字、固定的位置
-    if (typeof args.avatarRule === 'string' && args.avatarRule) parts.push(args.avatarRule);
-    // 转账的规则（args.transferRule，2026-12-03，fixedRules 平时 / 自动都传）：固定的字、固定的位置（换头像规则后面）
-    if (typeof args.transferRule === 'string' && args.transferRule) parts.push(args.transferRule);
-    // 外卖的规则（args.takeoutRule，2026-12-03，phone-takeout.js；fixedRules 平时 / 自动都传）：紧跟转账规则
-    if (typeof args.takeoutRule === 'string' && args.takeoutRule) parts.push(args.takeoutRule);
-    // 群里演绎的成员变动标记（args.memberRule，2026-12-03，fixedRules 只给群）：固定的字、固定的位置
-    if (typeof args.memberRule === 'string' && args.memberRule) parts.push(args.memberRule);
-    // 聊天里让角色去给朋友圈点赞 / 评论（args.momentRule，2026-12-03，fixedRules 平时 / 自动都传）：固定的字、固定的位置（最后一段固定规则）
-    if (typeof args.momentRule === 'string' && args.momentRule) parts.push(args.momentRule);
-    // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
-    // （旧的 preset.stickers === false 读入时已经搬进 rules.sticker，phone-data.js normalizeChatRules；这里不再认预设上的开关）
-    if (stickers.length) {
-        const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
-        parts.push(squeezeBlankLines(sub(STICKER_HINT.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));
+    const gFormat = () => groupFormatText(maxB, memberNames[0], userName);
+    /** 一条（文字条目或占位）拼出的段落（可能好几段，空的由最后 filter 掉） */
+    function blockParts(b) {
+        if (b.marker === 'profile') {
+            // 「角色与资料」：预设里没有「开头设定」（sys）这条时，在这里放出厂的角色介绍（私聊过宏；群聊是群开头那段），角色卡不会因为删了那条就丢了。然后是世界书
+            const intro = hasSys ? '' : group ? gHead() : squeezeBlankLines(sub(DEFAULT_SYSTEM));
+            return [intro, wiText];
+        }
+        if (b.marker === 'rules') {
+            const out = [];
+            // 群聊而预设里没有「怎么回」（format）这条：群的格式说明放在程序规则最前面（群聊靠它切「名字：内容」，不能没有）
+            if (group && !hasFmt) out.push(gFormat());
+            // 角色搜图的规则（args.webImage，开关开着才有）：固定的字，放在「怎么回」后面、会变的表情列表前面——每次一样，不破坏前缀缓存。不写进聊天预设正文
+            // 2026-11-30：规则里列出这次能用的来源（args.webSources，phone-web.js buildWebSources；不给 = 只有必应和维基）。来源没变时一字不差
+            if (args.webImage) out.push(webImageRule(args.webSources));
+            // 固定规则（fixedRules，平时的请求和自动请求都传、顺序固定）：日历 appointRule → 换头像 avatarRule → 转账 transferRule → 外卖 takeoutRule → 群成员变动 memberRule（只有群）→ 朋友圈 momentRule
+            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule']) if (typeof args[key] === 'string' && args[key]) out.push(args[key]);
+            // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
+            if (stickers.length) {
+                const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
+                out.push(squeezeBlankLines(sub(STICKER_HINT.replaceAll('{{stickers}}', stickerListText(stickers, withDesc)))));
+            }
+            return out;
+        }
+        if (b.marker) return [];
+        // 群聊：'sys' 的位置放群开头那段、'format' 的位置放群格式（和改造前一样：这两条的内容和开关在群里不起作用）
+        if (group && b.id === 'sys') return [gHead()];
+        if (group && b.id === 'format') return [gFormat()];
+        if (!b.enabled) return [];
+        // 性子和习惯在群里原样（改造前就是这样：群里是多个角色，不过宏）
+        if (group && b.id === 'traits') return [b.content.trim()];
+        // 我们自己的占位符 {{maxBubbles}} 先换掉，再交给宏（宏不认识它）。2026-12-08 起所有条目都认它（以前只有 format 认）
+        return [squeezeBlankLines(sub(b.content.replaceAll('{{maxBubbles}}', String(maxB))))];
     }
+    const histAt = blocks.findIndex(b => b.marker === 'history');
+    const parts = blocks.slice(0, histAt).flatMap(blockParts);
     const head = { role: 'system', content: parts.filter(Boolean).join('\n\n') };
+    // 「聊天记录」占位后面的条目：拼成一段，放进最后一条 system 的最前面（平时 / 自动请求一模一样，第一条 system 和历史照旧逐字节一致）
+    const afterText = blocks.slice(histAt + 1).flatMap(blockParts).filter(Boolean).join('\n\n');
 
-    // 6. 最后一条 system：时间 + extras
+    // 6. 最后一条 system：（预设里「聊天记录」后面的条目）+ 时间 + extras
     const tailLines = [];
+    // 后置条目在最前面（固定的字，和下面会变的程序说明用换行隔开）。有后置条目时这条 system 一定会发（默认预设没有后置条目，行为不变）
+    if (afterText) tailLines.push(afterText);
     // forceTime（2026-11-29）：约定功能开着时角色要靠这一句算「明天」是几号，预设关了 timeHint 也照样带。有日程（args.calendarNote）时也带：日程里写的是绝对时间
     const calNote = typeof args.calendarNote === 'string' ? args.calendarNote : '';
     if (preset.timeHint || args.forceTime || calNote) {
@@ -355,7 +378,11 @@ export function buildPhonePrompt(args) {
 
     // 7. 上限：头尾必须发；历史从新到旧放，放不下就停
     const reply = typeof preset.params?.max_tokens === 'number' ? preset.params.max_tokens : DEFAULT_REPLY_TOKENS;
-    const budget = preset.contextTokens - reply;
+    // args.modelCtx（2026-12-08）：手机用的模型在服务端实际开的上下文，有就再按它的 85% 封顶（openai-shared.js modelCtxCap）
+    // 真被它封顶时，回复预留算预算时最多按封顶值的四分之一（同 assemble.js resolveContextLimit；发给接口的 max_tokens 不变）
+    const ctxCap = modelCtxCap(args.modelCtx);
+    const capped = ctxCap != null && ctxCap < preset.contextTokens;
+    const budget = (capped ? ctxCap - Math.min(reply, Math.floor(ctxCap / 4)) : preset.contextTokens - reply);
     const required = tokensOf(head) + (tail ? tokensOf(tail) : 0) + injections.filter(x => x.anchor < 0).reduce((n, x) => n + tokensOf(x.msg), 0);
     const injCost = i => injections.filter(x => x.anchor === i).reduce((n, x) => n + tokensOf(x.msg), 0);
     // 带图的那条：文字照字符串估，每张图另加 PHOTO_TOKENS

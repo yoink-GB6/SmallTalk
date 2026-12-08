@@ -4,6 +4,8 @@
 //   provider 页（接口）：从右侧面板搬来的一页，渲染函数在 tab-provider.js，这里只负责「进这一页时调它」（「预设」页 2026-12-03 搬回了右侧面板，由 shell.js 的 renderInspector 画）；
 //   style 页的主题下拉框、手动模式勾选框、几个「以后在这里」的占位都是 index.html 里的静态内容，这里不画。
 // 「手动模式」勾选框是 index.html 里的常驻控件（事件在 src/app.js，值由 shell.js 的 renderTopbar 同步）。
+// 「显示楼层号」勾选框同样是静态的（#show-floor），由下面的 initShowFloor 接线：默认开；关掉时在 <html> 上加 data-hide-floor（style.css 据此藏 .mes_idx），
+// 并在 localStorage 记 '0'（默认开时不写键）。和手动模式无关（以前楼层号只在手动模式下显示）。
 // 「我叫」和人设描述已经挪到「人设」页（tab-persona.js）。
 
 import { store } from '../store.js';
@@ -11,6 +13,8 @@ import { $, h, toast } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, save, stopSaving, persist, readOnlyText } from './state.js';
 import { refreshPreview } from './pipeline.js';
+import { renderAll } from './shell.js';   // 循环依赖：只在函数体里调用（「思考」开关改了重画聊天区）
+import { splitThinkOn, SPLIT_THINK_KEY } from '../reasoning.js';
 import { backendKind } from '../llm.js';
 import { backupSection, exportAll } from './backup.js';   // 「整体备份」一节（备份全部数据 / 从备份恢复；逻辑都在 backup.js）；exportAll 给「先备份再清空」用（只在函数体里调用）
 import { forgetDir } from './backup-dest.js';   // 「清空所有数据」时连记住的备份文件夹一起忘掉（只在函数体里调用）
@@ -20,6 +24,39 @@ import { renderProviderTab } from './tab-provider.js';   // 「接口」页（�
 import { renderWallpaperPage } from './phone/wallpaper-pages.js';   // 「锁屏壁纸」「桌面」两页（只依赖 phone-store，没有循环）
 
 // ───────────────────────────── 手机 Settings（原「杂项」页） ─────────────────────────────
+
+const SHOW_FLOOR_KEY = 'smalltalk.showFloor';
+
+/** 启动时调一次：按 localStorage 设好 data-hide-floor 和勾选框，并接上勾选框的事件。属性一直在，只是那个可见的号显不显示（前端卡读的 mesid 不受影响） */
+export function initShowFloor() {
+    let off = false;
+    try { off = localStorage.getItem(SHOW_FLOOR_KEY) === '0'; } catch { /* 读不到就按默认显示 */ }
+    const box = $('#show-floor');
+    const paint = on => document.documentElement.toggleAttribute('data-hide-floor', !on);
+    box.checked = !off;
+    paint(!off);
+    box.addEventListener('change', () => {
+        paint(box.checked);
+        try { if (box.checked) localStorage.removeItem(SHOW_FLOOR_KEY); else localStorage.setItem(SHOW_FLOOR_KEY, '0'); } catch { /* 存不了就只在这次页面里生效 */ }
+    });
+    initSplitThink();   // 同一页的另一个设备偏好开关，跟着一起接线（app.js 只调 initShowFloor）
+}
+
+/**
+ * 「把回复开头的思考折叠起来（不再发回给模型）」勾选框（#split-think，静态）：默认开；关掉在 localStorage 记 '0'（reasoning.js SPLIT_THINK_KEY）。
+ * 读开关的地方都现读（pipeline.js displaySplit / promptContent），所以这里改完只要重画聊天区、刷新「拼装」预览；
+ * 聊天区按显示文字比对决定重画哪几楼（chat.js renderChat），有思考的楼文字变了自然重画，别的楼不动。
+ */
+function initSplitThink() {
+    const box = $('#split-think');
+    if (!box) return;
+    box.checked = splitThinkOn();
+    box.addEventListener('change', () => {
+        try { if (box.checked) localStorage.removeItem(SPLIT_THINK_KEY); else localStorage.setItem(SPLIT_THINK_KEY, '0'); } catch { /* 存不了：splitThinkOn 读不到，按默认开 */ }
+        renderAll();
+        refreshPreview();
+    });
+}
 
 /**
  * 重画 Settings 里某一页的动态部分。只画要看的那一页：进入那一页时、那一页开着且状态变了时调用；

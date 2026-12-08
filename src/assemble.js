@@ -75,6 +75,7 @@
 
 import { substitute } from './macros.js';
 import { estimateTokens } from './tokens.js';
+import { modelCtxCap } from './openai-shared.js';
 import { normalizeAuthorNote, noteTurn, joinNoteText, NOTE_POSITION, NOTE_ROLES } from './author-note.js';
 
 /** @typedef {import('./types.js').Source} Source */
@@ -333,12 +334,32 @@ const positiveInt = (v) => {
  *   'preset'（默认）：用预设里的 openai_max_context / openai_max_tokens（忠实于酒馆）；预设里没有 openai_max_context 就不限。
  *   'custom'：上限用自己填的 maxContext，回复预留仍取预设里的 openai_max_tokens（它也是真正发给接口的 max_tokens）。
  *   'off'：不限。
+ * 再加一道封顶（2026-12-08）：modelCtx = 当前聊天用的模型在服务端【实际】开的上下文（接口拉模型列表时顺带记下的，
+ *   openai-shared.js「modelCtx」）。有它时，生效上限 = min(上面三种规则算出的上限, modelCtxCap(modelCtx))——「不限」也照样封顶，
+ *   因为超过实际上下文必然被服务端拒绝。回复预留照旧另扣。没有 modelCtx 时和以前完全一样。
  * @param {{mode?: string, maxContext?: number}|undefined} setting  state.contextLimit
  * @param {Object} preset
- * @returns {{mode: 'preset'|'custom'|'off', limit: {maxContext: number, maxTokens: number}|null, why: string}}
- *   limit 为 null 表示不限；why 是给人看的一句说明
+ * @param {number|null} [modelCtx]
+ * @returns {{mode: 'preset'|'custom'|'off', limit: {maxContext: number, maxTokens: number}|null, why: string, modelCap?: {ctx: number, cap: number}}}
+ *   limit 为 null 表示不限；why 是给人看的一句说明；modelCap 只在「按模型实际上下文封顶」真的生效时才有
  */
-export function resolveContextLimit(setting, preset) {
+export function resolveContextLimit(setting, preset, modelCtx = null) {
+    const r = resolveContextLimitBase(setting, preset);
+    const cap = modelCtxCap(modelCtx);
+    if (!cap || (r.limit && r.limit.maxContext <= cap)) return r;
+    // 被模型实际上下文封顶时，回复预留在【算预算】时最多按封顶值的四分之一算：酒馆预设常写 max_tokens 8192，
+    // 模型只开 8192（封顶 7000）时不夹的话预算是负数，请求里一楼聊天记录都不带。只影响「留多少给历史」，发给接口的 max_tokens 不变
+    // （它来自预设，llm.js samplingFromPreset）。没有 modelCtx / 上限来自预设或自定义时不走这里，和以前一样。
+    const want = positiveInt(preset?.openai_max_tokens);
+    const maxTokens = Math.min(want, Math.floor(cap / 4));
+    return {
+        mode: r.mode, limit: { maxContext: cap, maxTokens },
+        why: `模型实际上下文 ${modelCtx} 的 85%：${cap}（原本：${r.why}）`,
+        modelCap: { ctx: modelCtx, cap, ...(maxTokens < want ? { replyWanted: want } : {}) },
+    };
+}
+
+function resolveContextLimitBase(setting, preset) {
     const mode = setting?.mode === 'custom' || setting?.mode === 'off' ? setting.mode : 'preset';
     const maxTokens = positiveInt(preset?.openai_max_tokens);
     if (mode === 'off') return { mode, limit: null, why: '已关闭上限：所有楼层照发' };

@@ -64,7 +64,7 @@ const FP_PREFIX = ['index:', 'preset:'];
  * @returns {Promise<string>}
  */
 export async function dataFingerprint(keys) {
-    const all = (keys ?? await store.keys('')).slice().sort();
+    const all = (keys ?? await store.keys('')).filter(k => k !== 'ideasCache').slice().sort();   // Ideas 的公开条目缓存（可重新拉的副本，不进备份）每次同步都在变，不算「数据变了」
     const parts = [['keys', all.join('\n')]];
     const g = await store.get('global');
     parts.push(['global', JSON.stringify(globalForBackup(g) ?? null)]);

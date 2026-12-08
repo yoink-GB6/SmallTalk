@@ -1029,11 +1029,11 @@ export async function setGlobalPreset(id) {
 }
 
 /**
- * 这个会话改用 id 这套（会话菜单的「聊天预设」面板）。选的就是全局默认 = 清掉 presetId（跟全局默认，不写字段）。
+ * 这个会话改用 id 这套（会话菜单的「聊天预设」面板）。用户明确选的就原样记下来（包括正好等于当前全局默认、包括 'default'），
+ * 以后全局默认怎么换，这个会话都不变；「跟全局默认」只在从没选过（没有字段）时成立。
  */
 export function setSessionPreset(sessionId, id) {
-    const follow = id === globalPresetId(phoneMem.record);
-    return setSessionOptions(sessionId, { presetId: follow ? null : id });
+    return setSessionOptions(sessionId, { presetId: id });
 }
 
 /** 有几个会话在用这套（按解析链算实际用的：会话的 presetId → 全局默认 → 'default'） */
@@ -1049,8 +1049,9 @@ export function exportChatPreset(id) {
 }
 
 /**
- * 导入一个手机聊天预设文件（文字）。别的格式拒收（抛 Error，message 是给人看的原因）。
- * 同名且内容完全相同 = 跳过，返回 {dup: true, name}；否则加成新的一套（撞名自动加后缀），返回 {dup: false, preset, renamed}。
+ * 导入一个手机聊天预设文件（文字）：自家的 version 1 / 2，或另一个手机聊天应用导出的聊天预设（phone-presets.js parsePresetFile）。别的格式拒收（抛 Error，message 是给人看的原因）。
+ * 同名且内容完全相同 = 跳过，返回 {dup: true, name}；否则加成新的一套（撞名自动加后缀；不切换任何会话的选择），
+ * 返回 {dup: false, preset, renamed, count: 文字条目数, enabled: 开着的条目数, notes: 给人看的补充（回复长度沿用默认、正则没导入……）}。
  */
 export async function importChatPresetText(text) {
     await ensurePhoneLoaded();
@@ -1059,7 +1060,7 @@ export async function importChatPresetText(text) {
     const plan = planPresetImport(presetLibrary(phoneMem.record), parsed);
     if (plan.dup) return { dup: true, name: plan.existing.name };
     const preset = await saveChatPreset({ ...parsed.preset, name: plan.name });
-    return { dup: false, preset, renamed: plan.renamed };
+    return { dup: false, preset, renamed: plan.renamed, count: parsed.count, enabled: parsed.enabled, notes: parsed.notes ?? [] };
 }
 
 /**
@@ -1091,6 +1092,9 @@ export function setAutoSettings(patch) {
         const cur = normalizeAutoSettings(r.auto) ?? {};
         const want = { ...cur };
         if ('on' in patch) { if (patch.on === false) want.off = true; else delete want.off; }
+        // 「自动消息」下面的两个勾选（2026-12-08）：只在关掉时写 false，开 = 不写
+        if ('proactive' in patch) { if (patch.proactive === false) want.proactive = false; else delete want.proactive; }
+        if ('calendar' in patch) { if (patch.calendar === false) want.calendar = false; else delete want.calendar; }
         if ('daily' in patch) want.daily = patch.daily;
         if ('dailyMin' in patch) want.dailyMin = patch.dailyMin;   // 最少（2026-12-03）：规范化时夹到 0…daily
         if ('moments' in patch) want.moments = patch.moments;

@@ -8,11 +8,14 @@ import { assemble, resolveContextLimit, messageTokens } from '../assemble.js';
 import { normalizeAuthorNote } from '../author-note.js';
 import { runRegexScripts } from '../regex.js';
 import { displayMap } from '../highlight.js';
+import { splitReasoning, splitThinkOn } from '../reasoning.js';
 import { $, debounce } from './dom.js';
 import { state, ui, card, preset, persist } from './state.js';
-import { foldChat, memoryBlock } from './memory.js';
+import { foldChat } from './memory.js';
+import { foldSendFloors, memoryChunkTexts, placeMemory } from '../memory-fold.js';
 import { renderInspector } from './shell.js';
 import { recordSent } from './sent-log.js';
+import { modelCtxOf } from './model-picker.js';   // 只在函数体里调用
 import { renderChatInfo } from './chat.js';   // 循环依赖（chat.js 也导入本文件）：只在函数体里调用，安全
 
 // ───────────────────────────── 拼装的入口 ─────────────────────────────
@@ -117,13 +120,19 @@ export function computePrompt(chat, { commit }) {
     // 1. 世界书：扫描聊天记录（只看可见的楼），决定哪些条目被触发
     //    酒馆在扫描前先对第 0 楼（开场白）做宏替换（script.js ~L4490），所以开场白里 {{char}} 展开出的名字也能触发关键词。
     //    这一步在过滤之前对真正的 chat[0] 做：开场白被隐藏了就不在 coreChat 里，排在最前面的那楼不会被多替换一次
-    const scanChat = visible.map((m, k) => (floors[k] === 0 ? { ...m, content: sub(m.content) } : m));
+    //    回复开头的思考不参与扫描（酒馆的思考在入库时就从 mes 里拿走了，chatForWI 读的是 mes；promptContent 见下面「回复开头的思考」）
+    const scanChat = visible.map((m, k) => {
+        const c = promptContent(m);
+        if (floors[k] === 0) return { ...m, content: sub(c) };
+        return c === m.content ? m : { ...m, content: c };
+    });
     const worldInfo = scanWorldInfo({ entries: allEntries(), chat: scanChat, settings: effectiveWiSettings(state.wi), substitute: sub });
 
     // 2. 发送侧正则：每一楼进 prompt 之前先过一遍 promptOnly 脚本（带楼层深度）
     const scripts = allScripts();
     const regexHits = [];
-    const transformChat = (msg, depth) => runRegexScripts(msg.content, scripts, {
+    //    回复开头的思考在跑提示词正则【之前】去掉（酒馆里思考入库时就离开了正文，正则作用在不含思考的 mes 上）；开关关着 / 用户楼 = 原文
+    const transformChat = (msg, depth) => runRegexScripts(promptContent(msg), scripts, {
         placement: placementOf(msg), isPrompt: true, depth, substitute: sub,
         onApply: ({ script, before, after }) => regexHits.push({ script, depth, delta: after.length - before.length }),
     });
@@ -131,25 +140,26 @@ export function computePrompt(chat, { commit }) {
     // 3. 拼装：预设条目 + 角色卡 + 世界书 + 聊天记录 → messages
     // 3'. 外置记忆：把较早的楼层从聊天记录里拿掉（世界书扫描和宏仍然看得到完整记录），稍后换成一块摘要
     //     切点 fold.cut 是完整记录里的楼层号（foldCut 数所有楼，规则见 memory-fold.js 文件头「隐藏楼层」），然后再去掉切点之后的隐藏楼层
+    //     「这一轮发原文」（ChatMessage.memoryRaw，memory-fold.js 文件头）：切点之前标了的轮在 fold.raw 里，它们的原文按时间顺序放在聊天记录最前面，
+    //     记忆块在它们的位置断开成几块（placeMemory）。没有标记时 fold.raw 不存在，下面每一步都和以前一样
     const fold = foldChat(chat);
     const hiddenFloors = chat.length - floors.length;
     let sendChat, sendFloors = null;
-    if (!hiddenFloors) sendChat = fold.cut ? chat.slice(fold.cut) : chat;   // 没有隐藏楼层：和以前完全一样
+    if (!hiddenFloors && !fold.raw) sendChat = fold.cut ? chat.slice(fold.cut) : chat;   // 没有隐藏楼层、没有发原文的轮：和以前完全一样
     else {
-        const from = floors.findIndex(i => i >= fold.cut);
-        sendFloors = from < 0 ? [] : floors.slice(from);
+        sendFloors = foldSendFloors(chat, fold);
         sendChat = sendFloors.map(i => chat[i]);
     }
-    const memText = fold.rows.length ? memoryBlock(fold.rows) : '';
+    const memTexts = memoryChunkTexts(fold.rows, fold.raw);
 
     // 3''. 上下文上限：先外置记忆、后上限。
     //   - 已经被摘要替代的旧楼层不在 sendChat 里，自然不计入预算；
     //   - 摘要块本身由我们插在后面，但必须先占预算（reserved），相当于又一条必需内容；
     //   - 上限只在 sendChat 里从最老的开始丢。被丢的楼层还在 state.chat 里，ensureMemories 照样会给它们压摘要，
     //     等它们超出「保留最近 N 楼」时就会被折叠进记忆块——不会因为这次没发而失去被记住的机会。
-    const limitInfo = resolveContextLimit(state.contextLimit, preset());
+    const limitInfo = resolveContextLimit(state.contextLimit, preset(), modelCtxOf(state.chatModel));   // 第三个参数：聊天模型在服务端实际的上下文（有就按 85% 封顶）
     const contextLimit = limitInfo.limit
-        ? { ...limitInfo.limit, reserved: memText ? messageTokens({ role: 'system', content: memText }) : 0 }
+        ? { ...limitInfo.limit, reserved: memTexts.reduce((n, t) => n + messageTokens({ role: 'system', content: t }), 0) }
         : null;
 
     const { messages, log, budget } = assemble({
@@ -170,15 +180,13 @@ export function computePrompt(chat, { commit }) {
         authorNote: currentAuthorNote(),
     });
 
-    if (fold.rows.length) {
-        const text = memText;
-        const at = messages.findIndex(m => m.sources.some(s => s.kind === 'chat'));
-        // 合并段（记忆再压缩）一行顶好几轮：标签里数的是轮数。没有合并段时 = 行数，和以前一样
-        const turnCount = fold.rows.reduce((n, r) => n + (r.merged ? r.merged.count : 1), 0);
-        messages.splice(at < 0 ? messages.length : at, 0, {
-            role: 'system', content: text,
-            sources: [{ kind: 'memory', id: 'memory', label: `外置记忆（${turnCount} 轮）`, chars: text.length }],
-        });
+    // 记忆块插进去（memory-fold.js placeMemory：没有发原文的轮时只有一块、插在第一条聊天记录前面，和以前逐字相同）
+    const placed = placeMemory(messages, fold.rows, fold.raw);
+    if (fold.raw) {
+        const rawTurns = fold.raw.filter(i => chat[i]?.role === 'assistant').length;
+        log.push({ level: 'info', message: `外置记忆：第 0–${fold.cut - 1} 楼里有 ${rawTurns} 轮设成了发原文（「记忆」页手动切的），按时间顺序照发原文；`
+            + (fold.rows.length ? `其余改为 ${fold.rows.length} 行摘要，分成 ${placed.length} 块插在对应位置` : '其余没有要发的摘要') });
+    } else if (fold.rows.length) {
         log.push({ level: 'info', message: `外置记忆：第 0–${fold.cut - 1} 楼不再发送原文，改为 ${fold.rows.length} 行摘要，插在聊天记录之前` });
     }
     // 隐藏楼层的小结（「拼装」页的日志里看得到；聊天区顶上另有一句，见 chat.js renderChatInfo）
@@ -246,8 +254,44 @@ export function displayDepth(chat, index) {
     return d;
 }
 
+// ───────────────────────────── 回复开头的思考（2026-12-08，规则在 src/reasoning.js） ─────────────────────────────
+// 原文（ChatMessage.content）里不动：思考只在三个出口拆——显示（下面的 displaySplit / displayText / displayMapOf / displayMapFor，
+// 聊天区把思考画成正文上方收起的折叠块，见 chat.js paintReasoning）、发送（computePrompt 的 transformChat，在提示词正则之前去掉）、
+// 外置记忆的摘要输入（memory.js turnCleaner）。「杂项」页的开关关掉（reasoning.js splitThinkOn）= 三处都按原文，和以前一模一样。
+// 用户楼不拆（酒馆只解析 AI 回复）。
+
+/** 这一楼要不要拆思考：开关开着、不是用户楼 */
+const splitsThink = msg => msg?.role !== 'user' && splitThinkOn();
+
+/**
+ * 显示用的拆分：{reasoning, open, offset, content}。不拆（开关关、用户楼、没有思考）时 reasoning 为 ''、offset 为 0、content 为原文。
+ * content 一定是原文从 offset 起的后缀（reasoning.js 的约定），所以划线把显示位置对回原文只要加 offset。
+ * @param {{streaming?: boolean}} [opts]  流式进行中（半个标签也认）
+ */
+export function displaySplit(msg, { streaming = false } = {}) {
+    const raw = String(msg?.content ?? '');
+    if (!splitsThink(msg)) return { reasoning: '', open: false, offset: 0, content: raw };
+    const r = splitReasoning(raw, { streaming });
+    return { reasoning: r.reasoning, open: r.open, offset: r.offset, content: r.content };
+}
+
+/** 发送 / 世界书扫描用：去掉开头的思考（同酒馆 add_to_prompts: false）。没闭合的（生成停在想到一半）照发原文，见 types.js「回复开头的思考」 */
+export function promptContent(msg) {
+    if (!splitsThink(msg)) return msg.content;
+    const r = splitReasoning(msg.content);
+    return r.found && !r.open ? r.content : msg.content;
+}
+
+/** 正文（思考拆掉后）的显示文字：跑显示正则。不拆时和以前逐字相同 */
 export function displayText(msg, index) {
-    return runRegexScripts(msg.content, allScripts(), displayOptions(msg, index));
+    const { content } = displaySplit(msg);
+    return runRegexScripts(content, allScripts(), displayOptions(msg, index));
+}
+
+/** displayMap 的结果按思考块的长度挪回原文的位置（正文是原文的后缀，加 offset 即可） */
+function shiftMap(dm, offset) {
+    if (offset) for (let k = 0; k < dm.src.length; k++) if (dm.src[k] >= 0) dm.src[k] += offset;
+    return dm;
 }
 
 /**
@@ -267,7 +311,9 @@ function displayOptions(msg, index, chat = state.chat, ctx = null) {
  * @returns {{text: string, src: Int32Array}}
  */
 export function displayMapOf(msg, index) {
-    return displayMap(msg.content, allScripts(), displayOptions(msg, index));
+    // 开头有思考时：只对正文跑（和 displayText 一样），来源位置加上思考块的长度——src 仍是 msg.content 里的位置，划线照旧存原文偏移
+    const { content, offset } = displaySplit(msg);
+    return shiftMap(displayMap(content, allScripts(), displayOptions(msg, index)), offset);
 }
 
 /**
@@ -277,5 +323,6 @@ export function displayMapOf(msg, index) {
  * @returns {{text: string, src: Int32Array}}
  */
 export function displayMapFor(msg, index, { chat, scripts, ctx }) {
-    return displayMap(msg.content, scripts, displayOptions(msg, index, chat, ctx));
+    const { content, offset } = displaySplit(msg);   // 同 displayMapOf：思考拆出去，位置挪回原文
+    return shiftMap(displayMap(content, scripts, displayOptions(msg, index, chat, ctx)), offset);
 }

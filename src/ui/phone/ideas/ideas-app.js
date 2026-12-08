@@ -1,9 +1,9 @@
 // Ideas 应用（手机里的「番外指令奇思妙想广场」，2026-12-05）：一张所有人共用的公开表，卡片列表 + 搜索 / 作者 / 标签 / 排序 + 新建 / 编辑 / 点赞。
 //
 // 数据在 Supabase 上的一张公开表里，用浏览器自带 fetch 直接读写（src/ideas-api.js，请求里只有公开 key 和用户亲手填的内容）。
-// 进入应用时拉一次（从桌面点进来每次都重拉并重洗随机序；加载失败时列表里有「重试」；没有刷新按钮）。
+// 进入应用：先画本机缓存，再后台增量同步（从桌面点进来每次都做并重洗随机序；加载失败时列表里有「重试」；没有刷新按钮，列表顶部下拉 = 再同步一次）。
 // 自己的新建 / 编辑 / 删除是【乐观更新】：弹框点了就关、列表马上变，请求在后台走；失败时不丢用户写的东西、也不产生重复（见下面 ops）。
-// 不缓存到本机、不新增 IndexedDB 数据；本机只记两个 localStorage 小键（见 ideas-store.js）。
+// 本机缓存公开条目（IndexedDB 键 ideasCache，见下面「缓存 + 增量同步」）；另外只记两个 localStorage 小键（见 ideas-store.js）。
 // 【安全】表里的内容人人可写，一律当不可信文本：卡片和弹框里全用文本节点 / textContent（见 ideas-dialogs.js 文件头）；
 // 不自动发给模型、不自动填进任何输入框，只有用户点了才复制到剪贴板。
 //
@@ -14,6 +14,8 @@ import { icon } from '../icons.js';
 import { onAppHome, onPhoneShown, onAppLayers, phoneNavChanged } from '../phone.js';
 import { onLongPress, copyText } from '../chat/chat-ui.js';
 import { ideasApi } from '../../../ideas-api.js';
+import { applySync, idsToFetch, sinceOf, needFull } from '../../../ideas-sync.js';
+import { loadCache, saveCache } from './ideas-cache.js';
 import { clip, filterItems, sortItems, shuffleOrder, tagCounts, authorSuggestions, emptyMessage, settleUnsent, mineKey, cleanAuthor } from '../../../ideas.js';
 import { loadLiked, saveLiked } from './ideas-store.js';
 import { mineList, mineView, addMine, updateMine, removeMine, replaceMine, flushMine } from './ideas-mine.js';
@@ -21,7 +23,7 @@ import { openPreview, openEditor } from './ideas-dialogs.js';
 
 const SHOW_STEP = 100;   // 一次最多画这么多张卡（点「再显示一些」加一页）；几千条全画出来手机会卡
 const SORTS = [
-    { id: 'likes', label: '♥ 点赞', title: '当前：按点赞数排序，点一下换成时间排序' },
+    { id: 'likes', label: '★ 点赞', title: '当前：按点赞数排序，点一下换成时间排序' },
     { id: 'created', label: '◷ 时间', title: '当前：按时间排序（新的在前），点一下换成随机排序' },
     { id: 'random', label: '⁂ 随机', title: '当前：随机排序，点一下重新洗牌，再点换成点赞排序' },
 ];
@@ -39,6 +41,10 @@ const S = {
     deleting: new Set(),     // 正在删的公开条目 id（先从列表里藏起来）
     uploadingMine: new Set(),// 正在「私人 → 公开」上传的私人条目 id（锁标记留着，另加「上传中」）
     seqTmp: 0,
+    // 缓存 + 增量同步（见上面「缓存 + 增量同步」）
+    fullAt: 0, syncing: null, cacheP: null, pulling: false,
+    opTouched: new Set(),    // 这一次同步期间用户自己新建 / 改成功的公开条目 id（不被同步结果删掉或覆盖）
+    opGone: new Set(),       // 这一次同步期间用户自己删掉的公开条目 id（不被同步结果加回来）
 };
 const el = {};
 
@@ -56,34 +62,107 @@ function publicView() {
 const allItems = () => [...mineList().map(m => ({ ...mineView(m), pending: S.uploadingMine.has(m.id) ? 'upload' : null })), ...publicView()];
 function reshuffle() { S.order = shuffleOrder(allItems()); }
 
-async function load() {
-    const my = ++S.seq;
-    S.ctl?.abort();             // 上一次还没回来就先取消它，别让两次并发互相覆盖
-    S.ctl = new AbortController();
-    S.status = 'loading';
-    S.liked = loadLiked();
-    paint();
-    const r = await S.api.list({ signal: S.ctl.signal });
-    if (my !== S.seq) return;   // 又点了一次刷新：以新的为准
-    if (r.ok) {
-        S.items = r.items; S.status = 'ready'; S.error = ''; reshuffle(); S.shown = SHOW_STEP;
-        // 任何一次列表加载成功（进入应用、重试都算）：带 unsent 标记、且和公开条目内容相同的私人条目 = 其实已经传上去了，悄悄删掉本机这条（一次写入）
-        const settled = settleUnsent(mineList(), r.items);
-        if (settled.removed) replaceMine(settled.list);
-    } else {
-        S.error = r.error;
-        S.status = S.items.length ? 'ready' : 'error';   // 已经有一份旧的就留着，只提示一下
-        if (S.items.length) toast(`加载失败：${r.error}`, 'error');
-    }
-    paint();
+// ───────────────────────────── 缓存 + 增量同步（2026-12-08；纯逻辑和请求形状见 src/ideas-sync.js 文件头）─────────────────────────────
+// 进入应用：先把本机缓存里的公开条目画出来，再后台做一次【增量同步】（只问新增 / 改过 / 被删的）；没有缓存（第一次）= 全量拉一次。
+// 下拉刷新 = 再做一次增量同步。同步进行中再触发不并发（合并成同一次）。失败时缓存照常显示。
+// 同步回来的新增条目插在列表最上面，但用户眼前的内容不动（withAnchor）；改过的卡片原地更新；删掉的拿走。
+
+/** 缓存读进来（每次页面加载只做一次）：有就当作现有的公开条目、先画出来 */
+async function loadFromCache() {
+    const c = await loadCache();
+    if (!c) return;
+    S.fullAt = c.fullAt;
+    if (c.items.length && !S.items.length) { S.items = c.items; S.status = 'ready'; reshuffle(); paint(); }
 }
 
-/** 进入应用（从桌面点图标、或第一次打开）：重拉一次 */
-function enter() {
+/** 现在这一次该问什么 → {ok, full, changed, fetched, idRows} | {ok:false, error} */
+async function fetchChanges(full) {
+    const api = S.api;
+    if (full) {
+        const r = await api.list();
+        return r.ok ? { ok: true, full: true, changed: r.items, fetched: [], idRows: r.items.map(x => ({ id: x.id, likes: x.likes })) } : r;
+    }
+    const since = sinceOf(S.items);                    // 缓存里最大的 updated_at（服务器给的）；0 = 表里没有这一列 = 模式 B
+    let changed = [];
+    if (since > 0) { const r = await api.listSince(since); if (!r.ok) return r; changed = r.items; }
+    const ids = await api.listIds(since <= 0);
+    if (!ids.ok) return ids;
+    const need = idsToFetch(S.items, ids.rows, changed);
+    let fetched = [];
+    if (need.length) { const r = await api.listByIds(need); if (!r.ok) return r; fetched = r.items; }
+    return { ok: true, full: false, changed, fetched, idRows: ids.rows };
+}
+
+/** 同步一次；已经在同步就返回同一个 promise（不并发）。user = 用户亲手触发的（下拉 / 重试）：失败要提示 */
+function sync({ user = false } = {}) {
+    if (S.syncing) return S.syncing;
+    S.syncing = runSync(user).finally(() => { S.syncing = null; setPtr('hidden'); });
+    return S.syncing;
+}
+
+async function runSync(user) {
+    S.liked = loadLiked();
+    const wasEmpty = !S.items.length;
+    if (wasEmpty) { S.status = 'loading'; paint(); }   // 第一次（没有缓存）：列表里显示「加载中……」
+    S.opTouched = new Set(); S.opGone = new Set();     // 同步期间用户自己新建 / 改 / 删的：不被这次同步的（可能是旧的）结果冲掉
+    if (S.pulling) setPtr('sync');
+    const r = await fetchChanges(needFull(S.items, S.fullAt, Date.now()));
+    if (!r.ok) {
+        S.error = r.error;
+        S.status = S.items.length ? 'ready' : 'error';   // 已经有一份缓存就留着，只提示一下
+        if (S.items.length) toast(`加载失败：${r.error}`, 'error');
+        paint();
+        return;
+    }
+    const gone = S.opGone;
+    const res = applySync(S.items, {
+        changed: r.changed.filter(x => !gone.has(x.id)), fetched: r.fetched.filter(x => !gone.has(x.id)),
+        idRows: r.idRows.filter(x => !gone.has(x.id)), keep: S.opTouched,
+    });
+    S.items = res.items; S.status = 'ready'; S.error = '';
+    if (r.full) S.fullAt = Date.now();
+    // 任何一次同步成功：带 unsent 标记、且和公开条目内容相同的私人条目 = 其实已经传上去了，悄悄删掉本机这条（一次写入）
+    const settled = settleUnsent(mineList(), S.items);
+    if (settled.removed) replaceMine(settled.list);
+    if (wasEmpty) { reshuffle(); S.shown = SHOW_STEP; paint(); } else {
+        for (const id of res.added) S.order?.set(id, -1);   // 随机序里新来的排最前（和自己新建的一样）；点赞 / 时间序按各自的规则落位
+        if (res.added.length || res.modified.length || res.removed.length) withAnchor(paint); else paint();
+    }
+    if (wasEmpty || r.full || S.cacheDirty || res.added.length || res.modified.length || res.removed.length) persistCache();   // cacheDirty：上一次想存没存成（只读 / 正在恢复），这次补存
+}
+
+/** 把现在的公开条目存进本机缓存（被拒 / 失败都不管，见 ideas-cache.js） */
+const persistCache = () => { S.cacheDirty = true; return saveCache(S.items, S.fullAt).then(ok => { if (ok) S.cacheDirty = false; }); };
+
+/**
+ * 重画列表，但让用户眼前的内容留在原处：先记下屏幕上最靠上的几张卡的位置，重画之后找到其中第一张还在的，把滚动位置补回去。
+ * 用户本来就在最顶上（scrollTop 约 0）时不补——新条目直接出现在最上面，这正是想要的。不自动滚到顶。
+ */
+function withAnchor(fn) {
+    const sc = el.grid?.closest('.ph-app-body');
+    if (!sc || sc.scrollTop <= 2) { fn(); return; }
+    const top = sc.getBoundingClientRect().top;
+    const seen = [];
+    for (const c of el.grid.querySelectorAll('[data-fk="ideas-item"]')) {
+        const r = c.getBoundingClientRect();
+        if (r.bottom > top) seen.push({ id: c.dataset.id, off: r.top - top });
+        if (seen.length >= 8) break;
+    }
+    fn();
+    for (const s of seen) {
+        const c = [...el.grid.querySelectorAll('[data-fk="ideas-item"]')].find(x => x.dataset.id === s.id);
+        if (c) { sc.scrollTop += c.getBoundingClientRect().top - top - s.off; return; }
+    }
+}
+
+/** 进入应用（从桌面点图标、或第一次打开）：先画缓存，再后台增量同步 */
+async function enter() {
     S.started = true;
     S.shown = SHOW_STEP;
-    if (S.sort === 'random') reshuffle();
-    load();
+    S.cacheP ??= loadFromCache();
+    await S.cacheP;
+    if (S.sort === 'random') { reshuffle(); paint(); }
+    sync();
 }
 
 const visible = () => sortItems(filterItems(allItems(), { keyword: S.keyword, author: S.author, tags: S.tags, onlyMine: S.onlyMine }), S.sort, S.order);
@@ -153,6 +232,7 @@ const ops = {
             if (r.ok) {
                 const i = S.items.findIndex(x => x.id === r.item.id);
                 if (i >= 0) S.items[i] = r.item; else { S.items.push(r.item); S.order?.set(r.item.id, -1); }
+                S.opTouched.add(r.item.id); persistCache();
                 repaint();
                 return;
             }
@@ -176,6 +256,7 @@ const ops = {
             if (r.ok) {
                 const i = S.items.findIndex(x => x.id === item.id);
                 if (i >= 0) S.items[i] = r.item; else S.items.push(r.item);
+                S.opTouched.add(r.item.id); persistCache();
                 repaint();
                 return;
             }
@@ -192,7 +273,7 @@ const ops = {
         (async () => {
             const r = await S.api.remove(item.id);
             S.deleting.delete(item.id);
-            if (r.ok) S.items = S.items.filter(x => x.id !== item.id); else toast(`没删成功：${r.error}`, 'error');
+            if (r.ok) { S.items = S.items.filter(x => x.id !== item.id); S.opGone.add(item.id); persistCache(); } else toast(`没删成功：${r.error}`, 'error');
             repaint();
         })();
     },
@@ -211,6 +292,7 @@ const ops = {
                 removeMine(item.id);
                 const i = S.items.findIndex(x => x.id === r.item.id);
                 if (i >= 0) S.items[i] = r.item; else { S.items.push(r.item); S.order?.set(r.item.id, -1); }
+                S.opTouched.add(r.item.id); persistCache();
                 repaint();
                 toast('已上传', 'ok');
             } else {
@@ -233,7 +315,7 @@ const ops = {
             let ok = false;
             if (await flushMine()) ok = (await S.api.remove(item.id)).ok;
             S.deleting.delete(item.id);
-            if (ok) S.items = S.items.filter(x => x.id !== item.id); else toast('本机已存一份，公开的那条没删掉。两边现在都有这条', 'error');
+            if (ok) { S.items = S.items.filter(x => x.id !== item.id); S.opGone.add(item.id); persistCache(); } else toast('本机已存一份，公开的那条没删掉。两边现在都有这条', 'error');
             repaint();
         })();
         return { ok: true };
@@ -263,7 +345,7 @@ function card(it) {
                 title: liked ? '取消赞' : '赞',
                 onclick: e => { e.stopPropagation(); toggleLike(it); },
                 onkeydown: e => e.stopPropagation(),
-            }, `${liked ? '♥' : '♡'} ${it.likes}`)));
+            }, liked ? '★' : '☆')));   // 2026-12-08：只有已赞 / 未赞的样式切换，不显示数字
     onLongPress(c, () => { longAt = Date.now(); preview(it); });
     return c;
 }
@@ -278,7 +360,7 @@ function paintGrid() {
         if (S.status === 'error') {
             return h('div', { class: 'ideas-empty dim', 'data-fk': 'ideas-error' },
                 h('p', null, `没加载出来：${S.error}`),
-                h('button', { type: 'button', 'data-fk': 'ideas-retry', onclick: load }, '重试'));
+                h('button', { type: 'button', 'data-fk': 'ideas-retry', onclick: () => sync({ user: true }) }, '重试'));
         }
         return null;
     })();
@@ -360,6 +442,8 @@ export function buildIdeasBody() {
     el.sug = h('div', { class: 'ideas-sugs', 'data-fk': 'ideas-author-sugs', hidden: true });
     el.tagbox = h('div', { class: 'ideas-tagbox', 'data-fk': 'ideas-tagbox' });
     el.grid = h('div', { class: 'ideas-grid', 'data-fk': 'ideas-grid' });
+    // 下拉刷新的小提示（平时 hidden；浮在列表上方、不占位，所以出现 / 消失不会挤动列表）
+    el.ptr = h('div', { class: 'badge dim ideas-ptr', 'data-fk': 'ideas-ptr', 'data-state': 'hidden', hidden: true, role: 'status' });
     // 打开 / 关闭抽屉的按钮：放在应用标题栏右端（apps.js 取 ideasHeadButton()）
     el.openBtn = h('button', { type: 'button', class: 'ghost ideas-open', 'data-fk': 'ideas-drawer-open', title: '排序、新建、搜索、标签', 'aria-label': '排序、新建、搜索、标签', 'aria-expanded': 'false', onclick: () => setDrawer(!drawerIsOpen) }, icon('settings'));
     const root = h('div', { class: 'ph-ideas ph-settings' }, el.grid);
@@ -372,7 +456,7 @@ export function buildIdeasBody() {
         h('div', { class: 'ideas-drawer-tags' }, el.tagbox),
         h('div', { class: 'ideas-drawer-foot' }, el.onlyMine));
     paint();
-    onAppHome('ideas', () => { closeDrawer(); if (S.status !== 'loading') enter(); });
+    onAppHome('ideas', () => { closeDrawer(); enter(); });
     onPhoneShown(view => {
         if (view === 'ideas') attachDrawer(root);
         else closeDrawer();
@@ -388,5 +472,67 @@ export const ideasHeadButton = () => el.openBtn;
 /** 抽屉和遮罩挂到应用整屏的 .ph-view 上（第一次进来时；之后已经在了） */
 function attachDrawer(root) {
     const view = root.closest('.ph-view');
-    if (view && el.mask.parentNode !== view) view.append(el.mask, el.drawer);
+    if (view && el.mask.parentNode !== view) view.append(el.mask, el.drawer, el.ptr);
+    bindPull(root.closest('.ph-app-body'));
+}
+
+// ───────────────────────────── 下拉刷新 ─────────────────────────────
+// 触屏：列表在最顶（scrollTop 为 0）时手指继续往下拉 → 出提示，拉过一段距离松手 = 做一次增量同步。只在一开始就在顶部、并且是向下拉时才接管（touchmove 里 preventDefault 挡住浏览器自己的下拉刷新 / 回弹），
+// 往上滑、没在顶部、抽屉开着、多指都不管；点按复制和长按预览不受影响（没有移动 / 移动不到 8px 就不算拉）。phone.css 里给滚动容器加了 overscroll-behavior-y: contain。
+// 桌面：在顶部继续往上滚滚轮，累计到阈值也触发一次（滚轮没有「松手」，所以不接管滚动，只是计量）。
+// 提示条状态 data-state：hidden / pull（下拉中）/ ready（松手就刷新）/ sync（同步中）。
+const PULL_AT = 56;          // 手指实际移动 PULL_AT * 2 才算拉够（带阻尼：提示条只跟着走一半）
+const WHEEL_AT = 140;        // 滚轮累计这么多（deltaY 之和）触发
+function setPtr(state, dy = 0) {
+    if (!el.ptr) return;
+    el.ptr.dataset.state = state;
+    el.ptr.hidden = state === 'hidden';
+    if (state === 'hidden') { el.ptr.style.transform = ''; return; }
+    el.ptr.textContent = state === 'sync' ? '同步中……' : state === 'ready' ? '松开刷新' : '下拉刷新';
+    const off = state === 'sync' ? 8 : Math.max(0, Math.min(dy, PULL_AT + 12));
+    el.ptr.style.transform = `translate(-50%, ${off}px)`;
+}
+
+/** 用户触发的刷新（下拉 / 滚轮）：做一次增量同步，期间提示条显示「同步中……」 */
+function pull() {
+    if (drawerIsOpen) return;
+    S.pulling = true;
+    setPtr('sync');
+    sync({ user: true }).finally(() => { S.pulling = false; });
+}
+
+let pullBound = null;
+function bindPull(sc) {
+    if (!sc || pullBound === sc) return;
+    pullBound = sc;
+    let t = null;   // {y0, dy, on}
+    sc.addEventListener('touchstart', e => {
+        t = (e.touches.length === 1 && sc.scrollTop <= 0 && !drawerIsOpen && !S.syncing) ? { y0: e.touches[0].clientY, dy: 0, on: false } : null;
+    }, { passive: true });
+    sc.addEventListener('touchmove', e => {
+        if (!t) return;
+        if (e.touches.length !== 1 || sc.scrollTop > 0) { if (t.on) setPtr('hidden'); t = null; return; }
+        const dy = e.touches[0].clientY - t.y0;
+        if (!t.on && dy < 8) { if (dy < -8) t = null; return; }
+        t.on = true; t.dy = dy;
+        if (e.cancelable) e.preventDefault();
+        const shown = dy / 2;
+        setPtr(shown >= PULL_AT ? 'ready' : 'pull', shown);
+    }, { passive: false });
+    const end = () => {
+        const was = t; t = null;
+        if (!was?.on) return;
+        if (was.dy / 2 >= PULL_AT) pull(); else setPtr('hidden');
+    };
+    sc.addEventListener('touchend', end, { passive: true });
+    sc.addEventListener('touchcancel', () => { if (t?.on) setPtr('hidden'); t = null; }, { passive: true });
+    let acc = 0, idle = null, fired = false;
+    sc.addEventListener('wheel', e => {
+        if (drawerIsOpen || e.deltaY >= 0 || sc.scrollTop > 0) { acc = 0; if (!S.pulling && el.ptr.dataset.state !== 'hidden') setPtr('hidden'); return; }
+        clearTimeout(idle);
+        idle = setTimeout(() => { acc = 0; fired = false; if (!S.pulling) setPtr('hidden'); }, 450);   // 停手 0.45 秒：清零，下一次重新累计
+        if (fired || S.syncing) return;   // 一次连续的滚动只触发一次
+        acc += -e.deltaY;
+        if (acc >= WHEEL_AT) { fired = true; acc = 0; pull(); } else setPtr('pull', (acc / WHEEL_AT) * PULL_AT);
+    }, { passive: true });
 }

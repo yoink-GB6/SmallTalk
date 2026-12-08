@@ -32,6 +32,20 @@ export function normalizeItem(row) {
     };
 }
 
+export const IN_BATCH = 150;        // listByIds 每批多少个 id
+
+/** 「只有 id（+ likes，可能还有 author / tags）」的清单行 → {id, likes, author?, tags?}；坏行 null */
+export function normalizeIdRow(row) {
+    if (!row || typeof row !== 'object') return null;
+    const id = Number(row.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    const likes = Number(row.likes);
+    const out = { id, likes: Number.isFinite(likes) && likes > 0 ? Math.floor(likes) : 0 };
+    if ('author' in row) out.author = typeof row.author === 'string' ? row.author.trim() : '';
+    if ('tags' in row) out.tags = Array.isArray(row.tags) ? cleanTags(row.tags.filter(t => typeof t === 'string')) : [];
+    return out;
+}
+
 export const WRITE_TIMEOUT_MS = 15000;   // 写请求（POST / PATCH / DELETE / RPC）
 export const READ_TIMEOUT_MS = 20000;    // 读列表，每一页
 export const TIMEOUT_TEXT = '连接超时，稍后再试';
@@ -109,6 +123,20 @@ export function makeIdeasApi(fetchImpl, timeouts = {}) {
         return it ? { ok: true, item: it } : { ok: false, error: '服务器回的内容读不懂' };
     };
 
+    /** 一条读请求分页取完（Range，最多 MAX_ITEMS 行）→ {ok, rows}（原始行，由调用方规范化） */
+    async function pageAll(url, signal) {
+        const rows = [];
+        for (let from = 0; from < MAX_ITEMS; from += PAGE) {
+            const to = Math.min(from + PAGE, MAX_ITEMS) - 1;
+            const r = await call(url, { extra: { Range: `${from}-${to}` }, signal });
+            if (!r.ok) return r;
+            const got = Array.isArray(r.json) ? r.json : [];
+            rows.push(...got);
+            if (got.length < to - from + 1) break;
+        }
+        return { ok: true, rows };
+    }
+
     return {
         /** 取全部（分页到取完，最多 MAX_ITEMS） → {ok, items} */
         async list({ signal } = {}) {
@@ -122,6 +150,31 @@ export function makeIdeasApi(fetchImpl, timeouts = {}) {
                 if (rows.length < to - from + 1) break;
             }
             return { ok: true, items };
+        },
+        /**
+         * 增量同步用的三个读（2026-12-08；都是读请求：每页 20 秒超时、不抛；请求形状见 docs/NOTES.md「手机：Ideas」增量同步一节）：
+         *   listSince(ms)    改过 / 新增的行的全文：updated_at=gte.<服务器给的最大 updated_at>（用 gte：同一毫秒的行不漏，代价是边界那一行每次再取一遍）
+         *   listIds(meta)    只有 id 和 likes 的清单（很小；缓存里有、这里没有 = 被删了）；meta = true 时再带 author、tags（表上没有 updated_at 时靠它判断「改过没」）
+         *   listByIds(ids)   一批 id 的全文（每批 150 个，URL 不会太长）
+         */
+        async listSince(ms, { signal } = {}) {
+            const q = `select=*&updated_at=gte.${encodeURIComponent(new Date(ms).toISOString())}&order=id.asc`;
+            const r = await pageAll(`${base}/${IDEAS_TABLE}?${q}`, signal);
+            return r.ok ? { ok: true, items: r.rows.map(normalizeItem).filter(Boolean) } : r;
+        },
+        async listIds(meta = false, { signal } = {}) {
+            const r = await pageAll(`${base}/${IDEAS_TABLE}?select=${meta ? 'id,likes,author,tags' : 'id,likes'}&order=id.asc`, signal);
+            return r.ok ? { ok: true, rows: r.rows.map(normalizeIdRow).filter(Boolean) } : r;
+        },
+        async listByIds(ids, { signal } = {}) {
+            const out = [];
+            const all = [...new Set((ids ?? []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
+            for (let i = 0; i < all.length; i += IN_BATCH) {
+                const r = await pageAll(`${base}/${IDEAS_TABLE}?select=*&id=in.(${all.slice(i, i + IN_BATCH).join(',')})&order=id.asc`, signal);
+                if (!r.ok) return r;
+                for (const row of r.rows) { const it = normalizeItem(row); if (it) out.push(it); }
+            }
+            return { ok: true, items: out };
         },
         async create(fields, { signal } = {}) {
             const bad = refuse(fields);

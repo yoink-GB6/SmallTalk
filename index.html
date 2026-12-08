@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>Small Talk</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png"><!-- 不认 SVG 图标的浏览器（Safari、Via 等用系统 WebView 的）用这张 -->
 <!-- "添加到主屏幕"用的一组标签（网页版做成 PWA）。地址全是相对的，网页版挂在子路径下也能用：
      manifest：名字、图标、独立窗口模式（内容和理由见 manifest.webmanifest / scripts/make-icons.mjs）；
      apple-touch-icon：iOS 不认清单里的图标，只认这张（不透明底，iOS 会把透明处填黑）；
@@ -134,7 +135,20 @@
       <div id="an-slot" class="an-slot"></div>
     </div>
     <!-- 「预设」页（tab-preset.js 的 renderPresetTab 画）：2026-12-03 从手机 Settings 搬回右侧面板 -->
-    <div id="tab-preset" class="tab"></div>
+    <div id="tab-preset" class="tab">
+      <!-- 聊天用哪个接口和模型（原来在手机 Settings 的「接口」页顶部，2026-12-08 搬来）。常驻节点：renderPresetTab 每次重画时把 #model-box 原样挪回最上面
+           （和记忆页的搜索框同一个做法），所以 #chat-model-section / #chat-model 的 id 没变，shell.js renderTopbar 照旧往里画选择器 -->
+      <div id="model-box">
+        <div class="section-title">接口和模型</div>
+        <div id="chat-model-section">
+          <span class="cm-lead">使用</span>
+          <span id="chat-model" class="model-picker" data-sentence="1" title="聊天用的接口和模型"></span>
+        </div>
+        <!-- 聊天用的那条通道不可用时，tab-provider.js 的 refreshHealth 在这里写原因 -->
+        <div id="chat-channel-note" class="dim" data-fk="chat-channel-note" hidden></div>
+        <div class="dim model-box-note">加接口、填 API Key 在手机 Settings 的「接口」页。</div>
+      </div>
+    </div>
     <div id="tab-world" class="tab"></div>
     <!-- 「正则」页：上面是正则（tab-regex.js 画进 #regex-body），下面接着是当前卡的酒馆助手脚本（tab-scripts.js 画进 #tab-scripts）。
          2026-11-23 用户要求把单独的「脚本」页签并进来（都是当前卡带的东西）。两块各自重画，互不打断 -->
@@ -170,12 +184,9 @@
       <!-- 「接口」页：原来右侧面板的 #tab-provider 整个搬到这里（id 和里面的 #chat-model / #provider-panel 都没变；
            去掉了 class="tab"，现在是 Settings 的一个下一页）。内容由 tab-provider.js 的 renderProviderTab 画 -->
       <section id="tab-provider" class="ph-set-page" data-page="provider" hidden>
-        <div id="chat-model-section">
-          <span class="cm-lead">使用</span>
-          <span id="chat-model" class="model-picker" data-sentence="1" title="聊天用的接口和模型"></span>
-        </div>
-        <!-- 聊天用的那条通道不可用时，tab-provider.js 的 refreshHealth 在这里写原因（红点点进来后看得出哪里不对） -->
-        <div id="chat-channel-note" class="dim" data-fk="chat-channel-note" hidden></div>
+        <!-- 聊天用哪个接口 / 模型的选择器已经搬去右侧面板的「预设」页顶部（#chat-model-section，见下面 #tab-preset）；这里只留一句指路，
+             文字和跳转由 tab-provider.js 的 renderProviderTab 画进 #provider-goto -->
+        <div id="provider-goto" class="dim" data-fk="provider-goto"></div>
         <div id="provider-panel"></div>
       </section>
       <section class="ph-set-page" data-page="backup" hidden>
@@ -187,6 +198,16 @@
           <input type="checkbox" id="manual-mode"> 手动模式
         </label>
         <div class="dim misc-note">开着时，点发送不会调用模型：prompt 在「拼装」页拼好，你自己拿去用，再把模型的回复贴回聊天区。</div>
+        <div class="section-title" id="misc-floor">显示楼层号</div>
+        <label class="inline" title="聊天区每一楼名字后面的「#12 · 深度 3」">
+          <input type="checkbox" id="show-floor" checked> 显示楼层号
+        </label>
+        <div class="dim misc-note">默认开着，和手动模式无关。只是这台设备上的显示偏好，不进备份。</div>
+        <div class="section-title" id="misc-think">回复开头的思考</div>
+        <label class="inline" title="模型写在回复开头的 &lt;think&gt;…&lt;/think&gt;（或只有结尾的 &lt;/think&gt;）">
+          <input type="checkbox" id="split-think" checked> 把回复开头的思考折叠起来（不再发回给模型）
+        </label>
+        <div class="dim misc-note">默认开着：聊天区里思考收进正文上方的「思考」折叠块，发给模型的历史和外置记忆的摘要都不带它；聊天记录里的原文不改，关掉就完全回到原样。只是这台设备上的偏好，不进备份。手机聊天里本来就不显示思考，不受这个开关管。</div>
         <div id="misc-rest-misc" class="misc-rest"></div>
       </section>
       <section class="ph-set-page" data-page="reset" hidden>

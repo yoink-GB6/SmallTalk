@@ -232,6 +232,8 @@ export const STORE_KEYS = {
             + '都挂在消息上：跟着存档进整体备份、参与 chatSig 判重（只差合并状态的两个存档不算重复）、跟着 .jsonl 的 extra.smalltalk 往返；'
             + '「原文改过」（memoryStale，2026-11-29 加：压好之后原文被手动编辑 / 被脚本改过）也挂在消息上、跟着备份和 .jsonl 往返，但【不参与】chatSig（只差这个标记算同一个存档，本机的为准），'
             + '不发给模型，前端卡和脚本读不到；读档时挂在没压好的楼上的删掉；'
+            + '「这一轮发原文」（memoryRaw，2026-12-08 加：「记忆」页点状态标识手动定的，那一轮即使有摘要也发原文）也挂在消息上、跟着备份和 .jsonl 往返、'
+            + '参与 chatSig（和摘要一样是存档内容），前端卡和脚本读不到；读档时坏值和挂错地方的删掉；'
             + '会发给模型（记忆块）；前端卡读不到（getChatMessages / getContextSnapshot 不给 memory 一类字段）。读档时 normalizeMerged 清掉坏段和孤儿标记'
             + '（按旧规矩存下的、成员跳过隐藏回复的已换上的段先升级再判断）。隐藏标记（hidden）不碰记忆：隐藏的楼已有的摘要照旧发。'
             + '楼层变量（ChatMessage.variables，酒馆助手的 message 作用域，2026-11-23 第 2 期加）挂在消息上：跟着存档进备份、参与 chatSig、'
@@ -263,7 +265,8 @@ export const STORE_KEYS = {
         key: 'endpoints', what: '网页版（direct）的接口列表和 API key（{version: 2, endpoints}）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
         how: '不按键原样搬：经 llm.js exportEndpointsForBackup 进备份的 endpoints 字段（带 key 时整个文件强制加密）；'
-            + '恢复时 planEndpointImport：没有同地址的新建，同地址的只在本机没 key 时补 key',
+            + '恢复时 planEndpointImport：没有同地址的新建，同地址的只在本机没 key 时补 key。'
+            + '每个接口可选的 modelCtx（模型 → 服务端实际上下文，2026-12-08，拉模型列表时顺带记下）随接口进备份，新建时和模型名单一起写回；同地址的已有接口不动',
     },
     imgSearch: {
         key: 'imgsearch', what: '用户自己加的图片搜索接口和它们的 key（{version: 1, list: [{id, name, url（地址模板，{q} / {key}）, host, keyIn, keyPrefix?, headerName?, path, note?（「擅长什么」，2026-11-30，写进给角色的搜图规则；判重不看）, apiKey?, off?}]}；2026-11-29，types.js「图片搜索接口」）。'
@@ -277,14 +280,14 @@ export const STORE_KEYS = {
     serverConfig: {
         key: 'server:config.json', what: '本地服务版的接口列表和 API key（服务端 ~/.smalltalk/config.json，不在浏览器里）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
-        how: '只有名字、地址、模型名单进备份（页面读不到服务端的 key，有意的隔离）；恢复规则同 endpoints',
+        how: '只有名字、地址、模型名单（和可选的 modelCtx）进备份（页面读不到服务端的 key，有意的隔离）；恢复规则同 endpoints',
     },
     // ── 手机（2026-11-28 手机第一步；契约 types.js「手机第一步」，纯逻辑 src/phone-data.js / src/phone-backup.js，读写 src/ui/phone/phone-store.js）──
     // 'phone' 这一条记录里三类都有，所以按「这条记录里的哪一部分」分三行登记（key 相同）
     phone: {
-        key: 'phone', what: '手机这一层的小记录（PhoneRecord）里的【内容】：聊天预设库 presets（2026-12-05 起是多套，每个会话各选各的；含改过的「默认聊天预设」，id \'default\'，没改过就不在数组里；预设上只有正文：system / traits / format / 数字 / timeHint / params，规则开关不在这里了）、表情库目录 stickers（名字、文件夹；图在 phoneimg:*）',
+        key: 'phone', what: '手机这一层的小记录（PhoneRecord）里的【内容】：聊天预设库 presets（2026-12-05 起是多套，每个会话各选各的；含改过的「默认聊天预设」，id \'default\'，没改过就不在数组里；预设上只有正文：条目 blocks（2026-12-08 起；旧的 system / traits / format 读入时迁移成条目）/ 数字 / timeHint / params，规则开关不在这里了）、表情库目录 stickers（名字、文件夹；图在 phoneimg:*）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '表情包：单独导出 / 导入一个 JSON 文件（{format: \'smalltalk-stickers\', version: 1, stickers: [{name, desc?, dataUrl}]}，导入 = 并集；「导入」还认别人分享的「名字:图片网址」列表 .json / .txt / .docx，确认后把图下载下来按普通表情存，不新增存储字段）；'
-            + '聊天预设（2026-12-05）：一次导出一套 {type: \'smalltalk-phone-preset\', version: 1, name, preset: {正文}}（phone-presets.js；只有文字 / 数字 / 开关 / 采样参数，没有任何连接信息），导入只认这个格式（酒馆 / RP 预设拒收），同名且内容相同跳过、不同自动加后缀',
+            + '聊天预设（2026-12-05）：一次导出一套 {type: \'smalltalk-phone-preset\', version: 2, name, preset: {正文}}（phone-presets.js；只有条目 / 数字 / 开关 / 采样参数，没有任何连接信息），导入认这个格式的 version 1 / 2 和另一个手机聊天应用导出的聊天预设（__nuojijiChatPreset，phone-preset-import.js；2026-12-08）（酒馆 / RP 预设拒收），同名且内容相同跳过、不同自动加后缀',
         how: '第一次真写东西时才建这条记录；可选字段规范化后是空的就不写。进备份的顶层 phone 字段（phone-backup.js phoneForBackup）。'
             + '恢复时并集（planPhoneImport）：聊天预设去掉 id / 名字 / 时间后内容相同的跳过（会话的 presetId 换算到本机那套），撞名加「 (2)」；id 本机没用过就照用，用过了换新 id；'
             + '备份里改过的默认：本机的默认没改过（等于出厂）→ 直接当本机的默认；改过且不同 → 作为普通预设加进来（「默认聊天预设（来自备份）」），不改本机的默认；'
@@ -329,7 +332,7 @@ export const STORE_KEYS = {
             + '朋友圈的两样 moments?: 0（自动刷朋友圈关；2026-12-03 起是开关，开 = 每个好友每天最多一轮，不写；以前存的 1–10 当开）、react?: false（用户发帖 / 评论后不让好友回应；默认开）、keep?: 朋友圈最多保留几条帖子 20–2000（默认 200；改小后下次写朋友圈时才裁），和主动消息的总开关互不相干',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '是行为开关（CLAUDE.md：当前选择包括行为开关）：存本机，导出时不带（phoneForBackup 只挑预设 / 表情 / 壁纸 / 资料 / 会话），恢复时本机的不动（planPhoneImport 以本机记录为底子）；'
-            + '空浏览器 = 默认（开、每天最少 2 最多 5 次）。总开关关着 = 主动消息和约定都不触发、平时的请求里不拼约定规则。规则见 types.js「主动消息、约定」。'
+            + '空浏览器 = 默认（开、每天最少 2 最多 5 次）。总开关关着 = 主动消息和约定都不触发、平时的请求里不拼约定规则；2026-12-08 起 off 是「自动消息」的总开关，下面三个勾选 proactive?: false（主动消息）、calendar?: false（日历到点）、moments?: 0（刷朋友圈）各管一种，新的两个和 off 同类（当前选择、不进备份、恢复不动、默认开不写）；它们只管这三种，不管头像描述、群成员变动后的接话、用户发帖后的回应。规则见 types.js「主动消息、约定」。'
             + '唯一的例外（2026-11-30）：恢复后朋友圈帖子总数超过 keep 时，恢复在同一次写里把 keep 调高到刚好容得下（≤ 2000，只调高；phone-backup.js planPhoneImport，摘要里说一句）——'
             + '不调高的话下一次任何朋友圈写入就按 keep 裁掉最旧的帖子，可能是本机原有的（违反「内容取并集、本机的不删」）',
     },
@@ -486,6 +489,13 @@ export const STORE_KEYS = {
             + '不放主库的原因：主库的写入闸门会挡住只读标签页（而只读标签页也能备份、也该能连文件夹），提醒备份的数据指纹又包含主库的全部键名（连一下文件夹不该算数据变了）。'
             + '断开 / 「清空所有数据」时删掉这个键（文件夹里的备份文件不动）。读写权限不存（浏览器自己管，每次写之前查、不够就在那次点击里问）。不发给模型，前端卡和脚本碰不到',
     },
+    ideasCache: {
+        key: 'ideasCache', what: '手机 Ideas 公开条目的本机缓存（2026-12-08）：{version: 1, fullAt, items: [{id, content, author, tags, likes, createdAt, updatedAt}]}。进入应用先画它、再后台增量同步（只问新增 / 改过 / 被删的）；单独一个键，不在 global 里',
+        kind: 'pointer', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '是公开表的副本、随时能重新拉，所以不进备份、不进任何导出（备份里 Ideas 只有用户自己的私人条目 global.ideasMine），恢复时不动；「清空所有数据」整库清空时跟着没。'
+            + '读入容错 ideas-sync.js normalizeCache：不是对象 / 版本不对 / items 不是数组 = 没有缓存（页面照常打开，退回全量拉），坏条目丢掉；上限 5000 条、内容总字数 ≤ 6,000,000，超了丢最旧的。'
+            + '写入遵守手机写闸门（ideas-cache.js：只读标签页 / 正在恢复备份时不写）。不放 global 的原因：global 每次保存整份重写、又整份进备份，缓存体积大、又不该进备份。内容是别人写的公开文字，只当纯文字渲染',
+    },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',
         kind: 'legacy', backup: 'no', restore: 'none', fresh: 'none', export: null,
@@ -530,6 +540,15 @@ export const LOCAL_STORAGE_PREFS = {
         what: '「脚本」区「允许直接操作页面」打开了的卡：JSON 数组 [{id: 卡 id, fp: [启用脚本代码的 SHA-256…]}]，最多 200 张（都没开时不存这个键）。'
             + '是这台设备上的安全决定：不进整体备份、不随卡导出；删卡时一起删；脚本代码变了（指纹对不上）自动作废',
         where: 'src/script-trust.js TRUST_KEY；读写在 src/ui/script-host.js（trustedNow / setTrusted / forgetTrust）', default: '都不开（脚本在沙箱里跑）',
+    },
+    'smalltalk.showFloor': {
+        what: '聊天区每一楼的楼层号（#12 · 深度 3）显不显示：只在关掉时写 "0"（默认显示，不存这个键）。界面偏好，不进备份，恢复备份时不动',
+        where: 'src/ui/tab-misc.js initShowFloor；style.css :root[data-hide-floor] .mes_idx', default: '显示',
+    },
+    'smalltalk.splitThink': {
+        what: '「杂项」页「把回复开头的思考折叠起来（不再发回给模型）」：只在关掉时写 "0"（默认开，不存这个键）。开着时 RP 聊天区把回复开头的 <think>…</think> 画成收起的折叠块、'
+            + '发给模型的历史和外置记忆的摘要输入里去掉它（聊天记录原文不改）；关掉 = 全按原文。行为开关，不进备份，恢复备份时不动；手机聊天不受它管',
+        where: 'src/reasoning.js SPLIT_THINK_KEY / splitThinkOn；勾选框在 src/ui/tab-misc.js initSplitThink', default: '开',
     },
     'smalltalk.noBubblePace': {
         what: '手机聊天里回复气泡「逐条冒出来」的开关："1" = 不排队、一批直接全出（默认不存；浏览器测试里默认设上）。界面偏好，不进备份',

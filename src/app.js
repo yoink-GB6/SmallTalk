@@ -18,7 +18,7 @@ import { initTheme } from './ui/theme.js';
 import { initPhone, openSettings, onSettingsPage, onPhoneView, openMeetup, onAppHome, openPhoneAtBoot, onAppLayers } from './ui/phone/phone.js';
 import { writerOwnsTab, closeWriter, writerLayers } from './ui/card-writer.js';
 import { defineLayerGroup, setBackBlocker } from './ui/nav-history.js';
-import { renderMiscTab } from './ui/tab-misc.js';
+import { renderMiscTab, initShowFloor } from './ui/tab-misc.js';
 import { renderArchiveTab } from './ui/tab-archive.js';
 import { renderExcerptsTab } from './ui/tab-excerpts.js';
 import { bindPersonaTab } from './ui/tab-persona.js';
@@ -58,6 +58,7 @@ function bind() {
     $('#greeting-select').addEventListener('change', () => newChat(Number($('#greeting-select').value) || 0));
 
     bindPersonaTab();   // 「人设」页的名字 / 描述 / 新建 / 删除（原来这里的「我叫」输入框事件挪过去了）
+    initShowFloor();   // 「显示楼层号」开关（杂项页，默认开）
     $('#manual-mode').addEventListener('change', e => { state.manual = e.target.checked; save(); paintManualBadge(); });
     // 几个「点一下去某一页」的小入口（窄屏下 drawer.js 会顺带把抽屉打开）
     const gotoTab = name => () => document.querySelector(`#tabs button[data-tab="${name}"]`).click();
@@ -152,6 +153,6 @@ renderAll();
 scrollChatToEnd();
 openPhoneAtBoot();    // 打开页面先是手机锁屏（2026-11-29 用户定的；浏览器测试用一个 cookie 关掉它，见 phone.js）
 initPwaUi();          // 网页版：注册离线缓存、盯着有没有新版本（不 await，不挡启动；本地版什么都不做）
-refreshEndpoints();   // 读接口列表 → 「接口」页顶部 / 记忆页的模型选择器、手机图标上的红点和健康灯
+refreshEndpoints();   // 读接口列表 → 「预设」页顶部 / 记忆页的模型选择器、手机图标上的红点和健康灯
 import('./ui/phone/phone-auto.js').then(m => m.initPhoneAuto());   // 手机的主动消息 / 约定：就绪后检查一次、回到页面时再查（规则见 types.js「主动消息、约定」）
 import('./ui/backup-remind.js').then(m => m.initBackupRemind());   // 提醒备份：就绪后判断一次，该提醒就在手机锁屏 / 桌面上放一条小横幅（规则见 types.js「一键备份、提醒备份」）

@@ -1,7 +1,6 @@
 // 「接口」页的面板：存好几个接口（不同厂商）并列出各自的可用模型。这里【没有】「当前用哪个」的开关——
-// 聊天用哪个模型在本页顶部的「聊天用的模型」选，记忆压缩用哪个在「记忆」页选（见 model-picker.js）。
-// 唯一的例外是每个模型旁的「用它聊天」快捷按钮：它不自己改 state，而是调用外面传进来的 chat.use（见 tab-provider.js），
-// 所以这个文件仍然只依赖 ../llm.js（外加 ../openai-shared.js 里的常量）；DOM 全部用 createElement + textContent 构建（不拼 innerHTML，避免把服务端/上游返回的文字当 HTML）。
+// 聊天用哪个模型在右侧面板「预设」页顶部选，记忆压缩用哪个在「记忆」页选（见 model-picker.js）。
+// 所以这个文件只依赖 ../llm.js（外加 ../openai-shared.js 里的常量）；DOM 全部用 createElement + textContent 构建（不拼 innerHTML，避免把服务端/上游返回的文字当 HTML）。
 // API key 只会「从浏览器交给后端」（本地服务，或网页版里浏览器自己的存储），永远不会读回来：输入框渲染时恒为空、提交后清空，
 // 只显示后端告知的 hasKey。两种后端（server / direct）的区别见 llm.js 文件头；这里只在说明文字上区分。
 //
@@ -10,6 +9,8 @@
 import { listEndpoints, createEndpoint, updateEndpoint, deleteEndpoint, fetchEndpointModels, complete, backendKind } from '../llm.js';
 import { CLI_TYPES as BUILTIN_TYPES } from '../openai-shared.js';   // 内置的命令行类接口的类型（纯常量，不是界面模块）
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
+import { describeFilled } from '../conn-info.js';   // 粘贴连接信息：解析是纯函数，提示文字不含 key
+import { wireConnPaste, connPasteButton } from './conn-paste.js';
 
 /** 小工具：建元素。props 里 text → textContent，其余当属性/事件处理。 */
 function el(tag, props = {}, ...children) {
@@ -34,11 +35,10 @@ const MANY = 12; // 模型多于这个数就显示筛选框
  * @param {HTMLElement} container
  * @param {{onChange?: (endpoints: import('../types.js').PublicEndpoint[]) => void}} [options]
  *        读到列表、以及任何一次增删改之后都会调用，参数是最新的完整列表（本地服务版：claude-code、codex 排在最前；网页版没有它们）
- * @param {{current: () => import('../types.js').ModelRef, use: (ref: import('../types.js').ModelRef) => void}} [options.chat]
- *        「用它聊天」：current() 读现在聊天用的模型（用来高亮「聊天中」），use(ref) 把聊天模型改成 ref（保存、刷新顶栏都由外面做）。
- *        聊天模型在别处变了，外面往 container 上派发 'st-chatmodel' 事件，各行据此重新高亮。
  */
-export function renderProviderPanel(container, { onChange, chat } = {}) {
+export function renderProviderPanel(container, { onChange, onAdded } = {}) {
+  // onAdded(ep) → 'picked'（RP 还没选接口，已自动设成这个，模型也有了）| 'picked-nomodel'（设成了这个但还没有模型名）| 其它（没动选择）。
+  // 自动选上的规矩在 tab-provider.js（这个文件不碰 state）
   container.replaceChildren();
   let list = [];                       // 最新的 PublicEndpoint[]
   const status = el('div', { className: 'log-line dim', text: '正在读取接口列表…' });
@@ -50,7 +50,7 @@ export function renderProviderPanel(container, { onChange, chat } = {}) {
   // 顶部一句话：数据存在哪。emptyNote 按形态区分：网页版里根本不列内置的命令行类接口（Claude Code、Codex），所以文字里也不提它们
   function paintMode() {
     emptyNote.textContent = kind === 'direct'
-      ? '还没有添加接口。在下面添加一个 OpenAI 兼容的接口（DeepSeek、各种中转站……），再在本页最上面选它，就可以聊天了。'
+      ? '还没有添加接口。在下面添加一个 OpenAI 兼容的接口（DeepSeek、各种中转站……），再到聊天页右侧面板的「预设」页顶部选它，就可以聊天了。'
       : '还没有添加接口。下面可以添加 OpenAI 兼容的接口（DeepSeek、各种中转站……），也可以只用上面内置的 Claude Code 或 Codex。';
     // 两种形态现在只留这一句（接口地址的写法提示挪进了地址输入框的 placeholder）。key 的存放位置没变：
     // 网页版在浏览器自己的存储里，本地版在本机服务端，页面都读不回来
@@ -60,8 +60,7 @@ export function renderProviderPanel(container, { onChange, chat } = {}) {
   paintMode();
   const say = (text, isError) => { status.className = 'log-line' + (isError ? ' error' : ' dim'); status.textContent = text; };
   const notify = () => { if (onChange) onChange(list.slice()); };
-  const repaints = new Set();          // 每个接口行的 renderModels：聊天模型变了要让它们重新高亮
-  container.addEventListener('st-chatmodel', () => repaints.forEach((f) => f()));
+  const repaints = new Set();          // 每个接口行的 renderModels（删行时从这里摘掉）
   const upsert = (ep) => { const i = list.findIndex((e) => e.id === ep.id); if (i < 0) list.push(ep); else list[i] = ep; notify(); };
 
   container.append(
@@ -97,16 +96,32 @@ export function renderProviderPanel(container, { onChange, chat } = {}) {
     const urlI = el('input', { type: 'text', placeholder: 'https://api.example.com/v1（不要带 /chat/completions）', autocomplete: 'off', spellcheck: 'false' });
     const keyI = el('input', { type: 'password', placeholder: 'API Key', autocomplete: 'new-password' });
     const addBtn = el('button', { type: 'button', className: 'primary', text: '添加接口', onclick: add });
+    // 粘贴连接信息：添加表单里没有「模型」这一格，粘贴里带的模型名先记着，添加成功后一并存进这个接口的模型列表（只是本机存储，不联网）
+    let pendingModel = '';
+    const onInfo = (info) => {
+      if (info.name) nameI.value = info.name;
+      if (info.baseUrl) urlI.value = info.baseUrl;
+      if (info.apiKey) keyI.value = info.apiKey;   // 只填进密码框；提示文字里不出现 key
+      if (info.model) pendingModel = info.model;
+      say(describeFilled(info) + '确认无误后点「添加接口」。');
+    };
+    wireConnPaste([nameI, urlI, keyI], onInfo);
     async function add() {
       addBtn.disabled = true;
       try {
         const body = { name: nameI.value, baseUrl: urlI.value };
         if (keyI.value.trim()) body.apiKey = keyI.value;
-        const ep = await createEndpoint(body);
+        let ep = await createEndpoint(body);
+        if (pendingModel) { try { ep = await updateEndpoint(ep.id, { models: [pendingModel] }); } catch { /* 记不下模型名不影响添加 */ } }
+        pendingModel = '';
         nameI.value = ''; urlI.value = ''; keyI.value = '';
         listBox.append(buildRow(ep, true)); emptyNote.hidden = true;
         upsert(ep);
-        say(`已添加「${ep.name}」。接下来可以点「获取模型列表」。`);
+        let picked = null;
+        try { picked = onAdded ? onAdded(ep) : null; } catch (e) { console.error(e); }
+        say(picked === 'picked' ? `已添加「${ep.name}」并设为聊天用的接口（模型 ${ep.models[0]}），可以直接聊天了。`
+          : picked === 'picked-nomodel' ? `已添加「${ep.name}」并设为聊天用的接口。接下来点「获取模型列表」，再到右侧面板的「预设」页顶部选模型。`
+          : `已添加「${ep.name}」。接下来可以点「获取模型列表」，再到右侧面板的「预设」页顶部选它来聊天。`);
       } catch (e) { say('添加失败：' + errText(e), true); }
       finally { addBtn.disabled = false; keyI.value = ''; }   // 成功失败都清空密码框：key 不在 DOM 里多留
     }
@@ -114,7 +129,7 @@ export function renderProviderPanel(container, { onChange, chat } = {}) {
       el('div', { className: 'section-title', text: '添加接口' }),
       el('div', { className: 'kv' },
         el('label', { text: '备注' }), nameI, el('label', { text: '接口地址' }), urlI, el('label', { text: 'API Key' }), keyI),
-      el('div', { className: 'row' }, addBtn));
+      el('div', { className: 'row' }, addBtn, connPasteButton(onInfo, say)));
   }
 
   // ── 一个接口一行 ──
@@ -157,6 +172,15 @@ export function renderProviderPanel(container, { onChange, chat } = {}) {
 
     const dirty = () => nameI.value.trim() !== ep.name || trimUrl(urlI.value) !== ep.baseUrl || keyI.value.trim() !== '';
 
+    // 在这一行的表单里粘贴一整段连接信息：只填进各格（模型名填进「手动添加模型名」那格），不保存、不联网，保存仍点「保存」
+    wireConnPaste([nameI, urlI, keyI], (info) => {
+      if (info.name) nameI.value = info.name;
+      if (info.baseUrl) urlI.value = info.baseUrl;
+      if (info.apiKey) keyI.value = info.apiKey;   // 只填进密码框；提示文字里不出现 key
+      if (info.model) addModelI.value = info.model;
+      rsay(describeFilled(info) + '还没保存，确认后点「保存」。');
+    });
+
     /** 把服务端返回的最新状态画到这一行；resetForm = 同时把表单重置成已保存的值 */
     function apply(e, resetForm) {
       ep = e;
@@ -184,16 +208,10 @@ export function renderProviderPanel(container, { onChange, chat } = {}) {
         : '还没有模型：点「获取模型列表」，或在下面手动填一个模型名（有的中转站没有 /models）。';
       filterI.hidden = ep.models.length <= MANY;
       modelList.hidden = ep.models.length === 0;
-      const cur = chat?.current();
+      // 这里只管增删改接口和模型名单；聊天用哪个模型在右侧面板「预设」页顶部选（以前这里每行有「用它聊天」，2026-12-08 去掉）
       modelList.replaceChildren(...shown.map((m) => {
-        const using = !!cur && cur.endpoint === ep.id && cur.model === m;
-        // 用它聊天：接口没就绪（没 key 等）时灰掉并说明原因；已经是聊天模型的那行改成「聊天中」标记
-        const useBtn = !chat ? null : using ? el('span', { className: 'badge on', text: '聊天中' })
-          : el('button', { type: 'button', className: 'ep-use', text: '用它聊天', disabled: !ep.ready,
-            title: ep.ready ? '把聊天用的模型设成这个（本页最上面的选择器会跟着变）' : '接口未就绪，不能用：' + (ep.detail || '请先补全地址和 Key'),
-            onclick: () => chat.use({ endpoint: ep.id, model: m }) });
-        return el('div', { className: 'ep-model' + (using ? ' using' : '') },
-        el('span', { className: 'mono', text: m }), useBtn,
+        return el('div', { className: 'ep-model' },
+        el('span', { className: 'mono', text: m }),
         el('button', { type: 'button', className: 'ghost', title: '从列表里移除这个模型名', text: '✕', onclick: () => run(() => removeModel(m)) }));
       }));
     }

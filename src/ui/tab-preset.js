@@ -69,6 +69,9 @@ const SAMPLERS = [
     ['frequency_penalty', '频率惩罚', '词出现得越多罚得越重；正数减少复读，负数鼓励复读。', -2, 2, false, false],
     ['presence_penalty', '存在惩罚', '词出现过就罚（不看次数）；正数鼓励换新话题。', -2, 2, false, false],
     ['openai_max_tokens', '回复长度上限', '一次回复最多生成多少 token，越大回复可以越长。', 1, 100000, true, false],
+    // 这一项不是采样参数、不会发给接口：它是 SmallTalk 自己用的「上下文上限」（assemble.js resolveContextLimit 读它，酒馆预设里本来就有）。
+    // 留空 = 删掉字段 = 这个预设不限。「拼装」页的上限小节里「跟随预设」就是读这里
+    ['openai_max_context', '上下文上限（token）', '发给模型的提示超过这个数时，从最老的楼层起不发（聊天记录本身不删）；留空 = 不限。接口报了模型的实际上下文时（比如自己跑的 llama.cpp）会自动按它的 85% 封顶，这里可以留空。', 512, 2000000, true, false],
 ];
 
 function samplerBox() {
@@ -97,8 +100,8 @@ function samplerBox() {
             h('span', { class: 'dim' }, desc, local ? '【自己跑的模型才用；正规接口可能不认，留空或保持默认值就不会发】' : null));
     });
     return h('details', { class: 'samp-box', open: ui.sampOpen === true, ontoggle: e => { ui.sampOpen = e.target.open; } },
-        h('summary', null, '采样参数'),
-        h('div', { class: 'dim', style: 'margin:4px 0' }, '留空 = 不发这一项，让接口用它自己的默认值。'),
+        h('summary', null, '采样参数和上下文上限'),
+        h('div', { class: 'dim', style: 'margin:4px 0' }, '留空 = 不发这一项，让接口用它自己的默认值（上下文上限留空 = 不限）。'),
         ...rows);
 }
 
@@ -165,11 +168,17 @@ function presetBar() {
     );
 }
 
+let modelBox = null;   // 常驻的「接口和模型」块（见 renderPresetTab）
+
 export function renderPresetTab() {
     const tab = $('#tab-preset');
+    // 最上面的「接口和模型」块是常驻节点（index.html 的 #model-box，里面的 #chat-model 由 shell.js renderTopbar 画）：
+    // 整页 replaceChildren 会把它摘下来，所以第一次取到后存在变量里，每次重画都挂回最上面
+    modelBox ??= $('#model-box');
+    const top = modelBox ? [modelBox] : [];
     if (presets.pending) {
         // 启动时 global 指向的预设还在补读（见 state.js loadMissingPreset）：这时改的话会改到默认预设的副本上
-        tab.replaceChildren(h('div', { class: 'dim' }, '正在读取预设……'));
+        tab.replaceChildren(...top, h('div', { class: 'dim' }, '正在读取预设……'));
         return;
     }
     const p = preset();
@@ -181,6 +190,7 @@ export function renderPresetTab() {
         h('input', { type: 'checkbox', checked: Boolean(p[key]), onchange: e => { ownPreset()[key] = e.target.checked; presetChanged(); } }), label);
 
     const kids = [
+        ...top,
         presetBar(),
         h('div', { class: 'summary' },
             h('span', { class: 'dim' }, `${enabled} / ${order.length} 个条目启用`),

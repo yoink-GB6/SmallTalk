@@ -29,6 +29,12 @@ export {};
  *   只是给「记忆」页看的提示：不发给模型、不影响折叠、不算待压缩、不触发请求；脚本和前端卡读不到；chatSig 判重不看它；跟着 .jsonl 的 extra.smalltalk 往返。
  *   合并段的成员带它时，「记忆」页整段显示。清掉的时机（重压、手改摘要、换候选 / 重新生成、删楼、段被拆或段文字被改）和规则见
  *   src/memory-fold.js 文件头「原文改过」。默认不写：只有打了标记才有这个键。读档时挂在没压好的楼上的（孤儿）删掉
+ * @property {true} [memoryRaw]  「这一轮发原文」（2026-12-08）：用户在「记忆」页点这一轮的状态标识手动定的，挂在这一轮的回复上。
+ *   标了 = 这一轮在切点之前时【即使有摘要也发原文】（记忆块在它的位置断开，原文按时间顺序进聊天记录）；摘要不删，取消标记立刻回到用摘要、不重压。
+ *   标了的轮算「已处理」（不挡折叠）、不是待压缩（不自动压缩）、不会被选进合并组；已合并进一段的轮不能单独标。
+ *   隐藏的楼照样不发、上下文上限照常从最老的丢（不因标记绕过）。编辑 / 换候选 / 重新生成不清它（摘要作废、标记留着），回复删了它跟着没。
+ *   跟着 .jsonl 的 extra.smalltalk、整体备份往返；参与 chatSig 判重（和 memory 一样是存档内容）；脚本和前端卡读不到。
+ *   默认不写：只在标了时有这个键。读档时值不是 true、挂在非回复楼或已换上的合并段成员上的删掉。规则见 src/memory-fold.js 文件头「这一轮发原文」
  * @property {true} [hidden]  隐藏楼层（酒馆的「隐藏消息」，jsonl 里是 is_system: true）：留在记录里、照常显示（变淡）、能编辑能搜，
  *                              但【原文不发给模型】，也不参与楼层深度、世界书扫描、上下文上限。只在隐藏时写 true，平时不写这个字段。
  *                              【不碰外置记忆】（2026-11-23）：隐藏 / 取消隐藏不作废摘要、不拆合并段、不触发压缩；已有的摘要照旧发。
@@ -553,6 +559,23 @@ export {};
  * @returns {void}
  */
 
+// ───────────────────────────── 回复开头的思考 reasoning.js（2026-12-08） ─────────────────────────────
+// 模型写在回复正文开头的 <think>…</think>（或 <thinking>…</thinking>）。规则（纯函数 reasoning.js splitReasoning，酒馆 strict 模式 + 三处补充）：
+//   只认开头（前面可以有空白）；不分大小写；开头连着的几段都认；只有结尾 </think>（前面没有任何开头标签）→ 结尾之前全算思考，但只认模型真这么输出的形状
+//   （第一个结尾标签后面到行尾只有空白或文本结束、不在行内代码里、它前面没有 <details / <div / <table / 代码围栏；流式中标签后还没收到换行先不认）——误认会把正文当思考静默丢掉；
+//   还没闭合 → 全算思考、正文为空（open）；空块 = 没有思考、只去掉标签；正文中间的不处理。正文 = 原文从 offset 起的后缀（只去开头空白，不 trim 末尾）。
+// 【不存字段】：ChatMessage.content 里的原文一个字不改（不写 extra.reasoning，jsonl 导出 / 备份 / 编辑框 / 前端卡和脚本读到的消息 / 聊天内搜索都是原文）。
+// 拆分只发生在三个出口（都在 ui/pipeline.js，判断 = 开关开着 && 不是用户楼）：
+//   显示：displaySplit → 思考画成 .mes_block 里 .mes_text 上方的 <details class="mes_reasoning_details">（ui/reasoning-block.js，默认收起，纯文字），
+//         正文（displayText / displayMapOf / displayMapFor）照常跑显示正则、Markdown、前端卡，结果和「原文本来没有思考块」逐字相同；
+//         划线的来源位置加上 offset 仍是原文偏移（思考块不在 .mes_text 里，在里面选字不出划线按钮）；Clippings 的「原貌」同样画收起的折叠块。
+//   发送：promptContent → computePrompt 的 transformChat 在提示词正则【之前】去掉（= 酒馆 add_to_prompts: false），世界书扫描也不看它；
+//         没闭合的（生成停在想到一半）照发原文。上下文上限按去掉后的字数算（assemble 算的就是发出去的内容）。
+//   外置记忆：memory.js turnCleaner 先 promptContent 再跑正则；「回复太短直接当摘要」按去掉后的正文算；已有摘要不重压。
+// 开关：localStorage['smalltalk.splitThink']，只在关掉时写 '0'（默认开；酒馆的 auto_parse 默认关）。关掉 = 三处都按原文，和以前一模一样。
+//   行为开关（当前选择类）：不进备份，data-inventory.js LOCAL_STORAGE_PREFS 登记。
+// 手机（Chat / 朋友圈 / 头像描述）：一律去掉、从不显示（reasoning.js stripThinking：上面的规则 + 正文里别处成对的也去掉），不受开关管。
+
 // ───────────────────────────── 模型 llm.js / server.mjs ─────────────────────────────
 
 /**
@@ -612,6 +635,25 @@ export {};
 //   StoreMeta.v1Fingerprint   已迁移过的旧 state 的指纹，用来识别「旧版本标签页又写了一次 state」
 //   CardRecord.usedAt         上次使用时间（ISO），卡片切换器排序用
 //   ChatRecord.greeting       {index, text, vars}：这个存档是用哪条开场白建的，用来判断它是否「没动过」
+//
+// 草稿（「还没存档的新对话」，2026-12-08 用户定：看开场白不存档，发了消息才存档）：
+//   - 什么时候进草稿：点「新对话」/ 换开场白（archive.js newChat）、刚导入 / 新建一张卡（addCard）、打开一张一个存档都没有的卡（activateCard，
+//     包括启动、切卡、备份恢复后的落点）、删掉了当前卡的最后一个存档（deleteCurrentChat）。
+//   - 运行时：persist.draft = true（只在内存里，state.js）；state.card / chat / variables 照常是「当前卡的当前聊天」（形状不变），
+//     persist.chatId 是【将来建档时用的那个 id】（进草稿时就生成，建档前后不变：脚本 getCurrentChatId、随机宏的种子都对得上），
+//     persist.chatMeta 照常有 name / createdAt / greeting（markGreeting 记的基线）。
+//     存储里没有这条 'chat:'、'index:' 目录里没有它、CardRecord.activeChatId 不指向它（新卡是 null；已有存档的卡还指着原来那个）。
+//     liveChats / Meetup 的树里没有它；改名 / 删除当前存档对它提示「还没保存过」。
+//   - 建档（state.js buildWrites → promoteDraft）：任何一次保存时发现草稿「不再只是开场白」就建——只有开场白那一楼（或 0 楼）且文字和基线一样、
+//     那一楼上除了 role / name / content / variables 没有别的键、没有划线、没有作者注释，才算还是草稿（draftPristine）。于是用户发消息、空着点发送拿到回复、
+//     手动模式贴回复、编辑开场白、隐藏开场白、在开场白上划线、写作者注释、脚本 / 前端卡改了聊天内容，都会在那次保存里建档，
+//     和那次的改动同一个写入批次（要么都在、要么都不在；写失败照普通保存的规矩下次重写）。局部变量和楼层变量（ChatMessage.variables）【不算】改动（很多卡一打开就写变量），
+//     建档时随存档一起写。建档时名字 / 时间按那一刻重新起（newChatRecord 的默认名规则），id 不变，activeChatId 这时才指向它；不重发酒馆事件。
+//   - 离开草稿（切存档 / 切卡 / 再点新对话 / 导入聊天记录 / 刷新）：直接没了，不留存储痕迹（applyCardChat 不带 draft 就清掉标记）。
+//     刷新后：有存档就回到 activeChatId 那个；一个都没有就又是草稿。
+//   - 只读 / 停止保存时草稿里点发送直接拒绝（chat.js send）。整体备份导出读的是存储，草稿不在里面。
+//   - 酒馆事件：进草稿时照新对话发（CHAT_CHANGED、CHAT_CREATED、first_message）；建档时不再发。
+//   - 以前点「新对话」留下的、只有开场白没动过的旧存档照旧是普通存档，不自动删。
 //   MigrateV1 的返回值多一个 discarded: string[]（被丢弃内容的说明；非空时调用方要留备份）
 // 写入约束：同一个浏览器配置下同时只允许一个标签页写（Web Lock 'smalltalk-writer'），其余标签页只读。
 //   只读时手机里要自己说清楚（2026-12-02）：persist.readOnlyByLock = 只读的原因是「在别处也开着」；state.js readOnlyText() 给一句原因 + 办法，
@@ -697,6 +739,8 @@ export {};
  *   上下文上限：'preset'（默认）跟随当前预设的 openai_max_context；'custom' 用 maxContext；'off' 不限。
  *   旧数据没有这个字段，读进来时用 state 里的默认值（migrate.js DEFAULT_CONTEXT_LIMIT；不在 defaultGlobal() 里）。只影响发送，不删聊天记录。
  *   页面第一次保存就会把默认值写进来，所以 isPristineGlobal 把「等于默认值的 contextLimit」视同没有
+ *   另外（2026-12-08）：当前聊天模型的接口报了实际上下文（Endpoint.modelCtx）时，生效上限再按它的 85% 封顶（三种模式都是，包括「不限」），
+ *   「拼装」页写明来源；这一层不存进 contextLimit（换模型 / 刷新模型列表就跟着变）。
  * GlobalRecord 里【不该出现】card / avatar / chat / variables（migrate.js NON_GLOBAL_KEYS，属于当前卡 / 存档）和 __proto__ / constructor / prototype
  * （UNSAFE_KEYS）。万一存储里的 global 带着它们（手改的备份等），state.js 读档时跳过、不赋给 state；备份恢复在计划阶段就丢掉。
  * @property {boolean} manual
@@ -944,6 +988,7 @@ export {};
  *                                        规则见 src/chatfile.js 文件头。
  *   行.extra.smalltalk.memory / memoryError ↔ ChatMessage.memory / memoryError
  *   行.extra.smalltalk.memoryStale     ↔ ChatMessage.memoryStale（「原文改过」；只认 true。在酒馆里改了原文再导回来不会自动打上——酒馆不知道这个标记）
+ *   行.extra.smalltalk.memoryRaw       ↔ ChatMessage.memoryRaw（「这一轮发原文」；只认 true。换候选时 swipe_info 里带回来的旧副本丢掉，标记留在消息上）
  *   行.extra.smalltalk.memoryMerged / memoryIn ↔ ChatMessage.memoryMerged / memoryIn（记忆再压缩；只看形状：对象 / true。
  *                                        在酒馆里删楼、换候选之后导回来，数不齐成员的段在打开存档时被清掉，那几轮重压——不做指纹，同 memory 的已知局限）
  *                                        （放在 extra 下我们自己的命名空间里；酒馆会原样保留 extra 中不认识的键）
@@ -1295,6 +1340,11 @@ export {};
  * @property {string} apiKey
  * @property {string[]} models      上次「获取模型列表」拿到的结果（缓存，可能为空；用户也可以手填模型名）
  * @property {string|null} modelsFetchedAt  ISO 时间
+ * @property {Object<string, number>} [modelCtx]  （可选，2026-12-08）模型名 → 服务端【实际】开的上下文（token）。只在「获取模型列表」时顺带解析
+ *   （openai-shared.js parseModelCtx：llama-server 的 meta.n_ctx / 路由模式 status.args 里的 --ctx-size，OpenRouter 的 context_length；
+ *   理论上限 / 训练长度一律不认），不新增任何请求；这次没认出来就整个删掉。只留 models 里有的名字、值是 256..10000000 的整数；
+ *   空 = 不写这个字段。不是秘密：随 PublicEndpoint 给页面、随接口进整体备份（恢复时和模型名单一起写回新建的接口）。
+ *   用途：聊天 / 手机请求的上下文上限按它的 85% 封顶（openai-shared.js modelCtxCap，见 assemble.js resolveContextLimit）。
  */
 
 /**
@@ -1320,6 +1370,7 @@ export {};
  * @property {string|null} modelsFetchedAt
  * @property {boolean} ready                   现在能不能用：openai = 地址和 key 都有；claude-code = 找到了可执行文件
  * @property {string} [detail]                 不 ready 时缺什么；claude-code 时是可执行文件路径
+ * @property {Object<string, number>} [modelCtx] 同 Endpoint.modelCtx（有才带）
  */
 
 /**
@@ -1335,6 +1386,12 @@ export {};
  *   state.model（Claude 别名）            → chatModel = {endpoint:'claude-code', model: state.model}
  *   state.memory.model / openaiModel     → memory.modelRef = {endpoint:'claude-code', model: memory.model ?? 'haiku'}
  * 引用指向的接口被删了 / 不 ready：不要悄悄换成别的，在选择器上标出来，发送时报错并指向「接口」页。
+ * 聊天用的选择器（state.chatModel）在右侧面板「预设」页顶部（index.html #model-box 里的 #chat-model，shell.js renderTopbar 画）；
+ *   手机 Settings 的「接口」页只管增删改接口和模型名单（以前每个模型旁的「用它聊天」2026-12-08 去掉了）。
+ * 添加第一个接口时自动选上（2026-12-08，tab-provider.js autoPickAdded）：添加成功、且聊天这一路「还没选」（model-picker.js refVacant：
+ *   网页版 = 指向内置 id 或已删的接口；本地版 = 指向已删的接口，或指向用不了的命令行通道；本地版里能用的 Claude Code / Codex 不算，
+ *   分不清是默认值还是有意选的）→ chatModel = {endpoint: 新接口, model: 它名单里第一个（粘贴连接信息带的模型名），没有就 ''}。
+ *   已经选了别的就不动；memory.modelRef 和手机的 modelRef 不碰（它们没设时本来就跟着 RP）。
  */
 
 /**
@@ -1342,7 +1399,7 @@ export {};
  *
  *   GET    /api/endpoints             → {endpoints: PublicEndpoint[]}   内置的 claude-code 永远排第一个
  *   POST   /api/endpoints             {name, baseUrl, apiKey?}  → PublicEndpoint（201）
- *   PUT    /api/endpoints/<id>        {name?, baseUrl?, apiKey?, models?}  → PublicEndpoint
+ *   PUT    /api/endpoints/<id>        {name?, baseUrl?, apiKey?, models?, modelCtx?}  → PublicEndpoint（modelCtx 不合规的项悄悄丢；只留名单里的模型）
  *                                     apiKey：非空 = 设置；'' = 清除；不带 = 保持。
  *                                     baseUrl 换到另一个站点且没同时给新 key → 清掉旧 key（站点绑定）。
  *                                     models：允许用户手动维护列表（字符串数组，去重、限长、限数量）。
@@ -1453,6 +1510,14 @@ export {};
  *   SSE 解析（createSseParser）、只取正文不取推理内容（contentOf）、
  *   流式 / 上游忽略 stream 返回整块 JSON 的判别（createCompletionReader；server.mjs 里是同样逻辑的内联写法）。
  *   首字节超时 60 秒、查模型超时 15 秒（服务端可用环境变量改）。查模型期间配置被改 → 不写缓存。
+ *
+ * RunPod 网关超时后自动重发（2026-12-08，规则和判定表在 openai-shared.js 同名一节，循环在 llm.js post，两种后端共用）：
+ *   只有接口地址是 *.proxy.runpod.net、一个字正文都没收到、失败是网关超时类（HTTP 502/504/522/524、首字节超时、等了 ≥ 60 秒后网络中断）、
+ *   不是用户停止，才原样重发同一个请求体（key 的去向不变），最多 3 次（共 4 次）、不等待；用完仍失败，报错后面接一句说明。
+ *   这类地址的首字节超时放宽到 120 秒（网关自己约 100 秒掐断）。谁判断：网页版 llm-direct.js 在错误对象上打 gatewayRetry 标记；
+ *   本地版 server.mjs 在错误 JSON 里加 gatewayRetry: true（服务端自己不重发）。同一次生成只有一份发送记录 / 用量；
+ *   generate 的 onRetry({attempt, total}) 给界面（RP 占位楼「模型还在读提示，重新连接中（2/4）」）；setRetryListener 给杂项页日志记一行（只有次数）。
+ *   手机自动请求的 3 分钟总超时照旧 abort（abort 后不再重发）；记忆队列每件活最多 4 次请求，连续 3 件失败才停 → 一轮最坏 12 次请求。
  *
  * 只有 direct 有的：fetch 抛 TypeError（跨域被拦 / 地址错 / 断网分不清）→ 翻译成列出几种可能、并提到压缩包版不受跨域限制的提示；
  *   https 页面请求 http:// 地址 → 混合内容的提示。redirect: 'manual' 在浏览器里得到 type 为 'opaqueredirect' 的响应，按重定向报错。
@@ -1651,7 +1716,10 @@ export {};
  * @property {string} name          给人看的名字（可重复；导入 / 恢复时撞名加「 (2)」，同 RP 预设）
  * @property {string} createdAt     ISO
  * @property {string} updatedAt     ISO（内容或名字改动时）
- * @property {string} system        系统提示的模板。宏照常替换（macros.js：{{char}} {{user}} {{description}} {{personality}} {{scenario}} {{persona}} 等），
+ * @property {Array<{id: string, name: string, content: string, enabled: boolean}|{id: string, marker: 'profile'|'rules'|'history'}>} blocks
+ *                                  【2026-12-08 起预设的文字是这个有序条目数组，见文件末尾「■ Q. 条目式聊天预设」】。下面的 system / traits / format 三格是【旧形状】：
+ *                                  读入时迁移成 id 'sys' / 'traits' / 'format' 的三个条目（中间插占位），规范化后的预设上不再有它们；下面对它们的说明现在说的是那三个条目的出厂内容和拼法
+ * @property {string} system        （旧形状）系统提示的模板。宏照常替换（macros.js：{{char}} {{user}} {{description}} {{personality}} {{scenario}} {{persona}} 等），
  *                                  替换后连续三个以上的换行压成两个、去首尾空白（卡里空着的字段不会留下一串空行）
  * @property {string} traits        「性子和习惯」（界面上这么叫，2026-12-03 加）：懂多少 / 脾气和底线 / 留意时间，默认 DEFAULT_TRAITS 三段。私聊和群聊都紧跟在 system 后面拼（私聊过宏、群聊原样）；空串 = 用户清空了，不拼；缺 / 不是字符串 = 默认（补记 C）
  * @property {string} format        「怎么回」的说明：告诉模型发短消息、一行一条、只输出聊天消息本身（不要状态栏 / 标签 / 代码块等）。按需发（「发几条看这次想说多少……最多 {{maxBubbles}} 条，不要每次都发满」）。只认一个我们自己的占位符 {{maxBubbles}}（换成下面那个数）
@@ -1845,6 +1913,7 @@ export {};
  *
  * @typedef {Object} PhonePromptArgs
  * @property {ChatPreset} preset           已规范化
+ * @property {number} [modelCtx]           （2026-12-08）手机用的模型在服务端实际的上下文（Endpoint.modelCtx）；有就把 contextTokens 再按它的 85% 封顶，没有 = 不变
  * @property {Card[]} cards                已按 PhoneSession.cards 读出来的卡（单聊一张；卡不在了的会话不会走到这里——不能发送）
  * @property {{name: string, description: string}} persona   发给模型的「我」（2026-11-29 改的；调用方 phone-gen.js 用 phone-data.js phonePersona 算好）：
  *                                         name = PhoneRecord.profile.name，没有就是固定的「对方」（PHONE_USER_FALLBACK）；
@@ -2199,6 +2268,17 @@ export {};
 //                          每天【至少】真的发几次 dailyMin（默认 2；夹在 0…daily；今天发了的次数 autoUsage.sent 不到它时说明用强制版、不给 [不发]）。moments / react / keep 是朋友圈的三样设置，见「朋友圈」和补记 H。
 //                          【当前选择】（行为开关，同 CLAUDE.md「当前选择（当前用哪个、界面偏好、行为开关）」）：存本机、不进备份、恢复时不动、空浏览器 = 默认（开、2 次）。
 //                          两样都是默认值 = 不写这个键。总开关关着 = 主动消息和约定都不触发、平时的请求里也不拼约定规则。界面在 Me →「聊天设置」→「自动消息」。
+//                          【2026-12-08 起 off 是「自动消息」的总开关】（界面在「自动消息」一节最上面，data-fk 仍是 me-auto-on），下面三个勾选各管一种：
+//                            proactive?: false  「主动消息」没勾（data-fk me-auto-proactive；默认开 = 不写；只认 false）
+//                            calendar?: false   「日历到点」没勾（data-fk me-auto-calendar；同上）
+//                            moments?: 0        「刷朋友圈」没勾（原来的「让好友每天刷朋友圈」并进来，data-fk 仍是 me-mom-daily）
+//                          两个新字段和 off / daily 同类：【当前选择】、存本机、不进备份、恢复时不动；读入容错同 off（不是 false 一律当开）。老数据不迁移（daily 0 的照旧 = 不问）。
+//                          某一种允不允许 = phone-auto.js autoKindOn(record, kind)（总开关开 + 这一种的勾选开）；各路径用 phone-gen.js phoneAutoBlocked({kind})。
+//                          【只管这三种】。不管：头像描述、群成员变动后的接话（用户自己的动作直接引起的，一直开着、不给选项；接话仍看这个群自己的 autoMsg）、
+//                          用户点发送 / ↻ / 重试（含排队）、用户发帖 / 评论后好友的回应（归 react）。关着时各分项的值留着、界面灰掉；不计数、不推进 handledUntil。
+//                          appointOn（平时请求里拼不拼约定规则）【不看】calendar 勾选，只跟 off 走——提示逐字节不变、不破缓存；所以只关「日历到点」时角色仍能在聊天里订事项、日历里照样出现，只是到点不自动发。
+//                          日历从不允许变成允许（界面上拨总开关或日历勾选那一下）：先把所有会话的 handledUntil 推到现在再存开关——关着期间到点的事项不补发。
+//                          自动请求失败（报错 / 超时 / 空回复）：界面上什么都不出现（不写气泡、半截也不写；不通知、不 toast、不留「重试」、不动未读），只记一行 console（phone-gen.js logAutoFail，报错最多前 200 字）。
 //   PhoneRecord.autoUsage  {day: 'YYYY-MM-DD'（本地日期）, used: number, sent?: number, who?: string[]}   今天已经问了几次、今天角色「真的发了」几次（sent：主动消息真写入了气泡、刷朋友圈那一轮真发了帖才算，> 0 才写）、问过谁（会话 id，最多 50 个）。
 //                          （appts——约定每天的次数——2026-11-30 随约定一起废了，读到就丢。）
 //                          【当前状态】：不进备份、恢复时不动；只在真的要发一次主动消息判断之前写；翻日后第一次要发时整个换成新的一天。没用过 = 不写。
@@ -2423,7 +2503,7 @@ export {};
 //   keep?: 20–2000   朋友圈最多保留多少条帖子，默认 200（不写；phone-auto.js MOMENTS_KEEP_*）。只在【写朋友圈时】裁（capMoments(rec, keep)），改小设置那一刻不删帖子
 //                    恢复备份后帖子总数超过它时，恢复在同一次写里把它调高到刚好容得下（≤ 2000，phone-backup.js planPhoneImport；摘要里说一句）——
 //                    这是恢复【唯一】会改的当前选择：不调高的话，下一次任何朋友圈写入就会按它裁掉最旧的帖子（可能是本机原有的）。只调高、不调低。
-//   【主动消息的总开关（auto.off）、好友的主动消息开关（PhoneSession.autoMsg）都不管朋友圈】（用户定的）。
+//   【主动消息的总开关（auto.off）、好友的主动消息开关（PhoneSession.autoMsg）都不管朋友圈】（用户定的）。——2026-12-08 改了：auto.off（「自动消息」的总开关）+ moments（「刷朋友圈」勾选）管每天的自动轮次（round），不管 react / reply / mention；好友开关仍不管。
 //   读写：moments-store.js momentsSettingsNow() / setMomentsSettings({daily, react, keep})（内部是 phone-store.js setAutoSettings 的 moments / react）。
 //
 // ■ 并进每个角色平时的聊天请求（phone-gen.js phonePromptFor → args.momentEvents → phone-prompt.js buildPhonePrompt）
@@ -2486,7 +2566,7 @@ export {};
 //   A. 自动轮次（唯一不是用户亲手触发的）：phone-auto.js runAutoCheck 的第 3 步（在约定、主动消息之后），检查时机和主动消息完全一样（启动就绪后一次、回到页面 ≥ 10 分钟一次），不另起检查。
 //      每次检查最多一轮；轮到谁在本地决定（phone-moments.js roundCandidates，不花钱）：朋友圈自动轮次开着（auto.moments 不是 0）、距上一轮 ≥ MOMENTS_ROUND_GAP_MS（30 分钟，每次检查最多一轮、几个好友的轮次散开）、
 //      单聊且卡还在、加好友满 MOMENTS_FRIEND_MIN_AGE_MS（2 小时）、今天还没轮到过它；最久没轮到的优先（从没轮到过的最先），一样按卡 id。
-//      发之前：baseGate（只读 / 停止保存 / 正在恢复、手机或 RP 正在生成 / 切换存档、手机用的模型没配好；【不看】主动消息的总开关）、用户发帖的回应还在排队时这次不轮；
+//      发之前：baseGate（只读 / 停止保存 / 正在恢复、手机或 RP 正在生成 / 切换存档、手机用的模型没配好；2026-12-08 起也看自动消息的总开关）、用户发帖的回应还在排队时这次不轮；
 //      然后【先把轮次落盘】（moments-store.js bumpRoundCount：rounds +1、记下轮到了谁和时间，写成功才发）。请求失败 / 回复是空的也算这一轮（不重试）。
 //      它的回复（新帖、评论）【不触发任何别的请求】（不链式：别的角色只在自己的轮次里才会看到它）。
 //      【最坏情况下一天自动发的朋友圈请求 = 好友数】（2026-12-03 起每个好友每天最多一轮、没有总轮数上限，花费随好友数涨——用户知道；「两轮之间至少 30 分钟」只会让它更少）。刷新 / 崩溃不会多发（计数先落盘）。
@@ -2815,10 +2895,10 @@ export {};
 //   单独导出的新格式（选中导出）：{type: 'smalltalk-sticker-library', version: 1, categories: [{name, content: [{name, url}]}]}，本机图的 url 是 data URL；整库「导出」仍是 smalltalk-stickers（图在文件里）。
 //
 // ■ H. 主动消息 / 朋友圈自动轮次的设置（覆盖上面「主动消息」「朋友圈」两节里写 2 次、写每天几轮的句子）
-//   PhoneRecord.auto  {off?: true, daily?: 0–10, dailyMin?: 0…daily, moments?: 0, react?: false, keep?: 20–2000}（phone-auto.js normalizeAutoSettings）：
+//   PhoneRecord.auto  {off?: true, proactive?: false, calendar?: false, daily?: 0–10, dailyMin?: 0…daily, moments?: 0, react?: false, keep?: 20–2000}（phone-auto.js normalizeAutoSettings；proactive / calendar 是 2026-12-08 的两个勾选，见「主动消息、约定」的数据一节）：
 //     daily = 每天【最多】问几次，默认 5（AUTO_DAILY_DEFAULT）；dailyMin = 每天【至少】要真的发几次，默认 2，永远夹在 0…daily 之间（夹完等于默认就不写）。
 //     今天「发了」的次数（autoUsage.sent）还不到 dailyMin 时，主动消息那次请求的说明用【强制版】（不给 [不发] 这个选项；只改最后一条 system，前缀不变）。
-//     moments：只认 0 = 关；别的（含以前存的 1–10）一律当开，默认开不写。开着 = 【每个好友每天最多一轮】「刷朋友圈」，没有每天总轮数；两轮之间至少 30 分钟（MOMENTS_ROUND_GAP_MS）、一次检查最多一轮；仍不归主动消息总开关管。
+//     moments：只认 0 = 关；别的（含以前存的 1–10）一律当开，默认开不写。开着 = 【每个好友每天最多一轮】「刷朋友圈」，没有每天总轮数；两轮之间至少 30 分钟（MOMENTS_ROUND_GAP_MS）、一次检查最多一轮；2026-12-08 起归自动消息的总开关（auto.off）管。
 //   PhoneRecord.autoUsage  {day, used, sent?, who?}：sent（> 0 才写）= 今天角色「真的发了」几次——只有两类算：主动消息真写入了气泡、刷朋友圈那一轮真的发了帖（一次请求算 1）；只点赞 / 评论、回应用户的帖子 / 评论不算。
 //     跨天和 used 一起清零；只用来决定强制版，不参与「还能问几次」。【当前状态】，不进备份、恢复时不动。
 //   头像描述请求（describeMyAvatar）按【自动请求】的规矩：先落盘（记下问过哪张）再发、第一条 system 和历史与平时逐字节一致、不执行隐藏标记、有 3 分钟总超时（AUTO_TIMEOUT_MS，到点 abort 当失败、忙碌标记一定清）、
@@ -2880,6 +2960,11 @@ export {};
 //     unsent?: true（默认不写，只认 true）：新建公开失败 / 超时时自动存成的私人条目、和「私人 → 公开」传到一半的那条的存盘标记。之后任一次列表加载成功，若表里已有 content.trim() 相同的公开条目，说明其实传上去了，本机这条悄悄删掉（ideas.js settleUnsent）；
 //     用户编辑了内容就去掉标记。
 //   - 乐观更新：弹框点保存 / 删除就关，卡片带「上传中 / 保存中」，失败时用户写的字不丢、也不产生重复（新建公开失败 → 转成私人 + unsent；编辑失败 → 重开编辑框带着改过的字；删除失败 → 卡片放回）。进行中的状态只在内存里。
+//   - 公开条目的本机缓存 + 增量同步（2026-12-08，src/ideas-sync.js 纯逻辑、src/ui/phone/ideas/ideas-cache.js 读写）：存储键 ideasCache（【不在 global 里】，单独一个键，所以不会被整体备份 / 任何导出带走，
+//     也不让「提醒备份」的数据指纹变化）：{version: 1, fullAt: 毫秒（上一次全量同步的本机时间，只用来判断是不是太久没全量了）, items: [{id, content, author, tags, likes, createdAt, updatedAt}]}（公开条目的副本，可以重新拉）。
+//     读入容错：不是对象 / 版本不对 / items 不是数组 = 没有缓存；坏条目丢掉。上限：最多 5000 条、内容总字数 ≤ 6,000,000，超了丢最旧的（id 小的）。写入遵守手机写闸门（只读标签页 / 正在恢复时不写，照样能看、能拉）；写失败吞掉。「清空所有数据」整库清空时一起没。
+//     进入应用：先画缓存、再后台增量同步；没有缓存 / 超过 1 天没全量过 = 全量；下拉刷新 = 再做一次增量同步（同步中再触发合并成同一次）。点赞数不显示（卡片 ☆ / ★ 只表示这台设备赞没赞过），likes 随同步清单顺带更新。
+//     增量：有 updated_at 时 GET ?select=*&updated_at=gte.<缓存里最大的 updated_at>（服务器给的，不用本机时钟）+ GET ?select=id,likes（清单，对比出被删的 / 漏掉的）；没有时 GET ?select=id,likes,author,tags 对比，只取新的和 author / tags 变了的全文（id=in.(…) 每批 150 个）。
 //
 // ■ O. Clippings 的「原貌」（src/ui/clip-look.js；2026-12-05）
 //   【只读、静态、不存储】：摘抄下面现画一个限高窗口，把划线所在那一整楼按聊天区同一套管线（pipeline.js displayMapFor / allScripts、render.js formatMessage）重画，划线处标亮并滚到位。所有卡都出（不再要求有启用的显示正则；没有手动开关）；
@@ -2893,3 +2978,22 @@ export {};
 //   rpFrom: 'meetup' | 'clippings' 记来源；层栈是 [app:<来源>（占位，rpHold 为真时手机收着也给出这一层）, rp]，所以回来源应用时层数刚好对上、【不在 popstate 里 pushState】（Chrome 会把没有用户操作就又压的条目标成可跳过）。
 //   点手机图标作废时 rp 和占位层一起退掉。【新加任何「后退时重新打开别的东西」的路径都要保证不 pushState】；多级的下一级要每深入一屏算一层、id 稳定（Music 的 music:list / music:player / music:detail 就是这样）。
 //   手机开着本身不算层：锁屏 / 桌面是根，停在那里后退 = 离开页面。
+//
+// ■ Q. 条目式聊天预设（2026-12-08；细节和理由见 docs/NOTES.md「手机：条目式聊天预设」；和上面 ChatPreset / 补记 B、C 冲突的以这里为准）
+//   ChatPreset.blocks：有序数组，取代 system / traits / format 三格（数值项 maxBubbles / history / contextTokens / timeHint / params 不变）。
+//     文字条目 {id, name, content, enabled}：都当 system 文字；enabled false 或 content 空（trim 后）= 不出字。
+//     占位 {id, marker}：marker ∈ 'profile' | 'rules' | 'history'，各恰好一个；id 固定 'm-profile' / 'm-rules' / 'm-history'（phone-data.js MARKER_IDS）；不能删、没有内容，可以移动。
+//       profile =「角色与资料」：世界书（位置 0–3）；预设里没有 id 'sys' 的文字条目时，前面再放一段出厂角色介绍（私聊 DEFAULT_SYSTEM 过宏 / 群聊 群开头）。
+//       rules  =「程序规则」：（群聊且没有 'format' 条目时先放群格式）搜图规则 → 固定规则（fixedRules 顺序）→ 表情提示。
+//       history =「聊天记录」：之前的拼成第一条 system；之后的拼成一段放进最后一条 system 的最前面（平时 / 自动请求相同；有它时最后一条 system 一定发）。
+//     固定 id 的文字条目：'sys'（开头设定）、'traits'（性子和习惯）、'format'（怎么回）。群聊：'sys' 位置 = 群开头、'format' 位置 = 群格式（内容和开关不起作用）；'traits' 原样不过宏；其它条目过宏。
+//     宏：所有条目都认 {{maxBubbles}}（群里 = groupMaxBubbles）+ 酒馆宏；段与段 '\n\n'，空段跳过。
+//     上限 BLOCKS_MAX 300（含占位）、BLOCK_TEXT_MAX 100000 字、BLOCK_NAME_MAX 80 字。
+//   迁移（normalizeChatPreset，幂等）：没有能用的 blocks → 旧三格（老规则：缺 = 出厂、LEGACY_* 原文 = 新出厂、traits 空串尊重）→ [sys, traits, profile, format, rules, history]，旧字段删掉。
+//     固定 id 条目内容恰好等于以前出过厂的原文（LEGACY_BLOCK_TEXT）→ 换成现在的出厂文字。blocks 能用时一律以 blocks 为准，旧字段忽略并删掉（2026-12-08 复核：还没更新的旧版本页面写回一次 'phone' 记录会给预设补上出厂的旧三格、blocks 原样留着，旧字段要是能覆盖条目，用户改的内容就被静默换回出厂文字）；改条目文字用 setBlockText。
+//     容错：坏 blocks → 迁移 / 出厂；占位缺的补（history 末尾、rules 在其前、profile 在 rules 前）、重复只留第一个；条目 id 缺 / 重复 / 撞占位 id → 'b1'、'b2'…
+//   逐字节约束：迁移后的默认预设（以及迁移后的任何旧预设）拼出的 messages 和改造前完全相同（test/phone-blocks.test.mjs + test/fixtures/phone-blocks-baseline.json）。
+//   文件：PRESET_BODY_KEYS = blocks, maxBubbles, history, contextTokens, timeHint, params；导出 {type: 'smalltalk-phone-preset', version: 2, name, preset}；version 1（旧三格）仍能导入。
+//     另认 {__nuojijiChatPreset: true, blocks: [...]}（phone-preset-import.js parseNuojijiPreset）：custom → 文字条目（名字 / 内容 / 开关原样）；marker context → history；
+//     第一个启用的资料类 marker → [profile, 出厂 format 条目, rules]；thinking 等其它 marker 丢；params 映射（maxTokens 只在 ≤ 4000 时用）；regexRules / mode 忽略。
+//   备份判重 chatPresetSig：数值项 + 条目（顺序、name、content、enabled、占位种类；只有三个固定 id 计入，别的条目 id 不比）。
