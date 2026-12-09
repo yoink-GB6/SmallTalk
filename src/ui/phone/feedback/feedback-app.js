@@ -10,14 +10,15 @@
 // 数据层 src/feedback.js（fetch 直连 Supabase 的几个 RPC；请求里只有公开 anon key + 暗号 / 口令 + 用户亲手写的内容）。本机三个小键见 feedback-store.js。
 // 【安全】服务端来的文字（消息、公告）谁都能写，一律经 h() 当纯文字放进去（textContent），不过 Markdown / HTML 管线；页面里存着模型的 key。
 //   口令只在输入框、localStorage 和请求体里：不进 toast、不进报错、不进日志。
-// 【什么时候发请求】打开应用（从桌面点进来 / 第一次显示）、点标题栏的刷新、应用开着时页面从后台回到前台。没有定时轮询。
+// 【什么时候发请求】每次进入应用（从桌面点进来 / 收起手机再打开回到这里；同一次进入只拉一次）、列表顶部下拉刷新（pull-refresh.js，和 Ideas 共用）、
+//   应用开着时页面从后台回到前台。没有刷新按钮，没有定时轮询。
 //   页面启动时：本机已经有暗号（打开过这个应用）或存着管理口令，才在启动后拉一次，用来亮桌面图标上的红点；从没打开过的人启动时不发任何请求。
 // 【不发模型请求】和手机的自动请求、忙碌状态、写入锁都无关（只读标签页里也照常能看能发：数据不在本机存储里）。
 //
 // 发送是乐观更新（学 Ideas）：点发送气泡立刻出现、带「发送中」；失败标成「没发出去，点一下重试」，不卡界面。
-// 接缝：apps.js 遇到 'feedback' 调 buildFeedbackBody() 要内容区、feedbackHeadButton() 要标题栏右端的按钮、标题的 onclick 是 feedbackTitleTap。
+// 接缝：apps.js 遇到 'feedback' 调 buildFeedbackBody() 要内容区、标题的 onclick 是 feedbackTitleTap。
 import { h, toast } from '../../dom.js';
-import { icon } from '../icons.js';
+import { setPtr, bindPullRefresh } from '../pull-refresh.js';
 import { onAppHome, onPhoneShown, onAppLayers, phoneNavChanged, setAppBadge, isPhoneOpen, phoneView } from '../phone.js';
 import { clockText, dayKey, dayLabel, listTime } from '../chat/chat-ui.js';
 import { openDialog, askConfirm } from '../../dialog.js';
@@ -38,6 +39,7 @@ const S = {
     messages: [], posts: [], status: 'idle', error: '',     // status: idle | loading | ready | error
     pending: [],         // 乐观更新中的自己的消息：{tmp, content, at, state: 'sending'|'failed', error}
     voting: new Set(),   // 正在投票的公告 id（同一条不并发）
+    pulling: false,      // 下拉刷新进行中
     // 管理员
     threads: [], aposts: [], aStatus: 'idle', aError: '',
     thread: null,        // 正在看的会话 id（null = 在列表）
@@ -60,9 +62,9 @@ function syncBadge() {
 
 // ───────────────────────────── 拉取 ─────────────────────────────
 /** 拉一次（按当前视图：访客拉自己的对话；管理员拉会话列表 + 公告，进着某个会话时再拉那个会话）。quiet = 启动时那次：不画「加载中」 */
-async function refresh({ quiet = false } = {}) {
+async function refresh({ quiet = false, user = false } = {}) {
     S.started = true;
-    if (isAdmin()) return refreshAdmin(quiet);
+    if (isAdmin()) return refreshAdmin(quiet, user);
     const token = quiet ? loadToken() : ensureToken();
     if (!token) return;
     const gen = S.gen;
@@ -71,13 +73,13 @@ async function refresh({ quiet = false } = {}) {
     if (gen !== S.gen) return;
     if (r.ok) { S.messages = r.messages; S.posts = r.posts; S.status = 'ready'; S.error = ''; } else {
         S.error = r.error;
-        if (S.status !== 'ready') S.status = 'error'; else if (!quiet && shown()) toast(`没刷新成功：${r.error}`, 'error');
+        if (S.status !== 'ready') S.status = 'error'; else if ((!quiet || user) && shown()) toast(`没刷新成功：${r.error}`, 'error');
     }
     paint();
     syncBadge();
 }
 
-async function refreshAdmin(quiet) {
+async function refreshAdmin(quiet, user = false) {
     const pass = loadAdmin(), gen = S.gen;
     if (!quiet && S.aStatus !== 'ready') { S.aStatus = 'loading'; paint(); }
     const [t, p] = await Promise.all([S.api.adminThreads(pass), S.api.adminPosts(pass)]);
@@ -85,21 +87,47 @@ async function refreshAdmin(quiet) {
     if (t.code === 'denied' || p.code === 'denied') { deniedLogout(); return; }
     if (t.ok && p.ok) { S.threads = t.threads; S.aposts = p.posts; S.aStatus = 'ready'; S.aError = ''; } else {
         S.aError = (t.ok ? p : t).error;
-        if (S.aStatus !== 'ready') S.aStatus = 'error'; else if (!quiet && shown()) toast(`没刷新成功：${S.aError}`, 'error');
+        if (S.aStatus !== 'ready') S.aStatus = 'error'; else if ((!quiet || user) && shown()) toast(`没刷新成功：${S.aError}`, 'error');
     }
     paint();
     syncBadge();
-    if (S.thread) loadThread(S.thread);
+    if (S.thread) await loadThread(S.thread);   // await：下拉刷新的提示条要等会话也拉完才收
 }
 
 async function loadThread(thread) {
     const gen = S.gen;
-    if (S.tStatus !== 'ready') { S.tStatus = 'loading'; paint(); }
+    const first = S.tStatus !== 'ready';   // 第一次进会话：画完滚到底；重新拉：只在本来就贴着底时跟到底（不把视野弹走）
+    if (first) { S.tStatus = 'loading'; paint(); }
     const r = await S.api.adminThread(loadAdmin(), thread);
     if (gen !== S.gen || S.thread !== thread) return;
     if (r.code === 'denied') { deniedLogout(); return; }
     if (r.ok) { S.tmsgs = r.messages; S.tStatus = 'ready'; S.tError = ''; } else { S.tError = r.error; if (S.tStatus !== 'ready') S.tStatus = 'error'; else toast(`没刷新成功：${r.error}`, 'error'); }
-    paint(true);
+    paint(first);
+}
+
+// ───────────────────────────── 下拉刷新 + 每次进入刷新 ─────────────────────────────
+/** 用户下拉：静默拉一次（第一次没拉成功过的话照常显示加载状态），失败要提示；拉的时候提示条显示「刷新中……」 */
+async function pullRefresh() {
+    if (S.pulling) { setPtr(el.ptr, 'sync', 0, '刷新中……'); return; }   // 已经在拉：提示条回到「刷新中」，等那一次结束一起收
+    S.pulling = true;
+    setPtr(el.ptr, 'sync', 0, '刷新中……');
+    try { await refreshOnce({ quiet: isReady(), user: true }); } finally { S.pulling = false; setPtr(el.ptr, 'hidden'); }
+}
+/** 在途的那次拉取：进入应用 / 下拉 / 回前台的拉取共用，已经在拉时再触发 = 等同一次结束，不并发发第二次（下拉在刚进来自动拉的那一两秒里也能拉） */
+let flight = null;
+function refreshOnce(opts) {
+    if (!flight) flight = refresh(opts).finally(() => { flight = null; });
+    return flight;
+}
+const isReady = () => (isAdmin() ? S.aStatus : S.status) === 'ready';
+
+/** 进入应用（从桌面点进来 / 收起手机再打开回到这里）：拉一次。onAppHome 和 onPhoneShown 在同一次进入里都会触发，1 秒内只算一次 */
+let enteredAt = 0;
+function enterRefresh() {
+    const now = Date.now();
+    if (now - enteredAt < 1000) return;
+    enteredAt = now;
+    refreshOnce({ quiet: S.started && isReady() });   // 第一次（或上次没拉成）仍显示加载状态；已有内容的静默拉，不闪
 }
 
 // ───────────────────────────── 管理员：进出 ─────────────────────────────
@@ -351,10 +379,9 @@ function paintVisitor() {
         node: x.kind === 'post' ? postCard(x.item, false) : bubble(x.item.content, x.item.at, !x.item.fromAdmin, { fk: x.item.fromAdmin ? 'fb-msg-admin' : 'fb-msg-me' }),
     }));
     const pend = S.pending.map(p => ({ at: p.at, node: pendingRow(p) }));
-    const note = stateNote(S.status, S.error, !items.length && !pend.length, '有什么想对站长说的，写在下面发出去就好（匿名）。', () => refresh());
+    const note = stateNote(S.status, S.error, !items.length && !pend.length, '欢迎意见/建议/夸奖/批评/胡说八道', () => refresh());
     el.list.replaceChildren(...withDays([...items, ...pend]), ...(note ? [note] : []));
     el.foot.hidden = false;
-    el.hint.hidden = false;
     el.ta.placeholder = '写点什么…';
 }
 
@@ -386,7 +413,6 @@ function paintAdminHome() {
             ...(S.aposts.length ? [...S.aposts].reverse().map(p => postCard(p, true)) : [h('div', { class: 'dim fb-note' }, '还没发过公告。')]),
         ] : []));
     el.foot.hidden = true;
-    el.hint.hidden = true;
 }
 
 function paintThread() {
@@ -406,7 +432,6 @@ function paintThread() {
             h('b', { class: 'fb-code' }, shortCode(S.thread))),
         ...withDays([...msgs, ...pend]), ...(note ? [note] : []));
     el.foot.hidden = false;
-    el.hint.hidden = true;
     el.ta.placeholder = '回复这位访客…';
 }
 
@@ -431,23 +456,22 @@ export function buildFeedbackBody() {
     // 回车 = 换行（和项目别处一致），发送只靠按钮
     el.send = h('button', { type: 'button', class: 'btn primary fb-send', 'data-fk': 'fb-send', onclick: send }, '发送');
     el.foot = h('div', { class: 'fb-foot' }, h('div', { class: 'fb-inputrow' }, el.ta, el.send));
-    el.hint = h('p', { class: 'dim fb-hint', 'data-fk': 'fb-hint' }, '匿名，不记名字；换浏览器 / 清数据后就看不到之前的对话了。');
-    el.foot.append(el.hint);
     el.root = h('div', { class: 'ph-fb ph-settings', 'data-mode': 'visitor' }, el.list, el.foot);
-    el.refreshBtn = h('button', { type: 'button', class: 'ghost fb-refresh', 'data-fk': 'fb-refresh', title: '刷新', 'aria-label': '刷新', onclick: () => refresh() }, icon('fb-refresh'));
+    // 下拉刷新的小提示：和 Ideas 共用 pull-refresh.js 和 .ph-ptr；挂进 .ph-view 的事等应用画面建完（第一次显示时）
+    el.ptr = h('div', { class: 'badge dim ph-ptr', 'data-fk': 'fb-ptr', 'data-state': 'hidden', hidden: true, role: 'status' });
     paint();
-    onAppHome('feedback', () => { closeThread(); refresh(); });   // 从桌面点图标：回到首页（管理员 = 会话列表）并拉一次
+    onAppHome('feedback', () => { closeThread(); enterRefresh(); });   // 从桌面点图标：回到首页（管理员 = 会话列表）并拉一次
     onPhoneShown(view => {
         if (view !== 'feedback') return;
-        if (!S.started) refresh(); else syncBadge();   // 第一次显示时拉；之后（收起再打开回到这里）只把红点标成看过
+        const pv = el.root.closest('.ph-view');
+        if (pv && el.ptr.parentNode !== pv) { pv.append(el.ptr); bindPullRefresh(el.list, { ptr: el.ptr, busy: () => S.pulling || !!flight, pulling: () => S.pulling, pull: pullRefresh, syncText: '刷新中……' }); }
+        syncBadge();
+        enterRefresh();   // 每次显示出来都拉一次（和 onAppHome 合并成一次）
     });
     onAppLayers('feedback', () => (S.thread ? [{ id: 'thread', close: closeThread }] : []));
     // 应用开着、页面从后台回到前台：再拉一次（没有定时轮询）
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && shown()) refresh({ quiet: true }); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && shown()) refreshOnce({ quiet: true }); });
     // 启动时：打开过这个应用（本机有暗号）或是管理员，才在启动后拉一次，用来亮红点；从没用过的人不发任何请求
     if (loadToken() || isAdmin()) setTimeout(() => { if (!S.started) refresh({ quiet: true }); }, BOOT_DELAY_MS);
     return el.root;
 }
-
-/** apps.js 把它放进标题栏右端 */
-export const feedbackHeadButton = () => el.refreshBtn;

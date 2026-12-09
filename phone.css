@@ -291,7 +291,8 @@
   #phone { --ph-status-h: env(safe-area-inset-top, 0px); }
   .ph-screen[data-ro] { --ph-status-h: calc(20px + env(safe-area-inset-top, 0px)); }
   .ph-statusbar { display: none; }
-  #phone .ph-screen button.ph-ro-corner {
+  /* :not([hidden])：不是只读时 phone.js 给它 hidden，这里的 display 不能把 hidden 盖掉（2026-12-09 出过：角标常驻、点了是空提示） */
+  #phone .ph-screen button.ph-ro-corner:not([hidden]) {
     display: block; position: absolute; z-index: 7; right: 10px; top: calc(env(safe-area-inset-top, 0px) + 3px);
   }
   .ph-ro-note { top: calc(var(--ph-status-h) + 4px); }
@@ -1344,9 +1345,9 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
    左右两条细折线写成 --mv-pk-l / --mv-pk-r，连包时换掉（见下）；圆形压痕画在 content-box 里（连包时方包向一侧延伸，压痕仍在原来那个方块的正中）。
    2026-12-02 第二版：压痕变大一点（72% → 80%）。 */
 :root[data-theme="mivida"] .ph-tile {
-  --mv-pk-l: linear-gradient(var(--mv-crimp) 0 0) 3px 0 / 1px 100% no-repeat;
-  --mv-pk-r: linear-gradient(var(--mv-crimp) 0 0) calc(100% - 3px) 0 / 1px 100% no-repeat;
-  --mv-perf: var(--control-line);
+  /* 2026-12-09 转 90 度：锯齿 + 封边在左右，上下是平直的折边；这两条变量现在是上 / 下的细折线（名字沿用） */
+  --mv-pk-l: linear-gradient(var(--mv-crimp) 0 0) 0 3px / 100% 1px no-repeat;
+  --mv-pk-r: linear-gradient(var(--mv-crimp) 0 0) 0 calc(100% - 3px) / 100% 1px no-repeat;
 }
 /* 2026-12-03 第三版（用户：外框得是正方形，里面是圆，被名字压到一点没关系）：每个方包 = 整格宽的正方形（不再只是图标那么大、连包时才横向拉长），
    在这一行里上下居中；所以左右挨着的天然边对边相接，data-join-l / -r 只管接缝怎么画。名字不再排在方包下面，而是压在方包下沿。
@@ -1356,8 +1357,8 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
   width: 100%; height: auto; aspect-ratio: 1; padding-bottom: 12px;
   border-color: var(--control-line); color: var(--text); box-shadow: 0 2px 6px rgb(0 0 0 / .08);
   background:
-    repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) top / 100% 5px no-repeat,
-    repeating-linear-gradient(90deg, var(--mv-crimp) 0 1px, transparent 1px 3px) bottom / 100% 5px no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) left / 5px 100% no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) right / 5px 100% no-repeat,
     var(--mv-pk-l),
     var(--mv-pk-r),
     linear-gradient(118deg, transparent 0 30%, var(--mv-sheen-btn) 42%, transparent 54%) no-repeat,
@@ -1380,12 +1381,7 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 /* 连包（用户的比喻：成排买的小包装连在一起，中间有撕口）：同一行左右紧挨着的图标（desk.js 标 data-join-l / data-join-r）。
    接缝：相接那一侧去掉边框，换成各自一条竖的封边压纹（真的连包也是四边都封口）；右侧相接的那个在右边缘再画撕口虚线 + 一道细高光（两个包共用这一条，只画一次）；
    外缘锯齿（mask-box-image）上下连成一条。上下挨着不相连（只看左右）。Firefox 不认 -webkit-mask-box-image：没有锯齿，可以接受。 */
-:root[data-theme="mivida"] .ph-tile[data-join-l] { --mv-pk-l: repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) left 0 top 0 / 5px 100% no-repeat; }
-:root[data-theme="mivida"] .ph-tile[data-join-r] {
-  --mv-pk-r: repeating-linear-gradient(180deg, var(--mv-perf) 0 3px, transparent 3px 5px) right 0 top 4px / 1px calc(100% - 8px) no-repeat,
-             linear-gradient(var(--mv-ring-hi) 0 0) right 1px top 4px / 1px calc(100% - 8px) no-repeat,
-             repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) right 2px top 0 / 5px 100% no-repeat;
-}
+/* 2026-12-09 转 90 度后：左右本来就是锯齿 + 封边，相接处两边的锯齿咬在一起成一条"撕口"，接缝不再另画（只去掉相接那一侧的边框）。 */
 :root[data-theme="mivida"] .ph-tile[data-join-l] .ph-tile-plate { border-left-width: 0; }
 :root[data-theme="mivida"] .ph-tile[data-join-r] .ph-tile-plate { border-right-width: 0; }
 :root[data-theme="mivida"] .ph-app-title { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .1em; font-weight: 600; }
@@ -2074,8 +2070,8 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ideas-grid { display: flex; flex-direction: column; }
 /* 下拉刷新（2026-12-08）：滚动容器不让浏览器接管下拉；提示条浮在标题栏下面、不占位（出现 / 消失不会挤动列表），只写布局 */
 .ph-view[data-view="ideas"] .ph-app-body { overscroll-behavior-y: contain; }
-.ideas-ptr { position: absolute; top: calc(var(--ph-status-h) + 46px); left: 50%; z-index: 4; transform: translate(-50%, 0); pointer-events: none; white-space: nowrap; }
-.ideas-ptr[hidden] { display: none; }
+.ph-ptr { position: absolute; top: calc(var(--ph-status-h) + 46px); left: 50%; z-index: 4; transform: translate(-50%, 0); pointer-events: none; white-space: nowrap; }
+.ph-ptr[hidden] { display: none; }
 .ideas-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .ideas-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .ideas-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
@@ -2108,7 +2104,7 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
    按钮全是公共的 .btn（.primary / .danger）、卡片是 .card、小标签是 .badge——颜色和形状都由各主题现有的规则给，这里不画。 */
 .ph-app-body.fb-body { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
 .ph-fb { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.fb-list { overscroll-behavior-y: contain; }
+.fb-list { overscroll-behavior-y: contain; }   /* 下拉刷新（pull-refresh.js）：不让浏览器接管下拉；提示条用公共的 .ph-ptr */
 .fb-row { align-items: flex-end; }
 .fb-row .fb-state { flex: none; align-self: flex-end; font-size: 11px; white-space: nowrap; }
 .fb-row .fb-del { flex: none; align-self: center; padding: 1px 7px; font-size: 11px; }
@@ -2135,5 +2131,4 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .fb-hint { margin: 4px 2px 0; font-size: 11px; }
 .fb-check { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 .ph-view[data-view="feedback"] .ph-app-title { cursor: default; user-select: none; -webkit-user-select: none; }
-.fb-refresh .ph-ico svg { width: 18px; height: 18px; }
 /* ═══ Feedback 段结束 ═══ */

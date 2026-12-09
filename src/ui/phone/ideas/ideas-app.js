@@ -13,6 +13,7 @@ import { h, toast } from '../../dom.js';
 import { icon } from '../icons.js';
 import { onAppHome, onPhoneShown, onAppLayers, phoneNavChanged } from '../phone.js';
 import { onLongPress, copyText } from '../chat/chat-ui.js';
+import { setPtr as drawPtr, bindPullRefresh } from '../pull-refresh.js';
 import { ideasApi } from '../../../ideas-api.js';
 import { applySync, idsToFetch, sinceOf, needFull } from '../../../ideas-sync.js';
 import { loadCache, saveCache } from './ideas-cache.js';
@@ -443,7 +444,7 @@ export function buildIdeasBody() {
     el.tagbox = h('div', { class: 'ideas-tagbox', 'data-fk': 'ideas-tagbox' });
     el.grid = h('div', { class: 'ideas-grid', 'data-fk': 'ideas-grid' });
     // 下拉刷新的小提示（平时 hidden；浮在列表上方、不占位，所以出现 / 消失不会挤动列表）
-    el.ptr = h('div', { class: 'badge dim ideas-ptr', 'data-fk': 'ideas-ptr', 'data-state': 'hidden', hidden: true, role: 'status' });
+    el.ptr = h('div', { class: 'badge dim ph-ptr', 'data-fk': 'ideas-ptr', 'data-state': 'hidden', hidden: true, role: 'status' });
     // 打开 / 关闭抽屉的按钮：放在应用标题栏右端（apps.js 取 ideasHeadButton()）
     el.openBtn = h('button', { type: 'button', class: 'ghost ideas-open', 'data-fk': 'ideas-drawer-open', title: '排序、新建、搜索、标签', 'aria-label': '排序、新建、搜索、标签', 'aria-expanded': 'false', onclick: () => setDrawer(!drawerIsOpen) }, icon('settings'));
     const root = h('div', { class: 'ph-ideas ph-settings' }, el.grid);
@@ -481,17 +482,8 @@ function attachDrawer(root) {
 // 往上滑、没在顶部、抽屉开着、多指都不管；点按复制和长按预览不受影响（没有移动 / 移动不到 8px 就不算拉）。phone.css 里给滚动容器加了 overscroll-behavior-y: contain。
 // 桌面：在顶部继续往上滚滚轮，累计到阈值也触发一次（滚轮没有「松手」，所以不接管滚动，只是计量）。
 // 提示条状态 data-state：hidden / pull（下拉中）/ ready（松手就刷新）/ sync（同步中）。
-const PULL_AT = 56;          // 手指实际移动 PULL_AT * 2 才算拉够（带阻尼：提示条只跟着走一半）
-const WHEEL_AT = 140;        // 滚轮累计这么多（deltaY 之和）触发
-function setPtr(state, dy = 0) {
-    if (!el.ptr) return;
-    el.ptr.dataset.state = state;
-    el.ptr.hidden = state === 'hidden';
-    if (state === 'hidden') { el.ptr.style.transform = ''; return; }
-    el.ptr.textContent = state === 'sync' ? '同步中……' : state === 'ready' ? '松开刷新' : '下拉刷新';
-    const off = state === 'sync' ? 8 : Math.max(0, Math.min(dy, PULL_AT + 12));
-    el.ptr.style.transform = `translate(-50%, ${off}px)`;
-}
+// 手势本身在 ../pull-refresh.js（和 Feedback 共用），这里只管「拉够了做什么」。
+const setPtr = (state, dy = 0) => drawPtr(el.ptr, state, dy);
 
 /** 用户触发的刷新（下拉 / 滚轮）：做一次增量同步，期间提示条显示「同步中……」 */
 function pull() {
@@ -505,34 +497,5 @@ let pullBound = null;
 function bindPull(sc) {
     if (!sc || pullBound === sc) return;
     pullBound = sc;
-    let t = null;   // {y0, dy, on}
-    sc.addEventListener('touchstart', e => {
-        t = (e.touches.length === 1 && sc.scrollTop <= 0 && !drawerIsOpen && !S.syncing) ? { y0: e.touches[0].clientY, dy: 0, on: false } : null;
-    }, { passive: true });
-    sc.addEventListener('touchmove', e => {
-        if (!t) return;
-        if (e.touches.length !== 1 || sc.scrollTop > 0) { if (t.on) setPtr('hidden'); t = null; return; }
-        const dy = e.touches[0].clientY - t.y0;
-        if (!t.on && dy < 8) { if (dy < -8) t = null; return; }
-        t.on = true; t.dy = dy;
-        if (e.cancelable) e.preventDefault();
-        const shown = dy / 2;
-        setPtr(shown >= PULL_AT ? 'ready' : 'pull', shown);
-    }, { passive: false });
-    const end = () => {
-        const was = t; t = null;
-        if (!was?.on) return;
-        if (was.dy / 2 >= PULL_AT) pull(); else setPtr('hidden');
-    };
-    sc.addEventListener('touchend', end, { passive: true });
-    sc.addEventListener('touchcancel', () => { if (t?.on) setPtr('hidden'); t = null; }, { passive: true });
-    let acc = 0, idle = null, fired = false;
-    sc.addEventListener('wheel', e => {
-        if (drawerIsOpen || e.deltaY >= 0 || sc.scrollTop > 0) { acc = 0; if (!S.pulling && el.ptr.dataset.state !== 'hidden') setPtr('hidden'); return; }
-        clearTimeout(idle);
-        idle = setTimeout(() => { acc = 0; fired = false; if (!S.pulling) setPtr('hidden'); }, 450);   // 停手 0.45 秒：清零，下一次重新累计
-        if (fired || S.syncing) return;   // 一次连续的滚动只触发一次
-        acc += -e.deltaY;
-        if (acc >= WHEEL_AT) { fired = true; acc = 0; pull(); } else setPtr('pull', (acc / WHEEL_AT) * PULL_AT);
-    }, { passive: true });
+    bindPullRefresh(sc, { ptr: el.ptr, blocked: () => drawerIsOpen, busy: () => !!S.syncing, pulling: () => S.pulling, pull });
 }

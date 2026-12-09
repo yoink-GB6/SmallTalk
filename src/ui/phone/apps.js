@@ -12,7 +12,7 @@ import { icon } from './icons.js';
 import { buildReadingView } from './reading/reading-app.js';   // Reading 应用自己建整个画面（书架 / 阅读），见 reading/reading-app.js
 import { buildMusicBody } from './music/music-app.js';   // Music 应用的内容区（曲库 / 歌单 / 播放画面）；<audio> 在 phone.js 的常驻层里，见 music/player.js
 import { buildIdeasBody, ideasHeadButton } from './ideas/ideas-app.js';   // Ideas 应用的内容区（番外指令广场：列表 / 搜索 / 新建 / 点赞）
-import { buildFeedbackBody, feedbackHeadButton, feedbackTitleTap } from './feedback/feedback-app.js';   // Feedback（意见箱）的内容区、标题栏右端的刷新、标题的暗门
+import { buildFeedbackBody, feedbackTitleTap } from './feedback/feedback-app.js';   // Feedback（意见箱）的内容区、标题的暗门
 import { buildChatView } from './chat/chat-app.js';   // Chat 应用自己建整个画面（标题栏、底部三栏、会话、聊天画面），见 chat/chat-app.js
 
 /** kind: 'view' = 点了进它自己的画面；'exit' = 点了直接收起手机、露出后面的 RP 画面（现在没有应用用它，留着备用） */
@@ -110,8 +110,8 @@ export function buildAppView(app, nav) {
         h('header', { class: 'ph-app-head' },
             h('button', { class: 'ph-back', type: 'button', 'aria-label': '返回桌面', title: '返回桌面', onclick: nav.back }, icon('back')),
             // Ideas：标题栏上写「番外指令奇思妙想广场」（桌面图标下面仍是 Ideas），右端放打开 / 关闭抽屉的按钮
-            // Feedback：标题是进管理视图的暗门（连点 5 次，feedbackTitleTap），右端是刷新按钮
-            h('h2', { class: 'ph-app-title', onclick: app.id === 'feedback' ? feedbackTitleTap : null }, app.id === 'ideas' ? '番外指令奇思妙想广场' : app.name),
-            h('span', { class: 'ph-app-head-pad' }, app.id === 'ideas' ? ideasHeadButton() : app.id === 'feedback' ? feedbackHeadButton() : null)),
+            // Feedback：标题是进管理视图的暗门（连点 5 次，feedbackTitleTap）；没有刷新按钮（进入应用时自动拉、列表顶部下拉刷新）
+            h('h2', { class: 'ph-app-title', onclick: app.id === 'feedback' ? feedbackTitleTap : null }, app.id === 'ideas' ? '番外指令奇思妙想广场' : app.id === 'feedback' ? '匿名意见箱' : app.name),
+            h('span', { class: 'ph-app-head-pad' }, app.id === 'ideas' ? ideasHeadButton() : null)),
         body);
 }
