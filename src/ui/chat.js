@@ -54,11 +54,13 @@ function foldClick(e) {
     // 点的是楼层号 / 「已隐藏」标记 / 里面的按钮，或者正在拖选文字：不折叠
     if (e.target.closest('.mes_idx, .mes_hidden_tag, button, a, input')) return;
     if (!getSelection()?.isCollapsed) return;
+    if (e.currentTarget.closest('.mes').classList.contains('editing')) return;   // 正在编辑的楼不折叠（编辑框会被藏起来）
     toggleFold(e.currentTarget.closest('.mes'));
 }
 function foldKey(e) {
     if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
     e.preventDefault();
+    if (e.currentTarget.closest('.mes').classList.contains('editing')) return;
     toggleFold(e.currentTarget.closest('.mes'));
 }
 
@@ -102,7 +104,7 @@ export function renderChat() {
                         h('button', { class: 'ghost mes_ico_btn', type: 'button', title: '编辑', 'aria-label': '编辑', onclick: () => editMessage(i, epoch) }, icon('mes-edit')),
                         h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-branch', title: '分支：从这一楼分出一个新存档（这一楼及之前的内容复制过去）', 'aria-label': '分支', onclick: () => branchChat(i, epoch) }, icon('mes-branch')),
                         // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
-                        h('button', { class: 'ghost mes_ico_btn mes_hide_btn', type: 'button', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }, icon('mes-hide')),
+                        h('button', { class: 'ghost mes_ico_btn mes_hide_btn', type: 'button', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }, icon('mes-unhide')),
                         h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-hide-upto', title: '隐藏以上所有：隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）', 'aria-label': '隐藏以上所有', onclick: () => hideUpTo(i, epoch) }, icon('mes-hide-upto')),
                         h('button', { class: 'ghost', title: '删除这一楼及之后', onclick: () => deleteFrom(i, epoch) }, '✕'),
                     ),
@@ -127,7 +129,7 @@ export function renderChat() {
         hideBtn.setAttribute('aria-label', hid ? '取消隐藏' : '隐藏');
         // 图标只在状态变了时换（每次重画楼层都会走到这里）
         const hideIco = $('.ph-ico', hideBtn);
-        if (hideIco && hideIco.dataset.ico !== hideBtn.dataset.state) { hideIco.innerHTML = iconSvg(hid ? 'mes-unhide' : 'mes-hide'); hideIco.dataset.ico = hideBtn.dataset.state; }
+        if (hideIco && hideIco.dataset.ico !== hideBtn.dataset.state) { hideIco.innerHTML = iconSvg(hid ? 'mes-hide' : 'mes-unhide'); hideIco.dataset.ico = hideBtn.dataset.state; }
         hideBtn.title = hid ? '取消隐藏：这一楼重新发给模型' : '隐藏这一楼：留在记录里，但不发给模型';
         $('.mes_name', row).textContent = msg.name;
         // 深度只数可见的楼（隐藏的楼不算深度，同酒馆，见 pipeline.js displayDepth）；隐藏的楼自己没有深度
@@ -384,6 +386,7 @@ export function editMessageText(i, text) {
 export function editMessage(i, epoch = persist.epoch) {
     const row = $('#chat').children[i];
     if (!row || ui.busy || !stillCurrent(epoch)) return;
+    if (row.classList.contains('mes-folded')) toggleFold(row);   // 折叠着点的编辑：先展开，否则编辑框画在被藏起来的正文里，看不见
     row.classList.add('editing');
     updateSwipeControls(row, i);
     const body = $('.mes_text', row);
