@@ -178,7 +178,17 @@ export function pause() { P.audio?.pause(); }
 export function toggle() { if (isPlaying()) pause(); else play(); }
 
 /** 从某个歌单里开始放一首歌 */
-export async function playTrack(id, listId = DEFAULT_LIST_ID) {
+export async function playTrack(id, listId = DEFAULT_LIST_ID, { keepIfCurrent = false } = {}) {
+    // 点的就是当前这首：不重播、不动播放状态和进度；只在它所在的列表和当前队列不同时把队列换成这个列表（当前位置对到这首）
+    if (keepIfCurrent && P.id === id) {
+        if (P.listId !== listId) {
+            P.listId = listId;
+            P.order = makeOrder(listTrackIds(listId), P.mode, id);
+            persistPos(true);
+            emit('track');   // 让「来自哪个歌单」之类跟着刷新；换的只是队列，音频没动
+        }
+        return true;
+    }
     P.listId = listId;
     P.order = makeOrder(listTrackIds(listId), P.mode, id);
     return load(id, 0, true);

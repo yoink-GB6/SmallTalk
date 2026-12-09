@@ -26,6 +26,7 @@ import { icon } from '../icons.js';
 import { isPhoneOpen, phoneView, openPhoneApp, onPhoneShown, onAppHome, onAppLayers, phoneNavChanged } from '../phone.js';
 import { buildMePage, renderMePage, openMeSub } from './me.js';
 import { buildChatList, renderChatList } from './chat-list.js';
+import { findActive, exitFind } from './chat-find.js';
 import { buildRoom, openRoom, roomSessionId, roomShown, roomLeft } from './chat-room.js';
 import { cardInfo, menuBelow } from './chat-ui.js';
 import { buildMoments, momentsShown, momentsLeft, momentsComposing, startCompose, leaveCompose, momentsBlocked } from './moments.js';
@@ -111,12 +112,14 @@ function paintChrome() {
  * 每种情形只算一层：Me 栏只有一级下一页；会话 / 发帖页 / 日历编辑页也都只有一级。
  */
 function chatLayers() {
+    // 会话列表上的搜索状态（chat-find.js）算一层，在会话那层的下面：从结果进会话、后退回来搜索词还在，再后退才退出搜索
+    const find = tab === 'chats' && findActive() ? [{ id: 'find', close: exitFind }] : [];
     let id = null;
     if (inRoom) id = 'room:' + (roomSessionId() ?? '');
     else if (tab === 'moments' && momentsComposing()) id = 'compose';
     else if (tab === 'calendar' && calendarEditing()) id = 'cal-edit';
     else if (tab === 'me' && meHeader.onBack) id = 'me:' + meHeader.title;
-    return id ? [{ id, close: onBack }] : [];
+    return id ? [...find, { id, close: onBack }] : find;
 }
 
 function onBack() {
@@ -155,6 +158,7 @@ function switchTab(id) {
     if (tab === 'moments' && id !== 'moments') momentsLeft();
     if (tab === 'calendar' && id !== 'calendar') calendarLeft();
     tab = id;
+    if (id !== 'chats') exitFind();   // 切到别的栏：搜索状态结束
     if (id === 'me') { meHeader = { title: 'Me', onBack: null }; renderMePage(); }
     paintChrome();
     if (id === 'chats') renderChatList();
@@ -213,7 +217,7 @@ export function buildChatView(app, nav) {
     paintMomentsBadge();
     // 从桌面点 Chat：每次都从 Chats 栏的会话列表开始（2026-11-29 用户定的；离开会话、Me 的下一页下次切过去时也回首页）。
     // 带目标的打开（通知、收藏跳转、openChatSession）不走这里
-    onAppHome('chat', () => switchTab('chats'));
+    onAppHome('chat', () => { exitFind(); switchTab('chats'); });
     onAppLayers('chat', chatLayers);   // 后退键：见 chatLayers
     // 每次进到 Chat 应用：卡名 / 头像重读一遍（可能刚在 Meetup 里导入 / 改了卡），再重画当前这一栏
     onPhoneShown(view => {

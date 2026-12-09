@@ -34,10 +34,12 @@ import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩
 import { icon, iconSvg } from '../icons.js';
 import {
     phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, appendKinNotice, editBubble, deleteBubble, truncateBubbles,
-    toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset,
+    toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset, patFriend, rpChatChoices,
 } from '../phone-store.js';
+import { normalizePat, patText } from '../../../phone-pat.js';
+import { onDoubleTap } from '../../double-tap.js';   // 双击对方头像 = 拍一拍（叶子模块）
 import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预设」面板里的编辑器（和 Me 里同一个）
-import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail } from '../phone-gen.js';
+import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail, linkedMemoryFor } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
@@ -448,11 +450,41 @@ function namedAvatar(src, name) {
 }
 const avatarGap = () => h('span', { class: 'ph-chat-av ph-chat-av-gap', 'aria-hidden': 'true' });
 
+/**
+ * 拍一拍（2026-12-09，phone-pat.js）：对方的头像双击 = 拍了拍 TA（群里 = 那个成员）。用 src/ui/double-tap.js（触屏两次抬手 + 电脑的 dblclick）。
+ * 界面上不提示有这个功能（彩蛋）；只写一条通知条，不发请求。卡删了（只能看）的会话、不在群里的前成员不绑
+ */
+function patTarget(av, cardId) {
+    if (locked || !cardId) return av;
+    av.dataset.fk = 'chat-pat-av';
+    av.dataset.card = cardId;
+    onDoubleTap(av, () => doPat(cardId));
+    return av;
+}
+let patGuard = { k: '', t: 0 };   // double-tap.js 的两条路（触屏 + dblclick）可能连着触发同一下：800 毫秒内同一个人只拍一次
+async function doPat(cardId) {
+    const id = sid;
+    if (!id || locked) return;
+    const k = `${id}:${cardId}`, t = Date.now();
+    if (patGuard.k === k && t - patGuard.t < 800) return;
+    patGuard = { k, t };
+    const s = sessionNow();
+    if (!s?.cards?.includes(cardId)) return;   // 群里已经退群的人：拍不到
+    const why = phoneWriteBlocked();
+    if (why) { toast(why); return; }
+    try { await patFriend(id, cardId); if (sid === id) render({ bottom: true }); }   // 新的通知条在最底下：滚过去
+    catch (e) { toast(e?.message ?? String(e), 'error'); }
+}
+
 function bubbleRow(m, i, s, mine, pos) {
     if (m.role === 'system') {
         // 群通知（2026-12-03）：文字按种类 + 现在的卡名现拼（改名后跟着变）；没有菜单（不能收藏、不能编辑），不算「最后一批」（lastBatch 只认 assistant）
         const nt = normalizeNotice(m.notice);
         if (nt) return h('div', { class: 'ph-bub-sys ph-bub-notice', 'data-i': i, 'data-fk': `bub-notice:${i}`, 'data-kind': nt.kind }, noticeText(nt.kind, nt.cards.map(c => cardInfoCached().get(c)?.name || '已删除的角色')));
+        // 拍一拍（2026-12-09，phone-pat.js）：同样的小灰条，文字按现在的名字现拼（私聊：备注 > 卡名；群：卡名）。没有菜单
+        const pt = normalizePat(m.pat);
+        if (pt) return h('div', { class: 'ph-bub-sys ph-bub-notice ph-bub-pat', 'data-i': i, 'data-fk': `bub-pat:${i}` },
+            patText(pt, id => (groupOn ? speakerName(s, id) : nameNow(s))));
         return h('div', { class: 'ph-bub-sys', 'data-i': i }, m.content);
     }
     const me = m.role === 'user';
@@ -475,10 +507,10 @@ function bubbleRow(m, i, s, mine, pos) {
     if (groupOn && !me) {
         // 群聊：头像用这个成员的（私聊里的聊天头像 > 卡头像），一组里只有第一个气泡左边带头像（和私聊一样），不写名字
         const who = fromOf(s, m), nm = speakerName(s, m.from);
-        const av = !pos.first ? avatarGap() : namedAvatar(memberAv.get(who) ?? '', nm);
+        const av = !pos.first ? avatarGap() : patTarget(namedAvatar(memberAv.get(who) ?? '', nm), who);
         return h('div', { class: `ph-bub-row them${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
     }
-    const av = !pos.first ? avatarGap() : me ? mine() : avatarEl(locked ? '' : themAv, nameNow(s));
+    const av = !pos.first ? avatarGap() : me ? mine() : patTarget(avatarEl(locked ? '' : themAv, nameNow(s)), s.cards[0]);
     return h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
 }
 
@@ -1453,6 +1485,9 @@ function roomMenu(btn) {
                 if (!r) return;
                 run(() => setSessionOptions(id, { myName: r.myName, intro: r.intro }), '已保存');
             } },
+        // 关联存档（2026-12-09，phone-link.js；只有私聊）：这个好友关联这张卡的哪个 RP 存档；关联后每次请求带上那个存档已有的记忆摘要
+        grp ? null : { label: s.rpChat ? '关联存档：已关联' : '关联存档', fk: 'room-link', disabled: !!blocked, why: blocked,
+            onclick: () => openLinkPicker(id) },
         // 聊天预设（2026-12-05，预设库）：这个会话用哪套；私聊群聊一样。面板里可以直接展开编辑选中的那套、「应用于全局」
         { label: `聊天预设：${presetLibrary(phoneMem.record).find(p => p.id === effectivePresetId(phoneMem.record, s.presetId))?.name ?? ''}`, fk: 'chat-preset',
             onclick: () => openPresetPanel(id) },
@@ -1490,6 +1525,66 @@ function roomMenu(btn) {
                 if (ok && sid === id) { roomLeft(); ctx.leaveRoom(); }
             } },
     ].filter(Boolean), '会话菜单');
+}
+
+/**
+ * 「关联存档」的选择（2026-12-09，phone-link.js）：会话菜单里点开；「添加朋友」页里有同样的一组（chat-list.js 用 linkPickList 画）。
+ * 先选一行（不关联 / 这张卡的各个存档，名字从存档目录读），点「确定」才存（setSessionOptions rpChat）；取消 / 点外面 = 不改。
+ */
+async function openLinkPicker(sessionId) {
+    const s0 = phoneMem.sessions.get(sessionId);
+    if (!s0 || !isPrivateChat(s0)) return;
+    const cardId = s0.cards[0];
+    const choices = await rpChatChoices(cardId).catch(() => []);
+    const { overlay, panel, close, result } = openDialog('chat-link-dialog', '关联存档');
+    const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'chat-link-ok' }, '确定');
+    const cancel = h('button', { type: 'button', 'data-fk': 'chat-link-cancel', onclick: () => close(null) }, '取消');
+    const pick = linkPickList(cardId, choices, s0.rpChat && choices.some(c => c.id === s0.rpChat) ? s0.rpChat : '');
+    ok.addEventListener('click', () => close(pick.value()));
+    panel.append(h('div', { class: 'bk-body imp-body ph-chat-add' },
+        h('p', { class: 'dim' }, '关联之后，TA 每次回复前都会看到你们在这个存档里最近发生的事（用的是那个存档已有的记忆摘要，不额外花请求）。'),
+        pick.el),
+        h('div', { class: 'bk-foot' }, cancel, ok));
+    document.body.append(overlay);
+    ok.focus();
+    const v = await result;
+    if (v == null) return;   // 取消 / Esc / 点外面 / 后退 = null（「不关联」是 ''）
+    if (v === (phoneMem.sessions.get(sessionId)?.rpChat ?? '')) return;   // 没改
+    run(() => setSessionOptions(sessionId, { rpChat: v || null }), v ? '已关联' : '已取消关联');
+}
+
+/**
+ * 「不关联 / 各个存档」一组单选（会话菜单的「关联存档」和「添加朋友」页共用）。选中一个存档时读一次那个存档（只读）看有没有记忆摘要，
+ * 没有就在下面用一行小字如实说（chat-link-note）。不在画列表时读存档：只在用户点选的那一下读。
+ * @param {string} cardId
+ * @param {{id: string, name: string}[]} choices   rpChatChoices 的结果
+ * @param {string} initial   一开始选中的存档 id（'' = 不关联）
+ * @returns {{el: HTMLElement, value: () => string}}   value：选中的存档 id，'' = 不关联
+ */
+export function linkPickList(cardId, choices, initial = '') {
+    let cur = initial;
+    const note = h('p', { class: 'dim', 'data-fk': 'chat-link-note', hidden: true });
+    let ask = 0;
+    const check = async () => {
+        const n = ++ask;
+        note.hidden = true;
+        if (!cur) return;
+        const r = await linkedMemoryFor({ id: '', cards: [cardId], rpChat: cur }).catch(() => ({ note: '' }));
+        if (n !== ask) return;
+        note.textContent = r.note ? '' : (r.dead ? '这个存档已经不在了。' : '这个存档还没有记忆摘要（没开外置记忆，或还没压缩过），关联了暂时什么都不会带。');
+        note.hidden = !!r.note;
+    };
+    const rows = [{ id: '', name: '不关联' }, ...choices].map(c => {
+        const b = h('button', { type: 'button', class: 'ph-chat-pick', 'data-fk': `chat-link-opt:${c.id || 'none'}`, role: 'radio', 'aria-checked': String(c.id === cur),
+            onclick: () => { cur = c.id; for (const x of rows) x.setAttribute('aria-checked', String(x === b)); check(); } }, h('span', null, c.name));
+        return b;
+    });
+    const el = h('div', null,
+        h('div', { class: 'ph-chat-picks', role: 'radiogroup', 'aria-label': '关联存档', 'data-fk': 'chat-link-list' }, rows),
+        choices.length ? null : h('p', { class: 'dim', 'data-fk': 'chat-link-empty' }, '这张卡还没有 RP 存档。'),
+        note);
+    check();
+    return { el, value: () => cur };
 }
 
 /**

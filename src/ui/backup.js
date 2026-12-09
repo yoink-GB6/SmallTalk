@@ -85,6 +85,7 @@ import { loadPrefs, savePrefs, noteBackupDone, dataFingerprint } from './backup-
 // 备份的去处（2026-12-02，types.js「备份的去处：固定文件夹、系统分享」）：备份文件夹、「发送到…」。只管放到哪，备份内容一点不变
 import { dirAvailable, getDir, dirPermission, writeToDir, destSection, shareAvailable, canShareFile, askShare } from './backup-dest.js';   // 循环依赖：只在函数体里调用
 import { undatedName, mimeOf, sizeText } from '../backup-dest.js';
+import { storageUsageSection } from './storage-usage.js';   // 循环依赖：只在函数体里调用
 
 let exporting = false;
 let importing = false;
@@ -1324,5 +1325,7 @@ export function backupSection() {
         // 「发送到…」（2026-12-02）：浏览器能分享备份文件才出现（ui/backup-dest.js shareAvailable）；按上次完整备份的选择
         shareAvailable() ? backupRow('backup-row-share', '适用于 Safari、Firefox、Via 的备份',
             h('button', { class: 'btn', 'data-fk': 'backup-share', title: '按上次完整备份的选择生成备份，再交给系统的分享面板（iPhone「存储到文件」、安卓的网盘 / 文件管理器）' + roBit,
-                onclick: () => shareBackup() }, '发送到…')) : null);
+                onclick: () => shareBackup() }, '发送到…')) : null,
+        // 存储占用（点「计算占用」才算；ui/storage-usage.js）
+        storageUsageSection());
 }

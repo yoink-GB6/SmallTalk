@@ -27,7 +27,9 @@
 import { store } from '../../store.js';
 import { uid } from '../dom.js';
 import { persist, state, patchPhone, STOPPED_TEXT, readOnlyText } from '../state.js';
-import { cardKey } from '../../migrate.js';
+import { cardKey, indexKey } from '../../migrate.js';
+import { makePatMessage, alreadyPatted, cleanPatSuffix } from '../../phone-pat.js';
+import { cleanRpChat, linkChoices } from '../../phone-link.js';
 import { isGroupChat, isPrivateChat, groupTarget, sessionTarget } from '../../phone-kind.js';
 import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel, groupCandidateList, makeNotice, planMemberMarks } from '../../phone-group.js';
 import { paceFloor, replyTimes, sessionLastAt } from '../../phone-pace.js';
@@ -345,13 +347,14 @@ export async function cardsWithSession() {
  * @param {{cardId: string, intro?: string, presetId?: string}} spec
  * @returns {Promise<Object>} 新会话
  */
-export async function addFriend({ cardId, intro, presetId, myName }) {
+export async function addFriend({ cardId, intro, presetId, myName, rpChat }) {
+    // rpChat（2026-12-09，phone-link.js）：「添加朋友」页选的关联存档（这张卡的存档 id）；不选 = 不关联、不写
     guard();
     await ensurePhoneLoaded();
     if (!(await existingCardIds()).has(cardId)) throw new Error('这张角色卡已经不在了');
     const ALREADY = '已经加过这个好友了（一张角色卡只有一个会话）';
     if (cardsWithSessionIn(phoneMem.index).has(cardId)) throw new Error(ALREADY);
-    const s = newSession({ id: uid(), cardId, intro, presetId, myName, now: new Date(), newId: uid });
+    const s = newSession({ id: uid(), cardId, intro, presetId, myName, rpChat, now: new Date(), newId: uid });
     let index = null, record = null;
     const want = presetId && presetId !== DEFAULT_PRESET_ID ? presetId : null;
     await patchPhone([PHONE_INDEX_KEY, PHONE_KEY], ([idx, rec]) => {
@@ -594,8 +597,70 @@ export function setSessionOptions(id, patch) {
         if ('title' in patch) { const t = String(patch.title ?? '').trim(); if (t) next.title = t; else delete next.title; }
         if ('pinned' in patch) { if (patch.pinned) next.pinned = true; else delete next.pinned; }
         if ('autoMsg' in patch) { if (patch.autoMsg === false) next.autoMsg = false; else delete next.autoMsg; }
+        // 关联的 RP 存档（2026-12-09，phone-link.js）：存档 id = 关联；null / '' = 不关联（删字段）。只有私聊有，群聊上一律不写
+        if ('rpChat' in patch) { const v = cleanRpChat(patch.rpChat); if (v && isPrivateChat(s)) next.rpChat = v; else delete next.rpChat; }
         return JSON.stringify(next) === JSON.stringify(s) ? s : next;
     });
+}
+
+/**
+ * 「关联存档」选择里列的存档（2026-12-09）：这张卡的存档目录（'index:<cardId>'，只有名字和时间，不读整份存档）。
+ * 当前 RP 卡用内存里的目录（persist.index，草稿不在里面）。读不出来 = []（只剩「不关联」）。
+ * @returns {Promise<{id: string, name: string}[]>}
+ */
+export async function rpChatChoices(cardId) {
+    if (!cardId) return [];
+    const idx = cardId === persist.cardId && persist.index ? persist.index : await store.get(indexKey(cardId)).catch(() => null);
+    return linkChoices(idx);
+}
+
+/**
+ * 用户拍了拍角色（2026-12-09，phone-pat.js；聊天室里双击对方头像）：往会话里写一条拍一拍通知（role 'system' + pat），【不发请求】。
+ * toCard：被拍的那张卡（私聊 = 这个好友；群 = 那个成员，必须还在群里）。私聊带上角色自己的后缀（PhoneSession.patSuffix），群里不带。
+ * 显示名：私聊 = 备注 > 卡名；群 = 卡名（写进 content 的那一刻的；界面上按现在的名字现拼）。时间同用户发消息（不早于会话最后一条 + 1 秒）。
+ */
+export async function patFriend(id, toCard) {
+    await requireUnlocked(id);
+    const [name] = await cardNames([toCard]);
+    let ok = false;
+    const r = await updateSession(id, s => {
+        ok = false;
+        if (!toCard || !s.cards.includes(toCard)) return s;
+        const now = new Date();
+        const priv = isPrivateChat(s);
+        const disp = (priv && s.title) || name;
+        const m = makePatMessage({ id: uid(), from: 'me', to: toCard, suffix: priv ? s.patSuffix : undefined, at: paceFloor(s, now.getTime()), nameOf: () => disp });
+        if (!m) return s;
+        ok = true;
+        return markRead(appendMessages(s, [m], { now, newId: uid }));
+    });
+    if (!ok) throw new Error('拍不到 TA 了');
+    return r;
+}
+
+/**
+ * 角色拍用户的通知（appendReply 用）：pats = [{from: 卡 id, name: 显示名}]；suffix = 我的后缀（PhoneRecord.profile.patSuffix）。
+ * 重新生成时，被换掉的那批前面已经有这个人拍过的就不再拍（alreadyPatted）。at0 = 第一条的时间，之后每条 +1 毫秒
+ */
+function patNotices(s, pats, replaceIds, at0) {
+    const suffix = cleanPatSuffix(phoneMem.record?.profile?.patSuffix);
+    const out = [];
+    for (const p of pats) {
+        if (alreadyPatted(s.messages, replaceIds, p.from) || out.some(x => x.pat.from === p.from)) continue;
+        const m = makePatMessage({ id: uid(), from: p.from, to: 'me', suffix, at: at0 + out.length, nameOf: () => p.name });
+        if (m) out.push(m);
+    }
+    return out;
+}
+
+/** 角色自己的拍一拍后缀（[拍一拍后缀:…]）：只动私聊；'' = 清掉；null = 没写 = 原对象 */
+function withPatSuffix(s, sfx) {
+    if (sfx === null || sfx === undefined || !isPrivateChat(s)) return s;
+    const v = cleanPatSuffix(sfx);
+    if ((s.patSuffix ?? undefined) === v) return s;
+    if (v) return { ...s, patSuffix: v };
+    const { patSuffix: _p, ...rest } = s;
+    return rest;
 }
 
 /**
@@ -652,7 +717,12 @@ export async function sendUserSticker(id, stickerId) {
  *     和气泡在同一次写里；旧头像图（不再被这个会话引用）由 updateSession 在同一个事务里删掉。parts 为空时同样不换。
  *   avatarSeen：这次请求带了「对方刚换了头像」的提醒（值 = 那次换头像的时间）：记到会话上，下一次就不再带。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false, takeoutReceipt = false, kin = null, seen = null } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false, takeoutReceipt = false, kin = null, seen = null, pats = [], patSuffix = null } = {}) {
+    // pats（2026-12-09，phone-pat.js「拍一拍」）：[{from: 卡 id, name: 显示名}]——这次回复里 [拍一拍] 的人；在同一次写里各写一条拍一拍通知，放在这批新气泡的【最前面】
+    //   （「阿明 拍了拍你」再接它说的话；最后一条仍是回复，↻ 照常能用），只有标记没有气泡也写（接在末尾）。只有平时的请求 / 重新生成给（phone-gen.js 判断）。
+    // patSuffix：[拍一拍后缀:…] 设的角色后缀（'' = 清掉；null = 没写）；只动私聊
+    const patList = Array.isArray(pats) ? pats.filter(p => typeof p?.from === 'string' && p.from) : [];
+    const patSfx = typeof patSuffix === 'string' ? patSuffix : null;
     // kin（2026-12-09，phone-transfer.js「亲属卡」）：'bind' = 这个私聊记上 kinCard（绑定时间）、'unbind' = 去掉；和气泡同一次写，只有标记没有气泡也写。群会话不动
     // seen（2026-12-03）：这次请求拼提示时会话里的消息 id（Set）。写回时现读的会话里不在其中的用户消息 = 请求没看到的，记到新气泡的 unseen 上
     // receipt（2026-12-03，phone-transfer.js）：回复里有 [收款] 标记 → 在同一次写里把「最近一条还没领取的、我发的转账」标成已领取（没有就忽略）；只有标记没有气泡也写
@@ -660,7 +730,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
     //   在【这个事务里】按现读的会话排（planMemberMarks）：变动和气泡一起写，通知条在它出现的位置；被踢 / 退群的人这批里后面的话丢掉。只有标记没有气泡也写。
     const marks = members?.marks?.length && at == null ? members.marks : [];
     // takeoutReceipt（2026-12-03，phone-takeout.js）：回复里有 [收到外卖] → 同一次写里把「这次请求看到了的、已到送达时间的、还没确认的最早一单」标成已确认；没有就忽略
-    if (!parts.length && !marks.length && !receipt && !takeoutReceipt && !kin) return getSession(id);
+    if (!parts.length && !marks.length && !receipt && !takeoutReceipt && !kin && !patList.length && patSfx === null) return getSession(id);
     const now = new Date();
     const newImages = avatar?.img ? [avatar.img] : [];
     return updateSession(id, s => {
@@ -677,7 +747,14 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
             const plan = marks.length && isGroupChat(s)
                 ? planMemberMarks(s, parts, marks, { idOf: name => members.idOf?.[name] ?? null, cardExists: cid => !!members.cardIds?.has(cid) })
                 : { items: parts.map(b => ({ bubble: b })), ops: 0 };
-            if (!plan.items.length) return withReceipts(s, { receipt, takeoutReceipt, kin }, now.getTime(), seen);
+            if (!plan.items.length) {
+                // 只有隐藏标记、没有气泡：拍一拍通知接在末尾（时间同用户发消息：不早于最后一条 + 1 秒）
+                let n0 = withReceipts(s, { receipt, takeoutReceipt, kin }, now.getTime(), seen);
+                const pm = patList.length ? patNotices(n0, patList, replaceIds, paceFloor(n0, now.getTime())) : [];
+                if (pm.length) n0 = appendMessages(n0, pm, { now, newId: uid });
+                n0 = withPatSuffix(n0, patSfx);
+                return markAsRead && n0 !== s ? markRead(n0) : n0;
+            }
             const times = replyTimes(plan.items.map(x => x.bubble ?? { notice: true }), { now: now.getTime(), lastAt: sessionLastAt(s, { skipIds: skip }), start: oldFirst, rand: paceRand });
             msgs = [];
             plan.items.forEach((x, i) => {
@@ -696,7 +773,13 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         // 排着的下一次请求里图和网页照样给模型。没有 = 不写字段（平时的回复存储形状不变）
         const unseen = unseenUserIds(base.messages, seen);
         if (unseen.length) msgs = msgs.map(m => (m.role === 'assistant' ? { ...m, unseen } : m));
+        // 拍一拍（2026-12-09）：通知放在这批新气泡最前面，时间比第一条早几毫秒（第一条本来就不早于会话最后一条 + 几秒，顺序不会乱）
+        if (patList.length && msgs.length) {
+            const pm = patNotices(base, patList, replaceIds, msgs[0].at - patList.length);
+            if (pm.length) msgs = [...pm, ...msgs];
+        }
         let n = replaceBatch(base, replaceIds, msgs, { now, newId: uid });
+        n = withPatSuffix(n, patSfx);
         n = withChatAvatar(n, avatar);
         n = withReceipts(n, { receipt, takeoutReceipt, kin }, now.getTime(), seen);
         if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
@@ -1286,6 +1369,8 @@ export async function setPhoneProfile(patch) {
         const p = { ...(r.profile ?? {}) };
         if ('name' in patch) { const v = cleanProfileName(patch.name); if (v) p.name = v; else delete p.name; }
         if ('signature' in patch) { const v = cleanSignature(patch.signature); if (v) p.signature = v; else delete p.signature; }
+        // 拍一拍的后缀（2026-12-09，phone-pat.js）：别人拍我时显示在后面的字；'' = 去掉
+        if ('patSuffix' in patch) { const v = cleanPatSuffix(patch.patSuffix); if (v) p.patSuffix = v; else delete p.patSuffix; }
         return withProfile(r, p);
     });
     return phoneProfile();

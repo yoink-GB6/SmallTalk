@@ -529,6 +529,8 @@
 .ph-bub-sys { max-width: 85%; overflow-wrap: anywhere; }
 /* 群通知条（「阿明加入了群聊」，2026-12-03）：就是上面那种灰色小胶囊（五套主题各自的 .ph-bub-sys 规则照样生效），只是字再小一点、上下留白多一点、不能选中 */
 .ph-bub-notice { font-size: 10.5px; margin: 8px 0 4px; user-select: none; -webkit-user-select: none; }
+/* 拍一拍（2026-12-09）：双击对方头像 = 拍一拍；不让双击变成缩放、不选中文字 */
+[data-fk="chat-pat-av"] { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .ph-bub-row { display: flex; align-items: flex-start; gap: 6px; max-width: 100%; }   /* 头像和这一组第一个气泡顶对齐（群聊私聊一样） */
 .ph-bub-row.me { flex-direction: row-reverse; }
 .ph-chat-av-gap { visibility: hidden; }   /* 同一个人连续的气泡只有第一个带头像，后面的留空位对齐 */
@@ -723,6 +725,15 @@ button.ph-notice[data-show="1"] { transform: translate(-50%, 0); }
 button.ph-chat-pick[data-friend] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
 .ph-grp-check > .ph-grp-tag { margin-left: 4px; align-self: center; }
+/* Chats 栏顶上的搜索（chat-find.js）：只写布局，输入框 / 按钮 / 行用公共 class */
+.ph-find-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); }
+.ph-find-input { flex: 1; min-width: 0; box-sizing: border-box; }
+.ph-find-clear { flex: none; }
+.ph-find-group { display: flex; align-items: center; gap: 8px; padding: 8px 14px 4px; font-size: 12.5px; color: var(--dim); }
+.ph-find-group .ph-chat-av { width: 22px; height: 22px; font-size: 11px; }
+.ph-find-snippet { min-width: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--dim); }
+.ph-find-snippet mark { background: transparent; color: var(--accent); font-weight: 700; }
+.ph-find-contact .ph-chat-av { width: 34px; height: 34px; font-size: 14px; }
 /* ═══ Chat 段结束 ═══ */
 
 /* ═══ Chat 的「Me」栏（个人设置和它的下一页）。2026-11-29。只有做这一块的人改这一段 ═══ */
@@ -953,9 +964,9 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
   color: var(--dim); background: color-mix(in srgb, var(--bg) 82%, transparent); border-radius: 9px;
 }
 /* 划线的底色：和聊天里的划线同一套变量（style.css 里每个主题各定义了 --hl-bg / --hl-line / --hl-flash-bg）；名字和聊天的 st-hl 分开 */
-::highlight(rd-hl) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 2px; text-underline-offset: 3px; }
-::highlight(rd-hl-note) { text-decoration: underline double var(--hl-line); text-decoration-thickness: 2px; text-underline-offset: 3px; }
-::highlight(rd-hl-flash) { background-color: var(--hl-flash-bg); text-decoration: underline solid var(--hl-line); text-decoration-thickness: 4px; }
+::highlight(rd-hl) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+::highlight(rd-hl-note) { text-decoration: underline double var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+::highlight(rd-hl-flash) { background-color: var(--hl-flash-bg); text-decoration: underline solid var(--hl-line); text-decoration-thickness: 3px; }
 
 /* 目录：盖在阅读画面上 */
 .rd-toc { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; background: var(--bg); }
@@ -1083,7 +1094,9 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .mu-time { flex: none; width: 40px; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; text-align: center; }
 .mu-seek { flex: 1; min-width: 0; accent-color: var(--accent); }
 .mu-ctl { flex: none; display: flex; align-items: center; justify-content: space-between; width: 100%; max-width: 280px; margin-top: 2px; }
-.mu-ctl-pad { width: 32px; }
+/* 播放页底排：左边「播放顺序、添加至歌单」，右边「上一首、下一首、播放 / 暂停」；按 data-fk 选，不按位置 */
+.mu-ctl { gap: 8px; }
+.mu-ctl [data-fk="mu-prev"] { margin-left: auto; }
 #phone button.mu-play { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-text); }
 #phone button.mu-play .ph-ico svg { width: 26px; height: 26px; }
 /* 「正在播放」小条：桌面和锁屏上悬在底部 / 指纹上方，曲库页里在列表下面 */

@@ -37,12 +37,13 @@ import { CALENDAR_RULE } from './phone-calendar.js';
 import { groupIntroText, groupAvatarLine, groupFormatText, groupMaxBubbles, normalizeNotice, noticePromptLine, MEMBER_RULE } from './phone-group.js';
 import { TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pace.js';
 import { modelCtxCap } from './openai-shared.js';
+import { PAT_RULE, GROUP_PAT_RULE, normalizePat, patPromptLine } from './phone-pat.js';
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
 /**
  * 第一条 system 里的固定规则（最多六段，按这个顺序拼：日历 appointRule、换头像 avatarRule、转账 transferRule、外卖 takeoutRule、
- * 群成员变动 memberRule（只有群）、聊天里点赞评论朋友圈 momentRule）：【平时的请求和自动请求（主动消息、日历到点、朋友圈、成员变动后的接话）一律照拼】。
+ * 群成员变动 memberRule（只有群）、聊天里点赞评论朋友圈 momentRule、拍一拍 patRule（2026-12-09，无条件））：【平时的请求和自动请求（主动消息、日历到点、朋友圈、成员变动后的接话）一律照拼】。
  * 2026-11-30 复核查出的：以前只有平时的请求拼，自动请求的第一条 system 和平时不同，前缀永远命不中提示缓存（经 OpenRouter 调 anthropic/ 模型还按 2 倍写入价付）。
  * 规则拼进去不等于执行：自动请求的回复里的这些隐藏标记照旧一律不执行（phone-gen.js 只在平时的请求里存 / 执行；朋友圈只认动作标记）。
  * 「规则」开关（rules）里关掉的那条不拼（平时 / 自动一致）。
@@ -60,7 +61,9 @@ export function fixedRules({ appoint, webImage, group = false, rules = null }) {
         // 亲属卡（2026-12-09，phone-transfer.js KIN_RULE）：私聊的转账规则后面接一句；群里这两个标记不执行，不教。跟着转账的开关走（关了一起不拼）
         ...(on('transfer') ? { transferRule: group ? TRANSFER_RULE : TRANSFER_RULE + KIN_RULE } : {}), ...(on('takeout') ? { takeoutRule: TAKEOUT_RULE } : {}),
         ...(group && on('member') ? { memberRule: MEMBER_RULE } : {}),
-        ...(on('moment') ? { momentRule: group ? GROUP_MOMENT_CHAT_RULE : MOMENT_CHAT_RULE } : {}) };
+        ...(on('moment') ? { momentRule: group ? GROUP_MOMENT_CHAT_RULE : MOMENT_CHAT_RULE } : {}),
+        // 拍一拍（2026-12-09，phone-pat.js）：不跟任何开关、无条件拼（彩蛋；「规则」页不单列）。私聊群聊各一版，平时 / 自动都拼（执行只在平时的请求和重新生成里，phone-gen.js）
+        patRule: group ? GROUP_PAT_RULE : PAT_RULE };
 }
 
 /** 「对方正在听歌」进请求时的长度上限（按码点）：歌名、歌手各 80，当前那句歌词 100（歌词文件是用户导入的，一行可能很长） */
@@ -242,9 +245,13 @@ export function buildPhonePrompt(args) {
     const withKin = Array.isArray(withNotices) && withNotices.some(m => m?.role === 'system' && m.kinpay === true)
         ? withNotices.map(m => (m?.role === 'system' && m.kinpay === true ? { role: 'moment', at: m.at, content: kinPayPromptLine(m.content) } : m))
         : withNotices;
+    // 拍一拍（2026-12-09，system 行上的 pat，phone-pat.js）：同上，变成历史里的一行「[拍一拍通知] 小雨拍了拍你的脑袋」（私聊里角色 = 「你」；群里名字用提示里的称呼）。没有 = 逐字节不变
+    const withPats = Array.isArray(withKin) && withKin.some(m => m?.role === 'system' && m.pat)
+        ? withKin.map(m => { const pt = m?.role === 'system' ? normalizePat(m.pat) : null; return pt ? { role: 'moment', at: m.at, content: patPromptLine(pt, { userName, nameOf: group ? noticeName : null }) } : m; })
+        : withKin;
     // payNames（2026-12-09）：用亲属卡付的转账里卡主叫什么（卡 id → 名字；卡主就是这个私聊的角色时调用方给「你」）
     const payNames = args.payNames instanceof Map ? args.payNames : new Map(Object.entries(args.payNames ?? {}));
-    const timeline = mergeTimeline(withKin, args.momentEvents);
+    const timeline = mergeTimeline(withPats, args.momentEvents);
     const hist = historyMessages(timeline, preset.history, { stickers, userName, charName, speakerLabel, extraEvents: args.groupEvents, gaps: preset.timeHint, payName: id => payNames.get(id) ?? '' });
     // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（phone-queue.js freshUserMessages，2026-12-03：认回复上的 unseen——
     // 回复中用户又发的消息排在那批回复前面，但那次请求没看到它们，仍算新的）
@@ -319,7 +326,8 @@ export function buildPhonePrompt(args) {
             // 2026-11-30：规则里列出这次能用的来源（args.webSources，phone-web.js buildWebSources；不给 = 只有必应和维基）。来源没变时一字不差
             if (args.webImage) out.push(webImageRule(args.webSources));
             // 固定规则（fixedRules，平时的请求和自动请求都传、顺序固定）：日历 appointRule → 换头像 avatarRule → 转账 transferRule → 外卖 takeoutRule → 群成员变动 memberRule（只有群）→ 朋友圈 momentRule
-            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule']) if (typeof args[key] === 'string' && args[key]) out.push(args[key]);
+            // 2026-12-09：最后再接拍一拍 patRule
+            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule']) if (typeof args[key] === 'string' && args[key]) out.push(args[key]);
             // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
             if (stickers.length) {
                 const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
@@ -347,6 +355,9 @@ export function buildPhonePrompt(args) {
     const tailLines = [];
     // 后置条目在最前面（固定的字，和下面会变的程序说明用换行隔开）。有后置条目时这条 system 一定会发（默认预设没有后置条目，行为不变）
     if (afterText) tailLines.push(afterText);
+    // 关联的 RP 存档的记忆（2026-12-09，phone-link.js linkedMemoryNote，phone-gen.js 给；平时 / 自动请求都带）：会随 RP 推进而变，所以只放在这最后一条 system 里、靠前；
+    // 第一条 system 和历史不动。没关联 / 存档没有摘要 = 不带，请求逐字节不变
+    if (typeof args.rpMemory === 'string' && args.rpMemory) tailLines.push(args.rpMemory);
     // forceTime（2026-11-29）：约定功能开着时角色要靠这一句算「明天」是几号，预设关了 timeHint 也照样带。有日程（args.calendarNote）时也带：日程里写的是绝对时间
     const calNote = typeof args.calendarNote === 'string' ? args.calendarNote : '';
     if (preset.timeHint || args.forceTime || calNote) {

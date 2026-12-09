@@ -38,6 +38,8 @@ export async function openAssembly(session) {
         built.dropped ? `因为长度上限，这次只带了最近 ${built.keptBubbles} 个气泡` : '没有气泡被上限挡掉',
         built.overflow ? '系统提示本身就超出了上限' : null,
         built.photos ? `带 ${built.photos} 张图片` : null,
+        // 关联的 RP 存档（2026-12-09，phone-link.js）：那段在「末尾 · 系统说明」框里
+        ctx.args.rpMemory ? '带了关联存档的 RP 记忆（在末尾的系统说明里）' : session.rpChat ? '关联的存档还没有记忆摘要，这次不带' : null,
         `模型：${modelText(ctx.modelRef)}`].filter(Boolean);
     const { overlay, panel, close } = openDialog('chat-assembly-dialog', '拼装');
     // 三个框（2026-11-29 用户定的：以前一条消息一栏，300 个气泡就是 300 栏）：

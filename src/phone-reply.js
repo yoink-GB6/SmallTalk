@@ -20,6 +20,7 @@ import { speakerOf, isGroupEchoLine, stripMemberTokens, isMemberTokenPrefix } fr
 import { isTimeGapLine } from './phone-pace.js';
 import { parseTransfer, stripReceiptToken, isReceiptTokenPrefix, stripKinToken, isKinTokenPrefix } from './phone-transfer.js';
 import { parseTakeout, stripTakeoutReceiptToken, isTakeoutReceiptTokenPrefix } from './phone-takeout.js';
+import { stripPatToken, isPatTokenPrefix, isPatEchoLine } from './phone-pat.js';
 
 /** 一行里的表情标记：[表情:名字] 或 [表情：名字]（全角冒号）。名字里不能有 ] 和换行 */
 export const STICKER_TOKEN = /\[表情[:：]\s*([^\]\n]*?)\s*\]/g;
@@ -153,6 +154,8 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     let receipts = 0;   // 单独一行的 [收款] 标记数（隐藏标记，一律去掉；执不执行由 phone-gen.js 定）
     let takeoutReceipts = 0;   // 单独一行的 [收到外卖] 标记数（同上，phone-takeout.js）
     let kin = null;   // 单独一行的 [绑定亲属卡] → 'bind'、[解绑亲属卡] → 'unbind'（只认私聊；执不执行由 phone-gen.js 定）
+    const pats = [];          // 单独一行的 [拍一拍]（2026-12-09）：每个一项 {from?}（群里带说话人）
+    let patSuffix = null;     // 单独一行的 [拍一拍后缀:…]：私聊才记；null = 没写
     const momentMarks = [];   // [朋友圈点赞:…] / [朋友圈评论:…]（2026-12-03，phone-moments.js「聊天里让角色去点赞 / 评论」）：一律去掉不显示；群里带说话人 from
     // 群聊（2026-11-30，types.js「群聊」的「说话人归属」）：members = [{id, label}]。每行先认开头的「名字：」（phone-group.js speakerOf），
     // 认出来的记成当前说话人、去掉前缀再走下面同一套切法；认不出名字的行归给当前说话人（这一批里上一个说话的人），
@@ -181,7 +184,12 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         // 亲属卡（2026-12-09，phone-transfer.js）：[绑定亲属卡] / [解绑亲属卡] 一律去掉不显示；只在私聊里记下来（最后写的那个算），群里写了就当普通隐藏行丢掉
         const kt = stripKinToken(tr.line);
         if (kt.kin && !group) kin = kt.kin;
-        const cm = stripChatMomentTokens(kt.line);
+        // 拍一拍（2026-12-09，phone-pat.js）：[拍一拍] / [拍一拍后缀:…] 一律去掉不显示；[拍一拍] 记下是谁拍的（群里 = 当前说话人，私聊不带 from）、
+        // 后缀只在私聊记（最后写的那个算，'' = 清掉）。执不执行由 phone-gen.js 定
+        const pt = stripPatToken(kt.line);
+        if (pt.pat) pats.push(group ? { from: cur ?? fallback } : {});
+        if (pt.suffix !== null && !group) patSuffix = pt.suffix;
+        const cm = stripChatMomentTokens(pt.line);
         for (const mk of cm.marks) momentMarks.push(group ? { ...mk, from: cur ?? fallback } : mk);
         let raw = cm.line;
         // 群里演绎的成员变动（2026-12-03，phone-group.js「演绎里的成员变动」）：[踢出:…] / [退群] / [拉进群:…] / [申请进群:…] 一律去掉不显示；
@@ -194,7 +202,7 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         const line = cleanLine(raw, charName);
         if (!line || isTagLine(line)) continue;
         // 朋友圈（2026-11-29）：历史里有「[朋友圈] ……」这种事件行，模型偶尔会照抄一行到聊天回复里——这种行不是聊天，不变成气泡
-        if (isMomentEchoLine(line) || isGroupEchoLine(line) || isTimeGapLine(line) || line.startsWith('[群通知]')) continue;   // 群消息事件行（「[群聊 …] …」，2026-11-30）、历史里的时间分隔行（「—— 过了 5 小时 ——」，2026-12-03）同理
+        if (isMomentEchoLine(line) || isGroupEchoLine(line) || isTimeGapLine(line) || line.startsWith('[群通知]') || isPatEchoLine(line)) continue;   // 拍一拍那一行（「[拍一拍通知] …」，2026-12-09）同理   // 群消息事件行（「[群聊 …] …」，2026-11-30）、历史里的时间分隔行（「—— 过了 5 小时 ——」，2026-12-03）同理
         const tm = parseTransfer(line);   // 转账：整行恰好是 [转账:金额 备注] → 一个气泡，content 原样（画成卡片是界面的事，phone-transfer.js）
         if (tm) { bubbles.push({ content: line }); if (group) bubbles[bubbles.length - 1].from = cur ?? fallback; continue; }
         if (parseTakeout(line)) { bubbles.push({ content: line }); if (group) bubbles[bubbles.length - 1].from = cur ?? fallback; continue; }   // 外卖：同转账，content 原样（phone-takeout.js）
@@ -224,8 +232,10 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     if (/^[[［【]\s*约?定?$/.test(pending)) pending = '';
     if (pending) pending = stripChatMomentTokens(pending).line.trim();   // 写完整了的聊天朋友圈标记先去掉（这行还没完，不执行）
     if (pending && stripKinToken(pending).kin) pending = '';   // 写完整了的亲属卡标记（这行还没完，不执行）
-    if (isAvatarTokenPrefix(pending) || isReceiptTokenPrefix(pending) || isTakeoutReceiptTokenPrefix(pending) || isChatMomentTokenPrefix(pending) || isKinTokenPrefix(pending)) pending = '';   // 「[换」「[搜图换头」：换头像标记写到一半，同样不交出去
+    if (pending && stripPatToken(pending).line === '') pending = '';   // 写完整了的拍一拍标记（同上）
+    if (isAvatarTokenPrefix(pending) || isReceiptTokenPrefix(pending) || isTakeoutReceiptTokenPrefix(pending) || isChatMomentTokenPrefix(pending) || isKinTokenPrefix(pending) || isPatTokenPrefix(pending)) pending = '';   // 「[换」「[搜图换头」：换头像标记写到一半，同样不交出去
     if (group && pending) { pending = stripMemberTokens(pending).line.trim(); if (isMemberTokenPrefix(pending)) pending = ''; }   // 成员变动标记写到一半，同样不交出去
-    const extra = { ...(receipts ? { receipts } : {}), ...(takeoutReceipts ? { takeoutReceipts } : {}), ...(momentMarks.length ? { momentMarks } : {}), ...(kin ? { kin } : {}) };
+    const extra = { ...(receipts ? { receipts } : {}), ...(takeoutReceipts ? { takeoutReceipts } : {}), ...(momentMarks.length ? { momentMarks } : {}), ...(kin ? { kin } : {}),
+        ...(pats.length ? { pats } : {}), ...(patSuffix !== null ? { patSuffix } : {}) };
     return group ? { bubbles, pending, appointments, avatar, pendingFrom, memberMarks, ...extra } : { bubbles, pending, appointments, avatar, ...extra };
 }

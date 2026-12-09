@@ -199,7 +199,8 @@ function rowClick(id, listId) {
     ui.back = ui.playerBack = 'list';
     ui.screen = 'player';
     render();
-    PL.playTrack(id, listId);
+    // 点歌 = 播放这个列表、从这首开始。点的就是当前这首：id 相同决定"不重播"，列表不同才决定"换队列"（见 player.js playTrack）
+    PL.playTrack(id, listId, { keepIfCurrent: true });
 }
 
 function toggleSel(id) {
@@ -300,9 +301,10 @@ async function deleteSelectedLists() {
     endSelect();
 }
 /** 选中的歌加进别的歌单（歌还留在原来的歌单里：一首歌可以同时在多个歌单里） */
-async function addSelectedToList() {
-    const ids = [...ui.sel];
-    const pick = await chooseList(ui.screen === 'list' ? ui.listId : null);
+const addSelectedToList = () => addIdsToList([...ui.sel], ui.screen === 'list' ? ui.listId : null, endSelect);
+/** 把这些歌加进用户选的歌单（播放页的「添加至歌单」和选择模式共用）；exclude = 选单里不列的歌单 */
+async function addIdsToList(ids, exclude, after) {
+    const pick = await chooseList(exclude);
     if (!pick) return;
     await errToast(async () => {
         let id = pick;
@@ -313,7 +315,7 @@ async function addSelectedToList() {
         }
         await MS.listAdd(id, ids);
         toast(`已加入「${MS.getList(id)?.name ?? '歌单'}」`, 'ok');
-        endSelect();
+        after?.();
     });
 }
 
@@ -586,7 +588,10 @@ function renderPlayerBody() {
     pl.wrap.replaceChildren(
         pl.art, pl.title, pl.artist, pl.ly,
         h('div', { class: 'mu-prog' }, pl.cur, pl.seek, pl.dur),
-        h('div', { class: 'mu-ctl' }, pl.mode, iconBtn('mu-prev', '上一首', 'mu-prev', () => PL.prev()), pl.play, iconBtn('mu-next', '下一首', 'mu-next', () => PL.next()), h('span', { class: 'mu-ctl-pad' })));
+        // 从左到右：切换播放顺序、添加至歌单、（空位）、上一首、下一首、播放 / 暂停（最右）
+        h('div', { class: 'mu-ctl' }, pl.mode,
+            iconBtn('mu-add', '添加至歌单', 'mu-p-addlist', () => { const id = PL.currentId(); if (id) addIdsToList([id], null); }),
+            iconBtn('mu-prev', '上一首', 'mu-prev', () => PL.prev()), iconBtn('mu-next', '下一首', 'mu-next', () => PL.next()), pl.play));
     updatePlayer('track');
 }
 

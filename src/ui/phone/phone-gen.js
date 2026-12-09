@@ -41,14 +41,15 @@
 //   聊天里让角色去点赞 / 评论（2026-12-03）：回复里的 [朋友圈点赞:编号] / [朋友圈评论:编号:内容] 在平时的请求和重新生成里、气泡写完后执行（moments-store.js applyChatMoments）。
 
 import { store } from '../../store.js';
-import { cardKey } from '../../migrate.js';
+import { cardKey, chatKey } from '../../migrate.js';
+import { cleanRpChat, rpMemoryTexts, linkedMemoryNote } from '../../phone-link.js';
 import { generate } from '../../llm.js';
 import { effectiveWiSettings } from '../../worldinfo.js';
 import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt, fixedRules } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
 import { cleanKinCard, kinPayNote } from '../../phone-transfer.js';
-import { isGroupChat } from '../../phone-kind.js';
+import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
 import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName, normalizeNotice, noticeText, memberChangeNote, formerMembers } from '../../phone-group.js';
 import { phoneTimeText } from '../../phone-auto.js';
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds, ruleOn as presetRuleOn } from '../../phone-data.js';
@@ -63,7 +64,7 @@ import { dataUrlToAvatarImage, webHitToAvatarImage } from './avatar-image.js';
 import { endpointById, endpointsLoading, endpointsUnavailable, refProblem, modelCtxOf } from '../model-picker.js';
 import { fetchWebPages } from './web-page.js';
 import { state, persist, ui } from '../state.js';
-import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc, existingCardIds } from './phone-store.js';
+import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc, existingCardIds, setSessionOptions } from './phone-store.js';
 import { momentEventsFor, applyChatMoments } from './moments-store.js';   // 循环依赖（moments-store → moments-gen → 这里）：只在函数体里调用
 import { createReplyQueue, freshUserMessages } from '../../phone-queue.js';
 
@@ -297,6 +298,28 @@ async function groupEventsFor(cardId, userName) {
     }
 }
 
+/**
+ * 关联的 RP 存档的记忆（2026-12-09，phone-link.js；只在私聊上）：那个存档里已有的摘要按时间顺序拼成一段（linkedMemoryNote，超长丢最老的）。
+ * 不发任何请求、不新做摘要；只读，绝不写 RP 的存档：当前开着的存档用内存里的 state.chat（可能有还没落盘的新内容），别的存档从存储读上次落盘的内容。
+ * 只在真要发请求 / 打开「拼装」时调（phonePromptFor），画界面时不读。
+ * 返回 {note, dead}：note = '' 表示不带（没关联 / 没有摘要 / 读不出来）；dead = 记的存档确实不在了（目录里没有、记录读出来是空的）——当作没关联，调用方顺手清掉字段。
+ * 读存储出错（不是「不在」）不算 dead：不能因为一次读失败就把用户的关联清掉。
+ */
+export async function linkedMemoryFor(session) {
+    const chatId = cleanRpChat(session?.rpChat);
+    if (!chatId || !isPrivateChat(session)) return { note: '', dead: false };
+    const cardId = session.cards[0];
+    let messages = null;
+    if (cardId === persist.cardId && chatId === persist.chatId && !persist.draft && Array.isArray(state.chat)) messages = state.chat;
+    else {
+        let rec;
+        try { rec = await store.get(chatKey(cardId, chatId)); } catch (e) { console.warn('[关联存档] 读存档失败，这次不带 RP 记忆', e?.message ?? e); return { note: '', dead: false }; }
+        if (!rec || !Array.isArray(rec.messages)) return { note: '', dead: true };
+        messages = rec.messages;
+    }
+    return { note: linkedMemoryNote(rpMemoryTexts(messages)), dead: false };
+}
+
 export async function phonePromptFor(session, { auto = null } = {}) {
     await ensurePhoneLoaded();
     const isGroup = isGroupChat(session);
@@ -388,6 +411,13 @@ export async function phonePromptFor(session, { auto = null } = {}) {
             args.kinNote = kinPayNote(withUser);
             kinSkip = !withUser;
         }
+    }
+    // 关联的 RP 存档（2026-12-09，phone-link.js）：平时 / 自动请求都带，放在最后一条 system（buildPhonePrompt args.rpMemory）。
+    // 记的存档不在了 = 当作没关联，顺手把字段清掉（写不成就算了，下次再清；不在这里等它）
+    if (!isGroup && session.rpChat) {
+        const lm = await linkedMemoryFor(session);
+        if (lm.note) args.rpMemory = lm.note;
+        if (lm.dead && !phoneWriteBlocked()) setSessionOptions(session.id, { rpChat: null }).catch(e => console.warn('[关联存档] 清掉失效的关联没成', e?.message ?? e));
     }
     const profile = phoneMem.record?.profile ?? null;
     const avatarNoteAt = avatarNoteDue(profile, session);
@@ -537,7 +567,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
         if (!bubbles.length && skipLines && auto && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         // 亲属卡扣款通知那一次（2026-12-09，ctx.kinSkip）：用户亲手触发、但角色可以选择不回——只回了 [不发] = 什么都不写、不算出错（界面不出「回复是空的」）
-        if (!bubbles.length && skipLines && ctx.kinSkip && !error && !split.kin) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
+        if (!bubbles.length && skipLines && ctx.kinSkip && !error && !split.kin && !split.pats) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         // [收款]（2026-12-03，phone-transfer.js）：平时的请求里（含重新生成：它不像成员变动那样不可逆，和换头像标记同一条线）执行；自动请求 / 接话请求不执行
         const receipt = !auto && presetRuleOn(preset, 'transfer') && split.receipts > 0;
         // [收到外卖]（2026-12-03，phone-takeout.js）：同 [收款]，各管各的；只对已到送达时间的生效（写入时在 phone-store.js 判断）
@@ -547,7 +577,14 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const momentMarks = !auto && presetRuleOn(preset, 'moment') && split.momentMarks?.length ? split.momentMarks.filter(mk => !g || session.cards.includes(mk.from)) : [];
         // 亲属卡（2026-12-09，phone-transfer.js）：[绑定亲属卡] / [解绑亲属卡] 同 [收款]——平时的请求和重新生成里执行，自动请求 / 接话请求不执行；只在私聊（群里 splitReply 不记）；跟着转账的开关
         const kin = !auto && !g && presetRuleOn(preset, 'transfer') && (split.kin === 'bind' || split.kin === 'unbind') ? split.kin : null;
-        if (!bubbles.length && !memberMarks.length && !receipt && !takeoutReceipt && !momentMarks.length && !kin) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
+        // 拍一拍（2026-12-09，phone-pat.js）：[拍一拍] / [拍一拍后缀:…] 同 [收款]——平时的请求和重新生成里执行，自动请求 / 接话请求不执行；不跟任何规则开关。
+        // 私聊 = 这个好友拍（显示名：备注 > 卡名）；群里 = 说那一行的成员（只认这次请求开始时的成员，显示名用卡名）。后缀只有私聊有
+        const pats = !auto && split.pats?.length
+            ? split.pats.map(p => (g ? p.from : session.cards[0])).filter(from => from && (!g || session.cards.includes(from)))
+                .map(from => ({ from, name: g ? (g.labels.get(from) || '') : (session.title || charName) }))
+            : [];
+        const patSuffix = !auto && !g && typeof split.patSuffix === 'string' ? split.patSuffix : null;
+        if (!bubbles.length && !memberMarks.length && !receipt && !takeoutReceipt && !momentMarks.length && !kin && !pats.length && patSuffix === null) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
         // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
@@ -563,7 +600,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         } : null;
         // 被作废了（cancelPhoneReply：清空 / 删除这个会话）：收到的也不写。从这里到 appendReply 发起写入之间没有 await
         if (phoneGen.discard) return { ok: false, added: 0, replaced: 0, aborted: true, notes };
-        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members, receipt, takeoutReceipt, kin, seen,
+        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members, receipt, takeoutReceipt, kin, seen, pats, patSuffix,
             ...(auto && !member ? { auto: true, at: auto.at } : {}) });
         // 气泡写成了（被拒会在上一句抛错）才去点赞 / 评论：另一个事务（朋友圈是另一条记录），失败了只记日志——气泡已经存下，不能因为朋友圈写不进去当整次失败
         if (momentMarks.length) {

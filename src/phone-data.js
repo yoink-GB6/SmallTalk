@@ -20,6 +20,8 @@ import { isGroupChat, isPrivateChat } from './phone-kind.js';
 import { parseTransfer, cleanReceived, cleanKinCard } from './phone-transfer.js';
 import { parseTakeout } from './phone-takeout.js';
 import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, normalizeNotice } from './phone-group.js';
+import { normalizePat, cleanPatSuffix } from './phone-pat.js';
+import { cleanRpChat } from './phone-link.js';
 export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -789,7 +791,7 @@ export function normalizeWallpaper(w) {
 
 export const PROFILE_NAME_MAX = 40;
 export const PROFILE_SIGNATURE_MAX = 100;
-const PROFILE_KNOWN = new Set(['name', 'signature', 'avatar', 'avatarDesc', 'avatarAt', 'avatarAsked']);
+const PROFILE_KNOWN = new Set(['name', 'signature', 'avatar', 'avatarDesc', 'avatarAt', 'avatarAsked', 'patSuffix']);
 
 /** 一行的短文字：压成一行、去首尾空白、最长 max 字（按码点，emoji 不切开）；空 = undefined（不写这个键） */
 function oneLine(v, max) {
@@ -820,6 +822,9 @@ export function normalizeProfile(p) {
         if (typeof p.avatarAt === 'number' && Number.isFinite(p.avatarAt) && p.avatarAt > 0) out.avatarAt = p.avatarAt;
         if (isNonEmptyStr(p.avatarAsked)) out.avatarAsked = p.avatarAsked;
     }
+    // 拍一拍的后缀（2026-12-09，phone-pat.js）：别人拍我时显示在后面的字（「的肩膀」）。默认空 = 不写；跟着个人资料走（进备份、算设置），不发给模型的「关于我」
+    const ps = cleanPatSuffix(p.patSuffix);
+    if (ps) out.patSuffix = ps;
     if (!Object.keys(out).length) return null;
     return keepUnknown(out, p, PROFILE_KNOWN);
 }
@@ -865,7 +870,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'payBy', 'kinpay']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'payBy', 'kinpay', 'pat']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -911,6 +916,8 @@ export function normalizeMessages(list) {
         // kinpay = 卡主私聊里的扣款通知，只认 system 行上的 true（content 就是通知文字）。坏了 = 丢掉这个字段
         if (m.role === 'user' && isNonEmptyStr(m.payBy) && m.payBy.length <= 200 && parseTransfer(m.content)) e.payBy = m.payBy;
         if (m.role === 'system' && m.kinpay === true) e.kinpay = true;
+        // 拍一拍（2026-12-09，phone-pat.js）：只认 system 行上的 {from, to, suffix?}（恰好一边是 'me'）；坏了 = 丢掉这个字段（这一行退回普通灰字）
+        if (m.role === 'system') { const pt = normalizePat(m.pat); if (pt) e.pat = pt; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -925,7 +932,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'patSuffix']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /** 好友验证消息最长几个字（按码点） */
@@ -998,6 +1005,13 @@ export function normalizeSession(s) {
     // 亲属卡（2026-12-09，phone-transfer.js）：这个角色把亲属卡绑给了用户 = 绑定时间（毫秒）；只认私聊上的有限正数，坏了 / 群 = 没绑
     const kc = cleanKinCard(s.kinCard);
     if (kc && !group) out.kinCard = kc;
+    // 关联的 RP 存档（2026-12-09，phone-link.js）：这张卡的哪个存档（存档 id）；只在私聊上认，坏了 / 群 = 没关联。指向的存档不在了不在这里清（读档不知道存档在不在），
+    // 发请求时当作没关联、顺手清掉（phone-gen.js linkedMemoryFor）
+    const rc = cleanRpChat(s.rpChat);
+    if (rc && !group) out.rpChat = rc;
+    // 角色自己的拍一拍后缀（2026-12-09，phone-pat.js）：角色用 [拍一拍后缀:…] 设的；只在私聊上
+    const ps = cleanPatSuffix(s.patSuffix);
+    if (ps && !group) out.patSuffix = ps;
     return keepUnknown(out, s, SESSION_KNOWN);
 }
 
@@ -1007,7 +1021,7 @@ export function normalizeSession(s) {
  * 之后那个气泡就是普通消息（能删能改），intro 字段另外留着、每次发送都进提示（phonePersona）。
  * @param {{id: string, cardId: string, intro?: string, presetId?: string, now: Date, newId?: () => string}} spec   newId：intro 非空时要用
  */
-export function newSession({ id, cardId, intro, presetId, myName, now, newId }) {
+export function newSession({ id, cardId, intro, presetId, myName, rpChat, now, newId }) {
     const iso = now.toISOString();
     const s = { id, cards: [cardId] };
     const text = cleanIntro(intro);
@@ -1018,6 +1032,8 @@ export function newSession({ id, cardId, intro, presetId, myName, now, newId }) 
     const messages = text ? [{ id: newId ? newId() : 'm-0', role: 'user', content: text, at: now.getTime() }] : [];
     // readAt = now：用户自己的气泡本来就不算未读，这里只是让「已读到哪」从建会话那一刻起算
     Object.assign(s, { createdAt: iso, updatedAt: iso, readAt: now.getTime(), messages });
+    const link = cleanRpChat(rpChat);   // 关联的 RP 存档（2026-12-09，「添加朋友」页选的；字段顺序同 normalizeSession：在后面）。不关联 = 不写
+    if (link) s.rpChat = link;
     return s;
 }
 
@@ -1126,7 +1142,8 @@ export function previewOf(m) {
 export function sessionIndexEntry(s) {
     const msgs = Array.isArray(s.messages) ? s.messages : [];
     // 群通知（2026-12-03）算「最后一条」：列表上显示「阿明加入了群聊」、会话排到前面（像微信）。预览用写入时拼好的 content（目录里没有卡名可现拼）
-    const last = [...msgs].reverse().find(m => m.role !== 'system' || normalizeNotice(m.notice));
+    // 拍一拍（2026-12-09）同样算：列表上显示「你拍了拍 阿明」（像微信）
+    const last = [...msgs].reverse().find(m => m.role !== 'system' || normalizeNotice(m.notice) || normalizePat(m.pat));
     const e = { cards: [...(s.cards ?? [])] };
     // 群聊（2026-11-30）：目录条目上记 group: true（「一张卡一个私聊」、朋友圈的好友列表都按目录认）和群名 gname（列表显示用）。私聊的条目一个字不变
     if (isGroupChat(s)) { e.group = true; if (s.group.name) e.gname = s.group.name; }

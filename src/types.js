@@ -2989,6 +2989,28 @@ export {};
 //     卡主那次请求：会话最后一条是扣款通知时最后一条 system 加 kinPayNote（没有别的新消息时允许只回 [不发]，phoneReply 返回 skipped、不算出错）。绑着时最后一条 system 另加 KIN_BOUND_NOTE。
 //     下拉里只列卡主私聊还在、卡没删的；群聊里也能选，通知仍去卡主的私聊。外卖下单不加亲属卡。
 //
+// ■ F3. 关联存档（2026-12-09，纯函数在 phone-link.js）
+//   PhoneSession.rpChat?    string（这张卡的一个 RP 存档 id）。只在私聊上认非空字符串（≤ 200 字），群 / 坏了 = 没关联；默认不写。随会话进整体备份。
+//     入口：会话菜单「关联存档」（room-link → chat-link-dialog）、「添加朋友」页（friend-link）；列表从存档目录 'index:<cardId>' 读名字（phone-store.js rpChatChoices），不读整份存档。
+//     关联后：每次请求（平时 + 自动）的【最后一条 system】里、预设的后置条目之后、时间那句之前带一段 RP 记忆（buildPhonePrompt args.rpMemory = linkedMemoryNote）：
+//       那个存档已有的摘要（每轮回复的 memory、已换上的合并段 memoryMerged.text，按时间顺序；「-」不算），从最新往前凑、超过 LINK_MEMORY_MAX（3000 字）丢最老的。
+//       不发任何额外请求、不新做摘要；没有摘要 = 不带（选择那里一行小字说明）。第一条 system 和历史逐字节不变（提示缓存）。
+//     读存档（phone-gen.js linkedMemoryFor，只在发请求 / 打开拼装 / 在选择里点选时读，只读）：当前开着的存档用 state.chat，别的 store.get(chatKey) 读上次落盘的。
+//       记的存档不在了（记录读出来是空的）= 当作没关联，phonePromptFor 顺手 setSessionOptions({rpChat: null}) 清掉；读存储出错不清。
+//     恢复备份（phone-backup.js planPhoneImport）：只有卡 id 的映射、没有存档 id 的映射——卡换算成了别的 id = 去掉 rpChat；卡还是同一个 id = 留着（存档 id 随机，对不上就按上一条清掉）。
+//
+// ■ F4. 拍一拍（2026-12-09，彩蛋；纯函数在 phone-pat.js）
+//   PhoneMessage.pat?       {from: 'me'|卡id, to: 'me'|卡id, suffix?: string}，恰好一边是 'me'；只在 role 'system' 上认，坏了 = 普通灰字。content = 写入那一刻的显示文字（给旧页面）。
+//     显示：居中的小灰条（.ph-bub-sys.ph-bub-notice.ph-bub-pat，data-fk bub-pat:<i>），文字按现在的名字现拼（patText：「你拍了拍 小雨的脑袋」/「小雨 拍了拍你的肩膀」）。
+//     发给模型：历史里一行「[拍一拍通知] 阿明拍了拍你的脑袋」（patPromptLine；同群通知，当 system 行、相邻的合成一条、算进保留气泡数）；没有拍一拍时历史逐字节不变。目录的「最后一条」算它。
+//     恢复备份：from / to 里的卡 id 跟着换算。
+//   用户拍：聊天室里双击对方头像（群里双击成员头像，只认还在群里的；data-fk chat-pat-av）→ phone-store.js patFriend 写一条，【不发请求】。私聊带角色的后缀，群里不带。
+//   角色拍：回复里单独一行 [拍一拍] → 一条 {from: 卡id, to: 'me', suffix: 我的后缀}，写在这批新气泡的最前面（只有标记 = 接在末尾）；群里由说这一行的成员拍。
+//     [拍一拍后缀:…] → PhoneSession.patSuffix?（string ≤ 20 字，只在私聊；'' = 清掉）。两个标记都只在平时的请求和重新生成里执行，自动请求 / 接话请求不执行；
+//     重新生成时被换掉的那批前面已经有同一个人拍过的，不再拍（alreadyPatted）。
+//   我的后缀：PhoneRecord.profile.patSuffix?（string ≤ 20 字，Me →「聊天设置」→「拍一拍」，data-fk me-pat-suffix）。跟着个人资料走（设置，进备份，profileChanged 也比它），不进「关于我」。
+//   规则：PAT_RULE / GROUP_PAT_RULE（fixedRules 的 patRule，排在朋友圈规则后面），【无条件】拼，不跟任何开关、「规则」页不单列；平时 / 自动请求一样。
+//
 // ■ G. 表情的 folder / url（PhoneStickerMeta；phone-data.js STICKER_KNOWN）
 //   folder?   string，一层，最长 30 字；没有 = 未分组（空 / 恰好是「未分组」都当没有）。【没有文件夹表】，文件夹由表情现算，空文件夹不存在；不进提示；恢复时「算重复」只比图 / url，不比 folder。
 //   url?      string，只认 http(s)、≤ 2000 字（cleanStickerUrl）。【有 url 的表情没有本机图】（从「名字:网址」列表导入的：.json / .txt / .docx，src/sticker-import.js 纯解析，不下载、不存图，显示时从网址加载，

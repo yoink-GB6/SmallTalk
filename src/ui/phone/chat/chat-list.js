@@ -12,12 +12,13 @@
 import { h, toast } from '../../dom.js';
 import { icon } from '../icons.js';
 import { openMeetup } from '../phone.js';
-import { listSessions, cardsWithSession, addFriend, phoneWriteBlocked, onPhoneChange } from '../phone-store.js';
+import { listSessions, cardsWithSession, addFriend, phoneWriteBlocked, onPhoneChange, rpChatChoices } from '../phone-store.js';
 import { INTRO_MAX } from '../../../phone-data.js';
 import { avatarEl, cardInfo, cardInfoCached, listTime, openDialog, chatName, chatAvatarUrl } from './chat-ui.js';
 import { openNewGroup } from './group-dialogs.js';
 import { plusMenu } from './chat-app.js';
-import { openRoom, startReply } from './chat-room.js';
+import { openRoom, startReply, linkPickList } from './chat-room.js';
+import { buildFind } from './chat-find.js';
 
 let pane = null;
 let listBox = null;
@@ -69,7 +70,9 @@ export async function renderChatList() {
 export function buildChatList(ctx) {
     ctxRef = ctx;
     listBox = h('div', { class: 'ph-chat-list', role: 'list' });
-    pane = h('div', { class: 'ph-chat-pane', 'data-pane': 'chats' }, listBox);
+    // 顶上一条搜索栏（chat-find.js）：搜所有会话的消息；搜索时会话列表藏起来、结果显示在它下面
+    const find = buildFind(ctx, listBox);
+    pane = h('div', { class: 'ph-chat-pane', 'data-pane': 'chats' }, find.bar, listBox, find.results);
     ctx.setPlus(btn => plusMenu(btn, openAddFriend, openNewGroup));
     // 手机的数据变了（新消息、标已读、加 / 删好友、恢复备份）：列表开着就重画。几个通知连着来时合成一次
     let queued = false;
@@ -109,9 +112,21 @@ export async function openAddFriend() {
     const intro = h('textarea', { class: 'ph-chat-dlg-text', 'data-fk': 'chat-add-intro', rows: 4, maxLength: INTRO_MAX,
         placeholder: '名字、身份、和 TA 的关系，再打个招呼' });
     const myName = h('input', { type: 'text', class: 'ph-me-input', 'data-fk': 'friend-myname', maxLength: 30, placeholder: '对方知道的你的名字，留空就只用网名' });
+    // 关联存档（2026-12-09，phone-link.js）：选了卡之后才列出那张卡的存档（从存档目录读名字）；没有存档就只有「不关联」。默认不关联
+    const linkBox = h('div', { 'data-fk': 'friend-link' }, h('p', { class: 'dim' }, '先选一张角色卡。'));
+    let link = null;   // linkPickList 的结果；没选卡 = null
+    let linkAsk = 0;
+    const showLinks = async cardId => {
+        const n = ++linkAsk;
+        const choices = await rpChatChoices(cardId).catch(() => []);
+        if (n !== linkAsk) return;
+        link = linkPickList(cardId, choices, '');
+        linkBox.replaceChildren(link.el);
+    };
     const picks = free.map(c => {
         const b = h('button', { type: 'button', class: 'ph-chat-pick', 'data-fk': `chat-add-card:${c.id}`, role: 'radio', 'aria-checked': 'false',
             onclick: () => {
+                if (picked !== c.id) { link = null; showLinks(c.id); }
                 picked = c.id;
                 for (const x of picks) x.setAttribute('aria-checked', String(x === b));
                 ok.disabled = !!blocked;
@@ -125,9 +140,11 @@ export async function openAddFriend() {
         h('label', { class: 'ph-chat-add-label' }, '姓名', myName),
         h('label', { class: 'ph-chat-add-label' }, '好友验证消息', intro),
         h('p', { class: 'dim ph-chat-add-hint' }, '写这四样：名字、身份、关系、打招呼。这段话会作为好友验证消息发过去，之后每次聊天 TA 都记得。'),
+        h('p', { class: 'ph-chat-add-label' }, '关联 RP 存档（之后可以在聊天右上角的菜单里改）'),
+        linkBox,
         blocked ? h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-add-blocked' }, blocked) : null,
     ].filter(Boolean));
-    ok.addEventListener('click', () => close({ cardId: picked, intro: intro.value, myName: myName.value }));
+    ok.addEventListener('click', () => close({ cardId: picked, intro: intro.value, myName: myName.value, rpChat: link?.value() || undefined }));
     panel.append(body, h('div', { class: 'bk-foot' }, cancel, ok));
     document.body.append(overlay);
     picks[0].focus();

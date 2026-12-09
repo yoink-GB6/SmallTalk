@@ -2466,12 +2466,12 @@ details[open] > .scr-head::before { content: '▾'; }
    高亮用 CSS Custom Highlight API 画在文字上，不改 DOM（::highlight 只能设颜色 / 下划线这类不影响排版的属性）。
    颜色全是上面各主题里的 --hl-* 变量；带备注的多一条下划线，让人知道点开有话说。
    ═══════════════════════════════════════════════════════════════════════════ */
-::highlight(st-hl) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+::highlight(st-hl) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 /* 带备注的：同色双线（用户定：单纯划线一条线、有备注两条线；后登记的盖住上面的实线；每条线 2px——试过 1px，两条挤在一起和 2px 的单线分不出来；
    text-underline-offset 在 ::highlight 里多数浏览器不认，不影响线本身） */
-::highlight(st-hl-note) { text-decoration: underline double var(--hl-line); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+::highlight(st-hl-note) { text-decoration: underline double var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 /* 跳转后闪一下：淡底 + 更粗的线，1.6 秒后撤掉（常态没有底色） */
-::highlight(st-hl-flash) { background-color: var(--hl-flash-bg); text-decoration: underline solid var(--hl-line); text-decoration-thickness: 4px; }
+::highlight(st-hl-flash) { background-color: var(--hl-flash-bg); text-decoration: underline solid var(--hl-line); text-decoration-thickness: 3px; }
 /* 摘抄页「跳转」到不是当前候选的划线时，没有高亮可闪：整楼闪一下轮廓。也给不支持高亮 API 的浏览器兜底 */
 .mes.hl-flash-row { outline: 2px solid var(--accent); outline-offset: -1px; transition: outline-color .4s; }
 /* 选中文字后冒出来的小按钮（position: fixed，位置由 JS 算；挂在 body 上，z-index 在抽屉 16 之上、toast 30 之下） */
@@ -2522,7 +2522,7 @@ details[open] > .scr-head::before { content: '▾'; }
 .clip-look:is([data-bg="floor"], [data-bg="chat"]) .mes { padding: 0 !important; border: 0 !important; box-shadow: none !important; outline: 0 !important; }
 .clip-look .mes, .clip-look .mes * { pointer-events: none !important; }
 .clip-look-frontend { padding: 6px 8px; margin: 4px 0; background: var(--panel-2); color: var(--dim); border-radius: var(--radius-control); font-size: var(--font-size-xs); }
-::highlight(st-hl-look) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+::highlight(st-hl-look) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 /* ───── 首次打开的小指引（src/ui/first-run-guide.js）：居中的卡片 + 半透明底；z-index 24，低于页内弹框的遮罩（25）和更新提示条（31）。点底不关 ───── */
 .fr-guide { position: fixed; inset: 0; z-index: 24; background: var(--scrim); display: grid; place-items: center; padding: 16px; }
 .fr-guide[hidden] { display: none; }
@@ -2623,3 +2623,21 @@ details[open] > .scr-head::before { content: '▾'; }
 .samp-row .samp-name { flex: 0 0 11em; }
 .samp-row input[type="number"] { width: 6em; }
 .samp-row .dim { flex: 1 1 16em; font-size: var(--font-size-sm); }
+
+/* ── 备份页的「存储占用」圆环图（ui/storage-usage.js）：七个可区分的图表色，浅色 / 深色各一套 ── */
+:root {
+  --chart-1: #4f7cc4; --chart-2: #d9822b; --chart-3: #3f9a6b; --chart-4: #b5558f;
+  --chart-5: #8a6fd1; --chart-6: #c9a227; --chart-7: #7d8590;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --chart-1: #7aa2e8; --chart-2: #eba15a; --chart-3: #62c590; --chart-4: #dc83b8;
+    --chart-5: #ad98ee; --chart-6: #e0c14e; --chart-7: #9aa1ab;
+  }
+}
+.su-body { padding: 10px 0; }
+.su-ring { display: block; width: 100%; max-width: 460px; height: auto; margin: 0 auto; }
+.su-lb-name { fill: var(--text); font-weight: 600; }
+.su-lb-val { fill: var(--text); opacity: .8; }
+.su-total { text-align: center; font-weight: 600; margin-top: 6px; }
+.su-browser { margin-top: 6px; font-size: var(--font-size-sm); text-align: center; }

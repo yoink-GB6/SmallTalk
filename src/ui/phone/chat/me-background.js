@@ -5,7 +5,8 @@
 // 换图 / 恢复默认 / 恢复备份后它自己会更新），所以这里不用自己读图；没设这个变量时 var(…, none) 退成纯色底，也就是「跟随主题」的样子。
 
 import { h, toast } from '../../dom.js';
-import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, setChatRule, setHandledUntil, phoneWriteBlocked } from '../phone-store.js';
+import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, setChatRule, setHandledUntil, phoneWriteBlocked, setPhoneProfile } from '../phone-store.js';
+import { PAT_SUFFIX_MAX } from '../../../phone-pat.js';
 import { autoClock } from '../phone-auto.js';   // 循环依赖：只在函数体里用
 import { ruleOn, STICKER_HINT } from '../../../phone-data.js';
 import { TRANSFER_RULE } from '../../../phone-transfer.js';
@@ -163,11 +164,26 @@ export function makeBackground() {
         h('p', { class: 'ph-me-dim' }, '这些是程序认的写法，文字不能改。关掉一条 = 不再把这条告诉对方，对应的功能也不执行（已经在聊天里的转账、外卖、表情照常显示）。'),
         ...ruleRows);
 
+    // ── 拍一拍（2026-12-09，phone-pat.js）：我的后缀（PhoneRecord.profile.patSuffix，跟着个人资料走、进备份）。离开输入框 / 回车就存，'' = 去掉 ──
+    const patSuffix = h('input', { type: 'text', class: 'ph-me-input', maxLength: PAT_SUFFIX_MAX, placeholder: '比如：的肩膀', 'aria-label': '拍一拍的后缀', 'data-w': '', 'data-fk': 'me-pat-suffix' });
+    const savePat = async () => {
+        const v = patSuffix.value.replace(/\s+/g, ' ').trim();
+        if (v === (phoneMem.record?.profile?.patSuffix ?? '')) return;
+        await attempt(() => setPhoneProfile({ patSuffix: v }));
+        patSuffix.value = phoneMem.record?.profile?.patSuffix ?? '';
+    };
+    patSuffix.addEventListener('change', savePat);
+    patSuffix.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); patSuffix.blur(); } });
+    const patBox = h('section', { class: 'ph-me-autobox', 'data-fk': 'me-pat' },
+        h('h3', { class: 'ph-me-label ph-me-sechead' }, '拍一拍'),
+        h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '后缀'), patSuffix,
+            h('span', { class: 'ph-me-hint' }, '别人拍你时显示在后面的字，比如「的肩膀」：会显示成「阿明 拍了拍你的肩膀」。空着 = 不加。')));
+
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'background' }, note,
         h('h3', { class: 'ph-me-label ph-me-sechead' }, '聊天背景'), preview, status,
         h('div', { class: 'ph-me-btnrow' }, pickBtn, resetBtn, input),
         h('p', { class: 'ph-me-dim' }, '不设的话，聊天背景跟随当前的主题。这张图所有好友的聊天画面共用。'),
-        autoBox, rulesBox);
+        patBox, autoBox, rulesBox);
 
     /** 规则的开关填回存下来的值（没写字段 = 开） */
     function syncRules() {
@@ -232,6 +248,7 @@ export function makeBackground() {
     function sync() {
         syncAuto();
         syncRules();
+        if (document.activeElement !== patSuffix) patSuffix.value = phoneMem.record?.profile?.patSuffix ?? '';
         status.textContent = hasWall() ? '现在用的是你选的图片。' : '现在跟随主题（没有设置图片）。';
         applyBlocked(el);
         syncMaster();   // 写在 applyBlocked 之后：总开关关着时那几项不被它重新放开

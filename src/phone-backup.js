@@ -273,7 +273,8 @@ function backupProfile(v) {
 }
 
 /** 资料里能比较的部分：名字、签名、头像的图（不比图片 id——两边的 id 不会一样） */
-const profileKey = (p, avatarData) => canonical([p?.name ?? null, p?.signature ?? null, avatarData ?? null]);
+// 拍一拍的后缀（2026-12-09，profile.patSuffix）也算：只有它不同也是「一样可以应用的设置」
+const profileKey = (p, avatarData) => canonical([p?.name ?? null, p?.signature ?? null, avatarData ?? null, ...(p?.patSuffix ? [p.patSuffix] : [])]);
 
 /**
  * 备份里的个人资料和本机的不一样吗（不一样才算「一样可以应用的设置」，才进那句问话）。备份里没有 profile = 不算。
@@ -576,6 +577,8 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
                 if (n.from) n.from = mapCard(n.from);
                 // 群通知（2026-12-03）：里面的成员卡 id 同样换算
                 if (n.notice && Array.isArray(n.notice.cards)) n.notice = { ...n.notice, cards: n.notice.cards.map(c => (isNonEmptyStr(c) ? mapCard(c) : c)) };
+                // 拍一拍（2026-12-09）：from / to 里的卡 id 同样换算（'me' 不动）
+                if (n.pat) n.pat = { ...n.pat, from: n.pat.from === 'me' ? 'me' : mapCard(n.pat.from), to: n.pat.to === 'me' ? 'me' : mapCard(n.pat.to) };
                 if (n.sticker && st.idMap.has(n.sticker)) n.sticker = st.idMap.get(n.sticker);
                 if (n.image) {
                     const img = photoData.get(n.image);
@@ -593,6 +596,10 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         // 「已处理到」从恢复那一刻起（handledUntil = now）：恢复进来的数据不触发任何请求
         if (rec.appointments) { if (!isGroupChat(rec) && rec.cards.length === 1) legacyEvents.push(...legacyToEvents(rec, rec.cards[0], newId, nowMs)); delete rec.appointments; }
         rec.handledUntil = nowMs;
+        // 关联的 RP 存档（2026-12-09，phone-link.js）：存档 id 在恢复时可能换了，而这里只有卡 id 的映射（planBackupImport 没有导出存档 id 的映射）。
+        // 卡换算成了别的 id（新建的卡，存档也都是新 id）= 换算不了，去掉；卡还是同一个 id（恢复到原来那台、卡判成同一张）= 留着——
+        // 存档 id 是随机的，对不上任何存档时发请求那一刻当作没关联并清掉，不会指到别人的存档上
+        if (rec.rpChat && (isGroupChat(rec) || mapCard(s.cards[0]) !== s.cards[0])) delete rec.rpChat;
         // 角色的聊天头像（2026-11-29）：另给一个新图片 id；备份里没带这张图（没勾图片 / 图丢了）→ 去掉聊天头像（回到角色卡的头像）
         if (s.chatAvatar) {
             const img = photoData.get(s.chatAvatar.img);

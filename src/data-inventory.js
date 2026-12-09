@@ -315,7 +315,8 @@ export const STORE_KEYS = {
             + '答「是」整份换成备份的，换下来的旧头像图在同一个事务里删掉；和壁纸跟着同一个回答。不在 global 里，所以不在 backup.js SETTING_KEYS 里。'
             + '会发给模型：网名（{{user}}，没有就是固定的「对方」，不读 RP 的人设）和个性签名（phone-data.js phonePersona）；头像的图不发。前端卡和脚本读不到。'
             + '头像的描述 avatarDesc（2026-11-29，types.js「头像」：换头像时自动让手机用的模型看一眼写的一句话，界面上哪都不显示）跟着个人资料走：进备份（phone.profile.avatarDesc，头像的图丢了就不带），'
-            + '判重 / profileChanged 不看它；每次请求作为「关于我」里的一行「头像：…」发给模型',
+            + '判重 / profileChanged 不看它；每次请求作为「关于我」里的一行「头像：…」发给模型。'
+            + '拍一拍的后缀 patSuffix（2026-12-09，types.js F4：别人拍我时显示在后面的字，默认不写）同样跟着个人资料走：进备份、profileChanged 比它；只写进拍一拍通知（历史里那一行会发给模型），不进「关于我」',
     },
     phoneChat: {
         key: 'phone', what: 'PhoneRecord.rules：「规则」一节的九个开关 {sticker?, transfer?, takeout?, appoint?, avatar?, moment?, member?, webImage?, webPage?: false}（只写关掉的，全开 = 没有这个键）；'
@@ -358,6 +359,8 @@ export const STORE_KEYS = {
             + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true；转账气泡上可选的 received = 转账已领取的时间（毫秒），随会话进备份）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
             + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、日历的「已处理到」handledUntil（2026-11-30，当前状态，见 phoneCalHandled 那一行）、'
             + '亲属卡 kinCard（2026-12-09，types.js F2：这个角色把亲属卡绑给了用户 = 绑定时间，只在私聊上、默认不写，随会话进备份）及消息上的 payBy（用了谁的亲属卡，卡 id）/ kinpay（扣款通知行），都是内容，跟着会话走；'
+            + '关联的 RP 存档 rpChat（2026-12-09，types.js F3：这张卡的一个存档 id，只在私聊上、默认不写；恢复时卡换算成别的 id 就去掉，指向的存档不在了发请求时当作没关联并清掉；'
+            + '关联后那个存档已有的记忆摘要会进这个会话每次请求的最后一条 system）、拍一拍（types.js F4：消息上的 pat = {from, to, suffix?}，卡 id 恢复时换算；会话上的 patSuffix = 角色自己的后缀），都是内容，跟着会话走；'
             + '旧版本的 appointments（2026-11-29 偷偷存的约定）读到时留着，第一次读日历时迁进 phonecal、从会话上去掉（新代码不再写它）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '恢复时并集：判重只比「换算后的卡 + 每条消息的角色 / 原文 / 时间 / 说话人」，不看 id、标题、intro、预设的选择、readAt、置顶、收藏、消息 id、表情 id。'
