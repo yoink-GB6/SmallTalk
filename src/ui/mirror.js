@@ -30,7 +30,7 @@ import { musicManifest, bookFileObject, MUSIC_MANIFEST, BOOKS_MANIFEST, seqName 
 import {
     mirrorKind, itemsForKey, assignPath, pathKey, stemOf, safeRel, isReservedPath, itemLeak, normalizeManifest, trashPath, withSuffix,
     bundleDue, backoffMs, FAIL_PAUSE, defaultSubName, readmeText, classifyBinary, assembleEntries, imageTypeOfExt, safeStem, fallbackWant,
-    MIRROR_FORMAT, ITEM_FORMAT, MIRROR_VERSION, MANIFEST_NAME, README_NAME, TRASH_DIR, BUNDLE_DIR, BUNDLE_NAME, BUNDLE_NAME_PLAIN, QUIET_MS, MAX_WAIT_MS, DAY_MS,
+    MIRROR_FORMAT, ITEM_FORMAT, MIRROR_VERSION, MANIFEST_NAME, README_NAME, NOMEDIA_NAME, TRASH_DIR, BUNDLE_DIR, BUNDLE_NAME, BUNDLE_NAME_PLAIN, QUIET_MS, MAX_WAIT_MS, DAY_MS,
 } from '../mirror.js';
 
 // ───────────────────────────── 测试钩子、时间 ─────────────────────────────
@@ -99,7 +99,7 @@ export async function initMirror() {
         if (!await getDir()) { cfg.on = false; await saveCfg(); return; }   // 文件夹已经断开了
         setStatus({ state: 'pending' });
         // 启动时对账：所有进镜像的键 ∪ 清单里的键，指纹一样的跳过（第一次写文件前会读清单）
-        await runNow({ full: true });
+        await runNow({ full: true, verify: true });
     } catch (e) { console.warn('镜像启动出错（不影响别的）', e?.message ?? e); }
 }
 
@@ -187,6 +187,31 @@ async function fileAt(rel) {
         if (e?.name === 'NotFoundError' || e?.name === 'TypeMismatchError') return null;
         throw e;
     }
+}
+
+/** 设备子文件夹根目录放一个空 .nomedia（安卓相册不收录镜像里的图）。写不了（浏览器不让建 / 没权限）就悄悄算了：不抛、不计失败 */
+async function ensureNoMedia() {
+    try {
+        if (T().failWrite) return;
+        if (await fileAt(NOMEDIA_NAME)) return;
+        const fh = await root.getFileHandle(NOMEDIA_NAME, { create: true });
+        const w = await fh.createWritable();
+        await w.close();
+        debug.writes.push(NOMEDIA_NAME);
+    } catch (e) { console.warn('镜像：没能写 .nomedia（忽略）', e?.name); }
+}
+
+/** 一个目录里现有的文件名（对账时「清单里有、磁盘上没有」的存在性检查用：每个目录只列一次，比一个个 getFile 快） */
+async function namesIn(cache, dirRel) {
+    if (cache.has(dirRel)) return cache.get(dirRel);
+    const names = new Set();
+    try {
+        let d = root;
+        if (dirRel) for (const s of dirRel.split('/')) d = await d.getDirectoryHandle(s, { create: false });
+        for await (const [name, entry] of d.entries()) if (entry.kind === 'file') names.add(name);
+    } catch (e) { if (e?.name !== 'NotFoundError' && e?.name !== 'TypeMismatchError') throw e; }
+    cache.set(dirRel, names);
+    return names;
 }
 
 async function removeRel(rel) {
@@ -277,6 +302,7 @@ async function processKeys(keys, { allowDelete = true, verify = false, progress 
         cardName: cid => man.items[`card:${cid}`]?.nm ?? null,
     };
     let wrote = 0, sinceSave = 0;
+    const dirCache = new Map();
     const leaks = [];
     // 单个文件写失败（2026-12-09）：不再整批中止——记下这个键（留在 pending 里下次再写）、接着写后面的，最后汇总成一次失败交给 runNow 的退避 / 暂停。
     // 例外：取消、权限没了（后面的文件也一定写不进去）照旧整批中止；key 泄漏的检查本来就是「不写这个、接着写别的」
@@ -310,7 +336,11 @@ async function processKeys(keys, { allowDelete = true, verify = false, progress 
             const oldStem = cur ? stemOf(cur.path) : null;
             try {
                 let same = cur && cur.path === path && cur.fp === it.fp;
-                if (same && verify && !await fileAt(path)) same = false;   // 「现在对账一遍」：文件被人删了就补写
+                // 启动对账 / 「现在对账一遍」：文件被人删了（比如在安卓相册里删了图）就补写
+                if (same && verify) {
+                    const i = path.lastIndexOf('/');
+                    if (!(await namesIn(dirCache, i < 0 ? '' : path.slice(0, i))).has(path.slice(i + 1))) same = false;
+                }
                 if (!same) {
                     const leak = itemLeak(it, secrets);
                     if (leak) { leaks.push(path); console.error('镜像：这个文件没写（安全检查没通过）', leak); continue; }
@@ -379,6 +409,7 @@ async function runNow({ full = false, allowDelete = true, verify = false, ask = 
         if (!await ensureRoot({ ask })) { setStatus({ state: 'paused', why: 'permission' }); return; }
         // 子文件夹还归别的设备（「接着用」了别人的镜像、交接还没完成——标志在清单里，刷新 / 失败重试都还在）：
         // 不管是哪条路进来的（启动、开启、失败重试、跑完再来一遍、攒着的改动），一律做一次不删任何文件的全量对账，做完才交接
+        if (full) await ensureNoMedia();
         if (foreignManifest()) { full = true; allowDelete = false; handover = true; }
         if (full) {
             const all = (await store.keys('')).filter(k => mirrorKind(k));
@@ -570,6 +601,7 @@ export async function enableMirror() {
     try {
         if (!await ensureRoot({ ask: false })) return void setStatus({ state: 'paused', why: 'permission' });
         if (!await fileAt(README_NAME)) await writeRel(README_NAME, 'text', readmeText(cfg.sub));
+        await ensureNoMedia();
     } catch (e) { setStatus({ state: 'paused', why: errText(e) }); redrawBlocks(); return; }
     // 接着用别人的子文件夹：清单里的 device 还是原来那台的，runNow 看到它 ≠ 本机就只做不删文件的全量对账，
     // 完整做完一次才把清单交接给本机（标志在清单里：中途失败 / 刷新也不会丢）
@@ -692,7 +724,7 @@ const MAX_JSON_BYTES = 512 * 1024 * 1024;
 async function walk(dir, prefix = '', out = []) {
     for await (const [name, entry] of dir.entries()) {
         const rel = prefix + name;
-        if (!prefix && (name === TRASH_DIR || name === BUNDLE_DIR || name === MANIFEST_NAME || name === README_NAME)) continue;
+        if (!prefix && (name === TRASH_DIR || name === BUNDLE_DIR || name === MANIFEST_NAME || name === README_NAME || name === NOMEDIA_NAME)) continue;
         if (entry.kind === 'directory') await walk(entry, rel + '/', out);
         else if (!name.endsWith('.crswap')) { try { out.push({ rel, file: await entry.getFile() }); } catch { /* 读不了的文件跳过 */ } }
     }

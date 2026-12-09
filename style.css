@@ -1794,8 +1794,7 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; color: var(-
 .mes_head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
 .mes_name { font-weight: 600; }
 .mes_idx { color: var(--dim); font-size: var(--font-size-sm); }
-.mes_actions { margin-left: auto; opacity: 0; transition: opacity var(--transition-fast); }
-.mes:hover .mes_actions, .mes:focus-within .mes_actions { opacity: 1; }
+.mes_actions { margin-left: auto; }
 .mes_text { overflow-wrap: anywhere; font-family: var(--font-chat); }
 .mes_text p { margin: .45em 0; }
 .mes_text q { color: var(--chat-quote, var(--accent)); }
@@ -2279,6 +2278,8 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .mes_head { flex-wrap: wrap; min-width: 0; }
 .mes_actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; max-width: 100%; }
 .mes_actions button { white-space: nowrap; }
+.mes_actions .mes_ico_btn { display: inline-flex; align-items: center; justify-content: center; padding: 3px 6px; }   /* 线条图标按钮：图标描边用 currentColor，跟文字色走 */
+.mes_actions .mes_ico_btn .ph-ico svg { width: 16px; height: 16px; }
 .hidden-note { color: var(--warn); }
 .hidden-note .hidden-unhide-all { padding: 0 6px; font-size: var(--font-size-sm); color: var(--warn); }
 #chat-info { min-width: 0; overflow-wrap: anywhere; }
@@ -2294,14 +2295,11 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 .mes_foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mes_foot .mes_swipes { margin-left: 0; margin-top: 0; }
 .mes_foot .mes_actions { margin-left: auto; }
-/* 不是最后一楼：脚注行左边没有东西（重说 / 候选只有最后一楼有），不留占位行——整行改绝对定位浮在这一楼右下角，不占高度，悬停 / 聚焦才出现（带底色，免得和正文糊在一起）。
-   最后一楼：行照旧在流里（左边「↻」常驻），右边四个按钮悬停 / 聚焦才出现。 */
+/* 不是最后一楼：脚注行左边没有东西（重说 / 候选只有最后一楼有），整行不显示。
+   最后一楼：行照旧在流里（左边「↻」常驻，右边操作按钮常驻）。 */
 .mes { position: relative; }
-.mes:not(.last_mes) > .mes_block > .mes_foot { position: absolute; right: 8px; bottom: 6px; }
-.mes:not(.last_mes) .mes_foot .mes_actions { background: var(--panel); border-radius: var(--radius-small); box-shadow: 0 1px 5px rgba(0, 0, 0, .3); padding: 2px; pointer-events: none; }
-.mes:not(.last_mes):hover .mes_foot .mes_actions, .mes:not(.last_mes):focus-within .mes_foot .mes_actions { pointer-events: auto; }
+.mes:not(.last_mes) > .mes_block > .mes_foot { display: none; }   /* 以前的楼层展开时不显示操作按钮；折叠后按钮被 chat.js toggleFold 挪进名字行才出现 */
 /* 折叠时按钮组被 chat.js toggleFold 挪到名字行（.mes_head）里，靠右、常显 */
-.mes.mes-folded .mes_head .mes_actions { opacity: 1; }
 /* 点名字那一行折叠这一楼：只是样式，DOM 不动（iframe 不重载）。折叠后只剩名字行，名字后面一个「…」 */
 #chat .mes_head { cursor: pointer; }
 .mes.mes-folded > .mes_block > :is(.mes_text, .mes_foot) { display: none; }

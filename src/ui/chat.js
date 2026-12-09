@@ -7,6 +7,7 @@ import { $, h, toast } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, card, save, preset, persist, STOPPED_TEXT, highlightsAfterEdit, highlightsAfterDelete, highlightsAfterTruncate, clearChatHighlights } from './state.js';
 import { macroContext, permanentRegex, displayText, displaySplit, computePrompt, displayDepth, hiddenSummary } from './pipeline.js';
+import { icon, iconSvg } from './phone/icons.js';   // 线条图标集（叶子模块）：每一楼的操作按钮用
 import { paintReasoning } from './reasoning-block.js';   // 楼层里「思考」的折叠块（叶子模块）
 import { ensureMemories, renderMemoryIfActive } from './memory.js';
 import { invalidateTurnAt, markTurnEdited, turnReplyIndex, isHidden, setHidden, invalidateBeforeTruncate } from '../memory-fold.js';
@@ -98,11 +99,11 @@ export function renderChat() {
                         h('button', { class: 'ghost swipe_right', title: '下一个候选', onclick: () => swipe(i, 1, epoch) }, '▶'),
                     ),
                     h('span', { class: 'mes_actions mes_buttons' },
-                        h('button', { class: 'ghost', title: '编辑', onclick: () => editMessage(i, epoch) }, '✎'),
-                        h('button', { class: 'ghost', 'data-fk': 'mes-branch', title: '从这一楼分出一个新存档（这一楼及之前的内容复制过去）', onclick: () => branchChat(i, epoch) }, '分支'),
+                        h('button', { class: 'ghost mes_ico_btn', type: 'button', title: '编辑', 'aria-label': '编辑', onclick: () => editMessage(i, epoch) }, icon('mes-edit')),
+                        h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-branch', title: '分支：从这一楼分出一个新存档（这一楼及之前的内容复制过去）', 'aria-label': '分支', onclick: () => branchChat(i, epoch) }, icon('mes-branch')),
                         // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
-                        h('button', { class: 'ghost mes_hide_btn', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }),
-                        h('button', { class: 'ghost', 'data-fk': 'mes-hide-upto', title: '隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）', onclick: () => hideUpTo(i, epoch) }, '隐藏至此'),
+                        h('button', { class: 'ghost mes_ico_btn mes_hide_btn', type: 'button', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }, icon('mes-hide')),
+                        h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-hide-upto', title: '隐藏以上所有：隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）', 'aria-label': '隐藏以上所有', onclick: () => hideUpTo(i, epoch) }, icon('mes-hide-upto')),
                         h('button', { class: 'ghost', title: '删除这一楼及之后', onclick: () => deleteFrom(i, epoch) }, '✕'),
                     ),
                 ),
@@ -122,7 +123,11 @@ export function renderChat() {
         row.classList.toggle('last_mes', i === state.chat.length - 1);
         $('.mes_hidden_tag', row).hidden = !hid;
         const hideBtn = $('.mes_hide_btn', row);
-        hideBtn.textContent = hid ? '取消隐藏' : '隐藏';
+        hideBtn.dataset.state = hid ? 'hidden' : 'shown';
+        hideBtn.setAttribute('aria-label', hid ? '取消隐藏' : '隐藏');
+        // 图标只在状态变了时换（每次重画楼层都会走到这里）
+        const hideIco = $('.ph-ico', hideBtn);
+        if (hideIco && hideIco.dataset.ico !== hideBtn.dataset.state) { hideIco.innerHTML = iconSvg(hid ? 'mes-unhide' : 'mes-hide'); hideIco.dataset.ico = hideBtn.dataset.state; }
         hideBtn.title = hid ? '取消隐藏：这一楼重新发给模型' : '隐藏这一楼：留在记录里，但不发给模型';
         $('.mes_name', row).textContent = msg.name;
         // 深度只数可见的楼（隐藏的楼不算深度，同酒馆，见 pipeline.js displayDepth）；隐藏的楼自己没有深度

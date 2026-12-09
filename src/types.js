@@ -1344,6 +1344,8 @@ export {};
 //   手机/朋友圈.json（只有 posts）  手机/日历.json  图片/<图 id>[_<宽>x<高>].<扩展名>（phoneimg，data URL 解成原图）
 //   音乐/曲库.json  音乐/<歌 id>.<扩展名>  音乐/封面/<歌 id>.<扩展名>  音乐/歌词/<歌 id>.lrc   书/书架.json  书/正文/<书 id>.json  书/划线/<书 id>.json
 //   整体备份/SmallTalk 整体备份.json.gz（+「-上一份」）   已删除/<YYYY-MM-DD>/<原来的相对路径>   镜像说明.txt   .smalltalk-mirror.json（清单）
+//   .nomedia（设备子文件夹根上的空文件，让安卓相册不收录里面的图；不是数据，不进清单、恢复时跳过、写失败静默忽略；开启和每次全量对账时补）。
+//   全量对账（启动 / 「现在对账一遍」）会 verify：每个目录列一次文件名，清单里有、磁盘上没有的（如在相册里被删）按存储里的数据重写。
 //   JSON 文件都是一个信封 {format: 'smalltalk-mirror-item', v: 1, key: 存储键, part?, order?, data}：恢复时不靠清单、靠扫目录（已删除 / 整体备份除外）认信封和二进制文件的名字。
 //   不进镜像（和整体备份一致）：meta、writer、index:*、phoneindex、musicstate、ideasCache、旧版本的 state / state.v1.bak*、localStorage 偏好、本机状态。
 // 清单 .smalltalk-mirror.json = {format: 'smalltalk-mirror', v: 1, device, name, items: {条目 id: {key, path, want, fp, at, card?}}, at}：

@@ -567,7 +567,12 @@ export function embedJson(value) {
     return json.replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-const RESET_STYLE = '<style>*,*::before,*::after{box-sizing:border-box;}html,body{margin:0!important;padding:0;overflow:hidden!important;max-width:100%!important;}</style>';
+// :root{color-scheme:light dark}：深色模式下前端卡的底要透明、透出聊天区（实测：不写时 iframe 文档默认 light，主页面 :root 是 dark，
+// iframe 元素继承了 dark——浏览器规定两边的 color-scheme 不一致时给 iframe 画不透明的底，于是成了一块白底；一致时才透明）。
+// 写成 light dark = 跟着系统深浅走，和主页面（各主题都跟随系统）始终一致，系统切深浅时已渲染的 iframe 也跟着变；
+// 顺带没写颜色的文字在深色下是浅色（CanvasText），看得清。放在卡自己的内容之前，卡自己写了 color-scheme / 背景色仍以卡的为准。
+// 酒馆不需要这句是因为它整页 :root 都是 `color-scheme: only light`（public/style.css），iframe 和外面天然一致；我们的主页面深色时是 dark。
+const RESET_STYLE = '<style>:root{color-scheme:light dark;}*,*::before,*::after{box-sizing:border-box;}html,body{margin:0!important;padding:0;overflow:hidden!important;max-width:100%!important;}</style>';
 export const STUB_MARKER = 'data-smalltalk-stub';
 
 /**

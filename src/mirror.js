@@ -21,6 +21,8 @@ export const ITEM_FORMAT = 'smalltalk-mirror-item';
 export const MIRROR_VERSION = 1;
 export const MANIFEST_NAME = '.smalltalk-mirror.json';
 export const README_NAME = '镜像说明.txt';
+/** 空文件：安卓的媒体扫描看到它就跳过这个目录和所有子目录（不然镜像里的图片会全进相册）。不是数据，不进清单 */
+export const NOMEDIA_NAME = '.nomedia';
 export const TRASH_DIR = '已删除';
 export const BUNDLE_DIR = '整体备份';
 export const BUNDLE_NAME = 'SmallTalk 整体备份.json.gz';
@@ -405,7 +407,7 @@ export function normalizeManifest(raw, { device = '', name = '' } = {}) {
 }
 
 /** 镜像自己管的、不会是某个条目的路径（清单、说明、整体备份、已删除） */
-export const isReservedPath = p => p === MANIFEST_NAME || p === README_NAME || p.startsWith(TRASH_DIR + '/') || p.startsWith(BUNDLE_DIR + '/');
+export const isReservedPath = p => p === MANIFEST_NAME || p === README_NAME || p === NOMEDIA_NAME || p.startsWith(TRASH_DIR + '/') || p.startsWith(BUNDLE_DIR + '/');
 
 /** 「已删除」里的路径：已删除/<本地日期 YYYY-MM-DD>/<原路径> */
 export function trashPath(path, now) {
@@ -440,6 +442,7 @@ export function readmeText(name) {
         '· 页面里删掉的东西，这里对应的文件挪进「已删除」文件夹（按日期分），不会直接删掉；不需要了可以自己清。',
         '· 「整体备份」文件夹里是每天最多更新一次的一整份备份（.json.gz，带上一份），不含音乐和书。',
         '· .smalltalk-mirror.json 是清单（记着哪个文件对应哪条数据），请不要改它。',
+        '· .nomedia 是个空文件，告诉安卓别把这里的图片收进相册，请不要删它。在相册里删图等于删掉镜像里的文件（下次对账会补回来，但最好别删）。',
         '· 每台设备 / 每个浏览器用自己的子文件夹；别让两台设备往同一个子文件夹里写。',
         '',
     ].join('\r\n');
