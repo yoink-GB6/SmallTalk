@@ -697,6 +697,35 @@ function pruneDisconnected() {
     }
 }
 
+/**
+ * 改 iframe 的高度，并替浏览器补一次"滚动锚定"（2026-12-09）。
+ * 前端卡的 iframe 刚挂上时只有默认高度，内容跑起来 / 字体图片晚到之后才一次次长高。如果长高的 iframe 在用户眼前内容的上方，
+ * 浏览器本来会自动把 scrollTop 加上同样的量、让眼前的字不动（overflow-anchor）；但实测在页面刚打开、卡的 iframe 陆续撑开的那几秒里，
+ * 这个自动补偿经常不起作用：scrollTop 纹丝不动，眼前的内容却被推下去一大截——用户看到的就是"不碰屏幕，页面自己一跳一跳"。
+ * 做法：改高度前记下聊天区最上面一小块里某个小元素的位置，改完量一次；它挪了（浏览器没补，或没补够）就把差值加到 scrollTop 上。
+ * 浏览器补好了的话差值是 0，什么都不做，不会补两次。只处理聊天区（#chat）里的 iframe；找不到合适的参照元素就保持原样。
+ */
+function setFrameHeight(iframe, h) {
+    const px = h + 'px';
+    if (iframe.style.height === px) return;
+    const box = iframe.closest?.('#chat');
+    if (!box || box.scrollTop <= 0) { iframe.style.height = px; return; }
+    const boxTop = box.getBoundingClientRect().top;
+    const doc = iframe.ownerDocument;
+    let ref = null;
+    const boxRect = box.getBoundingClientRect();
+    for (let dy = 8; dy < box.clientHeight && !ref; dy += 24) {
+        const el = doc.elementFromPoint(boxRect.left + boxRect.width / 2, boxTop + dy);
+        // 参照元素要小：整楼 / 整个正文块的上沿不会因为里面长高而动，当不了参照；正在改高度的这个 iframe 自己也不行
+        if (el && el !== iframe && box.contains(el) && el !== box && el.getBoundingClientRect().height < box.clientHeight / 2) ref = el;
+    }
+    const before = ref ? ref.getBoundingClientRect().top : 0;
+    iframe.style.height = px;
+    if (!ref || !ref.isConnected) return;
+    const moved = ref.getBoundingClientRect().top - before;
+    if (Math.abs(moved) >= 1) box.scrollTop += moved;
+}
+
 function installResizeListener() {
     if (resizeListenerInstalled) return;
     resizeListenerInstalled = true;
@@ -821,7 +850,7 @@ function upgradePre(pre, code, { messageId, host, frameIndex }) {
                 break;
             case 'height': {
                 const h = Number(d.height);
-                if (Number.isFinite(h) && h > 0) iframe.style.height = Math.min(Math.ceil(h), options.maxFrameHeight) + 'px';
+                if (Number.isFinite(h) && h > 0) setFrameHeight(iframe, Math.min(Math.ceil(h), options.maxFrameHeight));
                 break;
             }
             case 'bg': {

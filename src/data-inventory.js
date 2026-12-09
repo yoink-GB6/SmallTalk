@@ -548,6 +548,11 @@ export const LOCAL_STORAGE_PREFS = {
         what: '「脚本」页「隐藏悬浮界面」打了勾的卡 id 列表（JSON 数组，最多 200 个；都没勾时不存这个键）。只是这台设备上的显示偏好：脚本照常运行',
         where: 'src/ui/script-host.js FLOAT_HIDE_KEY', default: '都显示',
     },
+    'smalltalk.guideCardPlaced': {
+        what: '说明书卡（「帝pseek」）已经自动放过一次："1"（默认不存）。记下之后启动时永不再自动放，所以删了不会自己回来（要回来用 Meetup「导入」→「导入说明书」）。'
+            + '启动时已经有带标识的卡也只记这个、不放。这台设备的记号，不进备份，恢复备份时不动',
+        where: 'src/ui/guide-card.js GUIDE_PLACED_KEY（initGuideCard 读写，importGuideCard 写）', default: '没有（下次启动时会判断要不要放）',
+    },
     'smalltalk.firstRunGuideOff': {
         what: '网页版首次打开的小指引弹窗：点过「不再提示」就是 "1"（默认不存，之后每次打开都会弹，直到装到主屏幕 / 浏览器答应保留数据）',
         where: 'src/ui/first-run-guide.js GUIDE_OFF_KEY', default: '会弹（仅网页版、没装到主屏幕、浏览器还没给持久存储时）',

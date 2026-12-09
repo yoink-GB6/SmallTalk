@@ -9,6 +9,8 @@ import { normalizeAuthorNote } from '../author-note.js';
 import { runRegexScripts } from '../regex.js';
 import { displayMap } from '../highlight.js';
 import { splitReasoning, splitThinkOn } from '../reasoning.js';
+import { isGuideCard, guidePageCount } from '../guide-card.js';
+import { guideNavScripts, guidePageScript } from '../guide-nav.js';
 import { $, debounce } from './dom.js';
 import { state, ui, card, preset, persist } from './state.js';
 import { foldChat } from './memory.js';
@@ -285,7 +287,21 @@ export function promptContent(msg) {
 /** 正文（思考拆掉后）的显示文字：跑显示正则。不拆时和以前逐字相同 */
 export function displayText(msg, index) {
     const { content } = displaySplit(msg);
-    return runRegexScripts(content, allScripts(), displayOptions(msg, index));
+    return runRegexScripts(content, displayScripts(), displayOptions(msg, index));
+}
+
+/**
+ * 聊天区显示时跑的规则：全局 → 预设 → 卡的显示正则（allScripts），当前卡是说明书卡时再加上「带路按钮」的内置替换（guide-nav.js；
+ * 单独一行的 [带路:代号] → 主页面上的按钮，点了才导航，ui/guide-nav.js）。不是说明书卡 = 和 allScripts() 完全一样。
+ * displayText 和 displayMapOf 都用它，所以划线的位置换算和实际显示的永远是同一组规则（按钮上的字和状态栏标签一样「对不上原文」，划不了）。
+ * 发送（computePrompt）、永久改写不经过这里：发给模型的还是原样的标记。
+ */
+export function displayScripts() {
+    const list = allScripts();
+    if (!isGuideCard(card())) return list;
+    // 翻页按钮（[翻页:页码|字]）的规则按这张卡的开场白页数现做：越界的页码不认
+    const page = guidePageScript(guidePageCount(card()));
+    return page ? [...list, ...guideNavScripts(), page] : [...list, ...guideNavScripts()];
 }
 
 /** displayMap 的结果按思考块的长度挪回原文的位置（正文是原文的后缀，加 offset 即可） */
@@ -313,7 +329,7 @@ function displayOptions(msg, index, chat = state.chat, ctx = null) {
 export function displayMapOf(msg, index) {
     // 开头有思考时：只对正文跑（和 displayText 一样），来源位置加上思考块的长度——src 仍是 msg.content 里的位置，划线照旧存原文偏移
     const { content, offset } = displaySplit(msg);
-    return shiftMap(displayMap(content, allScripts(), displayOptions(msg, index)), offset);
+    return shiftMap(displayMap(content, displayScripts(), displayOptions(msg, index)), offset);
 }
 
 /**

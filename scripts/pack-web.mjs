@@ -78,6 +78,10 @@ const bad = [];
 })(OUT);
 if (bad.length) throw new Error(`产物里出现了不该发布的文件：${bad.join('、')}`);
 if (!fs.existsSync(path.join(OUT, 'sw.js')) || !sw.files.includes('index.html')) throw new Error('离线缓存脚本没生成，或清单里没有 index.html');
+// 说明书卡（src/ui/guide-card.js 启动时 fetch 这两个文件；离线时只能靠离线缓存回答）：presets/ 整个目录在白名单里，这里只是确认它们真的进了清单
+for (const f of ['presets/guide-card.json', 'presets/guide-card-avatar.jpg']) {
+  if (!sw.files.includes(f)) throw new Error(`离线缓存清单里没有说明书卡的文件：${f}`);
+}
 
 // 第 5 步：汇报
 console.log(`已生成：${OUT}`);

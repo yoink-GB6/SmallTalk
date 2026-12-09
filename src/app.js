@@ -25,6 +25,7 @@ import { bindPersonaTab } from './ui/tab-persona.js';
 import { initPwaUi } from './ui/pwa-ui.js';
 import { bindChatSearch } from './ui/chat-search.js';
 import { bindHighlights } from './ui/highlight-ui.js';
+import { bindGuideNav } from './ui/guide-nav.js';
 import { emitTavernEvent } from './ui/script-host.js';
 
 // ───────────────────────────── 事件绑定 ─────────────────────────────
@@ -149,6 +150,7 @@ initTheme();          // Settings 里的主题下拉框（<html data-theme> 的�
 bindArchive();
 bindChatSearch();     // 「记忆」页最上面的聊天搜索框
 bindHighlights();      // 划线：选中文字出按钮、画高亮、点高亮出备注浮层（src/ui/highlight-ui.js）
+bindGuideNav();       // 说明书卡消息里的「带我去 → …」按钮：点了才导航（src/ui/guide-nav.js；只对说明书卡）
 renderAll();
 scrollChatToEnd();
 openPhoneAtBoot();    // 打开页面先是手机锁屏（2026-11-29 用户定的；浏览器测试用一个 cookie 关掉它，见 phone.js）
@@ -157,3 +159,4 @@ refreshEndpoints();   // 读接口列表 → 「预设」页顶部 / 记忆页�
 import('./ui/phone/phone-auto.js').then(m => m.initPhoneAuto());   // 手机的主动消息 / 约定：就绪后检查一次、回到页面时再查（规则见 types.js「主动消息、约定」）
 import('./ui/backup-remind.js').then(m => m.initBackupRemind());   // 提醒备份：就绪后判断一次，该提醒就在手机锁屏 / 桌面上放一条小横幅（规则见 types.js「一键备份、提醒备份」）
 import('./ui/mirror.js').then(m => m.initMirror());   // 镜像文件夹（types.js「镜像文件夹」）：开着就查权限、对账；之后跟着存储的变更通知写
+import('./ui/guide-card.js').then(m => m.initGuideCard());   // 说明书卡（types.js「说明书卡」）：这个浏览器还没自动放过、也没有这张卡就放一张（老用户只加不切）；不挡启动、不发模型请求

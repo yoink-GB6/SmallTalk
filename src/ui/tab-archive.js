@@ -23,6 +23,7 @@ import {
 import { importFiles, importBlockedReason } from './importer.js';   // 循环依赖（importer 导入 archive）：只在函数体里调用
 import { importChatFiles } from './import-chats.js';   // 同上：只在函数体里调用
 import { openImportMenu } from './import-menu.js';
+import { guideCardPresent, importGuideCard } from './guide-card.js';   // 循环依赖（guide-card.js → archive.js → 本文件）：只在函数体里调用
 import { sessionsUsingCard } from './phone/phone-store.js';   // 只在函数体里调用（和 archive.js 同样的循环依赖顾虑）
 import { closePhoneToHome, isMeetupShown } from './phone/phone.js';   // 这一页现在住在手机的 Meetup 里；进入 RP = 收起手机（规则见 enterRp）
 import { writerOwnsTab, drawWriter, openWriter, editCard } from './card-writer.js';   // 循环依赖：只在函数体里调用
@@ -216,9 +217,16 @@ function draw() {
 
     const importCard = h('button', { class: 'primary', 'data-fk': 'import-card', disabled: ro, 'aria-haspopup': 'menu', 'aria-expanded': 'false',
         title: ro ? RO_TIP : '导入角色（PNG / JSON，作为新卡添加）或聊天记录（.jsonl，按角色名自动放进对应角色卡的新存档），可一次选多个。世界书、正则、预设、人设请到各自的页导入；也可以直接把文件拖进页面',
-        onclick: e => openImportMenu(e.currentTarget, [
-            { label: '导入角色', fk: 'import-menu-card', title: '角色卡（PNG / JSON），作为新卡添加；同名卡会问是否更新', onSelect: () => importPicker.click() },
-            { label: '导入聊天记录', fk: 'import-menu-chat', title: '酒馆的聊天记录（.jsonl），按角色名自动放进对应角色卡的新存档', onSelect: () => chatPicker.click() }]) }, '导入');
+        // 「导入说明书」（ui/guide-card.js）只在现在没有说明书卡时出现：每次打开菜单时现查（要读一遍卡记录，所以先 await 再开菜单；
+        // 菜单项的 onSelect 是在之后那次点击里同步调的，弹文件选择框仍在用户手势里）
+        onclick: async e => {
+            const anchor = e.currentTarget;
+            const noGuide = !await guideCardPresent();
+            openImportMenu(anchor, [
+                { label: '导入角色', fk: 'import-menu-card', title: '角色卡（PNG / JSON），作为新卡添加；同名卡会问是否更新', onSelect: () => importPicker.click() },
+                { label: '导入聊天记录', fk: 'import-menu-chat', title: '酒馆的聊天记录（.jsonl），按角色名自动放进对应角色卡的新存档', onSelect: () => chatPicker.click() },
+                ...(noGuide ? [{ label: '导入说明书', fk: 'import-menu-guide', title: '把自带的说明书卡「帝pseek」加回来（教你怎么用这个网站）', onSelect: () => importGuideCard() }] : [])]);
+        } }, '导入');
     // 「写卡」（card-writer.js）：排在这一行最前面。新建一张空白卡（已经有一张没动过的空白卡就打开它）并进写卡页；
     // 改已有的卡：「选择」里只勾一张卡时工具条上出现的「编辑」（每行的「编辑」按钮 2026-11-29 去掉了）。
     // 只读标签页里禁用（写卡页里全是写操作），和这一页别的操作按钮一样

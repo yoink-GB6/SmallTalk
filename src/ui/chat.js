@@ -9,6 +9,7 @@ import { state, ui, card, save, preset, persist, STOPPED_TEXT, highlightsAfterEd
 import { macroContext, permanentRegex, displayText, displaySplit, computePrompt, displayDepth, hiddenSummary } from './pipeline.js';
 import { icon, iconSvg } from './phone/icons.js';   // 线条图标集（叶子模块）：每一楼的操作按钮用
 import { paintReasoning } from './reasoning-block.js';   // 楼层里「思考」的折叠块（叶子模块）
+import { decorateGuideButtons } from './guide-nav.js';   // 说明书卡的带路 / 翻页按钮（循环依赖经 phone.js：只在函数体里调用）
 import { ensureMemories, renderMemoryIfActive } from './memory.js';
 import { invalidateTurnAt, markTurnEdited, turnReplyIndex, isHidden, setHidden, invalidateBeforeTruncate } from '../memory-fold.js';
 import { restoreActive } from './backup.js';   // 循环依赖（backup.js 经 archive.js 间接导入本文件）：只在函数体里调用
@@ -150,6 +151,7 @@ export function renderChat() {
         const body = $('.mes_text', row);
         try {
             mountMessage(body, formatMessage(text), { messageId: i, host });
+            decorateGuideButtons(body);   // 说明书卡的带路 / 翻页按钮：补上公共按钮样子、按名单重写字（ui/guide-nav.js）；别的卡什么都不做
         } catch (e) {
             console.error(e);
             body.textContent = text;

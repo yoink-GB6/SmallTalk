@@ -863,11 +863,19 @@ async function deleteCurrentChat(confirmed = false) {
  * 同名卡已存在时问一下（页内三选一框）：「更新那张卡」= 更新那张卡的定义、保留它的存档；「另存一张」= 作为另一张卡导入；
  * 「取消」/ Esc / 点遮罩 / 后退 = 这次不导入（以前用原生 confirm 时取消等于另存一张；换成页内框后取消一律是什么都不做）。
  * 返回：真的导入 / 更新了 = true；被拒、失败、取消 = false（importer.js setCard 据此决定提示不提示「已导入」）。
+ *
+ * opts（说明书卡用，ui/guide-card.js；别的调用方都不传，行为不变）：
+ *   - asNew：不查同名、不弹三选一框，总是作为一张新卡加进去（说明书卡认的是卡里的标识、不是名字，用户自己的同名卡不该被它「更新」掉）；
+ *   - switchTo = false：只加不切——卡记录直接写进存储（和上面「更新」一支给非当前卡写记录是同一个 store.set），
+ *     state / 当前卡 / 当前存档 / 聊天区一概不动，只是 Meetup 的列表里多一张（启动时给老用户自动放说明书卡就走这里）；
+ *   - quiet：被拒时不弹提示，直接返回 false（启动时自动放：只读 / 停止保存 / 恢复中 / 生成中 / 上一个操作没做完都悄悄放弃，下次启动再试）。
+ *     判断条件和 canSwitch 一样，只是不 toast；进了 op 之后落盘失败等仍按 op 原样提示（极少见）。
  */
-export const addCard = async (parsed, avatar) => {
+export const addCard = async (parsed, avatar, { asNew = false, switchTo = true, quiet = false } = {}) => {
+    if (quiet && (persist.stopped || ui.busy || persist.readOnly || working || restoreActive())) return false;
     let cancelled = false;
     const ok = await op(async () => {
-    const same = (await listCards()).find(c => c.name === parsed.name);
+    const same = asNew ? null : (await listCards()).find(c => c.name === parsed.name);
     let choice = null;
     if (same) {
         // data-fk 用代替原生 confirm 的那套（st-confirm / st-ok / st-no / st-cancel；浏览器测试按它认）
@@ -887,11 +895,7 @@ export const addCard = async (parsed, avatar) => {
     if (choice === 'update') {
         const rec = await store.get(cardKey(same.id));   // 确认之后才读：用的是这一刻存储里的那张卡
         if (!rec) { toast('那张同名卡已经不在了，这次没有导入', 'error'); cancelled = true; return; }
-        // 卡自带世界书的整本开关（Card.worldDisabled）是用户在这里设的，不是卡文件的内容：更新卡的定义时保留它
-        //（和拖入同名世界书文件时保留它的开关是一个道理，见 books.js replaceBookEntries）
-        if (rec.card?.worldDisabled === true) parsed.worldDisabled = true;
-        rec.card = parsed;   // 酒馆助手脚本（Card.scripts）以新卡文件为准：parsed 里没有这个键，旧卡在「脚本」页的改动随之丢掉（和卡自带正则一样）
-        if (avatar) rec.avatar = avatar;   // JSON 卡没有头像：保留原来的
+        updateCardContent(rec, parsed, avatar);
         if (same.id === persist.cardId) {
             state.card = rec.card; state.avatar = rec.avatar;
             persist.cardMeta.usedAt = new Date().toISOString();
@@ -908,6 +912,12 @@ export const addCard = async (parsed, avatar) => {
     const now = new Date().toISOString();
     // 新卡 0 个存档：卡记录照写，聊天区是草稿（显示开场白，发第一条消息才建档；types.js「草稿」），activeChatId 留空
     const cardRec = { id: uid(), card: parsed, avatar: avatar ?? '', createdAt: now, usedAt: now, activeChatId: null };
+    if (!switchTo) {
+        // 只加不切：卡记录直接落盘（0 个存档，目录 'index:' 以后切到它时 loadIndex 现建），不碰 state；Meetup 下次画时读到它
+        await store.set(cardKey(cardRec.id), cardRec);
+        invalidateArchiveTab();
+        return;
+    }
     const chat = newChatRecord(cardRec.id, parsed.name);
     applyCardChat(cardRec, chat, { freshCard: true, freshChat: true, draft: true });
     startChat(0);
@@ -916,6 +926,49 @@ export const addCard = async (parsed, avatar) => {
     redraw();
     });
     return ok && !cancelled;
+};
+
+/**
+ * 「更新那张卡」的写法（导入同名卡选「更新那张卡」、说明书卡换新版都走这里）：卡记录里只换卡的内容（rec.card）和头像，
+ * id、创建 / 使用时间、activeChatId、它名下的存档都不动。
+ * 卡自带世界书的整本开关（Card.worldDisabled）是用户在这里设的，不是卡文件的内容：保留它
+ *（和拖入同名世界书文件时保留它的开关是一个道理，见 books.js replaceBookEntries）。
+ * 酒馆助手脚本（Card.scripts）以新卡文件为准：parsed 里没有这个键，旧卡在「脚本」页的改动随之丢掉（和卡自带正则一样）。
+ * 头像：新的没有（JSON 卡）就保留原来的。
+ */
+function updateCardContent(rec, parsed, avatar) {
+    if (rec.card?.worldDisabled === true) parsed.worldDisabled = true;
+    rec.card = parsed;
+    if (avatar) rec.avatar = avatar;
+}
+
+/**
+ * 原地换掉一张已有卡的内容（说明书卡的版本更新用，ui/guide-card.js）：和导入同名卡选「更新那张卡」写的是同一种记录（updateCardContent），
+ * 但【不切卡、不改使用时间、不提示】：
+ *   - 就是当前卡：内存里的 state.card / state.avatar 跟着换，落盘、整页重画（历史楼层不动；草稿的第 0 楼由调用方决定要不要换）；
+ *   - 别的卡：只改存储里那条记录（store.set，同「更新那张卡」给非当前卡写记录），不切过去。
+ * quiet：被拒时不弹提示（同 addCard 的 quiet）。返回真的换了 = true。
+ */
+export const replaceCardContent = async (cardId, parsed, avatar, { quiet = false } = {}) => {
+    if (quiet && (persist.stopped || ui.busy || persist.readOnly || working || restoreActive())) return false;
+    let done = false;
+    const ok = await op(async () => {
+        const cur = cardId === persist.cardId;
+        const rec = cur ? currentCardRec() : await store.get(cardKey(cardId));
+        if (!rec) return;   // 这期间被删了：不复活
+        updateCardContent(rec, parsed, avatar);
+        if (cur) {
+            state.card = rec.card; state.avatar = rec.avatar;
+            if (!await flushNow()) throw new Error('没能保存');
+            ui.rendered.clear();
+            renderAll();
+        } else {
+            await store.set(cardKey(cardId), rec);
+            invalidateArchiveTab();
+        }
+        done = true;
+    });
+    return ok && done;
 };
 
 /**

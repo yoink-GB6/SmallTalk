@@ -672,6 +672,26 @@ export {};
 //   （stHeader.chat_metadata.integrity 去掉、main_chat 记原名）；分支不带划线（免得 Clippings 里同一段话重复）；局部变量带【当前值】（回不到那一楼时的值）。
 //   外置记忆合并段被截断点切开 → invalidateBeforeTruncate 拆掉，成员回到待压缩，不发请求。草稿里点分支只提示。不记酒馆的 extra.branches 名单；切存档发 CHAT_CHANGED，不发 CHAT_CREATED（同酒馆）。
 //   MigrateV1 的返回值多一个 discarded: string[]（被丢弃内容的说明；非空时调用方要留备份）
+//
+// 说明书卡（「帝pseek」，2026-12-09；纯规则 src/guide-card.js，界面 src/ui/guide-card.js，内容 presets/guide-card.json + presets/guide-card-avatar.jpg）：
+//   - 就是一张普通的角色卡（CardRecord 没有新字段）：存储、切换、删除、导出、备份都和别的卡一样。身份兼版本号 = 卡 JSON 里 data.extensions.smalltalk_guide 是正数
+//     （guideVersionOf / isGuideCardRaw；原样留在 Card.raw 里，导出 / 备份 / 酒馆来回都不丢，所以导出再导入的副本也算）。【不按名字认】：改了名还是它，用户自己的同名卡不是它。
+//   - 版本更新：启动时（同下面「自动放」的时机和前置条件）每张带标识的卡版本比 presets/guide-card.json 小 → archive.js replaceCardContent 原地换掉卡的内容和头像
+//     （同「更新那张卡」的 updateCardContent：保留 id / 时间 / 存档 / activeChatId / worldDisabled），不切卡、不提示；当前卡是草稿时第 0 楼换成新开场白。
+//   - 自动放（initGuideCard，app.js 启动末尾调，不 await）：localStorage 'smalltalk.guideCardPlaced' 不是 '1'、标签页能写（不是只读 / 被顶掉 / 停止保存 / 恢复中）、
+//     现在没有带标识的卡 → 读 presets/ 的两个文件 → archive.js addCard(parsed, avatar, {asNew: true, quiet: true, switchTo: 没卡状态且聊天区为空})，成功才记标记；
+//     已经有带标识的卡 → 只记标记。被拒 / 读不到文件：不弹提示、不记标记，下次启动再试。标记记下后永不再自动放（删了不回来）。
+//     switchTo: false = 只加不切：只写一条 'card:<新id>'（和「更新同名卡」给非当前卡写记录同一个 store.set），state / 当前卡 / 当前存档不动。
+//     没卡的新用户：和导入一张卡一样切过去，进草稿（第一个开场白，0 个存档）。
+//   - 开场白是一本 7 页的说明书（版本 4）：第 1 页目录、第 2–6 页内容页、第 7 页进阶配置。翻页按钮 [翻页:页码|字]（guide-nav.js guidePageScript，
+//     ui/guide-nav.js goPage）= chat.js setGreetingAt，只在 archive.js greetingPager 认为能翻时翻（草稿 / 没动过的旧存档），聊过的存档里只给提示、不改历史。
+//   - Meetup「导入」菜单的「导入说明书」（import-menu-guide）：每次打开菜单现查，没有带标识的卡才出现；点了 = importGuideCard（addCard asNew，切过去）。
+//   - 测试开关：cookie smalltalk_test_no_guide=1（browser-tests/harness.mjs setNoBootPhone 默认放）= 不自动放；「导入说明书」不受它管。
+//   - 不发任何模型请求。卡里的世界书 6 条只按词触发（扫描深度 1：只看用户刚发的那条）。
+//   - 带路按钮（src/guide-nav.js 名单 GUIDE_DESTS + 内置替换规则，ui/guide-nav.js 收尾和导航）：当前卡是说明书卡时，ui/pipeline.js displayScripts 在显示正则之后
+//     把 AI 输出里单独一行的 [带路:代号]、以及任意位置的短字写法 [带路:代号|跳转]（短字只能是 GUIDE_SHORT_LABELS 里的词；开场白版面里用）
+//     换成 <button data-fk="guide-go" data-go="代号" [data-short]>；卡自带的显示正则（「星卷」两条）先把整条开场白排成版面，带路这一步在它之后；只改显示（原文 / 发送 / 搜索 / 编辑不变），
+//     划线照显示正则的规矩（按钮上的字对不上原文）。点了只导航（openSettings / openPhoneApp / 右侧面板页签），不写存储、不发请求。别的卡不生效。
 // 写入约束：同一个浏览器配置下同时只允许一个标签页写（Web Lock 'smalltalk-writer'），其余标签页只读。
 //   只读时手机里要自己说清楚（2026-12-02）：persist.readOnlyByLock = 只读的原因是「在别处也开着」；state.js readOnlyText() 给一句原因 + 办法，
 //   手机状态栏上有常驻的「只读」标记（phone.js addReadOnlyMark），不靠页面顶上的横幅（窄屏下被手机盖住）。

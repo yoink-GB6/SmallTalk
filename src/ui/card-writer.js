@@ -31,6 +31,7 @@ import {
     applyCardFields, greetingList, setGreetings, filteredIndex, slotOfFiltered, followSlot, applyListOp, fitWithin, AVATAR_MAX_SIDE,
 } from '../card-writer.js';
 import { parseCardScripts, flattenScripts } from '../scripts.js';
+import { isGuideCard } from '../guide-card.js';
 import { onBeforeOp, openBlankCard, switchCard, newChat, refreshGreetingInPlace, chatUntouched, listCards } from './archive.js';   // 循环依赖：只在函数体里调用
 import { closePhoneIfNarrow, phoneNavChanged } from './phone/phone.js';
 import { renderArchiveTab } from './tab-archive.js';                     // 同上
@@ -189,6 +190,8 @@ function buildPage(cardId) {
     const field = (label, hint, ...kids) => h('div', { class: 'cw-field' },
         h('div', { class: 'cw-label' }, label), hint ? h('div', { class: 'dim cw-hint' }, hint) : null, ...kids);
     const root = h('div', { class: 'cw', 'data-card': cardId }, head, why,
+        // 内置的说明书卡（guide-card.js）：网站更新时会被原样换成新版（ui/guide-card.js），只提醒一句，不禁止编辑
+        isGuideCard(state.card) ? h('div', { class: 'dim cw-note', 'data-fk': 'cw-guide-note' }, '这是内置的说明书，网站更新时会被换成新版，在这里的修改不会保留；想要自己的版本请导出后另存一张。') : null,
         field('名字', HINTS.name, name, nameWarn),
         field('头像', HINTS.avatar, h('div', { class: 'row cw-avatar-row' }, img, noImg, pickBtn, dropBtn)),
         field('人设（描述）', HINTS.description, desc),
