@@ -18,7 +18,7 @@
 // UI 模块之间有循环依赖：这个文件顶层不调用任何从兄弟 ui 模块导入的函数。
 
 import { $, h, toast, uid, download, debounce } from './dom.js';
-import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
+import { confirmBox, askChoice } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, save, persist, card, preset, STOPPED_TEXT } from './state.js';
 import { allScripts, macroContext } from './pipeline.js';
 import { renderAll } from './shell.js';
@@ -98,6 +98,54 @@ const deleteScript = guarded(async (list, s) => {
     applyNow(); renderRegexTab();
 });
 
+/**
+ * 三个去处各自"现在能不能放进去"：返回 {origin, title, list, why}，list 是真正存数据的数组（缺就当场建出来，
+ * 只在真要移进去时才建，所以这里返回 get 函数）；why 非空 = 不可选的原因。
+ * 没有当前卡（state.card 为空）/ 用的是内置默认预设（state.preset 为空，那是只读的兜底对象，不能往里写）时不能移进去。
+ */
+function destinations() {
+    return [
+        { origin: 'global', label: '全局', why: '', get: () => state.globalRegex },
+        { origin: 'preset', label: state.preset ? `当前预设（${state.presetName || '未命名'}）` : '当前预设', why: state.preset ? '' : '现在用的是内置默认预设，不能往里放正则',
+            get: () => (state.preset.extensions ??= {}).regex_scripts ??= [] },
+        { origin: 'card', label: state.card ? `当前角色卡（${card().name || '未命名'}）` : '当前角色卡', why: state.card ? '' : '现在没有打开角色卡',
+            get: () => state.card.regexScripts ??= [] },
+    ];
+}
+
+/**
+ * 把一条正则移到另一组：从原数组删掉、追加到目标数组末尾，内容和开关原样带走；id 和目标组里已有的重复就换新的。
+ * 删和加在同一次同步操作里做完（中间没有 await）再存盘一次，不会出现"这边删了那边没加上"。
+ * 弹框开着的时候可能变只读 / 切了卡或预设，所以点了之后重新核对一遍再动手。
+ */
+const moveToGroup = guarded(async (list, s) => {
+    const from = groups().find(g => g.list === list)?.origin;
+    const dests = destinations();
+    const choice = await askChoice({
+        fk: 're-move-dialog', title: `移动正则「${s.scriptName || '(未命名)'}」`,
+        body: [
+            h('p', { class: 'imp-question' }, '移到哪一组？会放在那一组的最后；执行顺序是 全局 → 预设 → 角色卡。'),
+            ...dests.filter(d => d.origin !== from && d.why).map(d => h('p', { class: 'dim', 'data-fk': `re-move-why-${d.origin}` }, `${d.label}：${d.why}`))],
+        buttons: [
+            { text: '取消', value: null, fk: 're-move-cancel' },
+            ...dests.filter(d => d.origin !== from).map(d => ({ text: d.label, value: d.origin, fk: `re-move-to-${d.origin}`, primary: !d.why }))],
+        onOpen: ({ setDisabled }) => { for (const d of dests) if (d.origin !== from && d.why) setDisabled(`re-move-to-${d.origin}`, true); },
+    });
+    if (!choice) return;
+    const why = regexBlocked();
+    if (why) { toast(why, 'error'); renderRegexTab(); return; }
+    const src = groups().find(g => g.list === list);
+    const dest = destinations().find(d => d.origin === choice);
+    if (!src || src.origin === choice || !dest || dest.why || !list.includes(s)) return void toast('角色卡或预设已经换了，这次没有移动', 'error');
+    const target = dest.get();
+    if (target.some(x => x.id === s.id)) s.id = uid();
+    list.splice(list.indexOf(s), 1);
+    target.push(s);
+    openScripts.add(s);
+    applyNow(); renderRegexTab();
+    toast(`已移到${dest.label}`);
+});
+
 // 可多选；每个文件走 importer.js importFiles 里现成的正则导入（cleanRegexList 清洗，算作全局）
 const importRegex = guarded(() => pickAndImportFiles());
 
@@ -111,7 +159,7 @@ const depthText = s => {
 };
 
 /** 一条脚本的行（头部 + 展开后的编辑区） */
-function scriptItem(s, list, i, locked) {
+function scriptItem(s, list, i, locked) {   // 移动按钮在展开后的编辑区里（scriptEditor）
     const open = openScripts.has(s);
     const nameEl = h('span', { class: 'name', 'data-fk': 're-name', title: open ? '点这里收起' : '点这里展开编辑',
         onclick: () => { open ? openScripts.delete(s) : openScripts.add(s); renderRegexTab(); } }, s.scriptName || '(未命名)');
@@ -130,7 +178,7 @@ function scriptItem(s, list, i, locked) {
         h('button', { class: 'ghost', 'data-fk': 're-del', title: '删除这条正则', disabled: locked, onclick: () => deleteScript(list, s) }, '✕'),
     );
     const item = h('div', { class: `pitem re-item ${s.disabled ? 'disabled' : ''}`, 'data-fk': 're-item', 'data-origin': list === state.globalRegex ? 'global' : '' }, head);
-    if (open) item.append(scriptEditor(s, nameEl, errBadge, locked));
+    if (open) item.append(scriptEditor(s, nameEl, errBadge, locked, list));
     return item;
 }
 
@@ -139,7 +187,7 @@ function scriptItem(s, list, i, locked) {
  * findRegex / replaceString / trimStrings / placement / markdownOnly / promptOnly / runOnEdit / substituteRegex / minDepth / maxDepth（外加名字和启用）。
  * disabled 在行头的勾选框上；id 不给改。
  */
-function scriptEditor(s, nameEl, errBadge, locked) {
+function scriptEditor(s, nameEl, errBadge, locked, list) {
     /** 写一个字段：存盘 + 稍后刷新聊天区 / 预览；text = 打字中，不重画本页 */
     const set = (field, value) => { s[field] = value; save(); applyLater(); };
     const msg = h('div', { class: 're-msg', 'data-fk': 're-msg' });
@@ -198,7 +246,8 @@ function scriptEditor(s, nameEl, errBadge, locked) {
                 h('input', { type: 'checkbox', 'data-fk': 're-onedit', disabled: locked, checked: s.runOnEdit === true, onchange: choose(e => { s.runOnEdit = e.target.checked; }) }), '编辑时也运行')),
         h('div', { class: 'dim' }, '试一试'), tryInput, tryOut,
         h('div', { class: 'row' },
-            h('button', { 'data-fk': 're-export', title: '下载成酒馆的正则 JSON（一条一个文件），酒馆里可以直接导入', onclick: () => exportScript(s) }, '导出')),
+            h('button', { 'data-fk': 're-export', title: '下载成酒馆的正则 JSON（一条一个文件），酒馆里可以直接导入', onclick: () => exportScript(s) }, '导出'),
+            h('button', { 'data-fk': 're-move', disabled: locked, title: locked ? regexBlocked() : '移到全局 / 当前预设 / 当前角色卡（放在那一组的最后）', onclick: () => moveToGroup(list, s) }, '移到…')),
     );
     paint();
     return body;

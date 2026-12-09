@@ -953,9 +953,9 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
   color: var(--dim); background: color-mix(in srgb, var(--bg) 82%, transparent); border-radius: 9px;
 }
 /* 划线的底色：和聊天里的划线同一套变量（style.css 里每个主题各定义了 --hl-bg / --hl-line / --hl-flash-bg）；名字和聊天的 st-hl 分开 */
-::highlight(rd-hl) { background-color: var(--hl-bg); }
-::highlight(rd-hl-note) { text-decoration: underline; text-decoration-color: var(--hl-line); text-decoration-thickness: 2px; text-underline-offset: 3px; }
-::highlight(rd-hl-flash) { background-color: var(--hl-flash-bg); }
+::highlight(rd-hl) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+::highlight(rd-hl-note) { text-decoration: underline double var(--hl-line); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+::highlight(rd-hl-flash) { background-color: var(--hl-flash-bg); text-decoration: underline solid var(--hl-line); text-decoration-thickness: 4px; }
 
 /* 目录：盖在阅读画面上 */
 .rd-toc { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; background: var(--bg); }

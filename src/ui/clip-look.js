@@ -157,7 +157,7 @@ function renderFloor(chatId, data, floor) {
 let varsCache = null;
 const FALLBACK_VARS = ['--text', '--dim', '--accent', '--accent-text', '--bg', '--bg-chat', '--bg-image-chat', '--bg-image-repeat', '--bg-image-size',
     '--panel', '--panel-2', '--line', '--bot-bg', '--user-bg', '--font-chat', '--font-ui', '--font-mono', '--font-size-base', '--line-height-base',
-    '--font-size-sm', '--radius-message', '--radius-control', '--shadow-card', '--border-width', '--hl-bg', ...THEME_ALIAS_VARS];
+    '--font-size-sm', '--radius-message', '--radius-control', '--shadow-card', '--border-width', '--hl-line',...THEME_ALIAS_VARS];
 function rootVarsFor(host) {
     if (varsCache) return varsCache;
     const root = getComputedStyle(document.documentElement), here = getComputedStyle(host);
