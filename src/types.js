@@ -639,7 +639,7 @@ export {};
 //   ChatRecord.greeting       {index, text, vars}：这个存档是用哪条开场白建的，用来判断它是否「没动过」
 //
 // 草稿（「还没存档的新对话」，2026-12-08 用户定：看开场白不存档，发了消息才存档）：
-//   - 什么时候进草稿：点「新对话」/ 换开场白（archive.js newChat）、刚导入 / 新建一张卡（addCard）、打开一张一个存档都没有的卡（activateCard，
+//   - 什么时候进草稿：点「新对话」（archive.js newChat）、刚导入 / 新建一张卡（addCard）、打开一张一个存档都没有的卡（activateCard，
 //     包括启动、切卡、备份恢复后的落点）、删掉了当前卡的最后一个存档（deleteCurrentChat）。
 //   - 运行时：persist.draft = true（只在内存里，state.js）；state.card / chat / variables 照常是「当前卡的当前聊天」（形状不变），
 //     persist.chatId 是【将来建档时用的那个 id】（进草稿时就生成，建档前后不变：脚本 getCurrentChatId、随机宏的种子都对得上），
@@ -657,6 +657,15 @@ export {};
 //   - 酒馆事件：进草稿时照新对话发（CHAT_CHANGED、CHAT_CREATED、first_message）；建档时不再发。
 //   - 以前点「新对话」留下的、只有开场白没动过的旧存档照旧是普通存档，不自动删。
 //   - 人设（ChatRecord.personaId）：草稿里换人设不算动过、不建档；建档时记下那一刻的人设。进草稿时人设不动（新存档没有记录）。
+//   - 换开场白（2026-12-09 起，照酒馆「第 0 楼的 swipe 就是开场白」）：开场白那一楼左下角的翻页「◀ 2/5 ▶」（chat.js updateSwipeControls，
+//     data-fk greet-prev / greet-next / greet-count；两头绕回，同酒馆 PRISTINE_GREETING），只在 archive.js greetingPager 说该翻时出现：
+//     聊天只有开场白一楼、是草稿且 draftPristine，或者是上面那种没动过的旧存档（untouched），卡有 2 个以上开场白。聊过的存档没有（换开场白就点「新对话」）。
+//     翻页 = chat.js setGreetingAt：原地换第 0 楼（宏替换 → 永久正则，局部变量不清），同时把 greeting 基线换成新的（markGreeting），发 MESSAGE_SWIPED(0)；
+//     草稿翻多少次都还是同一个草稿（id 不变、不发 CHAT_CHANGED、不建档），旧存档原地改第 0 楼、不另开存档。前端卡 setChatMessages({message_id: 0, swipe_id})
+//     在这两种状态下走同一个函数；草稿里前端卡 / 脚本用 setChatMessages 改写第 0 楼文字也把基线跟着换（算「显示开场白」的一部分，不建档）——
+//     以前这两条都会让第 0 楼和基线对不上，一换就建档（用户反馈的「只是换开场白就多出存档」）。刷新后草稿没了，回到第一个开场白。
+//     以前「存档」页的开场白下拉框 #greeting-select 去掉了：节点还在 index.html 里（一直 hidden、没有选项，读它的地方都当第一个开场白）。
+//     脚本副本里第 0 楼的 swipe_id / swipes（script-sync.js mirrorMessage）仍按「这一楼没有候选」给 0 / [当前文字]，没跟着翻页。
 //
 // 分支（每楼操作按钮里的「分支」，archive.js branchChat；酒馆 bookmarks.js branchChat）：当前存档第 0..i 楼深拷贝成同一张卡下的新真存档（不是草稿）并切过去，原存档不动，
 //   名字「<原名> 分支」（重名加 (2)…；酒馆是「- Branch #N」）。消息整条带（候选、隐藏、楼层变量、记忆字段）；作者注释 / personaId / greeting / stHeader 原样带
@@ -943,6 +952,8 @@ export {};
  *     只看这一楼当时那个候选上的端点。入口：ui/chat.js applyMessageEdit（编辑、拼装页就地改）、ui/frame-host.js setChatMessages（含换开场白）
  *     → state.js highlightsAfterEdit。
  *   删楼：任一端在被删的楼里 → 删掉；其余的挪楼号。入口：chat.js deleteFrom（截断）、generateReply 失败时删占位、frame-host.js deleteChatMessages。
+ *     界面上的「✕」（deleteFrom）2026-12-09 起每次都先弹页内确认框（只删最后一楼也问：「删除这一楼（第 N 楼）」/「删除第 i 楼到第 j 楼（共 n 楼）」，
+ *     写明删了不能恢复、划线和记忆摘要一起删）；点确定后重新核对（存档没换、楼数和第 i 楼没变、没在生成 / 恢复、不是只读 / 停止保存）才删。
  *   换候选 / 重新生成：不动，按 swipe 号决定显示哪些（visibleHighlights：两端的候选都正好是现在显示的才显示）。
  *   原地换开场白（startChat）：当前存档的划线清空；开场白上划过线的存档不再算「没动过」（archive.js untouched），会新开存档。
  *   摘抄页删除 / 改备注（2026-11-28，可以跨存档、跨卡）：唯一入口 archive.js editHighlightsAcross(edits)，edits = [{cardId, chatId, remove?: id[], notes?: {id: 备注}}]
@@ -2997,7 +3008,8 @@ export {};
 //       不发任何额外请求、不新做摘要；没有摘要 = 不带（选择那里一行小字说明）。第一条 system 和历史逐字节不变（提示缓存）。
 //     读存档（phone-gen.js linkedMemoryFor，只在发请求 / 打开拼装 / 在选择里点选时读，只读）：当前开着的存档用 state.chat，别的 store.get(chatKey) 读上次落盘的。
 //       记的存档不在了（记录读出来是空的）= 当作没关联，phonePromptFor 顺手 setSessionOptions({rpChat: null}) 清掉；读存储出错不清。
-//     恢复备份（phone-backup.js planPhoneImport）：只有卡 id 的映射、没有存档 id 的映射——卡换算成了别的 id = 去掉 rpChat；卡还是同一个 id = 留着（存档 id 随机，对不上就按上一条清掉）。
+//     恢复备份：planBackupImport 把每张卡的存档 id 映射汇总成 maps.chats（'备份卡id\n备份存档id' → {cardId, chatId} 导入后的；判重复的指向本机已有那个），
+//       ui/backup.js 当 chatIdMap 传给 planPhoneImport：新加进来的私聊按它换算 rpChat；不在映射里（存档没进备份 / 被跳过）或换算后的卡对不上 = 去掉。本机已有的会话不动。
 //
 // ■ F4. 拍一拍（2026-12-09，彩蛋；纯函数在 phone-pat.js）
 //   PhoneMessage.pat?       {from: 'me'|卡id, to: 'me'|卡id, suffix?: string}，恰好一边是 'me'；只在 role 'system' 上认，坏了 = 普通灰字。content = 写入那一刻的显示文字（给旧页面）。

@@ -1,7 +1,7 @@
 // 页面骨架的渲染：顶栏、检查器（按当前标签分发到各页）、renderAll。
 
-import { $, h } from './dom.js';
-import { state, ui, card, save } from './state.js';
+import { $ } from './dom.js';
+import { state, ui, save } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { renderChat } from './chat.js';
 import { renderPromptTab } from './tab-prompt.js';
@@ -22,7 +22,6 @@ import { reconcileScripts } from './script-host.js';
 // ───────────────────────────── 顶栏与总渲染 ─────────────────────────────
 
 export function renderTopbar() {
-    const c = card();
     // 「我叫」输入框在「人设」页、「手动模式」勾选框在手机的 Settings 里（index.html 里都是常驻的，不随页签重画）；这里只负责把值同步进去。
     // 正在输入时不覆盖：后台触发的 renderAll 会把用户打到一半的名字冲掉
     const nameInput = $('#persona-name');
@@ -36,12 +35,9 @@ export function renderTopbar() {
             state.chatModel = ref; save(); refreshHealth(); renderInspector();
         } });
     paintChatWarn();   // 顶栏上那个只在有问题时出现的小告警
-    const greetings = [c.firstMes, ...c.alternateGreetings].filter(Boolean);
-    const sel = $('#greeting-select');
-    sel.hidden = greetings.length < 2;
-    const keep = sel.value;   // 重建选项后保持刚才选中的开场白
-    sel.replaceChildren(...greetings.map((g, i) => h('option', { value: i }, `开场白 ${i + 1}`)));
-    if (keep && Number(keep) < greetings.length) sel.value = keep;
+    // 换开场白改成在开场白那一楼上翻页（chat.js updateSwipeControls / setGreetingAt，2026-12-09）。以前的下拉框 #greeting-select
+    // 节点还留在 index.html 里（tab-archive.js 的「新对话」、写卡页、app.js 还按 id 读它），但一直藏着、没有选项：读到的值是 ''，
+    // 那几处都当第一个开场白。别再往里填选项。
 }
 
 /** 顶栏里的「手动」徽标：手动模式开着才显示，免得用户忘了自己开过 */

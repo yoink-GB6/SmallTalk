@@ -22,7 +22,8 @@ import { substitute } from '../macros.js';
 import { $, toast, safeJson } from './dom.js';
 import { state, ui, card, save, persist, cardVarsReady, setCardVarsField, highlightsAfterEdit, highlightsAfterDelete } from './state.js';
 import { macroContext, permanentRegex, refreshPreview } from './pipeline.js';
-import { generateReply, scrollChatToEnd, chatWriteBlocked, fitInput } from './chat.js';   // chatWriteBlocked：只在函数体里调用（循环依赖）
+import { generateReply, scrollChatToEnd, chatWriteBlocked, fitInput, setGreetingAt } from './chat.js';   // chatWriteBlocked / setGreetingAt：只在函数体里调用（循环依赖）
+import { greetingPager } from './archive.js';   // 循环依赖（archive.js 经 chat.js 导入本文件）：只在函数体里调用
 import { renderAll, renderInspector } from './shell.js';
 import { renderMiscLog } from './tab-misc.js';
 import { ensureMemories } from './memory.js';   // 循环依赖（memory.js 经 pipeline.js 间接导入本文件）：只在函数体里调用
@@ -304,8 +305,12 @@ const hostImpl = {
             // 原文真的变了：和手动编辑同一条规则（2026-11-29）——外置记忆不作废、不重压、不发请求，
             // 这一轮已经压好的话只打「原文改过」（memory-fold.js markTurnEdited）。所以也不用 ensureMemories：没有哪一轮因此变成待压缩
             if (typeof u.message === 'string') {
+                // 草稿（还没存档的新对话）里只有开场白一楼、前端卡 / 脚本改写它：算卡「显示开场白」的一部分（和一打开就写变量一样不算动过），
+                // 基线跟着换成新文字，不因此建档（2026-12-09；用户反馈过「只是看开场白就多出存档」）。界面上的「编辑」不走这里，照旧算动过
+                const draftGreeting = i === 0 && persist.draft && greetingPager(1) !== null;
                 // 划线跟着平移 / 删掉，和界面上的编辑同一条规则（state.js highlightsAfterEdit）
                 if (m.content !== u.message) { const before = m.content; m.content = u.message; markTurnEdited(state.chat, i); highlightsAfterEdit(i, before, m.content); }
+                if (draftGreeting && persist.chatMeta.greeting) persist.chatMeta.greeting.text = m.content;
                 ui.rendered.delete(i);
             }
             // data = 这一楼当前候选的楼层变量（整张换掉；酒馆助手 setChatMessages 也是整张换）。不碰原文，所以不作废记忆
@@ -315,16 +320,21 @@ const hostImpl = {
                     if (r.ok) setMessageVars(m, r.value); else hostLog(ctx, 'warn', `setChatMessages：第 ${i} 楼的 data 没有写入（${r.error}）`);
                 } else hostLog(ctx, 'warn', `setChatMessages：第 ${i} 楼的 data 不是对象，没有写入`);
             }
-            // 酒馆里第 0 楼的 swipe 就是各个开场白；卡片首页的「选开场白」按钮走的是这条路
+            // 酒馆里第 0 楼的 swipe 就是各个开场白；卡片首页的「选开场白」按钮走的是这条路。swipe_id 的数法和开场白翻页一样（过滤掉空开场白后的下标）
             if (i === 0 && Number.isInteger(u.swipe_id)) {
                 const c = card();
                 const greeting = [c.firstMes, ...c.alternateGreetings].filter(Boolean)[u.swipe_id];
                 if (greeting != null) {
-                    const text = permanentRegex(substitute(greeting, macroContext([], state.variables)), 'assistant');
-                    // 换开场白也是「脚本改原文」：同上，只打「原文改过」
-                    if (m.content !== text) { const before = m.content; m.content = text; markTurnEdited(state.chat, 0); highlightsAfterEdit(0, before, text); }
-                    ui.rendered.delete(0);
-                    $('#greeting-select').value = String(u.swipe_id);
+                    if (greetingPager(1)) {
+                        // 草稿 / 没动过的旧存档：和点开场白翻页完全一样（chat.js setGreetingAt：原地换第 0 楼并换掉「没动过」的基线，
+                        // 翻页上的「2/5」跟着变）。以前这里当「脚本改原文」处理，草稿的第 0 楼和基线对不上 → 一换就建了档（2026-12-09 查到的）
+                        setGreetingAt(u.swipe_id);
+                    } else {
+                        const text = permanentRegex(substitute(greeting, macroContext([], state.variables)), 'assistant');
+                        // 聊过的存档里换开场白是「脚本改原文」：同上，只打「原文改过」
+                        if (m.content !== text) { const before = m.content; m.content = text; markTurnEdited(state.chat, 0); highlightsAfterEdit(0, before, text); }
+                        ui.rendered.delete(0);
+                    }
                 }
             }
         }

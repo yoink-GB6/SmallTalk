@@ -1652,6 +1652,15 @@ html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-i
        卡片层最亮处 ≈ #1b425b：正文 9.0:1、次要 4.3:1（只在流光扫过左上角那一瞬）、强调 4.5:1。 */
 @property --gum-sheen { syntax: "<percentage>"; inherits: false; initial-value: -40%; }
 @keyframes gum-holo-sheen { 0% { --gum-sheen: -40%; } 30% { --gum-sheen: 140%; } 100% { --gum-sheen: 140%; } }
+/* 流光动的是自定义属性，只能在主线程每帧重算样式，所以看不见的面板要停（display:none 的本来就不跑，这里管的是"只是被移出屏幕 / 被盖住"的）：
+   · 窄屏抽屉收起时 #inspector 只是 translateX(100%) + visibility:hidden，动画照跑 → 没开抽屉就停；
+   · 窄屏手机铺满全屏（#phone[data-open="1"]）时，底下的 #inspector 完全看不到 → 也停（只停它；弹框 / 提示条 z-index 比手机高，仍看得见，不动）。 */
+@media (max-width: 900px) {
+  :root[data-theme="bubblegum"] body:not(.drawer-open) #inspector:not(#gm-x),
+  :root[data-theme="bubblegum"] body:has(#phone[data-open="1"]) #inspector:not(#gm-x) { animation: none; }
+}
+/* 首次指引没打开时（.fr-guide[hidden]）里面的卡不跑 */
+:root[data-theme="bubblegum"] .fr-guide[hidden] .pop:not(#gm-x) { animation: none; }
 /* 小的几种（菜单、提示条、工具条、小条）：角标短一点（尺寸列表要和上面的层数一一对上：8 条角标、扫描线、渐变三层、底色） */
 :root[data-theme="bubblegum"] :is(.mp-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .mu-bar):not(#gm-x) {
   background-size: 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, auto, auto, auto, auto, auto, auto;

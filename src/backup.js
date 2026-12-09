@@ -974,7 +974,9 @@ export function planBackupImport(backup, existing, { newId, now, fresh = false, 
     const out = { cards: [], chats: [], presets: [], indexes: [], merges: [], highlightMerges: [], cardvars: [], cardvarsMerges: [], global: null, settingsApplied: summary.settingsApplied, target: null, summary,
         // 手机会话里的卡引用要跟着换算（phone-backup.js planPhoneImport）：cards = 备份里的卡 id → 本机的卡 id（新建的卡是新 id，判重并进的是本机那张）。
         // （以前还有 personas 给会话的 personaId 换算用；personaId 2026-11-29 作废，这张表只有手机在用，一并去掉了）
-        maps: { cards: new Map() } };
+        // chats（2026-12-09）：'备份里的卡 id\n备份里的存档 id' → {cardId: 导入后的卡 id, chatId: 导入后的存档 id}（重复的指向本机已有的那个）；
+        // 就是下面每张卡的 chatMap 汇总，给手机私聊的「关联存档」（PhoneSession.rpChat）换算用。键带卡 id：不同卡的存档 id 理论上不该撞，带上更稳
+        maps: { cards: new Map(), chats: new Map() } };
     const ex = { cards: existing?.cards ?? [], chats: existing?.chats ?? [], presets: existing?.presets ?? [] };
 
     // ── 预设 ──
@@ -1136,6 +1138,8 @@ export function planBackupImport(backup, existing, { newId, now, fresh = false, 
             }
             summary.chatsAdded++;
         });
+        // 这张卡的存档 id 映射交出去（out.maps.chats，只是汇总，不影响上面的判重 / 合并）
+        if (typeof src.id === 'string' && src.id !== '') for (const [from, to] of chatMap) if (!out.maps.chats.has(`${src.id}\n${from}`)) out.maps.chats.set(`${src.id}\n${from}`, { cardId: target.id, chatId: to });
         // 新卡停在哪个存档：备份里它原来停的那个（映射成新 id）；那个坏了 / 没导出就退到最近更新的
         const active = chatMap.get(src.activeChatId) ?? latest?.id ?? null;
         if (newCard) newCard.activeChatId = active;

@@ -374,7 +374,7 @@ export function unionStickers(mine, images, theirs, { newId, now }) {
  * @param {{record: Object|null, sessions: Object[], images: Map<string, Object>}} local   本机的（phoneEntriesFrom 的结果；空浏览器传空的）
  * @param {{newId: () => string, now: Date, fresh?: boolean, applyWallpaper?: boolean, applyProfile?: boolean, applyChatSettings?: boolean, cardIdMap?: Map<string, string>}} deps
  *        fresh：空浏览器（壁纸、个人资料、聊天规则和全局默认预设直接用备份的）；applyWallpaper / applyProfile / applyChatSettings：已有数据时问话答了「是」（ui/backup.js 三个都传同一个回答）；
- *        cardIdMap：planBackupImport 的 maps.cards（备份里的卡 id → 本机的卡 id）
+ *        cardIdMap：planBackupImport 的 maps.cards（备份里的卡 id → 本机的卡 id）；chatIdMap：maps.chats（存档 id 的换算，见函数开头）
  * @returns {{
  *   record: Object|null,        要写的新 'phone' 记录（null = 不用写）
  *   sessions: Object[],         新会话（新 id）
@@ -388,7 +388,8 @@ export function unionStickers(mine, images, theirs, { newId, now }) {
  *   summary: Object,
  * }}
  */
-export function planPhoneImport(backupPhone, local, { newId, now, fresh = false, applyWallpaper = false, applyProfile = false, applyChatSettings = false, cardIdMap = new Map() }) {
+export function planPhoneImport(backupPhone, local, { newId, now, fresh = false, applyWallpaper = false, applyProfile = false, applyChatSettings = false, cardIdMap = new Map(), chatIdMap = new Map() }) {
+    // chatIdMap（2026-12-09）：planBackupImport 的 maps.chats（'备份里的卡 id\n备份里的存档 id' → {cardId, chatId} 导入后的），给私聊的 rpChat 换算
     const summary = { sessionsAdded: 0, sessionsDup: 0, favMerged: 0, presetsAdded: 0, presetsDup: 0, stickersAdded: 0, stickersDup: 0,
         stickersOmitted: false, photosAdded: 0, photosMissing: 0, photosFilled: 0, photosOmitted: false, wallpaperApplied: [], profileApplied: false, chatSettingsApplied: false, renamed: [], skipped: [], moments: null, calendarAdded: 0, calendarDup: 0 };
     const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, moments: null, calendar: null, summary };
@@ -596,10 +597,13 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         // 「已处理到」从恢复那一刻起（handledUntil = now）：恢复进来的数据不触发任何请求
         if (rec.appointments) { if (!isGroupChat(rec) && rec.cards.length === 1) legacyEvents.push(...legacyToEvents(rec, rec.cards[0], newId, nowMs)); delete rec.appointments; }
         rec.handledUntil = nowMs;
-        // 关联的 RP 存档（2026-12-09，phone-link.js）：存档 id 在恢复时可能换了，而这里只有卡 id 的映射（planBackupImport 没有导出存档 id 的映射）。
-        // 卡换算成了别的 id（新建的卡，存档也都是新 id）= 换算不了，去掉；卡还是同一个 id（恢复到原来那台、卡判成同一张）= 留着——
-        // 存档 id 是随机的，对不上任何存档时发请求那一刻当作没关联并清掉，不会指到别人的存档上
-        if (rec.rpChat && (isGroupChat(rec) || mapCard(s.cards[0]) !== s.cards[0])) delete rec.rpChat;
+        // 关联的 RP 存档（2026-12-09，phone-link.js）：恢复时新增的存档都换了新 id，按 chatIdMap 换算（被判重复的存档映射到本机已有的那个）。
+        // 不在映射里（那个存档没进备份 / 被跳过）或换算后的存档不属于这个会话换算后的那张卡 = 去掉。本机已有的会话（上面判重命中的）不走这里，它的 rpChat 不动
+        if (rec.rpChat) {
+            const hit = !isGroupChat(rec) ? chatIdMap.get(`${s.cards[0]}\n${s.rpChat}`) : null;
+            if (hit && hit.cardId === rec.cards[0] && isNonEmptyStr(hit.chatId)) rec.rpChat = hit.chatId;
+            else delete rec.rpChat;
+        }
         // 角色的聊天头像（2026-11-29）：另给一个新图片 id；备份里没带这张图（没勾图片 / 图丢了）→ 去掉聊天头像（回到角色卡的头像）
         if (s.chatAvatar) {
             const img = photoData.get(s.chatAvatar.img);

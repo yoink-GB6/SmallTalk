@@ -645,8 +645,10 @@ export function ensureCardRecord() {
  *   - 没有划线、没有作者注释（这两样是存档级的，挂在 chatMeta 上）。
  * 局部变量【不算】：很多卡的脚本 / 前端卡一打开就写变量，算的话这类卡一打开就建档，草稿等于没有。
  * 变量照旧在内存里，建档时随存档一起落盘；没建档就离开 / 刷新，下次打开时脚本会重新初始化（换卡、切存档时本来也是这样）。
+ * 换开场白（chat.js setGreetingAt：开场白那一楼上的翻页、前端卡的 setChatMessages({message_id: 0, swipe_id})）会把基线一起换掉，
+ * 所以翻多少次都还是草稿。也给 archive.js greetingPager 用（草稿上显不显示开场白翻页）。
  */
-function draftPristine() {
+export function draftPristine() {
     const meta = persist.chatMeta;
     if (!meta) return true;
     if (meta.highlights?.length || meta.authorNote) return false;

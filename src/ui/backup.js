@@ -1079,7 +1079,7 @@ async function doImport(backup, { applySettings, fresh }) {
         // 快照里的手机数据就是本机的（恢复期间手机的写入一律被拒：patchPhone 看 persist.paused，phone-store.js 看 restoreActive）
         const phoneLocal = phoneEntriesFrom(snapshot);
         const pp = planPhoneImport(backup.phone, phoneLocal, { newId: uid, now: new Date(), fresh, applyWallpaper: applySettings,
-            applyProfile: applySettings, applyChatSettings: applySettings, cardIdMap: plan.maps.cards });
+            applyProfile: applySettings, applyChatSettings: applySettings, cardIdMap: plan.maps.cards, chatIdMap: plan.maps.chats });
         plan.summary.phone = pp.summary;
         plan.summary.renamed.push(...pp.summary.renamed);
         plan.summary.skipped.push(...pp.summary.skipped);

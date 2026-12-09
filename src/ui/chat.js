@@ -13,7 +13,7 @@ import { ensureMemories, renderMemoryIfActive } from './memory.js';
 import { invalidateTurnAt, markTurnEdited, turnReplyIndex, isHidden, setHidden, invalidateBeforeTruncate } from '../memory-fold.js';
 import { restoreActive } from './backup.js';   // 循环依赖（backup.js 经 archive.js 间接导入本文件）：只在函数体里调用
 import { frameHostFor } from './frame-host.js';
-import { branchChat } from './archive.js';   // 循环依赖（archive.js 导入本文件）：只在函数体里调用
+import { branchChat, greetingPager, noteGreetingFlip } from './archive.js';   // 循环依赖（archive.js 导入本文件）：只在函数体里调用
 import { readSwipes, swipeTarget, selectSwipe, appendSwipe, ensureSwipes, syncSwipeSlot } from '../chatfile.js';
 import { renderAll } from './shell.js';
 import { chatChanged } from './chat-search.js';
@@ -95,10 +95,11 @@ export function renderChat() {
                 // 脚注行：左边「重新生成」（只在最后一楼显示）和候选箭头，右边是这一楼的操作按钮（编辑 / 隐藏 / 隐藏至此 / 删除；原来在名字那一行的右侧，2026-12 挪下来）
                 h('div', { class: 'mes_foot' },
                     h('button', { class: 'ghost mes_regen', 'data-fk': 'mes-regen', type: 'button', title: '重新生成', 'aria-label': '重新生成', hidden: true, onclick: () => regenerate(i, epoch) }, '↻'),
+                    // 候选切换。第 0 楼在「只有开场白、还没动过」时它变成开场白翻页（updateSwipeControls 换 data-fk / 文字，swipe() 转给 flipGreeting）
                     h('div', { class: 'mes_swipes', hidden: true },
-                        h('button', { class: 'ghost swipe_left', title: '上一个候选（第一个时绕回最后一个）', onclick: () => swipe(i, -1, epoch) }, '◀'),
-                        h('span', { class: 'swipes_counter swipes-counter' }),
-                        h('button', { class: 'ghost swipe_right', title: '下一个候选', onclick: () => swipe(i, 1, epoch) }, '▶'),
+                        h('button', { class: 'ghost swipe_left', type: 'button', title: '上一个候选（第一个时绕回最后一个）', 'aria-label': '上一个候选', onclick: () => swipe(i, -1, epoch) }, '◀'),
+                        h('span', { class: 'swipes_counter swipes-counter', 'aria-live': 'polite' }),
+                        h('button', { class: 'ghost swipe_right', type: 'button', title: '下一个候选', 'aria-label': '下一个候选', onclick: () => swipe(i, 1, epoch) }, '▶'),
                     ),
                     h('span', { class: 'mes_actions mes_buttons' },
                         h('button', { class: 'ghost mes_ico_btn', type: 'button', title: '编辑', 'aria-label': '编辑', onclick: () => editMessage(i, epoch) }, icon('mes-edit')),
@@ -106,7 +107,7 @@ export function renderChat() {
                         // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
                         h('button', { class: 'ghost mes_ico_btn mes_hide_btn', type: 'button', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }, icon('mes-unhide')),
                         h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-hide-upto', title: '隐藏以上所有：隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）', 'aria-label': '隐藏以上所有', onclick: () => hideUpTo(i, epoch) }, icon('mes-hide-upto')),
-                        h('button', { class: 'ghost', title: '删除这一楼及之后', onclick: () => deleteFrom(i, epoch) }, '✕'),
+                        h('button', { class: 'ghost', type: 'button', 'data-fk': 'mes-del', title: '删除这一楼及之后（会先确认）', 'aria-label': '删除这一楼及之后', onclick: () => deleteFrom(i, epoch) }, '✕'),
                     ),
                 ),
             ));
@@ -415,19 +416,25 @@ export function editMessage(i, epoch = persist.epoch) {
  *   - 删一条回复：只删它和它之后的；它前面的用户输入留着，可以直接点「重新生成」；
  *   - 剩下的楼都在 i 之前，每一轮都完整，没有哪条剩下的摘要需要作废（memory-fold.js invalidateAfterDelete 的注释）。
  * 前端卡能调用的 deleteChatMessages 是任意单删，那边另有作废规则（frame-host.js）。
+ * 每次都先弹页内确认框（2026-12-09 起只删最后一楼也问：删了找不回来，划线和记忆摘要一起没）；取消 / Esc / 后退 = 什么都不做。
+ * 确认框开着的时候什么都可能变（切存档、开始生成、前端卡加删楼、标签页变只读 / 停止保存、开始恢复备份）：点确定后按现在的状态重新核对一遍再删。
  */
 export async function deleteFrom(i, epoch) {
-    if (ui.busy || !stillCurrent(epoch)) return;
+    if (!stillCurrent(epoch) || !state.chat[i]) return;
+    const why = chatWriteBlocked(epoch, '删除楼层');
+    if (why) return void toast(why, 'error');
     const n = state.chat.length - i;
-    // 删的是用户输入、后面还有这一轮的回复时，把「回复也会一起删掉」说出来（只删最后一楼时照旧不问）
-    const reply = state.chat[i]?.role !== 'assistant' && turnReplyIndex(state.chat, i) > i;
-    if (n > 1) {
-        const target = state.chat[i];
-        if (!await confirmBox(`删除第 ${i} 楼及之后共 ${n} 楼？${reply ? '\n这一轮的回复（连同它的候选和记忆摘要）也会一起删掉。' : ''}`, { title: '删除楼层', ok: '删除', danger: true })) return;
-        // 确认框开着的时候可能切了存档 / 开始生成 / 前端卡或脚本加删了楼：楼数或第 i 楼变了就不删（确认的是「这 n 楼」），让用户重新点
-        if (ui.busy || !stillCurrent(epoch)) return;
-        if (state.chat[i] !== target || state.chat.length - i !== n) return void toast('聊天记录在确认的时候变了，这次没有删除，请重新点一次', 'error');
-    }
+    const target = state.chat[i];
+    // 删的是用户输入、后面还有这一轮的回复时，把「回复也会一起删掉」说出来
+    const reply = target.role !== 'assistant' && turnReplyIndex(state.chat, i) > i;
+    const what = n === 1 ? `删除这一楼（第 ${i} 楼）？` : `删除第 ${i} 楼到第 ${i + n - 1} 楼（共 ${n} 楼）？`;
+    const body = `${what}\n删了不能恢复，这几楼上的划线和记忆摘要也会一起删掉。${reply ? '\n这一轮的回复（连同它的候选）也在里面。' : ''}`;
+    if (!await confirmBox(body, { title: n === 1 ? '删除这一楼' : '删除楼层', ok: '删除', danger: true })) return;
+    // 重新核对：还是同一个存档、没在切换 / 生成 / 恢复、不是只读 / 停止保存；楼数或第 i 楼变了就不删（确认的是「这 n 楼」），让用户重新点
+    if (!stillCurrent(epoch)) return void toast('存档已经换了，这次没有删除', 'error');
+    const again = chatWriteBlocked(epoch, '删除楼层');
+    if (again) return void toast(again, 'error');
+    if (state.chat[i] !== target || state.chat.length - i !== n) return void toast('聊天记录在确认的时候变了，这次没有删除，请重新点一次', 'error');
     // 外置记忆的合并段被切进了覆盖范围（锚在被删的楼里）：这一段作废，留下的那几轮回到待压缩（memory-fold.js 文件头「合并段」）
     if (invalidateBeforeTruncate(state.chat, i)) setTimeout(ensureMemories, 0);
     highlightsAfterTruncate(i);   // 任一端落在被删的楼里的划线整条删掉（跨楼只删掉一半的也删）
@@ -699,7 +706,8 @@ export function swipedTurn(msg) {
 /**
  * 这一楼能不能滑：酒馆 isMessageSwipeable（~9183）——最后一楼、不是用户消息。我们另外有两处收紧：
  *   - 只认 assistant（旁白 system 不滑，酒馆里旁白也能滑出一条角色回复，那个行为很怪，不照搬）；
- *   - 第 0 楼（开场白）不滑：酒馆里开场白的 swipe 是「备选开场白」，我们用 #greeting-select 处理，不在这里。
+ *   - 第 0 楼（开场白）不按候选滑：酒馆里开场白的 swipe 是「备选开场白」，我们在同一个位置画开场白翻页（greetingPager / flipGreeting），
+ *     不往这一楼存 swipes。
  */
 export function canSwipe(i) {
     const msg = state.chat[i];
@@ -715,8 +723,28 @@ function updateSwipeControls(row, i) {
     if (!box) return;
     const idle = !ui.busy && !row.classList.contains('editing');
     const msg = state.chat[i];
-    // 「重新生成」：最后一楼的 AI 回复（第 0 楼开场白不算，换开场白用 #greeting-select）或最后一楼的用户输入（失败后重试）
+    // 「重新生成」：最后一楼的 AI 回复（第 0 楼开场白不算，它的位置给开场白翻页）或最后一楼的用户输入（失败后重试）
     $('.mes_regen', row).hidden = !(idle && i === state.chat.length - 1 && msg && ((msg.role === 'assistant' && i > 0 && !isHidden(msg)) || msg.role === 'user'));   // 隐藏的回复不给重新生成（先取消隐藏）
+    const left = $('.swipe_left', box), right = $('.swipe_right', box), counter = $('.swipes_counter', box);
+    // 开场白翻页（第 0 楼、聊天只有它、草稿或没动过的旧存档、卡有两个以上开场白；规矩在 archive.js greetingPager）：
+    // 两头绕回（酒馆 PRISTINE_GREETING），箭头常显。用同一组按钮，只换 data-fk / 说明文字，样子和位置和候选切换一样
+    const pager = i === 0 && idle ? greetingPager() : null;
+    box.classList.toggle('mes_greet_pager', !!pager);
+    const fk = (el, v) => { if (v) el.dataset.fk = v; else delete el.dataset.fk; };
+    fk(left, pager && 'greet-prev'); fk(right, pager && 'greet-next'); fk(counter, pager && 'greet-count');
+    if (pager) {
+        box.hidden = false;
+        left.hidden = right.hidden = counter.hidden = false;
+        left.disabled = right.disabled = false;
+        left.title = '上一个开场白（第一个时绕回最后一个）'; left.setAttribute('aria-label', '上一个开场白');
+        right.title = '下一个开场白（最后一个时绕回第一个）'; right.setAttribute('aria-label', '下一个开场白');
+        counter.textContent = `${pager.index + 1}/${pager.count}`;
+        counter.title = `开场白 ${pager.index + 1} / ${pager.count}：翻页只是换着看，发出第一条消息时才存成存档`;
+        return;
+    }
+    left.title = '上一个候选（第一个时绕回最后一个）'; left.setAttribute('aria-label', '上一个候选');
+    right.setAttribute('aria-label', '下一个候选');
+    counter.removeAttribute('title');
     const show = canSwipe(i) && idle;
     box.hidden = !show;
     if (!show) return;
@@ -726,12 +754,56 @@ function updateSwipeControls(row, i) {
     // 箭头只在候选多于一个时显示（refreshSwipeButtons：swipes_visible 要 hasSwipes，last_swipe 只给 REGENERATE）
     const hid = isHidden(state.chat[i]);
     if (n <= 1) { box.hidden = true; return; }
-    const right = $('.swipe_right', box);
     right.title = hid ? '下一个候选（这一楼已隐藏：到最后一个时绕回第一个）' : '下一个候选';
     right.disabled = !hid && id >= n - 1;   // 隐藏的楼到头绕回第一个；其余到头就停
-    $('.swipe_left', box).hidden = n <= 1;
-    $('.swipes_counter', box).hidden = n <= 1;
-    $('.swipes_counter', box).textContent = `${id + 1}/${n}`;
+    left.disabled = false;
+    left.hidden = n <= 1;
+    counter.hidden = n <= 1;
+    counter.textContent = `${id + 1}/${n}`;
+}
+
+/**
+ * 开场白翻页的一下（第 0 楼的 ◀ ▶，swipe() 转过来）。dir = -1 / 1，两头绕回。
+ * 只在 greetingPager 说该翻时才翻；正在生成 / 正在切换 / 正在恢复时不动。草稿翻页什么都不写（草稿本来就不落盘）；
+ * 没动过的旧存档是原地换第 0 楼（和以前「没动过的存档原地换开场白」一样，不另开存档），所以只读 / 停止保存时拒绝。
+ */
+export function flipGreeting(dir, epoch) {
+    if (ui.busy || !stillCurrent(epoch) || restoreActive()) return;
+    const pager = greetingPager();
+    if (!pager) return;
+    if (!persist.draft && (persist.readOnly || persist.stopped)) {
+        toast(persist.stopped ? STOPPED_TEXT : '这个标签页是只读的（见页面顶上的说明），不能换开场白', 'error');
+        return;
+    }
+    if ($('#chat').children[0]?.classList.contains('editing')) return;   // 正在编辑开场白：别把编辑框下面的内容换掉
+    setGreetingAt((pager.index + dir + pager.count) % pager.count);
+}
+
+/**
+ * 把第 0 楼原地换成第 index 个开场白（过滤掉空开场白之后的下标，和 startChat 同一种数法）。翻页和前端卡的
+ * setChatMessages({message_id: 0, swipe_id}) 都走这里（照酒馆：第 0 楼的 swipe 就是开场白，见 frame-host.js）。
+ * 调用方先确认 greetingPager(1) 不是 null（只有开场白一楼、草稿或没动过的旧存档）；这里只管照做：
+ *   - 文字照 startChat 建第 0 楼的做法（宏替换 → 永久正则）；楼上别的键（楼层变量）不动，局部变量不清（酒馆滑开场白也不清 chat_metadata）；
+ *   - 同时换掉「没动过」的基线（archive.js noteGreetingFlip = markGreeting），所以草稿翻多少次都还是草稿（state.js draftPristine）、
+ *     旧存档还是 untouched——不会因为翻页建档 / 另开存档。草稿建档时 greeting.index 记的就是翻到的这个；
+ *   - 发 MESSAGE_SWIPED(0)（酒馆 swipe() 切到已有候选时发的，~10315）。
+ * @returns {boolean} 换了没有（index 越界 / 文字一样 = false）
+ */
+export function setGreetingAt(index) {
+    const c = card();
+    const list = [c.firstMes, ...(c.alternateGreetings ?? [])].filter(Boolean);
+    const m = state.chat[0];
+    if (!m || !Number.isInteger(index) || index < 0 || index >= list.length) return false;
+    const text = permanentRegex(substitute(list[index], macroContext([], state.variables)), 'assistant');
+    if (m.content === text && persist.chatMeta?.greeting?.index === index) return false;
+    m.content = text;
+    noteGreetingFlip(index);
+    ui.rendered.delete(0);
+    ui.previewIsSent = false;
+    save();
+    renderAll();
+    emitTavernEvent('message_swiped', 0);
+    return true;
 }
 
 /**
@@ -741,6 +813,7 @@ function updateSwipeControls(row, i) {
  * @param {number} [epoch]  按钮所属的存档（切走后旧按钮作废）
  */
 export function swipe(i, dir, epoch) {
+    if (i === 0) return flipGreeting(dir, epoch);   // 第 0 楼的箭头只会是开场白翻页（canSwipe 不让第 0 楼按候选滑）
     if (ui.busy || !stillCurrent(epoch) || !canSwipe(i)) return;
     const row = $('#chat').children[i];
     if (row?.classList.contains('editing')) return;   // 酒馆会先关掉编辑框；我们直接不让滑，免得编辑内容落到别的候选上

@@ -22,7 +22,7 @@ import { confirmBox, promptBox, askChoice } from './dialog.js';   // 页内确�
 import {
     state, ui, card, persist, save, flushNow, applyGlobal, applyCardChat, applyIndex, markMetaSaved, ensureCardRecord, personaNotice,
     newChatRecord, queueDelete, STOPPED_TEXT, globalWriteOp, editChatHighlights, restoreChatHighlights, writeStoredHighlights, readOnlyText,
-    loseWriteAccess,
+    loseWriteAccess, draftPristine,
 } from './state.js';
 import { unbindCardFromBooks } from '../books.js';
 import { startChat, scrollChatToEnd } from './chat.js';
@@ -566,7 +566,6 @@ async function activateCard(cardRec, { chatId, quiet = false } = {}) {
     const want = chatId ?? cardRec.activeChatId;
     const pick = index.chats[want] ? want : list[0]?.id;
     const chat = pick ? await store.get(chatKey(cardRec.id, pick)) : null;
-    $('#greeting-select').replaceChildren();   // 换了卡，开场白选择回到第一个
     if (chat) {
         applyCardChat(cardRec, chat);
         applyIndex(index, { fresh });
@@ -641,8 +640,10 @@ function untouched() {
  * 「新对话」和换开场白（2026-12-08 起，types.js「草稿」）：进一个【还没存档的新对话】（草稿）——显示第 greetingIndex 个开场白，
  * 存储里不写存档、目录里没有它、卡的 activeChatId 不指向它；用户发出第一条消息（或别的「有了开场白以外的内容」）时，
  * state.js buildWrites 才把它建成存档（promoteDraft，和那条消息同一个写入批次）。当前存档（不管动没动过）原样留着、不碰；
- * 当前已经是草稿就扔掉它换一个新的（换开场白也是这样：草稿本来就没东西可丢）。
+ * 当前已经是草稿就扔掉它换一个新的（草稿本来就没东西可丢）。
  * 以前「没动过的存档原地换开场白」那一支只留给没卡状态下的空聊天（没有 chatMeta）。
+ * 换开场白（2026-12-09 起）不走这里：开场白那一楼上直接翻页（chat.js setGreetingAt，原地换第 0 楼，草稿还是草稿、id 不变），
+ * 以前「存档」页的开场白下拉框（#greeting-select）去掉了；还在用 greetingIndex 的只有写卡页的「新对话」/「当前」。
  * 给另一张卡新开（cardId）：同一个 op 里先切到那张卡（activateCard，和切换卡一样），再照上面的规则办。
  */
 export const newChat = (greetingIndex = 0, cardId = persist.cardId) => op(async () => {
@@ -844,7 +845,8 @@ async function deleteCurrentChat(confirmed = false) {
     // 先让 state 离开要删的存档（之后任何保存都不会再写回它），再把「删存档 + 改目录」放进同一次保存
     // 删的是最后一个：进草稿（显示开场白，发消息才建档；types.js「草稿」），卡的 activeChatId 清空
     if (next) applyCardChat(currentCardRec(), next);
-    else { applyCardChat(currentCardRec(), newChatRecord(persist.cardId, card().name, new Date(), oldId), { freshChat: true, draft: true }); startChat(Number($('#greeting-select').value) || 0); markGreeting(Number($('#greeting-select').value) || 0); }
+    // 草稿从第一个开场白开始（要别的开场白，在开场白那一楼上翻页）
+    else { applyCardChat(currentCardRec(), newChatRecord(persist.cardId, card().name, new Date(), oldId), { freshChat: true, draft: true }); startChat(0); markGreeting(0); }
     persist.cardMeta.activeChatId = next ? persist.chatId : null;
     if (persist.index) delete persist.index.chats[oldId];
     queueDelete(chatKey(persist.cardId, oldId));
@@ -907,7 +909,6 @@ export const addCard = async (parsed, avatar) => {
     // 新卡 0 个存档：卡记录照写，聊天区是草稿（显示开场白，发第一条消息才建档；types.js「草稿」），activeChatId 留空
     const cardRec = { id: uid(), card: parsed, avatar: avatar ?? '', createdAt: now, usedAt: now, activeChatId: null };
     const chat = newChatRecord(cardRec.id, parsed.name);
-    $('#greeting-select').replaceChildren();
     applyCardChat(cardRec, chat, { freshCard: true, freshChat: true, draft: true });
     startChat(0);
     markGreeting(0);
@@ -943,8 +944,35 @@ export async function openBlankCard() {
     return (await addCard(blankCard(name), '')) ? 'created' : false;
 }
 
-/** 当前存档「没动过」吗（untouched 给写卡页用：决定开场白下面那行提示怎么说） */
-export const chatUntouched = () => !!persist.chatMeta && untouched();
+/**
+ * 当前存档「没动过」吗（给写卡页用：决定开场白下面那行提示怎么说、「当前」能不能换）。
+ * 草稿按草稿的规矩判断（draftPristine：脚本一打开就写的变量不算动过）——用 untouched 的话，带「加载时写变量」脚本的卡
+ * 一打开草稿就被认成「已经聊过」，写卡页里连开场白都换不了。
+ */
+export const chatUntouched = () => !!persist.chatMeta && (persist.draft ? draftPristine() : untouched());
+
+/**
+ * 开场白那一楼上的翻页（2026-12-09，照酒馆：第 0 楼的 swipe 就是各个开场白，酒馆 getOverswipeBehavior 对「还没动过的聊天」的第 0 楼是
+ * PRISTINE_GREETING——两头绕回、箭头常显）。返回 {index, count}（index = 现在显示的是第几个，和 startChat 同一种数法：过滤掉空开场白之后的下标），
+ * 不该翻时返回 null。该翻 = 全部满足：
+ *   - 有卡、聊天正好只有开场白这一楼、这一楼是用开场白建的（chatMeta.greeting 在）；
+ *   - 是草稿且还是「只看了开场白」（draftPristine），或者是以前留下的、没动过的旧存档（untouched）——聊过的存档不翻（要换开场白就点「新对话」）；
+ *   - minCount：卡至少有几个开场白（界面上的翻页要 2 个；前端卡 setChatMessages({swipe_id}) 那条路 1 个也行）。
+ * chat.js 的 updateSwipeControls / setGreetingAt、frame-host.js 的 setChatMessages 都用它判断，规矩只写这一处。
+ */
+export function greetingPager(minCount = 2) {
+    const g = persist.chatMeta?.greeting;
+    if (!persist.cardId || !g || state.chat.length !== 1 || state.chat[0]?.role !== 'assistant') return null;
+    const c = card();
+    const count = [c.firstMes, ...(c.alternateGreetings ?? [])].filter(Boolean).length;
+    if (count < Math.max(1, minCount)) return null;
+    if (!(persist.draft ? draftPristine() : untouched())) return null;
+    const index = Number.isInteger(g.index) && g.index >= 0 && g.index < count ? g.index : 0;
+    return { index, count };
+}
+
+/** 开场白翻页之后记下新的基线（chat.js setGreetingAt 改完第 0 楼调）：和新建时 markGreeting 同一个形状，草稿 / untouched 照样认它「没动过」 */
+export function noteGreetingFlip(index) { markGreeting(index); }
 
 /**
  * 「写卡」页改了开场白 / 名字之后：当前存档还「没动过」（untouched，只有用开场白建的那一楼）就原地用第 index 个开场白

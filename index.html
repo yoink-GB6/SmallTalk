@@ -60,9 +60,10 @@
 </header>
 <!-- 导入文件的选择框：顶栏的「导入」按钮没了，现在由「存档」页顶部的「导入…」按钮点它。拖文件进页面也走同一条路（src/app.js） -->
 <input type="file" id="file-input" multiple accept=".png,.json,.jsonl,.zip" hidden>
-<!-- 开场白下拉框 #greeting-select 全页唯一：平时停在这个隐藏的 #greeting-home 里，「存档」页（tab-archive.js）重画时把它挪进当前卡那一行的「新对话」旁边
-     （重画前先挪回来，免得被 replaceChildren 丢掉）。archive.js 多处直接读它的值，所以它必须一直在文档里 -->
-<div id="greeting-home" hidden><select id="greeting-select" title="选择开场白：当前存档只有开场白时原地替换，否则新开一个存档"></select></div>
+<!-- 以前的开场白下拉框 #greeting-select：2026-12-09 起换开场白改成在开场白那一楼上翻页（chat.js），这个入口去掉了。
+     节点只是留着给还按 id 读它的代码（tab-archive.js 的「新对话」会把它挪进卡那一行、写卡页会设它的值、app.js 挂着 change）：
+     永远 hidden、没有选项（值是 ''，读的地方都当第一个开场白） -->
+<div id="greeting-home" hidden><select id="greeting-select" hidden aria-hidden="true" tabindex="-1"></select></div>
 
 <div id="store-error" hidden><b>存储出了问题</b> <span id="store-error-text"></span></div>
 
