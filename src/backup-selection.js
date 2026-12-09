@@ -21,7 +21,9 @@
 //        本地版的列表里有内置接口，默认引用算「已经选好」，不动）；
 //     phone：备份里手机那处确实有记录，且本机的 'phone' 记录没有 modelRef（或 modelRef 指向的接口不在了）。
 //   本机已经选好且有效的一律不动；对不上地址的不填、不报错。
-//   本机有好几个同地址的接口：先挑带 key 的，再按列表顺序第一个。
+//   【只指到能用（有 key）的接口上】（2026-12-09）：同地址的接口都没有 key（恢复的是不带 key 的备份）→ 不填，记进 waiting，
+//   界面说一句「填好 key 再到预设页顶部选」。否则选择器里会是「接口未就绪」+ 备份里的模型名，像「接口没恢复、模型却来了」。
+//   本机有好几个同地址、有 key 的接口：按列表顺序第一个。
 //   坏数据（不是对象、字段类型不对、超长）在 cleanBackupSelection 里丢掉，不让恢复失败。
 
 import { normalizeBaseUrl, LIMITS, isBuiltinId, CLI_TYPES } from './openai-shared.js';
@@ -100,10 +102,22 @@ const orDefault = ref => (isObj(ref) && typeof ref.endpoint === 'string' ? ref :
 /** 本机的引用现在有没有效：形状对、接口 id 在本机现在的接口列表里 */
 const refValid = (ref, ids) => isObj(ref) && typeof ref.endpoint === 'string' && ids.has(ref.endpoint);
 
-/** 按地址找本机的接口 id：先挑带 key 的，再按列表顺序；没有 = null */
+/**
+ * 接口现在能不能直接用：有 key（PublicEndpoint 的 ready = 地址和 key 都有；老形状没有 ready 时看 hasKey）。
+ * 2026-12-09（用户真机反馈「接口没加上，模型名却跟过来了」）：恢复不带 key 的备份（一键备份、「这次不带 key」、
+ * 完整备份里取消了「带上 API key」）时，接口是建出来了但没有 key，以前照样把聊天 / 手机指过去——
+ * 选择器里就是「接口未就绪」+ 备份里的模型名，看上去像「接口没恢复、模型却来了」。所以只指到能用的接口上。
+ */
+const usable = e => (typeof e.ready === 'boolean' ? e.ready : e.hasKey === true);
+
+/** 按地址找本机【能用的】接口 id（按列表顺序第一个）；没有 = null */
 function idByUrl(list, baseUrl) {
-    const same = list.filter(e => isObj(e) && !isBuiltinEp(e) && typeof e.id === 'string' && normUrl(e.baseUrl) === baseUrl);
-    return (same.find(e => e.hasKey) ?? same[0])?.id ?? null;
+    return sameUrl(list, baseUrl).find(usable)?.id ?? null;
+}
+
+/** 本机地址相同的接口（不含内置的） */
+function sameUrl(list, baseUrl) {
+    return list.filter(e => isObj(e) && !isBuiltinEp(e) && typeof e.id === 'string' && normUrl(e.baseUrl) === baseUrl);
 }
 
 /**
@@ -111,26 +125,33 @@ function idByUrl(list, baseUrl) {
  * @param {any} sel        备份里的 selection（这里再清洗一遍）
  * @param {{global: any, phone: any}} local   存储里现在的 'global' 和 'phone' 记录（事务里现读的）
  * @param {Object[]} endpoints   本机现在的接口（接口合并之后重读的 PublicEndpoint[]）
- * @returns {{global: Object|null, phone: Object|null, filled: string[]}}
- *          global / phone：要写回的新记录（null = 不写）；filled：补上了哪几处（SELECTION_SLOTS 里的名字）
+ * @returns {{global: Object|null, phone: Object|null, filled: string[], waiting: string[]}}
+ *          global / phone：要写回的新记录（null = 不写）；filled：补上了哪几处（SELECTION_SLOTS 里的名字）；
+ *          waiting：本该补、地址也对上了，但同地址的接口都没有 key，所以没补的那几处
  */
 export function planSelectionFill(sel, local, endpoints) {
     const s = cleanBackupSelection(sel);
-    const none = { global: null, phone: null, filled: [] };
+    const none = { global: null, phone: null, filled: [], waiting: [] };
     if (!s) return none;
     const list = Array.isArray(endpoints) ? endpoints : [];
     const ids = new Set(list.filter(isObj).map(e => e.id).filter(id => typeof id === 'string'));
-    const filled = [];
+    const filled = [], waiting = [];
+    // 这一处空着、地址也对上了本机的接口，但那些接口都没有 key：不填，记进 waiting（界面据此说一句「填好 key 再选」）
+    const pick = (slot, baseUrl) => {
+        const id = idByUrl(list, baseUrl);
+        if (!id && sameUrl(list, baseUrl).length) waiting.push(slot);
+        return id;
+    };
     let global = null, phone = null;
     const g = local?.global;
     // global 不存在 / 不是对象：不凭空造一条（读档时会补默认值，那时再让用户自己选）
     if (isObj(g)) {
         if (s.chat && !refValid(orDefault(g.chatModel), ids)) {
-            const id = idByUrl(list, s.chat.baseUrl);
+            const id = pick('chat', s.chat.baseUrl);
             if (id) { global = { ...g, chatModel: { endpoint: id, model: s.chat.model } }; filled.push('chat'); }
         }
         if (s.memory && isObj(g.memory) && !refValid(orDefault(g.memory.modelRef), ids)) {
-            const id = idByUrl(list, s.memory.baseUrl);
+            const id = pick('memory', s.memory.baseUrl);
             if (id) { global = { ...(global ?? g), memory: { ...g.memory, modelRef: { endpoint: id, model: s.memory.model } } }; filled.push('memory'); }
         }
     }
@@ -145,10 +166,10 @@ export function planSelectionFill(sel, local, endpoints) {
             const following = !isObj(cur);
             const rpUnset = !refValid(orDefault(isObj(g) ? g.chatModel : undefined), ids);
             if (following ? rpUnset : !refValid(cur, ids)) {
-                const id = idByUrl(list, s.phone.baseUrl);
+                const id = pick('phone', s.phone.baseUrl);
                 if (id) { phone = { ...(isObj(rec) ? rec : { v: 1 }), modelRef: { endpoint: id, model: s.phone.model } }; filled.push('phone'); }
             }
         }
     }
-    return { global, phone, filled };
+    return { global, phone, filled, waiting };
 }

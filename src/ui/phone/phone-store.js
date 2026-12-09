@@ -609,9 +609,11 @@ export function setSessionOptions(id, patch) {
  * @param {{photos?: {dataUrl: string, w?: number, h?: number}[], photo?: {dataUrl: string, w?: number, h?: number}}} [o]
  * @returns {Promise<Object>} 写完的会话
  */
-export async function sendUserText(id, text, { photos, photo } = {}) {
+export async function sendUserText(id, text, { photos, photo, payBy } = {}) {
+    // payBy（2026-12-09，亲属卡）：用了谁的亲属卡（卡主的卡 id）。只记在这次写进去的转账气泡上（转账弹框发的就是一行转账），别的气泡不带
     await requireUnlocked(id);
-    const parts = userParts(text, phoneMem.record?.stickers ?? []);
+    let parts = userParts(text, phoneMem.record?.stickers ?? []);
+    if (typeof payBy === 'string' && payBy) parts = parts.map(p => (!p.sticker && !p.image && parseTransfer(p.content) ? { ...p, payBy } : p));
     const list = Array.isArray(photos) ? photos : photo ? [photo] : [];
     if (list.length > MAX_PHOTOS_PER_SEND) throw new Error(`一次最多发 ${MAX_PHOTOS_PER_SEND} 张图片`);
     const imgs = list.map(x => normalizeImage({ id: uid(), dataUrl: x?.dataUrl, w: x?.w, h: x?.h }));
@@ -620,7 +622,9 @@ export async function sendUserText(id, text, { photos, photo } = {}) {
     if (!parts.length) return getSession(id);
     const now = new Date();
     // 时间单调（2026-12-03，phone-pace.js）：不早于会话最后一条 + 1 秒——上一批回复的时间可能比真实时间超前，用户马上回话时他的气泡照样排在后面
-    return updateSession(id, s => markRead(appendMessages(s, makeBubbles('user', parts, { newId: uid, now: paceFloor(s, now.getTime()) }), { now, newId: uid })), { newImages: imgs });
+    // makeBubbles 不认 payBy：建完再按下标补上（parts 和气泡一一对应）
+    const build = s => { const b = makeBubbles('user', parts, { newId: uid, now: paceFloor(s, now.getTime()) }); return b.map((m, i) => (parts[i].payBy ? { ...m, payBy: parts[i].payBy } : m)); };
+    return updateSession(id, s => markRead(appendMessages(s, build(s), { now, newId: uid })), { newImages: imgs });
 }
 
 /** 用户从表情面板发一个表情 */
@@ -648,14 +652,15 @@ export async function sendUserSticker(id, stickerId) {
  *     和气泡在同一次写里；旧头像图（不再被这个会话引用）由 updateSession 在同一个事务里删掉。parts 为空时同样不换。
  *   avatarSeen：这次请求带了「对方刚换了头像」的提醒（值 = 那次换头像的时间）：记到会话上，下一次就不再带。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false, takeoutReceipt = false, seen = null } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false, takeoutReceipt = false, kin = null, seen = null } = {}) {
+    // kin（2026-12-09，phone-transfer.js「亲属卡」）：'bind' = 这个私聊记上 kinCard（绑定时间）、'unbind' = 去掉；和气泡同一次写，只有标记没有气泡也写。群会话不动
     // seen（2026-12-03）：这次请求拼提示时会话里的消息 id（Set）。写回时现读的会话里不在其中的用户消息 = 请求没看到的，记到新气泡的 unseen 上
     // receipt（2026-12-03，phone-transfer.js）：回复里有 [收款] 标记 → 在同一次写里把「最近一条还没领取的、我发的转账」标成已领取（没有就忽略）；只有标记没有气泡也写
     // members（2026-12-03，phone-group.js「演绎里的成员变动」）：{marks, idOf: {称呼: 卡 id}, names: {卡 id: 称呼}, cardIds: Set} —— 只有用户亲手发消息的那次群聊回复（不是重新生成）才给。
     //   在【这个事务里】按现读的会话排（planMemberMarks）：变动和气泡一起写，通知条在它出现的位置；被踢 / 退群的人这批里后面的话丢掉。只有标记没有气泡也写。
     const marks = members?.marks?.length && at == null ? members.marks : [];
     // takeoutReceipt（2026-12-03，phone-takeout.js）：回复里有 [收到外卖] → 同一次写里把「这次请求看到了的、已到送达时间的、还没确认的最早一单」标成已确认；没有就忽略
-    if (!parts.length && !marks.length && !receipt && !takeoutReceipt) return getSession(id);
+    if (!parts.length && !marks.length && !receipt && !takeoutReceipt && !kin) return getSession(id);
     const now = new Date();
     const newImages = avatar?.img ? [avatar.img] : [];
     return updateSession(id, s => {
@@ -672,7 +677,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
             const plan = marks.length && isGroupChat(s)
                 ? planMemberMarks(s, parts, marks, { idOf: name => members.idOf?.[name] ?? null, cardExists: cid => !!members.cardIds?.has(cid) })
                 : { items: parts.map(b => ({ bubble: b })), ops: 0 };
-            if (!plan.items.length) return withReceipts(s, { receipt, takeoutReceipt }, now.getTime(), seen);
+            if (!plan.items.length) return withReceipts(s, { receipt, takeoutReceipt, kin }, now.getTime(), seen);
             const times = replyTimes(plan.items.map(x => x.bubble ?? { notice: true }), { now: now.getTime(), lastAt: sessionLastAt(s, { skipIds: skip }), start: oldFirst, rand: paceRand });
             msgs = [];
             plan.items.forEach((x, i) => {
@@ -693,7 +698,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         if (unseen.length) msgs = msgs.map(m => (m.role === 'assistant' ? { ...m, unseen } : m));
         let n = replaceBatch(base, replaceIds, msgs, { now, newId: uid });
         n = withChatAvatar(n, avatar);
-        n = withReceipts(n, { receipt, takeoutReceipt }, now.getTime(), seen);
+        n = withReceipts(n, { receipt, takeoutReceipt, kin }, now.getTime(), seen);
         if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
         return markAsRead ? markRead(n) : n;
     }, { newImages, ...(calendarMarks.length ? { calendar: (rec, s) => (sessionTarget(s) ? addCharEvents(rec, calendarMarks, { cardId: sessionTarget(s), now: now.getTime(), newId: uid }) : rec) } : {}) });   // 群里订的事 = 和这个群约的（对象 'g:<会话 id>'，2026-11-30）
@@ -714,12 +719,41 @@ function withReceipt(s, at, seen = null) {
     return { ...s, messages: s.messages.map(m => byId.get(m.id) ?? m) };
 }
 
-/** [收款] 和 [收到外卖] 各管各的：哪个标记写了就执行哪个（都没写 = 原对象） */
-function withReceipts(s, { receipt, takeoutReceipt }, at, seen) {
+/** [收款]、[收到外卖]、亲属卡标记各管各的：哪个标记写了就执行哪个（都没写 = 原对象） */
+function withReceipts(s, { receipt, takeoutReceipt, kin = null }, at, seen) {
     let n = s;
     if (receipt) n = withReceipt(n, at, seen);
     if (takeoutReceipt) n = withTakeoutReceipt(n, at, seen);
+    if (kin) n = withKinCard(n, kin, at);
     return n;
+}
+
+/** 亲属卡绑定 / 解绑（2026-12-09）：只动私聊；已经是这个状态 = 原对象（绑着时再绑不改时间） */
+function withKinCard(s, kin, at) {
+    if (!isPrivateChat(s)) return s;
+    if (kin === 'bind') return s.kinCard ? s : { ...s, kinCard: at };
+    if (kin === 'unbind' && s.kinCard) { const { kinCard: _k, ...rest } = s; return rest; }
+    return s;
+}
+
+/**
+ * 亲属卡的扣款通知（2026-12-09，phone-transfer.js「亲属卡」）：往卡主的私聊里接一条 role 'system' + kinpay: true 的消息（content = kinPayNoticeText），
+ * 时间同用户发消息（不早于会话最后一条 + 1 秒）。卡主的会话不在 / 不是私聊 / 卡删了 / 只读 = 抛错（调用方不排队发请求）。
+ * 不发请求：发不发、怎么发由界面（chat-room.js doTransfer）走平时的发送排队决定。
+ */
+export async function appendKinNotice(id, text) {
+    await requireUnlocked(id);
+    const content = String(text ?? '').trim();
+    if (!content) throw new Error('扣款通知是空的');
+    let ok = false;
+    const r = await updateSession(id, s => {
+        if (!isPrivateChat(s)) return s;
+        ok = true;
+        const now = new Date();
+        return appendMessages(s, [{ id: uid(), role: 'system', content, at: paceFloor(s, now.getTime()), kinpay: true }], { now, newId: uid });
+    });
+    if (!ok) throw new Error('这个角色的私聊不在了');
+    return r;
 }
 
 /**

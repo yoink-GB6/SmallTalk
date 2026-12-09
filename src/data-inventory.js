@@ -356,7 +356,8 @@ export const STORE_KEYS = {
     phonechat: {
         key: 'phonechat:<sessionId>', what: '一个手机会话（PhoneSession）：引用的卡 cards（数组，单聊一张；一张卡只有一个会话，恢复时容忍多个）、好友验证消息 intro（每次发送都进提示）、聊天预设 presetId（2026-12-05：这个会话单独选的那套；不写 = 跟全局默认；\'default\' 也是明确的选择；指向的那套不在了 = 当作没写、读入时不清）、'
             + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true；转账气泡上可选的 received = 转账已领取的时间（毫秒），随会话进备份）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
-            + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、日历的「已处理到」handledUntil（2026-11-30，当前状态，见 phoneCalHandled 那一行）；'
+            + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、日历的「已处理到」handledUntil（2026-11-30，当前状态，见 phoneCalHandled 那一行）、'
+            + '亲属卡 kinCard（2026-12-09，types.js F2：这个角色把亲属卡绑给了用户 = 绑定时间，只在私聊上、默认不写，随会话进备份）及消息上的 payBy（用了谁的亲属卡，卡 id）/ kinpay（扣款通知行），都是内容，跟着会话走；'
             + '旧版本的 appointments（2026-11-29 偷偷存的约定）读到时留着，第一次读日历时迁进 phonecal、从会话上去掉（新代码不再写它）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '恢复时并集：判重只比「换算后的卡 + 每条消息的角色 / 原文 / 时间 / 说话人」，不看 id、标题、intro、预设的选择、readAt、置顶、收藏、消息 id、表情 id。'
@@ -588,6 +589,20 @@ export const LOCAL_STORAGE_PREFS = {
     'smalltalk.ideasAuthor': {
         what: '手机 Ideas 里上次填的作者名（字符串，最多 60 字），新建指令时默认填上。当前选择，不进备份',
         where: 'src/ui/phone/ideas/ideas-store.js', default: '空（作者栏不预填）',
+    },
+    'smalltalk.feedbackToken': {
+        what: '手机 Feedback（意见箱，2026-12-09）的匿名暗号：32 位十六进制随机串（bytes.js randomToken），第一次打开 Feedback 时生成。它就是「你是谁」——服务端只存它的 sha256 当会话 id；'
+            + '清了浏览器数据 / 换浏览器 = 换了个人，以前的对话看不到了（这是有意的：不登录、不收集任何个人信息）。不进备份、不进任何导出，恢复备份时不动',
+        where: 'src/ui/phone/feedback/feedback-store.js（loadToken / ensureToken；读入过 src/feedback.js validToken，坏了 = 没有）', default: '没有（从没打开过 Feedback；这时页面启动不发任何 Feedback 请求）',
+    },
+    'smalltalk.feedbackAdmin': {
+        what: '手机 Feedback 的管理口令：连点标题 5 次、输对（服务端核对过）后才存；「退出管理」或服务端说口令不对时删掉。只在站长自己的设备上，源码里没有它。'
+            + '有它 = 这台设备打开 Feedback 是管理视图。当前选择，不进备份、不进任何导出，恢复备份时不动',
+        where: 'src/ui/phone/feedback/feedback-store.js（loadAdmin / saveAdmin / clearAdmin）', default: '没有（访客视图）',
+    },
+    'smalltalk.feedbackSeen': {
+        what: '手机 Feedback 的「看到哪了」：上次在 Feedback 里看到的最新一条（访客 = 站长发来的回复 / 公告；管理员 = 访客发来的消息）的时间（毫秒），比它新的才在桌面图标上亮红点。只往前推。不进备份',
+        where: 'src/ui/phone/feedback/feedback-store.js（loadSeen / saveSeen），判断在 src/feedback.js visitorUnread / adminUnread', default: '0（有任何站长的回复 / 公告就算未读）',
     },
     'smalltalk.backupState': {
         what: '提醒备份用（2026-12-02）：JSON {v: 1, at?, sig?, firstAt?, snoozeUntil?}——上次成功备份的时间、当时的数据指纹（不是数据本身，只是一串摘要）、'

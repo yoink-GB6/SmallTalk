@@ -17,7 +17,7 @@ import { normalizeAutoSettings, normalizeAutoUsage } from './phone-auto.js';
 import { normalizeLegacyAppointments, normalizeHandledUntil } from './phone-calendar.js';
 import { cleanAvatarDesc, normalizeChatAvatar, normalizeAvatarSeen, userAvatarLine } from './phone-avatar.js';
 import { isGroupChat, isPrivateChat } from './phone-kind.js';
-import { parseTransfer, cleanReceived } from './phone-transfer.js';
+import { parseTransfer, cleanReceived, cleanKinCard } from './phone-transfer.js';
 import { parseTakeout } from './phone-takeout.js';
 import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, normalizeNotice } from './phone-group.js';
 export { isGroupChat, isPrivateChat };
@@ -865,7 +865,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'payBy', 'kinpay']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -907,6 +907,10 @@ export function normalizeMessages(list) {
         if (m.pic !== undefined && parseTakeout(m.content)) { const pu = cleanStickerUrl(m.pic); if (pu) e.pic = pu; }
         // 群通知（2026-12-03，phone-group.js「群通知条」）：只认 system 行上的 {kind, cards}；坏了 = 丢掉这个字段（这一行退回普通灰字）
         if (m.role === 'system') { const nt = normalizeNotice(m.notice); if (nt) e.notice = nt; }
+        // 亲属卡（2026-12-09，phone-transfer.js）：payBy = 用了谁的亲属卡（卡 id），只认用户发的转账气泡上的非空字符串；
+        // kinpay = 卡主私聊里的扣款通知，只认 system 行上的 true（content 就是通知文字）。坏了 = 丢掉这个字段
+        if (m.role === 'user' && isNonEmptyStr(m.payBy) && m.payBy.length <= 200 && parseTransfer(m.content)) e.payBy = m.payBy;
+        if (m.role === 'system' && m.kinpay === true) e.kinpay = true;
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -921,7 +925,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /** 好友验证消息最长几个字（按码点） */
@@ -991,6 +995,9 @@ export function normalizeSession(s) {
     if (av) out.chatAvatar = av;
     const seen = normalizeAvatarSeen(s.avatarSeen);
     if (seen) out.avatarSeen = seen;
+    // 亲属卡（2026-12-09，phone-transfer.js）：这个角色把亲属卡绑给了用户 = 绑定时间（毫秒）；只认私聊上的有限正数，坏了 / 群 = 没绑
+    const kc = cleanKinCard(s.kinCard);
+    if (kc && !group) out.kinCard = kc;
     return keepUnknown(out, s, SESSION_KNOWN);
 }
 

@@ -57,6 +57,43 @@ export function firstItemName(items) {
     return s || clipChars(whole, 20);
 }
 
+/** 外卖卡片配图最多试几样东西（一张卡片最多发这么多次搜图；同一个关键词页面这次打开期间只搜一次，见 chat-room.js takeoutPic） */
+export const TAKEOUT_PIC_TRIES = 4;
+// 一样东西的名字里要去掉的：数量（x2、×3、*1、3杯、两份）、单价 / 金额（¥12、12元、12.5）、@ 后面的价格、括号里的口味说明
+const UNIT = '(?:份|杯|个|碗|盒|只|瓶|袋|串|块|片|条|张|双|件|罐|桶|根|套|包|斤|两|支|听|颗|粒|束|枝)';
+/** 一样东西 → 干净的名字（搜图用）；洗完什么都不剩 = '' */
+function cleanItemName(raw) {
+    let s = String(raw ?? '').trim();
+    s = s.replace(/[（(【\[][^）)】\]]*[）)】\]]/g, ' ')                                   // 括号里的口味 / 说明
+        .replace(/[@＠]\s*[¥￥]?\s*\d+(?:\.\d+)?\s*元?/g, ' ')                          // 「奶茶@12」这种写法里的单价
+        .replace(/[¥￥]\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*元/g, ' ')                       // ¥12 / 12元
+        .replace(new RegExp(`\\s*[xX×*＊]\\s*\\d+\\s*${UNIT}?`, 'g'), ' ')              // x2 / ×3（在哪都去掉：表单拼出来的是「名字x个数」）
+        .replace(new RegExp(`(?:^|\\s)\\d+\\s*${UNIT}`, 'g'), ' ')                       // 开头 / 空格后的「3杯」
+        .replace(new RegExp(`\\d+\\s*${UNIT}\\s*$`), ' ')                               // 结尾的「3杯」
+        .replace(new RegExp(`^[一二两三四五六七八九十]+\\s*${UNIT}`), ' ')                // 「两杯奶茶」
+        .replace(/^\d+(?:\.\d+)?\s+|\s+\d+(?:\.\d+)?$/g, ' ')                            // 孤零零的数字（「奶茶 12」）
+        .replace(/[|｜:：,，、;；/\\]+/g, ' ')
+        .replace(/\s+/g, ' ').trim();
+    return /[\p{L}]/u.test(s) ? s : '';   // 只剩数字 / 符号 = 不是名字
+}
+/**
+ * 外卖卡片配图要按顺序试的关键词（2026-12-09）：物品字符串里每一样东西洗干净的名字，去重，最多 max 个。
+ * 「奶茶x2、炸鸡x1」→ [奶茶, 炸鸡]；「¥12 美式咖啡 ×2 / 蛋挞（葡式）3个」→ [美式咖啡, 蛋挞]。一个都洗不出来 = [firstItemName 的结果]（老规矩兜底）。
+ * 为什么不只搜第一样：用户反馈「自己下的单没有图」——用户的单常是好几样、第一样又常是搜不到的东西（必应只认英文，中文词多半靠维基），
+ * 只试第一样就整张卡片没图；挨个试、搜到就停，后面的东西还有机会。
+ */
+export function takeoutSearchNames(items, max = TAKEOUT_PIC_TRIES) {
+    const parts = String(items ?? '').split(/[、,，;；\/\n+＋]|\s+和\s+|\s{2,}/);
+    const out = [];
+    for (const p of parts) {
+        const n = clipChars(cleanItemName(p), 20).trim();
+        if (n && !out.includes(n)) out.push(n);
+        if (out.length >= max) break;
+    }
+    if (!out.length) { const f = firstItemName(items); if (f) out.push(f); }
+    return out;
+}
+
 /**
  * 认一行文字是不是外卖标记。
  * @param {string} line

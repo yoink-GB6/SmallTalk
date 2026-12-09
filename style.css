@@ -2014,11 +2014,16 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 
 /* ── 页内弹层（整体备份 / 恢复的对话框） ── */
 /* 页内弹层：盖住整页，面板居中、自己滚动（内容多时）；z-index 在 toast(30) 之下，提示条仍可见 */
-.bk-overlay { position: fixed; inset: 0; z-index: 25; background: var(--scrim); display: grid; place-items: center; padding: 16px; }
-.bk-panel { background: var(--panel); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); width: min(640px, 100%); max-height: 100%; display: flex; flex-direction: column; box-shadow: var(--shadow-dialog); }
+/* 手机上（2026-12-09 真机反馈：输密码的框滚不到底、按钮被挤出右沿）：
+   · 网格的行 / 列显式写成 minmax(0, 1fr)：默认的 auto 行会按面板内容撑高（面板的 max-height: 100% 在 auto 行里不起作用），超出可视高度就没法滚；
+     写死之后面板最多和遮罩一样高，多出来的在 .bk-body 里滚。高度另用 100dvh 兜底（键盘弹出时可视高度变小）。
+   · 按钮行可以换行（窄屏三个长按钮放不下一行），面板宽度不超过遮罩。 */
+.bk-overlay { position: fixed; inset: 0; z-index: 25; background: var(--scrim); display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 16px; max-height: 100dvh; box-sizing: border-box; }
+.bk-panel { background: var(--panel); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); width: min(640px, 100%); max-width: 100%; max-height: 100%; min-height: 0; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; box-shadow: var(--shadow-dialog); }
 .bk-head, .bk-foot { display: flex; gap: 8px; align-items: center; padding: 10px 14px; }
-.bk-head { border-bottom: var(--border-width) solid var(--line); }
-.bk-foot { border-top: var(--border-width) solid var(--line); justify-content: flex-end; }
+.bk-head { border-bottom: var(--border-width) solid var(--line); flex: none; }
+.bk-foot { border-top: var(--border-width) solid var(--line); justify-content: flex-end; flex-wrap: wrap; flex: none; }
+.bk-foot > button { max-width: 100%; white-space: normal; }
 .bk-body { overflow-y: auto; padding: 4px 14px 10px; min-height: 0; }
 
 /* ── 模型下拉 ── */
@@ -2148,12 +2153,24 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .bkx-pwrow { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 4px 0 8px; }
 .bkx-pwrow > label:not(.bkx-show) { display: grid; gap: 2px; flex: 1 1 180px; min-width: 0; font-size: 0.92em; }
 .bkx-pw { width: 100%; box-sizing: border-box; font-family: var(--font-mono); }
-.bkx-show { display: inline-flex; gap: 4px; align-items: center; font-size: 0.92em; white-space: nowrap; }
+.bkx-show { display: inline-flex; gap: 4px; align-items: center; font-size: 0.92em; max-width: 100%; }   /* 以前 nowrap：长的勾选项在窄屏上把面板撑出右沿 */
+.bkx-show > input { flex: none; }
 /* 醒目的提醒（忘了密码打不开、含 key）用左边框 + 警示色，和「接口」页网页版说明一个风格 */
 .bkx-warn { padding: 6px 10px; border-left: var(--bar-width) solid var(--warn); border-radius: var(--radius-small); background: var(--panel-2); }
 .bkx-note { padding: 6px 10px; border-left: var(--bar-width) solid var(--ok); border-radius: var(--radius-small); background: var(--panel-2); }
 .bkx-error { color: var(--bad); font-weight: 600; }
 .bkx-busy { color: var(--dim); }
+/* 「备份」页（2026-12-09）：每行左边说明、右边按钮（ui/backup.js backupRow）。说明 flex:1 可以换行，按钮那块不缩、始终在右侧（按钮多了在那一块里换行） */
+.bkx-rows { display: grid; gap: 0; }
+.bkx-row { display: flex; align-items: center; gap: 8px 12px; padding: 8px 0; border-bottom: var(--border-width) solid var(--line); }
+.bkx-row-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bkx-row-btns { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 62%; }
+.bkx-row-sub { font-size: var(--font-size-sm); margin-top: 2px; overflow-wrap: anywhere; }
+/* 备份文件夹那一行下面的自动备份（镜像）状态：缩进的小块 */
+.bkd-mirror { padding: 6px 0 8px; border-bottom: var(--border-width) solid var(--line); display: grid; gap: 4px; }
+.bkd-mirror-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.bkd-mirror-line[hidden], .bkd-mirror [hidden] { display: none; }
+.bkd-mirror-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* ── Codex ── */
 /* 「接口」页 Codex 那一行的几条说明（订阅、登录、整段出现、工具没法保证全关）：缩进的小列表，不抢主信息的视线 */
 .ep-codex-note { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 2px; font-size: var(--font-size-sm); }

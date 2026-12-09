@@ -29,8 +29,8 @@ import { normalizeBookIndex, normalizeBookRecord, normalizeBookHighlights } from
 import { musicManifest, bookFileObject, MUSIC_MANIFEST, BOOKS_MANIFEST, seqName } from '../media-backup.js';
 import {
     mirrorKind, itemsForKey, assignPath, pathKey, stemOf, safeRel, isReservedPath, itemLeak, normalizeManifest, trashPath, withSuffix,
-    bundleDue, backoffMs, FAIL_PAUSE, defaultSubName, readmeText, classifyBinary, assembleEntries, imageTypeOfExt, safeStem,
-    MIRROR_FORMAT, MIRROR_VERSION, MANIFEST_NAME, README_NAME, TRASH_DIR, BUNDLE_DIR, BUNDLE_NAME, BUNDLE_NAME_PLAIN, QUIET_MS, MAX_WAIT_MS, DAY_MS,
+    bundleDue, backoffMs, FAIL_PAUSE, defaultSubName, readmeText, classifyBinary, assembleEntries, imageTypeOfExt, safeStem, fallbackWant,
+    MIRROR_FORMAT, ITEM_FORMAT, MIRROR_VERSION, MANIFEST_NAME, README_NAME, TRASH_DIR, BUNDLE_DIR, BUNDLE_NAME, BUNDLE_NAME_PLAIN, QUIET_MS, MAX_WAIT_MS, DAY_MS,
 } from '../mirror.js';
 
 // ───────────────────────────── 测试钩子、时间 ─────────────────────────────
@@ -208,9 +208,29 @@ async function trashRel(rel) {
     debug.moves.push(`${rel} → ${dest}`);
 }
 
-async function writeManifest() {
-    man.format = MIRROR_FORMAT; man.v = MIRROR_VERSION; man.device = cfg.device; man.name = cfg.sub; man.at = now();
+/**
+ * 写清单。清单里的 device 是「这个子文件夹现在归哪台设备」：接着用别的设备的子文件夹时，它在交接完成之前一直是原来那台的
+ * （runNow 看到它 ≠ 本机，就只做不删文件的全量对账）；只有一次全量对账完整做完才传 handover: true 改成本机。
+ * 这样交接中途失败、刷新、关页面，下次接着按「不删」来，不会因为内存里的标志丢了就把别人的文件挪走。
+ */
+async function writeManifest({ handover = false } = {}) {
+    if (!man.device || handover) man.device = cfg.device;
+    man.format = MIRROR_FORMAT; man.v = MIRROR_VERSION; man.name = cfg.sub; man.at = now();
     await writeRel(MANIFEST_NAME, 'text', JSON.stringify(man, null, 1));
+}
+
+/** 清单里的子文件夹是不是还归别的设备（接着用、交接还没完成） */
+const foreignManifest = () => !!(man && man.device && cfg?.device && man.device !== cfg.device);
+
+/**
+ * 目标路径上已经有的文件是不是「这个条目自己的旧版本」（可以直接覆盖）：
+ *   JSON 信封 → 里面的 key 是同一个存储键；二进制 / 歌词 → 文件名里就是 id，路径一样就是同一条数据。
+ * 不是（用户自己的文件、清单丢了的别的条目、别的设备写的另一张同名卡……）→ 先挪进「已删除」再写，绝不直接盖掉。
+ */
+async function isOwnFile(file, it) {
+    if (it.type !== 'json') return true;
+    if (file.size > 64 * 1024 * 1024) return false;
+    try { const env = JSON.parse(await file.text()); return env?.format === ITEM_FORMAT && env.key === it.key; } catch { return false; }
 }
 
 // ───────────────────────────── 读存储 ─────────────────────────────
@@ -243,7 +263,7 @@ class Cancelled extends Error { constructor() { super('取消了'); this.name = 
  * 处理一批键：每个键算出它的文件，和清单比指纹 / 路径，变了才写；这个键原来有、现在没有的文件挪进「已删除」（allowDelete 为假时只从清单里去掉）。
  * 卡的文件名变了（改名 / 撞名）→ 它的存档、变量也重算路径（跟着改名，不留两份）。
  */
-async function processKeys(keys, { allowDelete = true, verify = false, progress = false, gone = new Set() } = {}) {
+async function processKeys(keys, { allowDelete = true, verify = false, progress = false, gone = new Set(), handover = false } = {}) {
     const secrets = await loadSecrets();
     const taken = new Map(Object.entries(man.items).map(([id, it]) => [pathKey(it.path), id]));
     const idsByKey = new Map();
@@ -258,6 +278,16 @@ async function processKeys(keys, { allowDelete = true, verify = false, progress 
     };
     let wrote = 0, sinceSave = 0;
     const leaks = [];
+    // 单个文件写失败（2026-12-09）：不再整批中止——记下这个键（留在 pending 里下次再写）、接着写后面的，最后汇总成一次失败交给 runNow 的退避 / 暂停。
+    // 例外：取消、权限没了（后面的文件也一定写不进去）照旧整批中止；key 泄漏的检查本来就是「不写这个、接着写别的」
+    const failedKeys = new Set();
+    let firstErr = null;
+    const fileFailed = (key, e) => {
+        if (e instanceof Cancelled || e?.name === 'NotAllowedError' || e?.name === 'SecurityError') throw e;
+        failedKeys.add(key);
+        firstErr ??= e;
+        console.warn('镜像：一个文件没写进去（接着写别的）', e?.name, e?.message);
+    };
     for (let i = 0; i < queue.length; i++) {
         if (cancelReq || stopped) throw new Cancelled();
         const key = queue[i];
@@ -267,24 +297,39 @@ async function processKeys(keys, { allowDelete = true, verify = false, progress 
         const seen = new Set();
         for (const it of items) {
             const cur = man.items[it.id];
-            const path = assignPath(it.id, it.want, man.items, taken);
-            if (!safeRel(path) || isReservedPath(path)) { debug.skipped.push(path); continue; }
+            let path = assignPath(it.id, it.want, man.items, taken);
+            if (!safeRel(path) || isReservedPath(path)) {
+                // 名字怎么都安全不了（safeStem 按字节截过，正常走不到）：换成按 id 起的名字，不跳过
+                debug.skipped.push(path);
+                const fb = fallbackWant(it.want, it.id);
+                it.want = fb;
+                path = assignPath(it.id, fb, man.items, taken);
+                if (!safeRel(path)) continue;
+            }
             seen.add(it.id);
             const oldStem = cur ? stemOf(cur.path) : null;
-            let same = cur && cur.path === path && cur.fp === it.fp;
-            if (same && verify && !await fileAt(path)) same = false;   // 「现在对账一遍」：文件被人删了就补写
-            if (!same) {
-                const leak = itemLeak(it, secrets);
-                if (leak) { leaks.push(path); console.error('镜像：这个文件没写（安全检查没通过）', leak); continue; }
-                await writeRel(path, it.type, it.body);
-                if (cur && pathKey(cur.path) !== pathKey(path)) { await removeRel(cur.path); }
-                if (cur && taken.get(pathKey(cur.path)) === it.id) taken.delete(pathKey(cur.path));
-                taken.set(pathKey(path), it.id);
-                man.items[it.id] = { key, path, want: it.want, fp: it.fp, at: now(), ...(it.card ? { card: it.card } : {}) };
-                wrote++; sinceSave++;
-            } else if (cur.want !== it.want) {
-                cur.want = it.want;
-            }
+            try {
+                let same = cur && cur.path === path && cur.fp === it.fp;
+                if (same && verify && !await fileAt(path)) same = false;   // 「现在对账一遍」：文件被人删了就补写
+                if (!same) {
+                    const leak = itemLeak(it, secrets);
+                    if (leak) { leaks.push(path); console.error('镜像：这个文件没写（安全检查没通过）', leak); continue; }
+                    // 目标路径上已经有文件、又不是这个条目原来的那个：不是它自己的旧版本就先挪进「已删除」（接着用别人的子文件夹、清单丢了、用户放了同名文件）
+                    if (!cur || pathKey(cur.path) !== pathKey(path)) {
+                        const there = await fileAt(path);
+                        if (there && !await isOwnFile(there, it)) await trashRel(path);
+                    }
+                    await writeRel(path, it.type, it.body);
+                    // 改名：旧文件挪进「已删除」（以前是直接删掉）
+                    if (cur && pathKey(cur.path) !== pathKey(path)) { await trashRel(cur.path); }
+                    if (cur && taken.get(pathKey(cur.path)) === it.id) taken.delete(pathKey(cur.path));
+                    taken.set(pathKey(path), it.id);
+                    man.items[it.id] = { key, path, want: it.want, fp: it.fp, at: now(), ...(it.card ? { card: it.card } : {}) };
+                    wrote++; sinceSave++;
+                } else if (cur.want !== it.want) {
+                    cur.want = it.want;
+                }
+            } catch (e) { fileFailed(key, e); continue; }
             if (key.startsWith('card:') && it.id === key) {
                 man.items[it.id].nm = typeof value?.card?.name === 'string' ? value.card.name : '';
                 // 卡的文件名主体变了：存档的文件夹、变量文件名跟着变
@@ -298,7 +343,10 @@ async function processKeys(keys, { allowDelete = true, verify = false, progress 
         for (const id of idsByKey.get(key) ?? []) {
             if (seen.has(id) || !man.items[id]) continue;
             const old = man.items[id];
-            if (allowDelete) { await trashRel(old.path); wrote++; }
+            if (allowDelete) {
+                // 挪不动：条目留在清单里（下次再挪），文件名也还占着
+                try { await trashRel(old.path); wrote++; } catch (e) { fileFailed(key, e); continue; }
+            }
             if (taken.get(pathKey(old.path)) === id) taken.delete(pathKey(old.path));
             delete man.items[id];
             sinceSave++;
@@ -307,7 +355,9 @@ async function processKeys(keys, { allowDelete = true, verify = false, progress 
         await yieldNow();   // 让出主线程：几百个存档也不卡界面
         if (T().slowMs) await new Promise(r => setTimeout(r, T().slowMs));   // 测试 / 截图看「正在写」用
     }
-    await writeManifest();
+    // 交接（接着用别的设备的子文件夹）：这次全量对账一个文件都没失败，才把清单改成归本机
+    await writeManifest({ handover: handover && !failedKeys.size });
+    if (failedKeys.size) throw Object.assign(firstErr instanceof Object ? firstErr : new Error(String(firstErr)), { failedKeys: [...failedKeys] });
     if (leaks.length) throw Object.assign(new Error(`有 ${leaks.length} 个文件里出现了和 API key 一样的文字，为了安全没有写`), { leak: true });
     return wrote;
 }
@@ -324,9 +374,12 @@ async function runNow({ full = false, allowDelete = true, verify = false, ask = 
     if (why === 'busy') { clearTimeout(retryTimer); retryTimer = setTimeout(() => runNow({ full, allowDelete, verify }), T().busyMs ?? 2000); return; }
     running = true;
     debug.runs++;
-    let keys = [], gone = new Set();
+    let keys = [], gone = new Set(), handover = false;
     try {
         if (!await ensureRoot({ ask })) { setStatus({ state: 'paused', why: 'permission' }); return; }
+        // 子文件夹还归别的设备（「接着用」了别人的镜像、交接还没完成——标志在清单里，刷新 / 失败重试都还在）：
+        // 不管是哪条路进来的（启动、开启、失败重试、跑完再来一遍、攒着的改动），一律做一次不删任何文件的全量对账，做完才交接
+        if (foreignManifest()) { full = true; allowDelete = false; handover = true; }
         if (full) {
             const all = (await store.keys('')).filter(k => mirrorKind(k));
             // 对账前的保险：存储里一张卡都没有、清单里却有卡 → 这次不挪任何东西进「已删除」（多半是数据被清掉了，那时最需要这些文件）
@@ -342,8 +395,10 @@ async function runNow({ full = false, allowDelete = true, verify = false, ask = 
         firstAt = 0;
         if (keys.length) {
             if (full || keys.length > 20) setStatus({ state: 'writing', done: 0, total: keys.length });
-            const wrote = await processKeys(keys, { allowDelete, verify, gone, progress: full || keys.length > 20 });
+            const wrote = await processKeys(keys, { allowDelete, verify, gone, handover, progress: full || keys.length > 20 });
             if (wrote) dirtyMem = true;
+        } else if (handover) {
+            await writeManifest({ handover: true });
         }
         if (dirtyMem) { cfg.dirty = true; dirtyMem = false; }
         await maybeBundle();
@@ -355,10 +410,13 @@ async function runNow({ full = false, allowDelete = true, verify = false, ask = 
     } catch (e) {
         if (e instanceof Cancelled) {
             for (const k of keys) pending.add(k);
+            if (!cfg?.on) { pending.clear(); return; }   // 断开了文件夹（mirrorDirForgotten）：什么都不留
             if (firstRun && !stopped) { firstRun = false; cfg.on = false; pending.clear(); await saveCfg(); setStatus({ state: 'off' }); toast('镜像已取消（已经写进去的文件留着）'); redrawBlocks(); }
             return;
         }
-        if (!stopped) for (const k of keys) pending.add(k);
+        // 只有部分文件没写进去（processKeys 汇总的 failedKeys）：只把那些键留在 pending，别的已经写好了
+        if (!stopped && cfg?.on) for (const k of (Array.isArray(e?.failedKeys) ? e.failedKeys : keys)) pending.add(k);
+        if (!cfg?.on) return;
         fails++;
         const text = e?.leak ? e.message : errText(e);
         console.warn('镜像写入失败（不影响正常保存）', e?.name, e?.message);
@@ -479,8 +537,16 @@ function askSub(found, suggested) {
     return shell.result;
 }
 
-/** 打开开关（在用户点击里调：要权限） */
-async function enableMirror() {
+/** 镜像开着没有（ui/backup-dest.js：选完文件夹后决定要不要接着 enableMirror） */
+export async function mirrorIsOn() {
+    try { await loadCfg(); return !!cfg?.on; } catch { return false; }
+}
+
+/**
+ * 开启镜像（在用户点击里调：要权限）。2026-12-09 起没有开关：ui/backup-dest.js 选好文件夹就调它；
+ * 镜像没开（问子文件夹那个框点了取消、老用户连着文件夹但从没开过）时状态行里的「开启自动备份」按钮也调它。
+ */
+export async function enableMirror() {
     if (persist.readOnly || persist.stopped) return void toast(readOnlyText() ?? '这个标签页是只读的', 'error');
     const dir = await getDir();
     if (!dir) return;
@@ -505,23 +571,11 @@ async function enableMirror() {
         if (!await ensureRoot({ ask: false })) return void setStatus({ state: 'paused', why: 'permission' });
         if (!await fileAt(README_NAME)) await writeRel(README_NAME, 'text', readmeText(cfg.sub));
     } catch (e) { setStatus({ state: 'paused', why: errText(e) }); redrawBlocks(); return; }
-    // 接着用别人的子文件夹：这一次对账不挪任何文件（本机没有的条目只从清单里去掉，文件留着）
-    if (pick.adopt && man.device && man.device !== cfg.device) {
-        man.device = cfg.device;
-    }
+    // 接着用别人的子文件夹：清单里的 device 还是原来那台的，runNow 看到它 ≠ 本机就只做不删文件的全量对账，
+    // 完整做完一次才把清单交接给本机（标志在清单里：中途失败 / 刷新也不会丢）
     firstRun = true;
     redrawBlocks();
     await runNow({ full: true, allowDelete: !pick.adopt });
-}
-
-async function disableMirror() {
-    if (!cfg) await loadCfg();
-    cfg.on = false;
-    pending.clear();
-    clearTimeout(timer); clearTimeout(retryTimer); clearTimeout(bundleTimer);
-    if (running) cancelReq = true;
-    await saveCfg();
-    setStatus({ state: 'off' });
 }
 
 /**
@@ -545,6 +599,9 @@ export async function mirrorDirForgotten() {
     root = null; man = null;
     pending.clear();
     clearTimeout(timer); clearTimeout(retryTimer); clearTimeout(bundleTimer);
+    // 正在跑的那次停下（下一个键之前就抛 Cancelled；runNow 看到镜像已经关了，什么都不留、不提示「镜像已取消」）
+    if (running) cancelReq = true;
+    firstRun = false;
     await saveCfg();
     setStatus({ state: 'off' });
 }
@@ -584,6 +641,8 @@ function renderStatus(block) {
     const st = block.querySelector('[data-fk="mirror-status"]');
     const rest = block.querySelector('[data-fk="mirror-on-rest"]');
     if (rest) rest.hidden = !on;
+    const offRow = block.querySelector('[data-fk="mirror-off-row"]');
+    if (offRow) offRow.hidden = on;
     if (st) { st.textContent = statusText(); st.dataset.state = status.state; }
     const resume = block.querySelector('[data-fk="mirror-resume"]');
     if (resume) resume.hidden = status.state !== 'paused';
@@ -591,31 +650,32 @@ function renderStatus(block) {
     if (cancel) cancel.hidden = !(firstRun && running);
     const sub = block.querySelector('[data-fk="mirror-sub"]');
     if (sub) sub.textContent = cfg?.sub ? `写到子文件夹「${cfg.sub}」` : '';
-    const box = block.querySelector('[data-fk="mirror-on"]');
-    if (box) box.checked = on;
 }
 
 function redrawBlocks() { for (const el of document.querySelectorAll('[data-fk="mirror-block"]')) renderStatus(el); }
 
-/** 「备份文件夹」那一节里（连着文件夹时）的镜像开关 + 状态。只用现成的样式（.bkx-show 勾、.row 按钮、.dim 小字） */
+/**
+ * 「自动散装备份所有」那一行下面（连着文件夹时）的镜像状态（2026-12-09：没有开关了，选了文件夹就开、断开就关）：
+ *   开着 → 子文件夹名、状态一行（已同步 / 正在写 / 暂停 +「继续」）、「现在对账一遍」；
+ *   没开（问子文件夹的框点了取消、老用户从没开过）→ 一句「自动备份没开」+「开启自动备份」按钮（data-fk 沿用 mirror-on）。
+ * 按钮一律 class="btn"；小字 .dim。
+ */
 export function mirrorBlock() {
     const ro = persist.readOnly;
-    const box = h('input', { type: 'checkbox', 'data-fk': 'mirror-on', disabled: ro });
+    const roTip = ro ? (readOnlyText() ?? '这个标签页是只读的') : '';
     const block = h('div', { class: 'bkd-mirror', 'data-fk': 'mirror-block' },
-        h('label', { class: 'bkx-show', title: ro ? (readOnlyText() ?? '这个标签页是只读的') : '' }, box, h('span', null, '把数据镜像到这个文件夹（改了就自动写）')),
-        h('div', { class: 'dim bkd-desc', 'data-fk': 'mirror-note' }, '按类别拆成一个个文件写进本设备的子文件夹，改了哪个只重写哪个；指到网盘的同步目录里就会自动传上去。镜像里是明文，不含 API key；带 key 的加密备份仍用手动的整体备份。'),
+        h('div', { class: 'dim bkx-row-sub', 'data-fk': 'mirror-note' }, '自动备份：按类别拆成一个个文件写进本设备的子文件夹，改了哪个只重写哪个；明文，不含 API key。'),
+        h('div', { class: 'bkd-mirror-line', 'data-fk': 'mirror-off-row', hidden: true },
+            h('span', { class: 'bkd-mirror-status' }, '自动备份没开'),
+            h('button', { class: 'btn', 'data-fk': 'mirror-on', disabled: ro, title: roTip, onclick: async () => { await enableMirror(); renderStatus(block); } }, '开启自动备份')),
         h('div', { 'data-fk': 'mirror-on-rest', hidden: true },
-            h('div', { class: 'dim bkd-desc', 'data-fk': 'mirror-sub' }),
-            h('div', { class: 'bkd-name', 'data-fk': 'mirror-status', role: 'status', 'aria-live': 'polite' }),
-            h('div', { class: 'row' },
-                h('button', { 'data-fk': 'mirror-resume', hidden: true, onclick: async () => { await runNow({ full: true, ask: true }); } }, '继续'),
-                h('button', { 'data-fk': 'mirror-reconcile', disabled: ro, title: '把所有数据和文件夹里的文件对一遍：缺的补上、变了的重写、删了的挪进「已删除」',
+            h('div', { class: 'dim bkx-row-sub', 'data-fk': 'mirror-sub' }),
+            h('div', { class: 'bkd-mirror-line' },
+                h('span', { class: 'bkd-mirror-status', 'data-fk': 'mirror-status', role: 'status', 'aria-live': 'polite' }),
+                h('button', { class: 'btn', 'data-fk': 'mirror-resume', hidden: true, onclick: async () => { await runNow({ full: true, ask: true }); } }, '继续'),
+                h('button', { class: 'btn', 'data-fk': 'mirror-reconcile', disabled: ro, title: roTip || '把所有数据和文件夹里的文件对一遍：缺的补上、变了的重写、删了的挪进「已删除」',
                     onclick: async () => { await runNow({ full: true, verify: true, ask: true }); } }, '现在对账一遍'),
-                h('button', { 'data-fk': 'mirror-cancel', hidden: true, onclick: () => { cancelReq = true; } }, '取消'))));
-    box.addEventListener('change', async () => {
-        if (box.checked) { box.checked = false; await enableMirror(); } else await disableMirror();
-        renderStatus(block);
-    });
+                h('button', { class: 'btn', 'data-fk': 'mirror-cancel', hidden: true, onclick: () => { cancelReq = true; } }, '取消'))));
     loadCfg().then(() => {
         if (cfg?.on && status.state === 'off') status = { ...status, state: 'pending' };
         renderStatus(block);

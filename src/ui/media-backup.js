@@ -155,11 +155,11 @@ export async function fileIsZip(file) {
 
 const ZIP_TEXT = { 'not-zip': '这不是一个完整的 zip 文件，可能下载不完整或已损坏', zip64: '这个 zip 太大或文件太多（需要 ZIP64），暂不支持', 'multi-volume': '这是分卷压缩包，暂不支持' };
 
-/** 读一个小的 JSON 条目（清单、标记）。失败抛 Error（中文） */
 // 「虚拟 zip」（2026-12-08，镜像文件夹恢复，ui/mirror.js readMirror）：zip.virtual 为真时条目自带 readBytes / blob，内容来自文件夹里的散文件。
 // 只有读条目的这两处换了来源，下面的检查、指纹、并集、事务一点不变
 const readBytes = (zip, entry, o) => (zip.virtual ? entry.readBytes(o) : readEntry(zip, entry, o));
 
+/** 读一个小的 JSON 条目（清单、标记）。失败抛 Error（中文） */
 async function readJsonEntry(zip, entry, maxSize) {
     const bytes = await readBytes(zip, entry, { maxSize });
     try { return JSON.parse(new TextDecoder('utf-8').decode(bytes)); } catch { throw new Error(`「${entry.path}」不是合法的 JSON`); }

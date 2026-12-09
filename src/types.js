@@ -1252,7 +1252,9 @@ export {};
 //
 // ───────────────────────────── 一键备份、提醒备份（2026-12-02；纯逻辑 src/backup-remind.js，读写 / 横幅 src/ui/backup-remind.js，流程 src/ui/backup.js） ─────────────────────────────
 //
-// 一键备份（手机 Settings →「备份」页最上面「一键备份」「完整备份…」两个按钮并排；提醒条上的「现在备份」也是它）：
+// 【2026-12-09 改】一键备份不再按记录走：固定「不加密、不带 key、不带音乐和书、带表情和聊天图片」，从不弹框（「备份」页那行说明「无加密备份，除 key、音乐、书籍」）；
+//   下面「按记录走 / 密码小框 / 第一次用」这几条现在只对「发送到…」成立；完整备份照旧记下选择（给「发送到…」用）。
+// 一键备份（手机 Settings →「备份」页「一键备份」「完整备份」；提醒条上的「现在备份」也是它）：
 //   · 记住上次【完整备份】时的选择：localStorage 'smalltalk.backupPrefs' = {v: 1, keys, encrypt, music, books, stickers}（这台设备的偏好，
 //     不进备份，data-inventory.js LOCAL_STORAGE_PREFS 登记）。【绝不记密码】，任何形式都不存；encrypt 只记「上次设了密码」。
 //     完整对话框里没出现的勾（没有 key / 音乐 / 书 / 表情图时不显示）沿用上一次的记录（prefsAfterFull）。
@@ -1286,7 +1288,8 @@ export {};
 //   smalltalk-备份.json.gz / smalltalk-备份-已加密.json / smalltalk-备份-含APIkey-谨慎传播.json / 同样三种 .zip。普通下载照旧带日期。
 //
 // A. 备份文件夹（File System Access API；有 showDirectoryPicker 才出现这一节，否则整节不显示——iPhone、Firefox、Via 这类系统 WebView 都没有）：
-//   · 「备份」页里「备份文件夹」一节：没连 → 「选择备份文件夹」；连了 → 「备份存到：「名字」」+「从备份文件夹恢复」「换一个」「断开」（断开只忘掉句柄，文件不动）。
+//   · 「备份」页（2026-12-09 版式：每行左说明、右按钮，ui/backup.js backupRow）里「自动散装备份所有」那一行：没连 →「选择备份文件夹」；
+//     连了 → 小字「备份存到：「名字」」+「从备份文件夹恢复」「换一个」「断开」（断开只忘掉句柄、镜像跟着关，文件不动）。选了文件夹就开镜像（见「镜像文件夹」）。
 //   · 句柄（FileSystemDirectoryHandle）结构化克隆存在单独的小库 IndexedDB 'smalltalk-backupdest' / kv / 'dir'（不放主库：主库有写入闸门、
 //     提醒备份的指纹含主库全部键名）。属于当前选择：不进备份、恢复时不动；「清空所有数据」时删掉（data-inventory.js STORE_KEYS.backupDir）。
 //   · 连着时：一键备份（含提醒条上的「现在备份」）写进文件夹；完整备份的对话框里多一个默认勾着的「存到备份文件夹「名字」」，取消 = 这次照常下载。「发送到…」不写文件夹。
@@ -1300,8 +1303,8 @@ export {};
 //   · 从备份文件夹恢复：要读权限（没有就问）→ 列出名字以 smalltalk-备份 开头的 .json / .json.gz / .zip（带日期的下载文件、上一份都算；recognizeBackupName），
 //     新的在前，每行名字、修改时间、大小 → 选一个 → getFile() 得到的 File 交给 importBackupFile（现有恢复流程一步不改）。只读标签页按钮是灰的（恢复照旧不行），备份照常可以。
 //
-// B. 系统分享面板（「发送到…」）：navigator.share 存在且 canShare({files: [一个小的 smalltalk-备份.json]}) 为真才在一键备份 / 完整备份旁边出现。
-//   · 选项和密码流程同一键备份（runExport('share')），生成好后不下载，弹「备份准备好了」框：点「发送」时（这次点击里）navigator.share({files: [固定文件名的 File]})。
+// B. 系统分享面板（「发送到…」）：navigator.share 存在且 canShare({files: [一个小的 smalltalk-备份.json]}) 为真才出现（「适用于 Safari、Firefox、Via 的备份」那一行）。
+//   · 选项和密码流程按上次完整备份的记录（quickPlan；runExport('share')），生成好后不下载，弹「备份准备好了」框：点「发送」时（这次点击里）navigator.share({files: [固定文件名的 File]})。
 //     生成（加密、压缩）是异步的，等做完原来那次点击的激活多半过期了，所以要再点一下。
 //   · 发送前对【实际那个文件】再 canShare 一次：为假 → 不弹框，直接下载（带日期的名字）并说明。
 //   · share 成功 → 'done'，记备份时间；分享面板里取消（AbortError）→ 框还在、说「没有发送」，再点或取消；框里取消 / Esc → 'cancelled'，不记备份时间、不下载；
@@ -1312,20 +1315,26 @@ export {};
 //
 // ───────────────────────────── 镜像文件夹（2026-12-08；纯逻辑 src/mirror.js，写 / 对账 / 恢复 / 界面 src/ui/mirror.js，挂在「备份文件夹」那一节里） ─────────────────────────────
 //
-// 是什么：连着「备份文件夹」时可以再开一个开关「把数据镜像到这个文件夹」。用户把文件夹指到网盘客户端的同步目录里，
-//   SmallTalk 把数据按类别拆成一个个文件写进去，改了哪个只重写哪个，网盘客户端自己同步变了的小文件。我们不接任何网盘接口。
+// 是什么：界面上叫「自动散装备份」。【2026-12-09 起没有开关】：选了「备份文件夹」就开启（选完接着问子文件夹名 / 可「接着用」），关掉靠「断开」；
+//   那个问名字的框点了取消、或老用户连着文件夹但从没开过 → 状态行里一个「开启自动备份」按钮（data-fk mirror-on），启动时不弹框。
+//   用户把文件夹指到网盘客户端的同步目录里，SmallTalk 把数据按类别拆成一个个文件写进去，改了哪个只重写哪个，网盘客户端自己同步变了的小文件。我们不接任何网盘接口。
 // 规则：
 //   · 单向：页面 → 文件夹。文件夹里的东西变了不读回来；取回只靠「从备份文件夹恢复」里选镜像（走 importBackupFile，内容取并集）。
 //   · 每台设备 / 每个浏览器一个子文件夹（开启时起名，默认「SmallTalk 镜像（<浏览器> <4 位码>）」；子文件夹里的 .smalltalk-mirror.json 记着 device = 本机的随机标识）。
-//     开启时用户选的文件夹里已经有镜像子文件夹、又不是本机的：问「接着用」还是新建。接着用别人的那一次对账【不挪任何文件进「已删除」】
-//     （清单里本机没有的条目只是从清单里去掉、文件留着）。
+//     开启时用户选的文件夹里已经有镜像子文件夹、又不是本机的：问「接着用」还是新建。接着用别人的：【交接完成之前不挪任何文件进「已删除」】
+//     （清单里本机没有的条目只是从清单里去掉、文件留着）。交接的标志就是清单里的 device：只要它 ≠ 本机，不管哪条路进来的写入（启动、失败重试、攒着的改动）
+//     都改成一次不删文件的全量对账；这次全量对账一个文件都没失败，才把清单的 device 改成本机（中途失败 / 刷新都还按「不删」来）。
+//   · 绝不直接盖掉不认识的文件：要写的路径上已经有文件、又不是这个条目清单里原来的路径时，JSON 文件看信封里的 key 是不是同一个存储键
+//     （二进制文件名里就是 id，路径一样即同一条），不是就先挪进「已删除」再写。
+//   · 单个文件写失败不中止整批：失败的那些键留着下次再写，其余照写，最后算一次失败（退避 / 暂停照旧）；取消、权限没了才整批停。
 //   · 明文、绝不含 key：接口 / 图片搜索接口只写名字、地址、模型名单（apiKey 去掉）；预设过 sanitizePreset；每个要写的文字文件写之前
 //     拿本机所有 key（≥ 8 个字符的）搜一遍原样和 JSON 转义后的形式，搜到就不写这个文件（报错，不说值）。每日整包同样不含 key、不加密。
 //   · 只有持有写入权的标签页写；只读 / 停止保存 / 正在恢复 / 正在生成（RP 或手机）时不写，攒着。「清空所有数据」先把镜像断开（同步置位，之后的删除通知一律不管），
 //     文件夹里的东西一个不动；之后要用户重新开启。
 //   · 镜像的任何失败都不影响正常保存：store.js 只在写事务提交之后用 queueMicrotask 发一个「这些键变了」的通知（setOnStoreChanged，监听方抛错被吞掉），
 //     镜像自己防抖、自己读存储、自己写文件。
-// 目录结构（<子文件夹>/ 下；文件名过 card-export.js safeFileName，名字截到 60 个字符，撞名（不分大小写）加「 (2)」并由清单记住，稳定）：
+// 目录结构（<子文件夹>/ 下；文件名过 card-export.js safeFileName，名字截到 60 个字符且 ≤ 180 字节（不切半个字），撞名（不分大小写）加「 (2)」并由清单记住，稳定；
+//   万一还是过不了路径检查 safeRel，文件名换成 id-<条目 id 的摘要>，不跳过）：
 //   角色卡/<卡名>.json（卡记录，不含头像）  角色卡/头像/<卡 id>.<扩展名>  角色卡/<卡名>（变量）.json（cardvars）
 //   聊天记录/<卡名>/<存档名>.json（存档记录原样：消息、记忆摘要、划线、作者注释、memoryRaw、personaId……）
 //   预设/<名字>.json   世界书/<书名>.json   人设/人设.json   全局正则/全局正则.json
@@ -1338,7 +1347,7 @@ export {};
 //   JSON 文件都是一个信封 {format: 'smalltalk-mirror-item', v: 1, key: 存储键, part?, order?, data}：恢复时不靠清单、靠扫目录（已删除 / 整体备份除外）认信封和二进制文件的名字。
 //   不进镜像（和整体备份一致）：meta、writer、index:*、phoneindex、musicstate、ideasCache、旧版本的 state / state.v1.bak*、localStorage 偏好、本机状态。
 // 清单 .smalltalk-mirror.json = {format: 'smalltalk-mirror', v: 1, device, name, items: {条目 id: {key, path, want, fp, at, card?}}, at}：
-//   条目 id = 存储键（一个键拆成几个文件时加 #部分）；want = 按现在的名字算出的理想路径（变了 = 改名：写新路径、删旧路径，不留两份）；
+//   条目 id = 存储键（一个键拆成几个文件时加 #部分）；want = 按现在的名字算出的理想路径（变了 = 改名：写新路径、旧路径的文件挪进「已删除」，不留两份）；
 //   fp = 内容指纹（文字：长度 + FNV-1a；图：长度 + 抽样摘要；音频 Blob：大小 + 类型）。只动清单里登记过的文件，用户文件夹里别的东西一概不碰。
 // 什么时候写：键变了 → 攒进待写集合 → 静止 8 秒（或最早那次变化起满 60 秒）写一批；生成中推后。页面隐藏 / pagehide 时尽量写完；
 //   启动时、开启时、点「现在对账一遍」= 对账：所有进镜像的键 ∪ 清单里的键全部当成待写，指纹一样的跳过、不存在的挪进「已删除」（对账读存储出错时不挪）。
@@ -2960,7 +2969,23 @@ export {};
 //     同一次 appendReply 写入里标记（withTakeoutReceipt）。发给模型：原样一行，已确认的后面加「（已收到）」；不写「配送中 / 已送达」这类随时间变的状态（会破提示缓存）。
 //     规则文字 TAKEOUT_RULE（rules.takeout）；图用 web-image.js searchWebImage 在卡片画出来时现搜（webImage 关着不搜，搜不到用默认图标）。用户下单表单 takeout-form：每行物品 / 单价 / 个数、合计程序算、
 //     「闪送」（5–9 分钟随机）/「常规」（20–30 分钟随机）两个单选，下单时随机取分钟；底部「到付」。
+//     配图（2026-12-09）：物品挨个试、搜到就停（phone-takeout.js takeoutSearchNames：每样洗掉数量 / 单价 / 单位 / 符号，去重，最多 TAKEOUT_PIC_TRIES = 4 样）；同一关键词页面这次打开期间只搜一次，搜到的记进 pic。
 //   「+」面板（chat-room.js MORE_ITEMS，一项一条）：输入框左边只有一个「+」，展开后格子 表情 / 图片 / 转账 / 外卖；面板不进后退层栈。
+//
+// ■ F2. 亲属卡（2026-12-09，彩蛋；纯函数在 phone-transfer.js 末尾）
+//   和换头像一样是角色自己触发的隐藏机制：界面上没有绑定按钮、没有任何提示，「规则」页不单列（KIN_RULE 由 fixedRules 拼在私聊的 TRANSFER_RULE 后面，跟着 rules.transfer）。
+//   PhoneSession.kinCard?   number（绑定时间，毫秒）。只在私聊上认有限正数，坏了 / 群 = 没绑；默认不写。随会话进整体备份（会话本来就整份进）。
+//     角色回复里【单独一行】[绑定亲属卡] → 记上（已绑着不改时间），[解绑亲属卡] → 去掉；和气泡同一次 appendReply 写（kin 参数），只有标记没有气泡也写。
+//     只在私聊、平时的请求和重新生成里执行；自动请求、接话请求不执行；群聊里这两行照样去掉不显示、不记（splitReply 只在私聊给 kin）。
+//   PhoneMessage.payBy?     string（卡主的卡 id）。只在用户发的转账气泡上认：这笔转账用了谁的亲属卡（转账弹框「支付方式」下拉选的）。
+//     卡片上多一小行「X的亲属卡支付」（X 优先用备注名）；发给模型的历史里这条后面加「（用X的亲属卡支付）」（X = 卡名；卡主就是这个私聊的角色 = 「你」；读不到 = 不写名字），别的消息逐字节不变。
+//     恢复备份时 payBy 不跟着卡 id 换算（phone-backup.js 没动）：对不上时显示 / 提示里只写「亲属卡支付」。
+//   PhoneMessage.kinpay?    true。只在 role 'system' 上认：卡主私聊里的扣款通知（content = 「您的亲属卡已扣款 52.00 元（转给 阿强）」，收款方用卡名 / 群名）。
+//     界面上是居中的灰字条（同普通 system 行）；发给模型的历史里是一行「[亲属卡通知] …」（同群通知的做法，相邻的 system 行合成一条）；目录的「最后一条」不算它。
+//   用亲属卡转账（chat-room.js doTransfer）：当前会话照常发转账（带 payBy）→ appendKinNotice 往卡主私聊写通知 → startReply(当前) → startReply(卡主)（排进发送队列）。
+//     用户定的口径：等于用户同时发了两条消息，【不算自动请求】——不计每日次数、不受自动消息开关管、隐藏标记照常执行。卡主 = 当前会话时通知也写在这里、只发一次请求。
+//     卡主那次请求：会话最后一条是扣款通知时最后一条 system 加 kinPayNote（没有别的新消息时允许只回 [不发]，phoneReply 返回 skipped、不算出错）。绑着时最后一条 system 另加 KIN_BOUND_NOTE。
+//     下拉里只列卡主私聊还在、卡没删的；群聊里也能选，通知仍去卡主的私聊。外卖下单不加亲属卡。
 //
 // ■ G. 表情的 folder / url（PhoneStickerMeta；phone-data.js STICKER_KNOWN）
 //   folder?   string，一层，最长 30 字；没有 = 未分组（空 / 恰好是「未分组」都当没有）。【没有文件夹表】，文件夹由表情现算，空文件夹不存在；不进提示；恢复时「算重复」只比图 / url，不比 folder。
@@ -3072,3 +3097,34 @@ export {};
 //     另认 {__nuojijiChatPreset: true, blocks: [...]}（phone-preset-import.js parseNuojijiPreset）：custom → 文字条目（名字 / 内容 / 开关原样）；marker context → history；
 //     第一个启用的资料类 marker → [profile, 出厂 format 条目, rules]；thinking 等其它 marker 丢；params 映射（maxTokens 只在 ≤ 4000 时用）；regexRules / mode 忽略。
 //   备份判重 chatPresetSig：数值项 + 条目（顺序、name、content、enabled、占位种类；只有三个固定 id 计入，别的条目 id 不比）。
+
+// ═════════════════════════════ Feedback（意见箱，2026-12-09，src/feedback.js、src/ui/phone/feedback/） ═════════════════════════════
+// 桌面第 8 个应用。访客（任何打开网页的人）和站长之间一对一的匿名对话 + 站长发给所有人的公告 / 投票。不发任何模型请求，和手机的自动请求 / 忙碌 / 写入锁无关。
+// 服务端：和 Ideas 同一个 Supabase 项目（src/ideas-config.js 的地址和公开 anon key），表对匿名全关（RLS 无策略 + revoke），
+//   只能调 security definer 函数（POST /rest/v1/rpc/<名字>，体是下面的参数）；建表 / 函数的 SQL 在 docs/feedback/setup.sql（不进仓库，用户自己跑）。
+// 身份：访客 = 暗号 p_token（localStorage smalltalk.feedbackToken，32 位十六进制；服务端只存 sha256(暗号) 的十六进制当会话 id「thread」）；
+//   管理员 = 口令 p_pass（localStorage smalltalk.feedbackAdmin；服务端存 sha256，10 分钟错 10 次锁 10 分钟）。两样只出现在请求体里。
+// 本机：只有三个 localStorage 键（另一个是 smalltalk.feedbackSeen，红点用），都是「当前选择」，不进备份；没有 IndexedDB 字段。
+//
+// 函数返回的都是一个 JSON 对象：成功 {"ok": true, ...}，失败 {"ok": false, "error": 代号}（代号：bad_token / empty / too_long / rate_limited / denied / not_found / bad_vote / bad_thread）。
+//   时间是 timestamptz 的 JSON 串（ISO 8601），id 是正整数。
+//   访客：
+//     feedback_fetch(p_token)                       → {ok, messages: [Msg]（这个暗号的，最近 500 条，旧→新）, posts: [Post 带 my_vote]（最近 100 条）}
+//     feedback_send(p_token, p_content)             → {ok, message: Msg}        （1–2000 字，首尾空白去掉；每暗号每小时 30 条、全站每小时 600 条）
+//     feedback_vote(p_token, p_post_id, p_vote)     → {ok, my_vote}             （p_vote 1 支持 / -1 反对 / 0 取消；只能投 has_vote 的公告）
+//   管理员（口令不对一律 {ok:false, error:'denied'}）：
+//     feedback_admin_check(p_pass)                  → {ok}
+//     feedback_admin_threads(p_pass)                → {ok, threads: [{thread, last_at, last_from_admin, last_content（前 80 字）, count}]}（最近活动的 500 个，新→旧）
+//     feedback_admin_thread(p_pass, p_thread)       → {ok, messages: [Msg]}（最近 1000 条）
+//     feedback_admin_reply(p_pass, p_thread, p_content) → {ok, message: Msg}    （只能回已经有消息的会话）
+//     feedback_admin_posts(p_pass)                  → {ok, posts: [Post 带 up / down 票数]}
+//     feedback_admin_post(p_pass, p_content, p_has_vote) → {ok, post}
+//     feedback_admin_delete_post(p_pass, p_post_id) / feedback_admin_delete_message(p_pass, p_message_id) → {ok}
+//   Msg  = {id, from_admin: boolean, content, created_at}
+//   Post = {id, content, has_vote: boolean, created_at, my_vote?: 1|-1|0（只在访客那份里，只是自己的）, up?, down?（只在管理员那份里）}
+//   访客永远拿不到别人的消息、票数、别人的投票；thread（暗号的哈希）只给管理员，界面上显示成 shortCode(thread) 的 4 位代号。
+//
+// 页面里（src/feedback.js makeFeedbackApi(fetch, timeouts)：写 15 秒 / 读 20 秒超时，所有方法返回 {ok, ...} 或 {ok:false, error, code?}，不抛）规范化成：
+//   FeedbackMessage = {id, fromAdmin, content, at（毫秒）}；FeedbackPost = {id, content, hasVote, at, myVote: 1|-1|0, up?, down?}；
+//   FeedbackThread = {thread, lastAt, lastFromAdmin, lastContent, count}。坏行丢掉；返回不是对象 / 没有 ok:true = 失败，页面照常显示。
+//   服务端来的文字一律只当纯文字渲染（textContent），不过 Markdown / HTML。

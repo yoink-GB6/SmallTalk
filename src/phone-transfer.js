@@ -83,3 +83,49 @@ export function markLatestReceived(messages, at) {
     const i = latestOpenTransferIndex(messages);
     return i == null ? null : messages.map((m, k) => (k === i ? { ...m, received: at } : m));
 }
+
+// ───────────────────────────── 亲属卡（2026-12-09，彩蛋） ─────────────────────────────
+// 和「角色换头像」一样是角色自己触发的隐藏机制：界面上没有绑定按钮、没有任何提示，规则开关页里也不单列（文字不放进 TRANSFER_RULE，
+// 而是 KIN_RULE 另一段，由 phone-prompt.js fixedRules 拼在转账规则后面，所以「聊天设置 → 规则」里看到的转账规则不会露出它）。
+//   绑定：角色回复里【单独一行】[绑定亲属卡] → 这个私聊会话记上 kinCard（绑定时间，毫秒）；[解绑亲属卡] → 去掉。只在私聊、平时的请求和重新生成里执行，
+//     自动请求 / 接话请求不执行；群聊里出现就当普通隐藏行丢掉（phone-reply.js splitReply 一律去掉、不显示）。受规则开关 transfer 管。
+//   用：转账弹框的「支付方式」下拉里列出已绑定的角色；选了 = 转账气泡上记 payBy（卡主的卡 id），同时往卡主的私聊里写一条扣款通知
+//     （role 'system' + kinpay: true，界面上是居中的灰字条，发给模型的历史里是一行「[亲属卡通知] …」），再照平时的发送排队给卡主发一次请求。
+
+/** 读入容错：PhoneSession.kinCard 是有限正数（绑定时间）才算绑着，别的 = undefined */
+export const cleanKinCard = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+
+/** 让模型知道有这两个标记（只拼在私聊的转账规则后面；群聊里这两个标记不执行，所以不教） */
+export const KIN_RULE = '关系够亲近、你愿意让对方花你的钱时，可以单独一行写 [绑定亲属卡]，把你的亲属卡绑给对方：之后对方转账时可以选用这张卡付款，扣的是你的钱（你会收到扣款通知）。想收回就单独一行写 [解绑亲属卡]。不要轻易绑定。';
+
+// 整行恰好是 [绑定亲属卡] / [解绑亲属卡]（全角括号 / 【】也行）
+const KIN_LINE = /^\s*[[［【]\s*(绑定|解绑)亲属卡\s*[\]］】]\s*$/;
+/** 一行是不是亲属卡标记：是 → 去掉（line: ''）并给出 kin: 'bind' | 'unbind'；不是 → 原样、kin: null */
+export function stripKinToken(line) {
+    const src = String(line ?? '');
+    const m = KIN_LINE.exec(src);
+    return m ? { line: '', kin: m[1] === '绑定' ? 'bind' : 'unbind' } : { line: src, kin: null };
+}
+/** 流式中没写完的那一行像是亲属卡标记的开头（「[绑」「[解绑亲属」……）：先不当「正在输入」的内容交出去 */
+export const isKinTokenPrefix = pending => /^[[［【]\s*(?:绑|解|绑定|解绑)(?:亲(?:属卡?)?)?$/.test(String(pending ?? ''));
+
+/** 发给模型的历史里，用亲属卡付的转账后面加「（用X的亲属卡支付）」；payName 空 = 不知道是谁的（卡删了 / 恢复后对不上）就写「（用亲属卡支付）」 */
+export function kinPayHistoryText(text, payName) {
+    return `${text}（用${payName ? `${payName}的` : ''}亲属卡支付）`;
+}
+
+/** 卡主私聊里那条扣款通知的文字（写进 content；显示和发给模型都用它）。amountText = 两位小数的金额文字 */
+export function kinPayNoticeText(amountText, toName) {
+    return `您的亲属卡已扣款 ${amountText} 元${toName ? `（转给 ${toName}）` : ''}`;
+}
+/** 扣款通知在发给模型的历史里的那一行 */
+export const kinPayPromptLine = content => `[亲属卡通知] ${content}`;
+
+/** 卡主那次请求最后一条 system 里的说明：会话最后一条是扣款通知时才给（phone-gen.js）。withUser = 同时还有对方没被回过的消息（给 A 转账用 A 自己的卡） */
+export function kinPayNote(withUser) {
+    return withUser
+        ? '最后那条是你的亲属卡的扣款通知：对方刚才用你绑给对方的亲属卡付了这笔钱。'
+        : '最后那条是你的亲属卡的扣款通知：对方用你绑给对方的亲属卡付了钱。你可以回应，也可以只写 [不发] 不回。';
+}
+/** 绑着的时候，最后一条 system 里提一句（状态会变，所以不放进第一条 system；没绑 = 不加，请求和以前一样） */
+export const KIN_BOUND_NOTE = '（你的亲属卡现在绑给了对方。）';

@@ -1,5 +1,5 @@
 // 「Me」→「接口」页下面的「图片搜索」一组（2026-11-29；契约 types.js「图片搜索接口」）：用户自己加的、可能带 key 的搜图服务。
-//   列表：每条有名字、开关、上移 / 下移、编辑、删除；一条都没有时说一句「没加也能用」。
+//   标题一行「图片搜索来源：（用户加的、开着的）必应，维基」，下面「添加」，再下面列表：每条有名字、开关、上移 / 下移、编辑、删除；一条都没有时列表是空的。
 //   「添加」/「编辑」：表单（名字、请求地址模板、key、key 放哪、前缀 / 请求头名、结果里图片地址的位置、「测试」）。「从模板填」只是预填表单。
 // key 的输入框照接口页的做法：密码框、autocomplete=new-password，保存后清空；改一条已经有 key 的，留空 = 不改，另有「清除已保存的 key」。
 // 界面上从来拿不到已保存的 key（imgsearch-store.js 给的都是 hasKey），所以也没有「显示 key」。
@@ -9,8 +9,10 @@
 import { h, toast } from '../../dom.js';
 import { phoneWriteBlocked } from '../phone-store.js';
 import { listImgSearch, saveImgSearch, deleteImgSearch, setImgSearchOn, moveImgSearch, testImgSearch, onImgSearchChange } from '../imgsearch-store.js';
-import { IMGSEARCH_TEMPLATES, IMGSEARCH_MAX_PER_SEARCH, LIMITS } from '../../../phone-imgsearch.js';
+import { IMGSEARCH_TEMPLATES, LIMITS } from '../../../phone-imgsearch.js';
 import { applyBlocked, attempt } from './me-common.js';
+
+const BUILTIN_TITLE = '图片搜索来源：必应，维基';
 
 const KEY_IN_LABEL = {
     none: '不用 key',
@@ -23,11 +25,10 @@ export function makeImgSearchSection() {
     const list = h('div', { class: 'ph-me-imgs-list', 'data-fk': 'me-imgs-list' });
     const addBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-imgs-add', onclick: () => openForm(null) }, '添加');
     const formBox = h('div', { class: 'ph-me-imgs-formbox' });
+    // 标题一行列出这次搜图会用到的来源（2026-12-09 用户定的文案：以前的两段说明是写给程序看的，删了）：用户自己加的、开着的在前，内置的必应、维基在后
+    const title = h('h3', { class: 'ph-me-sechead', 'data-fk': 'me-imgs-title' }, BUILTIN_TITLE);
     const el = h('section', { class: 'ph-me-imgs', 'data-fk': 'me-imgs' },
-        h('h3', { class: 'ph-me-sechead' }, '图片搜索'),
-        h('p', { class: 'ph-me-dim' }, `角色发图时可以指定先用哪个来源（[图片@名字:关键词]）；没指定就先用这里开着的服务按顺序搜（一次最多试 ${IMGSEARCH_MAX_PER_SEARCH} 个），搜不到再用必应和维基共享资源。`
-            + 'key 只存在这个浏览器里，只发给它自己那个网站。'),
-        list, h('div', { class: 'ph-me-btnrow' }, addBtn), formBox);
+        title, h('div', { class: 'ph-me-btnrow' }, addBtn), list, formBox);
 
     let formOpen = false;
     let seq = 0;
@@ -37,11 +38,8 @@ export function makeImgSearchSection() {
         let items = [];
         try { items = await listImgSearch(); } catch (e) { items = []; }
         if (my !== seq) return;
-        if (!items.length) {
-            list.replaceChildren(h('p', { class: 'ph-me-dim', 'data-fk': 'me-imgs-empty' }, '没加也能用：会用必应和维基共享资源。'));
-        } else {
-            list.replaceChildren(...items.map((p, i) => row(p, i, items.length)));
-        }
+        title.textContent = `图片搜索来源：${[...items.filter(p => !p.off).map(p => p.name), '必应', '维基'].join('，')}`;
+        list.replaceChildren(...items.map((p, i) => row(p, i, items.length)));   // 一条都没加 = 空（标题里已经写了必应、维基）
         applyBlocked(el);
     }
 
@@ -145,7 +143,7 @@ export function makeImgSearchSection() {
 
         formBox.replaceChildren(h('div', { class: 'ph-me-imgs-form', 'data-fk': 'me-imgs-form' },
             h('p', { class: 'ph-me-label' }, p ? `编辑「${p.name}」` : '添加图片搜索接口'),
-            h('div', { class: 'ph-me-field' }, tpl, h('span', { class: 'ph-me-hint', 'data-fk': 'me-imgs-tplnote' }, '模板是凭记忆写的，没验证过，填了点「测试」看看。')),
+            h('div', { class: 'ph-me-field' }, tpl),
             field('名字', name),
             field('擅长什么（可选）', note, '一句话，会写进给角色看的规则里，帮它挑来源（它写 [图片@名字:关键词] 就先用这一家）。', 'me-imgs-notefield'),
             field('请求地址模板', url, '必须 https://。用 {q} 代表关键词；key 要放在地址里的话用 {key}。比如 https://pixabay.com/api/?key={key}&q={q}'),

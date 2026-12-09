@@ -28,7 +28,7 @@ import { buildBackup, booksRenamedText, worldReenabledText } from '../backup.js'
 import { h, toast } from './dom.js';
 import { openShell, askChoice } from './dialog.js';   // 页内弹框的公共外壳（叶子模块）
 import { state, persist, flushNow } from './state.js';
-import { restoreBlocked, importBackupObject } from './backup.js';   // 循环依赖：只在函数体里调用
+import { restoreBlocked, importBackupObject, backupRow } from './backup.js';   // 循环依赖：只在函数体里调用
 import { cardToFile, downloadBlob } from './export-st.js';
 
 let busy = false;   // 一次只做一件：导入或导出
@@ -397,17 +397,16 @@ function tavernPicker() {
     return picker;
 }
 
-/** 手机 Settings 的「和酒馆整体互通」一节（tab-misc.js 每次重画时调用，放在「整体备份」后面） */
+/** 手机 Settings「备份」页最后一行「酒馆备份格式转换」（tab-misc.js 每次重画时调用，接在 backup.js backupSection 后面；版式见 backup.js backupRow） */
 export function tavernSection() {
     const ro = persist.readOnly;
-    return h('div', { class: 'bkx-section', 'data-fk': 'tavern-section' },
-        h('div', { class: 'section-title' }, '和酒馆整体互通'),
-        h('div', { class: 'dim bkx-desc' },
-            h('div', null, `文件大小限制：角色卡 ${size(TAVERN_LIMITS.card)}、聊天记录 ${size(TAVERN_LIMITS.chat)}，一次导入合计 ${size(TAVERN_LIMITS.total)}。`)),
-        h('div', { class: 'row' },
-            h('button', { 'data-fk': 'tavern-import', disabled: ro, title: ro ? '存储处于只读状态（另一个标签页正在写，见页面顶上的说明），不能导入' : '选择酒馆整体备份的 .zip 文件',
-                onclick: () => tavernPicker().click() }, '从酒馆的整体备份导入…'),
-            h('button', { 'data-fk': 'tavern-export', title: '把角色卡、聊天记录、世界书、预设导出成酒馆目录结构的 .zip' + (ro ? '。这个标签页是只读的：导出的是存储里已经保存的内容' : ''),
-                onclick: () => exportTavernZip() }, '导出成酒馆的目录结构（zip）…'),
+    return h('div', { class: 'bkx-section bkx-rows', 'data-fk': 'tavern-section' },
+        backupRow('tavern-row',
+            h('div', null, '酒馆备份格式转换',
+                h('div', { class: 'dim bkx-row-sub' }, `角色卡 ≤ ${size(TAVERN_LIMITS.card)}、聊天记录 ≤ ${size(TAVERN_LIMITS.chat)}，一次导入合计 ≤ ${size(TAVERN_LIMITS.total)}`)),
+            h('button', { class: 'btn', 'data-fk': 'tavern-import', disabled: ro, title: ro ? '存储处于只读状态（另一个标签页正在写，见页面顶上的说明），不能导入' : '选择酒馆整体备份的 .zip 文件',
+                onclick: () => tavernPicker().click() }, '从酒馆备份导入'),
+            h('button', { class: 'btn', 'data-fk': 'tavern-export', title: '把角色卡、聊天记录、世界书、预设导出成酒馆目录结构的 .zip' + (ro ? '。这个标签页是只读的：导出的是存储里已经保存的内容' : ''),
+                onclick: () => exportTavernZip() }, '导出成酒馆备份'),
             tavernPicker()));
 }

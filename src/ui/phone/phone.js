@@ -90,6 +90,7 @@ let pos = null;                        // 电脑上的位置 {left, top}（px）
 let toggleBtn = null;
 let settingsPage = null;               // Settings 当前在哪一页：null = 菜单页
 const badgePages = new Set();          // 有红点的菜单项 id
+const appBadges = new Set();           // 自己报了「有新东西」的应用 id（setAppBadge；桌面图标上的红点）
 let unread = 0;                        // Chat 里的未读总数（phone-store.js unreadTotal；桌面 Chat 图标上的数字、顶栏图标的红点）
 let refreshNav = null;                 // nav-history.js 给的 refresh（initPhone 里登记）
 const appLayers = new Map();           // 应用 id → 它自己的下一级层（onAppLayers）
@@ -199,6 +200,8 @@ function settingsBack() {
 function syncBadges() {
     const any = badgePages.size > 0;
     for (const d of root.querySelectorAll('.ph-tile[data-app="settings"] .ph-dot')) d.hidden = !any;
+    // 别的应用自己报上来的「有新东西」（setAppBadge；现在只有 Feedback：站长回了你 / 有新公告）：画在那个应用图标的红点上
+    for (const d of root.querySelectorAll('.ph-tile:not([data-app="settings"]) .ph-dot')) d.hidden = !appBadges.has(d.closest('.ph-tile').dataset.app);
     // Chat 图标上的未读数（另一个元素 .ph-count，不是红点 .ph-dot：红点是 Settings「有事要处理」专用的）
     const chatTile = root.querySelector('.ph-tile[data-app="chat"]');
     const count = chatTile?.querySelector('.ph-count');
@@ -210,8 +213,8 @@ function syncBadges() {
     // 顶栏的手机图标：两种来源（Settings 有事要处理、Chat 有未读）任一个有就亮同一个红点，提示文字在 syncChrome 里把两种都写清
     if (toggleBtn) {
         const d = toggleBtn.querySelector('.ph-dot');
-        if (d) d.hidden = !any && !unread;
-        toggleBtn.dataset.badge = any || unread ? '1' : '0';
+        if (d) d.hidden = !any && !unread && !appBadges.size;
+        toggleBtn.dataset.badge = any || unread || appBadges.size ? '1' : '0';
     }
     for (const row of root.querySelectorAll('.ph-menu-row')) {
         const on = badgePages.has(row.dataset.page);
@@ -231,6 +234,19 @@ function syncBadges() {
 export function setSettingsBadge(pageId, on = true) {
     if (!SETTINGS_PAGES.some(p => p.id === pageId)) return;
     if (on) badgePages.add(pageId); else badgePages.delete(pageId);
+    if (root) syncBadges();
+}
+
+/**
+ * 给某个应用（Settings 以外）的桌面图标挂上 / 去掉红点（"这个应用里有你还没看的新东西"），顶栏的手机图标跟着亮。
+ * 应用自己判断什么时候算有、什么时候算看过了（Feedback：feedback-app.js）。不认识的 id 忽略。
+ * @param {string} appId APPS 里的 id
+ * @param {boolean} [on=true]
+ */
+export function setAppBadge(appId, on = true) {
+    if (appId === 'settings' || !APPS.some(a => a.id === appId)) return;
+    if (on === appBadges.has(appId)) return;
+    if (on) appBadges.add(appId); else appBadges.delete(appId);
     if (root) syncBadges();
 }
 
@@ -293,7 +309,8 @@ function syncChrome() {
     const atTop = view === 'lock' || view === 'home';
     if (toggleBtn) {
         toggleBtn.setAttribute('aria-expanded', String(open));
-        const why = [unread ? `Chat 里有 ${unread} 条未读` : '', badgePages.size ? 'Settings 里有需要处理的事' : ''].filter(Boolean).join('；');
+        const why = [unread ? `Chat 里有 ${unread} 条未读` : '', badgePages.size ? 'Settings 里有需要处理的事' : '',
+            ...[...appBadges].map(id => `${APPS.find(a => a.id === id)?.name ?? id} 里有新消息`)].filter(Boolean).join('；');
         const t = (!open ? '打开手机' : (atTop ? '收起手机' : '回到手机桌面')) + (why ? `（${why}）` : '');
         toggleBtn.title = t;
         toggleBtn.setAttribute('aria-label', t);
@@ -497,19 +514,25 @@ function bindDrag(handle) {
 function addReadOnlyMark(status, screen) {
     const note = h('div', { class: 'ph-ro-note', role: 'status', hidden: true, 'data-fk': 'ph-ro-note' });
     const btn = h('button', { class: 'ph-ro', type: 'button', 'data-fk': 'ph-ro', 'aria-expanded': 'false', 'aria-label': '只读：点这里看原因', hidden: true }, '只读');
+    // 窄屏没有状态栏（phone.css 把它藏了），另放一个角标在屏幕最顶上的细条里（CSS 只在窄屏显示它，并给每个页面让出这一条）
+    const corner = h('button', { class: 'ph-ro ph-ro-corner', type: 'button', 'data-fk': 'ph-ro-corner', 'aria-label': '只读：点这里看原因', hidden: true }, '只读');
     const toggle = () => { note.hidden = !note.hidden; btn.setAttribute('aria-expanded', String(!note.hidden)); };
     btn.addEventListener('click', toggle);
+    corner.addEventListener('click', toggle);
     note.addEventListener('click', e => { if (!e.target.closest('button')) toggle(); });
     const paint = () => {
         const why = readOnlyText();
         btn.hidden = !why;
+        corner.hidden = !why;
+        screen.toggleAttribute('data-ro', !!why);
         if (!why) { note.hidden = true; return; }
         btn.title = why;
+        corner.title = why;
         note.replaceChildren(h('span', { 'data-fk': 'ph-ro-text' }, why),
             ...(persist.readOnlyByLock && canTakeOver() ? [' ', takeOverButton({ 'data-fk': 'ph-ro-takeover' })] : []));
     };
     status.querySelector('.ph-time')?.after(btn);
-    screen.append(note);
+    screen.append(corner, note);
     paint();
     addEventListener('smalltalk:writer-lost', () => { paint(); note.hidden = false; btn.setAttribute('aria-expanded', 'true'); });   // 被顶走：说明直接展开一次，让人看见
 }

@@ -120,7 +120,8 @@
 
 /* ── 只读标记（2026-12-02）：只读标签页里状态栏时间旁边一个小字「只读」，点了在状态栏下面出一条说明；再点 / 点说明收起。
    页面顶上的只读横幅在窄屏下被铺满的手机盖住，手机里要有自己看得见的标记（phone.js addReadOnlyMark） ── */
-#phone .ph-statusbar button.ph-ro {
+#phone .ph-ro-corner { display: none; }   /* 窄屏才显示（见文件里「窄屏」那一段） */
+#phone .ph-screen button.ph-ro {
   font-size: 10px; font-weight: 700; line-height: 1; padding: 3px 6px; border-radius: var(--radius-pill);
   background: var(--bad); color: var(--on-bad); cursor: pointer; letter-spacing: .04em;
 }
@@ -285,7 +286,15 @@
   #phone { inset: 0 !important; width: 100% !important; height: 100% !important; }
   .ph-frame { border: 0; border-radius: 0; box-shadow: none; }
   .ph-screen { border-radius: 0; }
-  .ph-statusbar { padding-left: 22px; padding-right: 18px; }
+  /* 真手机自己有系统状态栏，假的这条不要：藏起来、不占高度（时间仍照常更新，锁屏大时间靠它）。
+     --ph-status-h 只剩安全区；只读时多让出 20px 一条，右上角放「只读」角标（下面 .ph-ro-corner），各页面和星球 / 抽屉的定位跟着走 */
+  #phone { --ph-status-h: env(safe-area-inset-top, 0px); }
+  .ph-screen[data-ro] { --ph-status-h: calc(20px + env(safe-area-inset-top, 0px)); }
+  .ph-statusbar { display: none; }
+  #phone .ph-screen button.ph-ro-corner {
+    display: block; position: absolute; z-index: 7; right: 10px; top: calc(env(safe-area-inset-top, 0px) + 3px);
+  }
+  .ph-ro-note { top: calc(var(--ph-status-h) + 4px); }
   .ph-view { padding-bottom: env(safe-area-inset-bottom, 0px); }
   .ph-lock-time { font-size: 96px; }
   .ph-grid { --desk-plate-max: 62px; }
@@ -1947,6 +1956,11 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ph-chat-moreico { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--tint-dim); color: var(--dim); }
 .ph-chat-moreico .ph-ico svg, .ph-chat-moreico svg { width: 22px; height: 22px; }
 .ph-chat-dlg-input { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 0; font: inherit; }
+/* 转账弹框的「支付方式」一行（2026-12-09 亲属卡）：左字右下拉 */
+.ph-chat-pay { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.ph-chat-pay > span { flex: none; }
+.ph-chat-pay .ph-chat-dlg-input { flex: 1; min-width: 0; margin: 0; }
+.ph-transfer-kin { font-size: 11px; opacity: .8; }
 
 .ph-transfer { width: 200px; max-width: 100%; border-radius: 12px; overflow: hidden; background: #fff; color: #999; text-align: left; }
 .ph-transfer-top { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: #f79c1f; color: #fff; }
@@ -2088,3 +2102,38 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ideas-vis > button { flex: 1; }
 .ideas-lock .ph-ico svg, .ideas-drawer .ph-ico svg { width: 13px; height: 13px; vertical-align: -2px; }
 /* ═══ Ideas 段结束 ═══ */
+
+/* Feedback（意见箱，2026-12-09，src/ui/phone/feedback/）：只写布局。
+   气泡复用 Chat 的 .ph-bub-row / .ph-bub / .ph-bub-meta、日期行复用 .ph-chat-day、消息列表复用 .ph-chat-msgs、输入框复用 .ph-chat-input；
+   按钮全是公共的 .btn（.primary / .danger）、卡片是 .card、小标签是 .badge——颜色和形状都由各主题现有的规则给，这里不画。 */
+.ph-app-body.fb-body { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.ph-fb { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.fb-list { overscroll-behavior-y: contain; }
+.fb-row { align-items: flex-end; }
+.fb-row .fb-state { flex: none; align-self: flex-end; font-size: 11px; white-space: nowrap; }
+.fb-row .fb-del { flex: none; align-self: center; padding: 1px 7px; font-size: 11px; }
+.fb-note { padding: 18px 8px; text-align: center; overflow-wrap: anywhere; }
+.fb-note p { margin: 0 0 8px; }
+.fb-post { align-self: stretch; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 4px 0; }
+.fb-post-head { display: flex; align-items: center; gap: 6px; }
+.fb-post-del { margin-left: auto; padding: 1px 8px; font-size: 12px; }
+.fb-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; user-select: text; -webkit-user-select: text; }
+.fb-votes { display: flex; gap: 8px; }
+.fb-votes > button { flex: 1; }
+.fb-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 0 6px; }
+.fb-h { margin: 10px 0 2px; font-size: 13px; }
+.fb-thread { display: flex; flex-direction: column; gap: 3px; padding: 9px 12px; cursor: pointer; }
+.fb-thread-top { display: flex; align-items: center; gap: 6px; }
+.fb-thread-time { margin-left: auto; }
+.fb-thread-last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fb-code { font-family: var(--font-mono, monospace); letter-spacing: .06em; }
+.fb-foot { flex: none; padding: 6px 10px 8px; border-top: var(--border-width) solid var(--line); }
+.fb-foot[hidden] { display: none; }
+.fb-inputrow { display: flex; align-items: flex-end; gap: 6px; }
+.fb-inputrow > .ph-chat-input { flex: 1; min-width: 0; resize: none; }
+.fb-send { flex: none; }
+.fb-hint { margin: 4px 2px 0; font-size: 11px; }
+.fb-check { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.ph-view[data-view="feedback"] .ph-app-title { cursor: default; user-select: none; -webkit-user-select: none; }
+.fb-refresh .ph-ico svg { width: 18px; height: 18px; }
+/* ═══ Feedback 段结束 ═══ */

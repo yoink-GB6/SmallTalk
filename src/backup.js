@@ -15,7 +15,7 @@
 
 import { normalizeCard, makeUniqueNamer, buildIndex, indexEntry, isLegacyGlobal, isPristineGlobal, NON_GLOBAL_KEYS, UNSAFE_KEYS, cleanBooks, cleanRegexList, cleanPresetBody } from './migrate.js';
 import { sanitizePreset, isSensitivePresetField, sensitiveCategories } from './preset-sanitize.js';
-import { normalizeBaseUrl, cleanModels, cleanModelCtx, plain, LIMITS, MAX_ENDPOINTS, isBuiltinId, CLI_TYPES } from './openai-shared.js';
+import { normalizeBaseUrl, cleanModels, cleanModelCtx, plain, LIMITS, MAX_ENDPOINTS, isBuiltinId, CLI_TYPES, scrub } from './openai-shared.js';
 
 /** 内置的命令行类接口（claude-code、codex）：按 id 或类型认，规则在 openai-shared.js，和服务端、llm-direct.js、model-picker.js 同一份 */
 const isBuiltinEp = e => isObj(e) && (isBuiltinId(e.id) || CLI_TYPES.includes(e.type));
@@ -556,18 +556,35 @@ export function endpointHost(baseUrl) {
  * @param {{added?: number, addedNoKey?: number, filled?: number, skipped?: number, failed?: number, modelsFailed?: number,
  *          hosts?: {host: string, hasKey: boolean}[], renamed?: number}} r
  *        added：新建了几个（含 addedNoKey：其中没带 key、要用户自己填的）；filled：给本机已有的同地址接口补了 key 的个数；
- *        hosts：新建成功的接口各指向哪个主机（endpointHost 的结果）、带没带 key；renamed：其中因为重名改了名字的个数
+ *        hosts：新建成功的接口各指向哪个主机（endpointHost 的结果）、带没带 key；renamed：其中因为重名改了名字的个数；
+ *        reasons：失败的原因（endpointFailReason 的结果，最多两三条），跟在「N 个失败」后面
  */
-export function endpointSummaryText({ added = 0, addedNoKey = 0, filled = 0, skipped = 0, failed = 0, modelsFailed = 0, hosts = [], renamed = 0 }) {
+export function endpointSummaryText({ added = 0, addedNoKey = 0, filled = 0, skipped = 0, failed = 0, modelsFailed = 0, hosts = [], renamed = 0, reasons = [] }) {
     const bits = [`接口：新建了 ${added} 个${addedNoKey ? `（其中 ${addedNoKey} 个没有 key，需要到手机 Settings 的「接口」页填 API key）` : ''}`];
     // 逐个列出新建的接口指向哪里：恢复的是别人给的文件时，用户能一眼看出 key 会被发到哪个服务器
     if (hosts.length) bits.push(`新建的接口指向：${hosts.map(x => `${x.host}${x.hasKey ? '（带 key）' : ''}`).join('、')}`);
     if (renamed) bits.push(`${renamed} 个和本机已有的接口重名，名字后面加了「${FROM_BACKUP}」`);
     if (filled) bits.push(`给 ${filled} 个本机已有的接口补上了 key`);
     if (skipped) bits.push(`${skipped} 个本机已有相同地址，跳过（本机的名字、模型名单和 key 都没动）`);
-    if (failed) bits.push(`${failed} 个失败`);
+    // 失败的原因（2026-12-09）：以前只在 console 里，用户在手机上只看得到「N 个失败」、看不出卡在哪。reasons 已经过 endpointFailReason（抹过 key、截短、去重）
+    if (failed) bits.push(`${failed} 个失败${reasons.length ? `（${reasons.join('；')}）` : ''}`);
     if (modelsFailed) bits.push(`${modelsFailed} 个接口的模型名单没能写入，可以到手机 Settings 的「接口」页重新获取`);
     return bits.join('，');
+}
+
+/**
+ * 恢复某个接口失败时，给人看的一句原因：接口层的报错文字（本来就不该含 key），这里再按这次交出去的 key 抹一遍（scrub：原文、JSON 转义、URL 编码），
+ * 去掉控制字符、截到 80 字。前面带上接口名，好让用户知道是哪一个。key 为空 / 没有时只做后面几步。
+ * @param {string} name   接口名（备份里的，已清洗）
+ * @param {any} err
+ * @param {string} [key]  这次交给接口层的 key（只用来抹，不出现在结果里）
+ */
+export function endpointFailReason(name, err, key = '') {
+    let msg = String(err?.message ?? err ?? '').trim() || '未知原因';
+    if (key) msg = scrub(msg, key);
+    msg = plain(msg);
+    if (msg.length > 80) msg = msg.slice(0, 80) + '…';
+    return `「${plain(String(name ?? '')).slice(0, 40)}」${msg}`;
 }
 
 // ───────────────────────────── 全局记录的三类字段 ─────────────────────────────

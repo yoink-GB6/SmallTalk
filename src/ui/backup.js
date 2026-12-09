@@ -14,10 +14,10 @@
 //
 //   6. （2026-12-02）压缩（types.js「备份文件的压缩」）：明文单文件 = 整个 gzip 成 .json.gz（压完当场解一遍核对，gzipVerified）；
 //      加密的 = 先 gzip 再加密（容器 version 2，外面照旧 .json）；zip 里那份明文不另外 gzip（zip 自己 deflate）。浏览器不支持压缩就和以前一样
-//   「一键备份」（quickBackup，2026-12-02）和「完整备份…」（exportAll）走同一个 runExport：一键按上次完整备份记下的选择（ui/backup-remind.js loadPrefs，
-//      【不记密码】），上次不带 key、没设密码就不弹框直接下载；否则只弹一个密码框。两种成功后都记下备份时间和数据指纹（提醒备份用，noteBackupDone）
+//   「一键备份」（quickBackup，2026-12-02）和「完整备份」（exportAll）走同一个 runExport：一键（2026-12-09 起）固定不加密、不带 key / 音乐 / 书，不弹框直接下载；
+//      「发送到…」按上次完整备份记下的选择（ui/backup-remind.js loadPrefs，【不记密码】），要加密时只弹一个密码框。成功后都记下备份时间和数据指纹（提醒备份用，noteBackupDone）
 //   去处（2026-12-02，ui/backup-dest.js）：最后一步「下载」换成 deliver——连着备份文件夹时写进文件夹（固定文件名、覆盖写、上一份改名留着；
-//      完整备份的对话框里有个可取消的勾），写不进去就提示原因并照常下载；「发送到…」（shareBackup）按一键备份的选项生成，生成好了弹「准备好了」框，
+//      完整备份的对话框里有个可取消的勾），写不进去就提示原因并照常下载；「发送到…」（shareBackup）按上次完整备份的选择生成，生成好了弹「准备好了」框，
 //      在用户那次点击里调 navigator.share。备份的内容、加密、压缩、自检一点不变
 //
 // ── 恢复（importBackupFile）── 任何一步取消都是什么都不写；所有弹框都在拿锁、暂停保存之前问完
@@ -53,7 +53,7 @@
 import { store } from '../store.js';
 import { cardKey, chatKey, indexKey, presetKey, indexEntry } from '../migrate.js';
 import { buildBackup, backupFileName, parseBackup, planBackupImport, mergeIndex, mergeChatHighlights, summaryText, countBackup, isEmptyForRestore,
-    endpointsForExport, planEndpointImport, endpointSummaryText, settingsInBackup, exportSelfCheck, apiKeyFieldPlace, presetSensitivePlace, endpointHost } from '../backup.js';
+    endpointsForExport, planEndpointImport, endpointSummaryText, endpointFailReason, settingsInBackup, exportSelfCheck, apiKeyFieldPlace, presetSensitivePlace, endpointHost } from '../backup.js';
 import { encryptBackup, decryptBackup, cryptoAvailable, BackupCryptoError } from '../backup-crypto.js';
 import { selectionForBackup, planSelectionFill } from '../backup-selection.js';
 import { listEndpoints, createEndpoint, updateEndpoint, exportEndpointsForBackup, backendKind } from '../llm.js';
@@ -192,7 +192,7 @@ function passwordInputs(specs) {
 // ───────────────────────────── 导出 ─────────────────────────────
 
 /**
- * 「完整备份…」（原来的「备份全部数据」）：弹完整的导出对话框。
+ * 「完整备份」（原来的「备份全部数据」「完整备份…」）：弹完整的导出对话框。
  * 返回这次的结果（「清空所有数据」页的「先备份再清空」要知道备份是不是真的做完了；别的调用方不看返回值，行为不变）：
  *   'done' = 文件已经交给浏览器下载；'cancelled' = 用户在对话框里取消了；'failed' = 没能导出（保存失败、不能加密、出错……，原因已经提示过）；
  *   'busy' = 上一次备份还没结束，这次什么都没做
@@ -201,17 +201,16 @@ function passwordInputs(specs) {
 export function exportAll() { return runExport('full'); }
 
 /**
- * 「一键备份」（2026-12-02，types.js「一键备份、提醒备份」）：按上次完整备份时的选择直接备份（src/backup-remind.js quickPlan）。
- *   · 上次不带 key、没设密码（或第一次用）：不弹框，直接生成并下载，只出一条完成提示（文件名、大小）。
- *   · 上次带了 key 或设了密码：弹一个只有密码框的小对话框（两遍、带 key 时至少 8 位），其它选项沿用上次；
- *     次要按钮「这次不带 key，直接备份」/「这次不加密，直接备份」= 去掉 key、不加密，直接下载（只管这一次，不改记下的选择）。
- * 密码从不记：每次都要重新输。返回值同 exportAll。
+ * 「一键备份」（2026-12-02，types.js「一键备份、提醒备份」）：不弹框，直接生成并下载（连着备份文件夹就写进去），只出一条完成提示（文件名、大小）。
+ *   2026-12-09 起固定是：不加密、不带 key、不带音乐和书，带表情和聊天图片（= quickPlan 的默认，「备份」页上那行说明写的就是这个）；
+ *   以前它按上次完整备份的选择来（可能弹密码框），现在只有「发送到…」还那样（见下）。返回值同 exportAll。
  * @returns {Promise<'done'|'cancelled'|'failed'|'busy'>}
  */
 export function quickBackup() { return runExport('quick'); }
 
 /**
- * 「发送到…」（2026-12-02，ui/backup-dest.js）：选项和密码流程同一键备份，只是最后不下载，而是弹「准备好了」框、
+ * 「发送到…」（2026-12-02，ui/backup-dest.js）：按上次完整备份时的选择（src/backup-remind.js quickPlan；上次带了 key 或设了密码就弹只有密码框的小对话框，
+ * 次要按钮「这次不带 key / 不加密，直接备份」），最后不下载，而是弹「准备好了」框、
  * 用户点「发送」时 navigator.share({files})。文件名固定不带日期。分享面板里取消 = 'cancelled'（不记备份时间）。
  * @returns {Promise<'done'|'cancelled'|'failed'|'busy'>}
  */
@@ -405,10 +404,13 @@ async function runExport(mode) {
                 } });
             if (!result) return 'cancelled';   // 取消：什么都不下载（对话框里导出出错时用户只能改了再试或取消，所以出错没下载也落到这里）
         } else {
-            plan = quickPlan(prev, { hasKeys, tracks: media.tracks, books: media.books, stickers: stickerInfo.count });
+            // 一键备份（2026-12-09 起）固定是「不加密、不带 key、不带音乐和书」（「备份」页上那行说明就是这么写的），不再按上次完整备份的选择；
+            // 带表情和聊天图片（默认选择里就带）。「发送到…」仍按上次完整备份的选择（可能要密码）。
+            plan = quickPlan(mode === 'quick' ? null : prev, { hasKeys, tracks: media.tracks, books: media.books, stickers: stickerInfo.count });
+            if (mode === 'quick') plan.first = false;
             const opts = { withStickers: plan.withStickers, withMusic: plan.withMusic, withBooks: plan.withBooks, toDir: !!dir };
             if (plan.password && !canEncrypt) {
-                toast('这个浏览器现在不能加密（需要用 https:// 或 localhost / 127.0.0.1 打开页面），按上次的选择这次要加密，所以没有备份。可以用「完整备份…」选不加密。', 'error');
+                toast('这个浏览器现在不能加密（需要用 https:// 或 localhost / 127.0.0.1 打开页面），按上次的选择这次要加密，所以没有备份。可以用「完整备份」选不加密，或者用「一键备份」。', 'error');
                 return 'failed';
             }
             if (!plan.password) {
@@ -461,7 +463,7 @@ async function runExport(mode) {
             if (result.zip) bits.push(`${[result.tracks ? `${result.tracks} 首歌` : '', result.books ? `${result.books} 本书` : ''].filter(Boolean).join('、') || '音乐和书'}在 .zip 里，不加密`);
             else if (media.tracks || media.books) bits.push('没有带音乐和书');
             if (np.stickersOmitted || np.photosOmitted) bits.push('没有带表情包和聊天图片');
-            if (plan?.first) bits.push('这是按默认（不带 key、不带音乐和书、不加密）备份的；带 key / 音乐 / 书请用「完整备份…」，之后一键备份会按那次的选择来');
+            if (plan?.first) bits.push('这是按默认（不带 key、不带音乐和书、不加密）备份的；带 key / 音乐 / 书请用「完整备份」，之后「发送到…」会按那次的选择来');
             if (built.orphanChats) bits.push(`${built.orphanChats} 个存档找不到所属的角色卡（界面上也看不到），没有备份`);
             if (epError) bits.push(epError);
             if (persist.readOnly) bits.push('这个标签页是只读的：备份的是存储里已经保存的内容');
@@ -515,7 +517,7 @@ function askQuickPassword({ withKeys, n, busyText, run, runPlain, where = 'downl
         label: where === 'share' ? '发送到…' : '一键备份', fk: 'bkq-dialog', okFk: 'bkq-confirm', cancelFk: 'bkq-cancel',
         okText: where === 'share' ? '加密' : where === 'dir' ? '加密并存到文件夹' : '加密并下载',
         body: [
-            h('p', { class: 'imp-lead', 'data-fk': 'bkq-lead' }, `${what}其它选项和上次一样（要改请用「完整备份…」）。`),
+            h('p', { class: 'imp-lead', 'data-fk': 'bkq-lead' }, `${what}其它选项和上次一样（要改请用「完整备份」）。`),
             h('div', { class: 'bkx-pwrow' }, h('label', null, h('span', null, '密码'), pw1), h('label', null, h('span', null, '再输一遍'), pw2), toggle),
             h('p', { class: 'bkx-warn' }, '忘了密码，这个备份就打不开，没有任何找回办法。密码不会保存在任何地方。'),
         ],
@@ -883,7 +885,7 @@ export async function importBackupFile(file, { media: givenMedia = null, notes: 
         // 顶栏还会说「还没添加接口」——而备份里没记 selection 时，恢复后聊天用的接口和模型正是要用户自己去选的
         if (ep) { try { await refreshEndpoints(); } catch (e) { console.warn('重读接口列表失败', e?.message ?? e); } }
         // 正在用的接口 + 模型（2026-12-03，backup-selection.js）：接口合并完之后，只给本机还空着的那几处按地址补上
-        const selFilled = backup.selection ? await applyBackupSelection(backup.selection) : [];
+        const { filled: selFilled, waiting: selWaiting } = backup.selection ? await applyBackupSelection(backup.selection) : { filled: [], waiting: [] };
         delete backup.selection;
         plan.summary.notes.push(...parsed.notes, ...extraNotes);
         if (fresh) plan.summary.notes.push(selFilled.includes('chat')
@@ -891,6 +893,9 @@ export async function importBackupFile(file, { media: givenMedia = null, notes: 
             : '当前用的预设、人设、接口和模型没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；'
             + '聊天用的接口和模型请到右侧面板的「预设」页顶部选一下（外置记忆压缩用的在「记忆」页选）');
         else if (selFilled.length) plan.summary.notes.push('本机还没选的接口和模型按备份补上了');
+        // 备份里记着正在用的模型，但对应的接口没有 key（不带 key 的备份）：没替用户选，说清楚为什么、下一步做什么（backup-selection.js）
+        if (selWaiting.length) plan.summary.notes.push(`备份里记着${selWaiting.map(s => SLOT_TEXT[s]).join('、')}用的接口和模型，但这份备份里那个接口没有 API key（不带 key 的备份），所以没有替你选上：`
+            + '先到手机 Settings 的「接口」页给它填上 key，再到右侧面板的「预设」页顶部选模型');
         if (plan.summary.skipped.length || plan.summary.renamed.length) console.warn('从备份恢复：', { 跳过: plan.summary.skipped, 改名: plan.summary.renamed });
         // 音乐和书：普通那份成功之后才并（一首 / 一本一个事务；失败只记原因、接着下一个；存储满了停下）。同样盖着遮罩、保存照常（它们不经过 state）
         let mediaText = '', mediaBad = false;
@@ -952,11 +957,13 @@ export async function importBackupObject(backup) {
  * 'global' 和 'phone' 两条记录在【一个事务】里现读、现算、一起写（要么都补上要么都不动）；之后重读进内存。
  * 和 doImport 一样拿存档锁、暂停普通保存（免得一次带着旧 global 的保存排在后面把它盖掉）。
  * 失败只记一句（报错文字来自存储层，不含 key；这一块本来也没有 key），不影响已经恢复好的东西。
- * @returns {Promise<string[]>} 补上了哪几处（'chat' / 'memory' / 'phone'）
+ * 只指到有 key 的接口上（backup-selection.js planSelectionFill）：接口没恢复进来 / 没有 key 时这一处保持「还没选」，不会只有模型名。
+ * @returns {Promise<{filled: string[], waiting: string[]}>} filled：补上了哪几处（'chat' / 'memory' / 'phone'）；
+ *          waiting：地址对上了、但同地址的接口都没有 key 所以没补的那几处
  */
 async function applyBackupSelection(sel) {
-    if (persist.readOnly || persist.stopped) return [];
-    let filled = [];
+    if (persist.readOnly || persist.stopped) return { filled: [], waiting: [] };
+    let filled = [], waiting = [];
     await runArchiveOp(async () => {
         let endpoints;
         try { endpoints = await listEndpoints(); } catch (e) { console.warn('读不到接口列表，没有按备份补上正在用的接口和模型', e?.message ?? e); return; }
@@ -971,6 +978,7 @@ async function applyBackupSelection(sel) {
             if (fill?.global) await reloadGlobalFromStore();
             if (fill?.phone) await reloadPhoneFromStore();
             filled = fill?.filled ?? [];
+            waiting = fill?.waiting ?? [];
         } catch (e) {
             console.warn('按备份补上正在用的接口和模型失败（别的都已恢复）', e?.message ?? e);
         } finally {
@@ -981,8 +989,11 @@ async function applyBackupSelection(sel) {
         try { await refreshHealth(); } catch { /* 只是顶栏的灯 */ }
         renderAll();
     }
-    return filled;
+    return { filled, waiting };
 }
+
+/** 恢复摘要里怎么称呼 selection 的三处 */
+const SLOT_TEXT = { chat: '聊天', memory: '记忆压缩', phone: '手机 Chat' };
 
 /**
  * 把备份里的接口恢复到本机。只走 llm.js 的 createEndpoint / updateEndpoint（两种后端同一个签名，都是「页面把 key 交出去」的正常路径）。
@@ -996,9 +1007,12 @@ async function importEndpoints(items) {
     const { create, fill, skipped } = planEndpointImport(items, existing);
     let added = 0, addedNoKey = 0, filled = 0, failed = 0, modelsFailed = 0, renamed = 0;
     const hosts = [];   // 新建成功的接口指向哪个主机、带没带 key（提示里逐个列出；只有主机名，不含 key）
+    // 失败的原因进摘要（2026-12-09：以前只进 console，手机上看不出卡在哪）。endpointFailReason 按这次交出去的 key 再抹一遍；最多列 3 条
+    const reasons = [];
+    const why = (name, e, key) => { const r = endpointFailReason(name, e, key); if (reasons.length < 3 && !reasons.includes(r)) reasons.push(r); return r; };
     for (const c of create) {
         let ep;
-        try { ep = await createEndpoint({ name: c.name, baseUrl: c.baseUrl, ...(c.apiKey ? { apiKey: c.apiKey } : {}) }); } catch (e) { console.warn('恢复接口失败', c.name, e?.message ?? e); failed++; continue; }
+        try { ep = await createEndpoint({ name: c.name, baseUrl: c.baseUrl, ...(c.apiKey ? { apiKey: c.apiKey } : {}) }); } catch (e) { console.warn('恢复接口失败', why(c.name, e, c.apiKey)); failed++; continue; }
         added++;
         hosts.push({ host: endpointHost(c.baseUrl), hasKey: !!c.apiKey });
         if (c.renamed) renamed++;
@@ -1006,9 +1020,9 @@ async function importEndpoints(items) {
         if (c.models.length) { try { await updateEndpoint(ep.id, { models: c.models, ...(c.modelCtx ? { modelCtx: c.modelCtx } : {}) }); } catch (e) { console.warn('写入接口的模型名单失败', c.name, e?.message ?? e); modelsFailed++; } }
     }
     for (const f of fill) {
-        try { await updateEndpoint(f.id, { apiKey: f.apiKey }); filled++; } catch (e) { console.warn('给接口补 key 失败', f.name, e?.message ?? e); failed++; }
+        try { await updateEndpoint(f.id, { apiKey: f.apiKey }); filled++; } catch (e) { console.warn('给接口补 key 失败', why(f.name, e, f.apiKey)); failed++; }
     }
-    return { text: endpointSummaryText({ added, addedNoKey, filled, skipped, failed, modelsFailed, hosts, renamed }), failed };
+    return { text: endpointSummaryText({ added, addedNoKey, filled, skipped, failed, modelsFailed, hosts, renamed, reasons }), failed };
 }
 
 /**
@@ -1271,47 +1285,44 @@ function backupPicker() {
     return picker;
 }
 
-/** 一键备份会怎么做（「备份」页按钮下面那一行小字；按记下的选择算，和 quickBackup 的规矩一致） */
-function quickDesc() {
-    const p = loadPrefs();
-    if (!p) return '一键备份：不带 key、不带音乐和书、不加密，点一下就下载。要带这些请用「完整备份…」，之后一键备份按那次的选择来。';
-    const bits = [p.keys ? '带 key（每次要输密码）' : '不带 key', p.encrypt || p.keys ? '加密' : '不加密',
-        p.music || p.books ? `带${[p.music ? '音乐' : '', p.books ? '书' : ''].filter(Boolean).join('和')}` : '不带音乐和书', p.stickers ? '带表情和图片' : '不带表情和图片'];
-    return `一键备份按上次完整备份的选择：${bits.join('、')}。`;
+/**
+ * 「备份」页的一行（2026-12-09 版式）：左边说明（字多自动换行），右边按钮（不缩、始终在这一行右侧，按钮多了在右侧那一块里换行）。
+ * ui/backup-dest.js（备份文件夹那一行）、ui/tavern-ui.js（酒馆那一行）也用它。按钮由调用方建，一律带现成的 class="btn"。
+ * @param {string} fk          这一行的 data-fk
+ * @param {Node|string|null} text   左边的说明（可以是带小字的节点）；null = 空着
+ * @param {...(Node|null)} btns
+ */
+export function backupRow(fk, text, ...btns) {
+    return h('div', { class: 'bkx-row', 'data-fk': fk },
+        h('div', { class: 'bkx-row-text' }, text ?? ''),
+        h('div', { class: 'bkx-row-btns' }, ...btns));
 }
 
-/** 手机 Settings 的「整体备份」一节（tab-misc.js 每次重画时调用） */
+/**
+ * 手机 Settings 的「备份」页（tab-misc.js 每次重画时调用；酒馆那一行由 tavern-ui.js tavernSection 接在后面）。
+ * 每行「左说明、右按钮」（2026-12-09 用户定的版式和文案）：一键备份 / 完整备份 / 从备份恢复 / 备份文件夹（浏览器不支持时没有这一行）/ 发送到…（能分享文件才有）。
+ */
 export function backupSection() {
     const ro = persist.readOnly;
     const roTip = readOnlyText() ?? '这个标签页是只读的，不能恢复';
     const roBit = ro ? '。这个标签页是只读的：备份的是存储里已经保存的内容' : '';
-    return h('div', { class: 'bkx-section', 'data-fk': 'backup-section' },
-        h('div', { class: 'section-title' }, '整体备份'),
-        // 最上面两个按钮并排（2026-12-02）：一键备份 = 按上次的选择直接下载；完整备份… = 原来的完整对话框
-        h('div', { class: 'row' },
-            h('button', { class: 'primary', 'data-fk': 'backup-quick', title: '按上次完整备份的选择直接备份（上次设过密码 / 带了 key 时只问密码）' + roBit,
-                onclick: async () => { await quickBackup(); renderQuickDesc(); } }, '一键备份'),
-            h('button', { 'data-fk': 'backup-export', title: '打开完整的备份对话框：选带不带 key、音乐、书、表情图片，设密码' + roBit,
-                onclick: async () => { await exportAll(); renderQuickDesc(); } }, '完整备份…'),
-            // 「发送到…」（2026-12-02）：浏览器能分享备份文件才出现（多半只有 iPhone；ui/backup-dest.js shareAvailable）
-            shareAvailable() ? h('button', { 'data-fk': 'backup-share', title: '按一键备份的选项生成备份，再交给系统的分享面板（iPhone「存储到文件」、安卓的网盘 / 文件管理器）' + roBit,
-                onclick: async () => { await shareBackup(); renderQuickDesc(); } }, '发送到…') : null),
-        h('div', { class: 'dim bkx-quick-desc', 'data-fk': 'backup-quick-desc' }, quickDesc()),
-        // 备份文件夹（2026-12-02）：浏览器不支持时整节不显示
-        destSection(),
-        h('div', { class: 'dim bkx-desc' },
-            // 说明只留一句「包含什么」（2026-11-23 用户定）；恢复的规矩在恢复时的确认框和结果里说，README 有全文
-            h('div', null, '打包内容包含：角色卡和存档、预设、人设、额外世界书、全局正则、便签、全局变量、接口列表（网页版可以连 API key 一起，须设密码加密），'
-                + '以及外置记忆设置、上下文上限、世界书扫描深度。不含当前选用的预设、人设和模型。'
-                + '不加密时是一个压缩过的 .json.gz，加密时是 .json；带上音乐或书时导出的是一个 .zip（音乐和书在里面不加密）。')),
-        h('div', { class: 'row' },
-            h('button', { 'data-fk': 'backup-import', disabled: ro, title: ro ? roTip : '从整体备份得到的文件恢复（.json / .json.gz / .zip；加密的会先问密码）',
+    return h('div', { class: 'bkx-section bkx-rows', 'data-fk': 'backup-section' },
+        // 一键备份：固定不加密、不带 key / 音乐 / 书（runExport 'quick'）
+        backupRow('backup-row-quick', h('span', { 'data-fk': 'backup-quick-desc' }, '无加密备份，除 key、音乐、书籍'),
+            h('button', { class: 'btn primary', 'data-fk': 'backup-quick', title: '不加密、不带 API key、不带音乐和书，点一下就备份（连着备份文件夹就存进去）' + roBit,
+                onclick: () => quickBackup() }, '一键备份')),
+        // 完整备份：弹完整对话框，默认带 key（必须设密码）、音乐、书、表情图片
+        backupRow('backup-row-full', '加密备份所有',
+            h('button', { class: 'btn', 'data-fk': 'backup-export', title: '打开完整的备份对话框：默认带上 API key、音乐、书、表情图片，设密码加密（勾选可以改）' + roBit,
+                onclick: () => exportAll() }, '完整备份')),
+        backupRow('backup-row-import', null,
+            h('button', { class: 'btn', 'data-fk': 'backup-import', disabled: ro, title: ro ? roTip : '从整体备份得到的文件恢复（.json / .json.gz / .zip；加密的会先问密码）',
                 onclick: () => backupPicker().click() }, '从备份恢复'),
-            backupPicker()));
-}
-
-/** 备份完之后把那行小字更新成新的选择 */
-function renderQuickDesc() {
-    const el = document.querySelector('[data-fk="backup-quick-desc"]');
-    if (el) el.textContent = quickDesc();
+            backupPicker()),
+        // 备份文件夹 + 镜像（ui/backup-dest.js）：浏览器不支持时没有这一行
+        destSection(),
+        // 「发送到…」（2026-12-02）：浏览器能分享备份文件才出现（ui/backup-dest.js shareAvailable）；按上次完整备份的选择
+        shareAvailable() ? backupRow('backup-row-share', '适用于 Safari、Firefox、Via 的备份',
+            h('button', { class: 'btn', 'data-fk': 'backup-share', title: '按上次完整备份的选择生成备份，再交给系统的分享面板（iPhone「存储到文件」、安卓的网盘 / 文件管理器）' + roBit,
+                onclick: () => shareBackup() }, '发送到…')) : null);
 }

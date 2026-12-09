@@ -33,7 +33,7 @@ import { h, toast } from '../../dom.js';
 import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩放 / 拖动 / 单击关 / 双击放大），和朋友圈共用
 import { icon, iconSvg } from '../icons.js';
 import {
-    phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, editBubble, deleteBubble, truncateBubbles,
+    phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, appendKinNotice, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset,
 } from '../phone-store.js';
 import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预设」面板里的编辑器（和 Me 里同一个）
@@ -41,9 +41,9 @@ import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem,
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
-import { isGroupChat } from '../../../phone-kind.js';
-import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX } from '../../../phone-transfer.js';
-import { parseTakeout, takeoutToken, takeoutDueAt, pickTakeoutMinutes, buildTakeoutOrder, TAKEOUT_ITEMS_MAX, TAKEOUT_NOTE_MAX, TAKEOUT_ROWS_MAX, TAKEOUT_QTY_MAX } from '../../../phone-takeout.js';
+import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
+import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX, cleanKinCard, kinPayNoticeText } from '../../../phone-transfer.js';
+import { parseTakeout, takeoutToken, takeoutDueAt, pickTakeoutMinutes, buildTakeoutOrder, takeoutSearchNames, TAKEOUT_ITEMS_MAX, TAKEOUT_NOTE_MAX, TAKEOUT_ROWS_MAX, TAKEOUT_QTY_MAX } from '../../../phone-takeout.js';
 import { searchWebImage } from '../web-image.js';
 import { normalizeNotice, noticeText } from '../../../phone-group.js';
 import { openGroupSettings, openGroupMembers } from './group-dialogs.js';
@@ -414,7 +414,7 @@ function bubbleContent(m) {
     if (m.image) return photoContent(m);
     if (m.webimg) return webImageContent(m);
     const tr = parseTransfer(m.content);
-    if (tr) return { node: transferCard(tr, m.role === 'user', !!cleanReceived(m.received), m.id), sticker: true, transfer: true };   // sticker: true = 沿用表情那套「没有气泡框」的规则
+    if (tr) return { node: transferCard(tr, m.role === 'user', !!cleanReceived(m.received), m.id, m.role === 'user' ? m.payBy : null), sticker: true, transfer: true };   // sticker: true = 沿用表情那套「没有气泡框」的规则
     const tk = parseTakeout(m.content);
     if (tk) return { node: takeoutCard(tk, m), sticker: true, transfer: true, takeout: true };   // 外卖卡片：同样没有气泡框；transfer: true 让它共用转账那段「时间药丸挪到页脚」的样式
     const st = stickerFor(m);
@@ -966,17 +966,29 @@ function closeMore() {
     document.removeEventListener('pointerdown', moreOutside, true);
 }
 
-/** 转账表单（页内弹框）：金额必填（数字，最多两位小数），备注可空。返回 {amount, note}；取消 = null */
-function askTransfer() {
+/**
+ * 转账表单（页内弹框）：金额必填（数字，最多两位小数），备注可空，「支付方式」下拉（2026-12-09 亲属卡）。返回 {amount, note, kin}；取消 = null。
+ * 支付方式：第一项「{我的名字}的卡」（默认），下面每个把亲属卡绑给了用户的角色一项「{角色名}的亲属卡」；kin = 选中的那一项 {sid, card, name}，选第一项 = null。
+ * 没有任何绑定时下拉里只有第一项（照样显示——界面上不提示亲属卡这回事，下拉里多出来的项就是唯一的痕迹）。
+ * @param {{payer: string, kins: {sid: string, card: string, name: string}[]}} pay
+ */
+function askTransfer(pay = { payer: '我', kins: [] }) {
     const { overlay, panel, close, result } = openDialog('chat-transfer-dialog', '转账');
     const amount = h('input', { type: 'number', inputmode: 'decimal', min: '0.01', max: String(TRANSFER_MAX), step: '0.01', class: 'ph-chat-dlg-input', 'data-fk': 'chat-transfer-amount', placeholder: '金额（元）', 'aria-label': '金额' });
     const note = h('input', { type: 'text', maxLength: TRANSFER_NOTE_MAX, class: 'ph-chat-dlg-input', 'data-fk': 'chat-transfer-note', placeholder: `备注（可不写，最多 ${TRANSFER_NOTE_MAX} 字）`, 'aria-label': '备注' });
+    // 原生下拉（样子吃各主题对 select 的现成规则）；value '' = 自己的卡，别的 = 卡主私聊的会话 id
+    const method = h('select', { class: 'ph-chat-dlg-input', 'data-fk': 'chat-transfer-pay', 'aria-label': '支付方式' },
+        h('option', { value: '' }, `${pay.payer}的卡`),
+        ...pay.kins.map(k => h('option', { value: k.sid }, `${k.name}的亲属卡`)));
     const cancel = h('button', { type: 'button', 'data-fk': 'chat-transfer-cancel', onclick: () => close(null) }, '取消');
-    const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'chat-transfer-ok', disabled: true, onclick: () => { const a = parseAmountInput(amount.value); if (a != null) close({ amount: a, note: note.value }); } }, '转账');
+    const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'chat-transfer-ok', disabled: true, onclick: () => {
+        const a = parseAmountInput(amount.value);
+        if (a != null) close({ amount: a, note: note.value, kin: pay.kins.find(k => k.sid === method.value) ?? null });
+    } }, '转账');
     const sync = () => { ok.disabled = parseAmountInput(amount.value) == null; };
     amount.addEventListener('input', sync);
     for (const i of [amount, note]) i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } });
-    panel.append(h('div', { class: 'bk-body imp-body' }, amount, note), h('div', { class: 'bk-foot' }, cancel, ok));
+    panel.append(h('div', { class: 'bk-body imp-body' }, amount, note, h('label', { class: 'ph-chat-pay' }, h('span', null, '支付方式'), method)), h('div', { class: 'bk-foot' }, cancel, ok));
     document.body.append(overlay);
     amount.focus();
     return result;
@@ -990,21 +1002,64 @@ async function doTransfer() {
     if (why) { toast(why); return; }
     if (modelBlock()) { paintCompose(); return; }
     const id = sid;
-    const form = await askTransfer();
+    const cur = sessionNow();
+    const form = await askTransfer({ payer: payerName(cur), kins: await kinChoices() });
     if (!form || sid !== id || blockedNow() || phoneWriteBlocked()) return;
     sending = true;
     sendingId = id;
     try {
-        try { await sendUserText(id, transferToken(form.amount, form.note)); }
+        const token = transferToken(form.amount, form.note);
+        try { await sendUserText(id, token, form.kin ? { payBy: form.kin.card } : {}); }
         catch (e) { toast(e?.message ?? String(e), 'error'); return; }
         toBottom();
+        // 用亲属卡付的（2026-12-09）：往卡主的私聊里写扣款通知，再照平时的发送排队给卡主发一次请求（用户定的：等于用户同时发了两条消息，
+        // 不算自动请求——不计每日次数、不受自动消息开关管、隐藏标记照常执行）。卡主就是当前会话 = 通知也落在这里、只发一次请求（下面的 startReply(id)）。
+        // 通知写不进去（卡主的会话没了 / 卡删了）：转账照样发出去了，只是不通知、不给卡主发请求
+        let ownerSid = null;
+        if (form.kin) {
+            const recv = await cardInfo().catch(() => new Map());
+            const toName = cur ? (isGroupChat(cur) ? chatName(cur, recv) : recv.get(cur.cards[0])?.name ?? '') : '';   // 发给模型的字：用卡名 / 群名，不用备注名（备注不进提示）
+            try { await appendKinNotice(form.kin.sid, kinPayNoticeText(parseTransfer(token).text, toName)); ownerSid = form.kin.sid; }
+            catch (e) { console.warn('[亲属卡] 扣款通知没写进去：', e?.message ?? e); }
+        }
         sendingId = null;
         startReply(id);
+        if (ownerSid && ownerSid !== id) startReply(ownerSid);   // 手机这时一定在忙（上一句刚立起忙碌标记）或有排队 → 排进队列，轮到时发
     } finally { sending = false; sendingId = null; pumpQueue(); }
 }
 
+/** 转账弹框里「{我的名字}的卡」的名字：这个会话的「我的姓名」→ 手机个人资料的网名 → 「我」 */
+function payerName(s) {
+    return s?.myName || phoneMem.record?.profile?.name || '我';
+}
+
+/**
+ * 转账弹框「支付方式」下拉里的亲属卡（2026-12-09）：每个把亲属卡绑给了用户（PhoneSession.kinCard）的私聊一项 {sid, card, name}。
+ * 卡主的私聊会话不在 / 卡删了（被锁）的不列；名字优先用备注名（只在界面上显示）。读不出来 = []（下拉里就只有自己的卡）
+ */
+async function kinChoices() {
+    try {
+        const cards = await cardInfo();
+        const out = [];
+        for (const [kid, e] of Object.entries(phoneMem.index?.sessions ?? {})) {
+            if (!isPrivateChat(e)) continue;
+            const s = await getSession(kid).catch(() => null);
+            if (!s || !isPrivateChat(s) || !cleanKinCard(s.kinCard)) continue;
+            if (await sessionLocked(s).catch(() => 'x')) continue;
+            out.push({ sid: kid, card: s.cards[0], name: chatName(s, cards) });
+        }
+        return out;
+    } catch { return []; }
+}
+
+/** 转账卡片上「X的亲属卡支付」的 X（界面用，备注名优先）：卡主的私聊在目录里有备注就用备注，否则卡名；都没有 = ''（卡删了 / 恢复后对不上） */
+function kinOwnerLabel(cardId) {
+    const e = Object.values(phoneMem.index?.sessions ?? {}).find(x => isPrivateChat(x) && x.cards[0] === cardId);
+    return e?.title || cardInfoCached().get(cardId)?.name || '';
+}
+
 /** 转账卡片：上半橙底（图标 + 金额 + 备注），下半页脚「转账」。时间药丸由 CSS 落在页脚右侧。备注空时按谁发的写默认话 */
-function transferCard(tr, mine, received, msgId) {
+function transferCard(tr, mine, received, msgId, payBy = null) {
     // 已领取：橙色变浅发灰、图标换对勾、小字写「已收款」（对方的）/「已被领取」（我发的）。对方发的、还没领的：点一下 = 领取
     const canTake = !mine && !received && !locked;
     const note = received ? (mine ? '已被领取' : '已收款') : (tr.note || (mine ? '转账给对方' : '转账给你'));
@@ -1012,7 +1067,9 @@ function transferCard(tr, mine, received, msgId) {
     const card = h('div', { class: `ph-transfer${received ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-transfer', 'data-amount': tr.text, 'data-state': received ? 'received' : 'open',
         ...(canTake ? { role: 'button', 'aria-label': `领取转账 ¥${tr.text}` } : {}) },
         h('div', { class: 'ph-transfer-top' }, received ? svgNode(CHECK_SVG) : svgNode(TRANSFER_SVG),
-            h('div', { class: 'ph-transfer-txt' }, h('b', { class: 'ph-transfer-amt' }, `¥${tr.text}`), h('span', { class: 'ph-transfer-note' }, note))),
+            h('div', { class: 'ph-transfer-txt' }, h('b', { class: 'ph-transfer-amt' }, `¥${tr.text}`), h('span', { class: 'ph-transfer-note' }, note),
+                // 用亲属卡付的（2026-12-09，PhoneMessage.payBy）：多一小行「X的亲属卡支付」
+                payBy ? h('span', { class: 'ph-transfer-note ph-transfer-kin', 'data-fk': 'bub-transfer-kin' }, (kinOwnerLabel(payBy) ? `${kinOwnerLabel(payBy)}的` : '') + '亲属卡支付') : null)),
         h('div', { class: 'ph-transfer-foot' }, '转账'));
     if (canTake) {
         // 只认短按 click：触屏长按（开菜单）松手后浏览器也会补一个 click，按下超过 450ms 的忽略；右键走 contextmenu 不产生 click
@@ -1113,7 +1170,7 @@ async function doTakeout() {
 }
 
 /**
- * 外卖卡片的图：拿物品字符串里第一样东西的名字，走【角色搜图那条路】（web-image.js searchWebImage，必应 → 维基，用户加的图片搜索接口也算）。
+ * 外卖卡片的图：物品字符串里的东西【挨个】试（2026-12-09 起；以前只试第一样，用户的多样订单常因此没图），每样用洗干净的名字（phone-takeout.js takeoutSearchNames），走【角色搜图那条路】（web-image.js searchWebImage，必应 → 维基，用户加的图片搜索接口也算）。
  * 2026-12-05 起搜到的【图片网址】会记在这条消息的 pic 上（phone-store.js setTakeoutPic，一条消息只写一次）：以后画卡片有 pic 就直接用、不再搜；
  * pic 加载失败 = 默认图标（不重搜、不清字段）。没搜到的不写，下次进会话可以再搜一次。
  * 同一个关键词在页面这一次打开期间只搜一次（结果记在内存里，包括「没搜到」——整个会话每来一个新气泡都会重画，不能每画一次搜一次）；缓存满了只丢最旧的。
@@ -1168,9 +1225,23 @@ function takeoutCard(tk, m) {
             pic.replaceChildren(takeoutImg(hit));
             if (sidAtDraw && !takeoutPicWrote.has(m.id)) { takeoutPicWrote.add(m.id); setTakeoutPic(sidAtDraw, m.id, hit.thumb); }   // 记下来；写不了（只读 / 会话没了）就算了
         };
-        const done = takeoutPicDone.get(tk.first);
-        if (done) found(done);
-        else if (done === undefined) takeoutPic(tk.first).then(hit => { if (hit) found(hit); });   // 搜到才换，没搜到 = 一直是默认图标
+        // 2026-12-09：物品挨个试、搜到就停（takeoutSearchNames：洗干净的名字，最多 TAKEOUT_PIC_TRIES 样）。
+        // 先同步看一遍缓存：按顺序碰到「已搜到」就直接用；碰到还没搜过的就停下、异步从这一样接着试（前面「没搜到」的不再搜）
+        const names = takeoutSearchNames(tk.items);
+        let k = 0;
+        for (; k < names.length; k++) {
+            const done = takeoutPicDone.get(names[k]);
+            if (done) { found(done); break; }
+            if (done === undefined) break;
+        }
+        if (k < names.length && !takeoutPicDone.get(names[k])) {
+            (async () => {
+                for (let j = k; j < names.length; j++) {
+                    const hit = await takeoutPic(names[j]);
+                    if (hit) { found(hit); return; }   // 搜到就停；全都没搜到 = 一直是默认图标
+                }
+            })();
+        }
     }
     let downAt = 0;
     const card = h('div', { class: `ph-takeout${state === 'received' ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-takeout', 'data-state': state, 'data-items': tk.items, ...(tk.text ? { 'data-amount': tk.text } : {}),

@@ -31,6 +31,9 @@ export const MAX_WAIT_MS = 60000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
 /** 名字截到多少个字（路径太长 Windows 会写不进去） */
 const NAME_CHARS = 60;
+/** 名字截到多少字节（UTF-8）：safeRel 要求单段 ≤ 200 字节，给扩展名、「 (n)」和保留名前面的下划线留余量。
+ *  只按字数截不够：60 个 emoji / 生僻字（每个 4 字节）就有 240 字节，加上扩展名过不了 safeRel，以前这样的条目会被悄悄跳过 */
+const NAME_BYTES = 180;
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -103,14 +106,38 @@ export const MIRROR_PLACES = Object.freeze({
 
 // ───────────────────────────── 文件名 ─────────────────────────────
 
-/** 一段名字 → 安全的文件名（不带扩展名）：截到 60 个字、NFC、过 safeFileName（去非法字符、首尾点和空格、保留名加下划线） */
+/** 一段名字 → 安全的文件名（不带扩展名）：截到 60 个字且 ≤ 180 字节（按字符截，不切半个字）、NFC、过 safeFileName（去非法字符、首尾点和空格、保留名加下划线） */
 export function safeStem(name, fallback = '未命名') {
     const s = String(name ?? '').normalize('NFC');
-    return safeFileName([...s].slice(0, NAME_CHARS).join(''), '', fallback);
+    let out = '', bytes = 0, n = 0;
+    for (const ch of s) {   // for...of 按码点走：emoji 的代理对不会被拆开
+        const b = utf8Len(ch);
+        if (n >= NAME_CHARS || bytes + b > NAME_BYTES) break;
+        out += ch; bytes += b; n++;
+    }
+    return safeFileName(out, '', fallback);
 }
+const utf8Len = ch => { const c = ch.codePointAt(0); return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; };
 
 /** id 能不能直接放进文件名（我们生成的 id 是 uuid；别的形状的 id 换成摘要，免得路径里出现奇怪的字符） */
 export const safeId = id => (typeof id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(id) ? id : `id-${fnv1a(String(id))}`);
+
+/**
+ * 理想路径不安全时的退路（safeStem 已经按字节截了，正常走不到这里；万一还是过不了 safeRel，也不能悄悄跳过这个条目）：
+ * 文件名主体换成条目 id 的摘要，目录和扩展名不变。目录本身不安全（不该发生）就放进「其它/」。
+ * @param {string} want
+ * @param {string} id   条目 id
+ */
+export function fallbackWant(want, id) {
+    const slash = want.lastIndexOf('/');
+    const dir = slash >= 0 ? want.slice(0, slash) : '';
+    const file = want.slice(slash + 1);
+    const dot = file.lastIndexOf('.');
+    const ext = dot > 0 && /^\.[A-Za-z0-9]{1,8}$/.test(file.slice(dot)) ? file.slice(dot) : '';
+    const name = `id-${fnv1a(String(id))}${ext}`;
+    const p = dir ? `${dir}/${name}` : name;
+    return safeRel(p) && !isReservedPath(p) ? p : `其它/${name}`;
+}
 
 /** 相对路径的每一段都安全：不空、不是 . / ..、没有 \ / : * ? " < > | 和控制字符、不以点或空格结尾、单段 ≤ 200 字节。不安全返回 false */
 export function safeRel(path) {
@@ -488,9 +515,11 @@ export function assembleEntries(jsons, bins) {
         }
     }
     if (anyGlobal) {
-        const g = { ...(globalParts.rest ?? {}) };
+        // 人设那个文件只拿 persona / personas 两个字段（别的键不许借它混进 global）
+        const pp = globalParts.personas ?? {};
+        let g = { ...(globalParts.rest ?? {}) };
         if (globalParts.books.length) g.books = globalParts.books.sort((a, b) => a.order - b.order).map(b => b.data);
-        if (globalParts.personas) Object.assign(g, globalParts.personas);
+        g = { ...g, ...('persona' in pp ? { persona: pp.persona } : {}), ...('personas' in pp ? { personas: pp.personas } : {}) };
         if (globalParts.regex !== undefined) g.globalRegex = globalParts.regex;
         if (globalParts.notes !== undefined) g.notes = globalParts.notes;
         if (globalParts.ideasMine !== undefined) g.ideasMine = globalParts.ideasMine;

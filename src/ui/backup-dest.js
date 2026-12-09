@@ -23,10 +23,10 @@
 import { h, toast } from './dom.js';
 import { persist, readOnlyText } from './state.js';
 import { openShell } from './dialog.js';   // 页内弹框的公共外壳（叶子模块）
-import { importBackupFile, restoreBlocked } from './backup.js';   // 循环依赖：只在函数体里调用
+import { importBackupFile, restoreBlocked, backupRow } from './backup.js';   // 循环依赖：只在函数体里调用
 import { previousName, sortBackupFiles, recognizeBackupName, destErrorText, sizeText, NAME_PREFIX } from '../backup-dest.js';
-// 镜像文件夹（2026-12-08，types.js「镜像文件夹」）：开关和状态挂在这一节里；断开 / 换文件夹时镜像跟着关；从备份文件夹恢复时也列出镜像子文件夹
-import { mirrorBlock, mirrorDirForgotten, listMirrorFolders, restoreFromMirror } from './mirror.js';   // 循环依赖：只在函数体里调用
+// 镜像文件夹（2026-12-08，types.js「镜像文件夹」）：状态挂在这一行下面；选了文件夹就开镜像（2026-12-09），断开 / 换文件夹时镜像跟着关；从备份文件夹恢复时也列出镜像子文件夹
+import { mirrorBlock, mirrorDirForgotten, listMirrorFolders, restoreFromMirror, enableMirror, mirrorIsOn } from './mirror.js';   // 循环依赖：只在函数体里调用
 
 const testHook = () => globalThis.__smalltalkTestDest ?? null;
 
@@ -75,7 +75,10 @@ let cached;   // undefined = 还没读过；null = 没连；否则是句柄
 export async function getDir() {
     if (!dirAvailable()) return null;
     if (cached === undefined) {
-        try { cached = (await idb('readonly', os => os.get(KEY))) ?? null; } catch (e) { console.warn('读不出备份文件夹的记录', e?.message ?? e); cached = null; }
+        let v = null;
+        try { v = (await idb('readonly', os => os.get(KEY))) ?? null; } catch (e) { console.warn('读不出备份文件夹的记录', e?.message ?? e); v = null; }
+        // 读的途中用户刚选了文件夹（pickDir 已经设好 cached）：别拿读到的旧值（多半是 null）把它盖掉
+        if (cached === undefined) cached = v;
     }
     return cached;
 }
@@ -293,36 +296,45 @@ function askPickFile(dirName, files, mirrors = []) {
 }
 
 /**
- * 「备份」页里的「备份文件夹」一节（ui/backup.js backupSection 调）。这个浏览器不支持 → null（整节不显示）。
+ * 「备份」页里「自动散装备份所有」那一行（ui/backup.js backupSection 调；版式是 backup.js backupRow）。这个浏览器不支持 → null（没有这一行）。
  * 句柄要从小库里读（异步），所以先返回一个空壳，读到了再填。
+ * 选了文件夹 = 开镜像（2026-12-09 用户定：没有单独的镜像开关，关掉靠「断开」）：pickDir 之后接着走 ui/mirror.js enableMirror（问子文件夹名 / 可以「接着用」）；
+ * 那个框里点了取消，镜像就没开，状态行里有「开启自动备份」按钮（老用户：连着文件夹但镜像没开的也是这样，启动时不弹框）。
  */
 export function destSection() {
     if (!dirAvailable()) return null;
-    const box = h('div', { class: 'card bkd-section', 'data-fk': 'bkd-section' });
+    const box = h('div', { class: 'bkd-section', 'data-fk': 'bkd-section' });
     fillSection(box);
     return box;
+}
+
+/** 选好文件夹之后：镜像还没开就开（在这次点击里接着走，选文件夹时浏览器已经给了读写权限） */
+async function pickAndMirror(redraw) {
+    if (!await pickDir()) return;
+    redraw();
+    if (!await mirrorIsOn()) await enableMirror();
+    redraw();
 }
 
 async function fillSection(box) {
     const dir = await getDir();
     const ro = persist.readOnly;
-    const redraw = () => fillSection(box);
-    const title = h('div', { class: 'bkd-title' }, '备份文件夹');
+    // 重画页面上现在的那一行（不只是这个 box：「备份」页可能在选文件夹的途中整页重画过，旧的 box 已经不在页面上）
+    const redraw = () => { const live = [...document.querySelectorAll('[data-fk="bkd-section"]')]; for (const b of live.length ? live : [box]) fillSection(b); };
     if (!dir) {
-        box.replaceChildren(title,
-            h('div', { class: 'dim bkd-desc', 'data-fk': 'bkd-desc' }, '选一个文件夹，一键备份和完整备份就直接存进去，不用再去「下载」里找。文件名固定、每次覆盖，上一次的那份改名留着（…-上一份）。'
-                + '选网盘 App 同步的文件夹，就等于每次备份都传到了你自己的网盘。'),
-            h('div', { class: 'row' },
-                h('button', { 'data-fk': 'bkd-pick', onclick: async () => { if (await pickDir()) redraw(); } }, '选择备份文件夹')));
+        box.replaceChildren(backupRow('bkd-row',
+            h('div', null, '自动散装备份所有',
+                h('div', { class: 'dim bkx-row-sub', 'data-fk': 'bkd-desc' }, '选一个文件夹（比如网盘 App 同步的文件夹），数据改了就自动按类别写成一个个文件；一键备份和完整备份也存进去')),
+            h('button', { class: 'btn', 'data-fk': 'bkd-pick', onclick: () => pickAndMirror(redraw) }, '选择备份文件夹')));
         return;
     }
-    box.replaceChildren(title,
-        h('div', { class: 'bkd-name', 'data-fk': 'bkd-name' }, `备份存到：「${dir.name}」`),
-        h('div', { class: 'dim bkd-desc' }, '一键备份和完整备份都写进这里（完整备份的对话框里可以这次不存这里）。存不进去时会说原因并改为普通下载。'),
-        h('div', { class: 'row' },
-            h('button', { 'data-fk': 'bkd-restore', disabled: ro, title: ro ? (readOnlyText() ?? '这个标签页是只读的，不能恢复') : '列出这个文件夹里的备份，选一个恢复',
+    box.replaceChildren(
+        backupRow('bkd-row',
+            h('div', null, '自动散装备份所有',
+                h('div', { class: 'dim bkx-row-sub', 'data-fk': 'bkd-name' }, `备份存到：「${dir.name}」`)),
+            h('button', { class: 'btn', 'data-fk': 'bkd-restore', disabled: ro, title: ro ? (readOnlyText() ?? '这个标签页是只读的，不能恢复') : '列出这个文件夹里的备份和镜像，选一个恢复',
                 onclick: () => restoreFromDir() }, '从备份文件夹恢复'),
-            h('button', { 'data-fk': 'bkd-change', onclick: async () => { if (await pickDir()) redraw(); } }, '换一个'),
-            h('button', { 'data-fk': 'bkd-forget', title: '只是不再往这里存，文件夹里的文件不动', onclick: async () => { await forgetDir(); redraw(); } }, '断开')),
+            h('button', { class: 'btn', 'data-fk': 'bkd-change', onclick: () => pickAndMirror(redraw) }, '换一个'),
+            h('button', { class: 'btn', 'data-fk': 'bkd-forget', title: '不再往这里存、自动备份关掉，文件夹里的文件不动', onclick: async () => { await forgetDir(); redraw(); } }, '断开')),
         mirrorBlock());
 }

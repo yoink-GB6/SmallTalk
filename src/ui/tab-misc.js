@@ -17,8 +17,8 @@ import { renderAll } from './shell.js';   // 循环依赖：只在函数体里�
 import { splitThinkOn, SPLIT_THINK_KEY, thinkTags, normalizeThinkTags, THINK_TAGS_KEY } from '../reasoning.js';
 import { backendKind } from '../llm.js';
 import { backupSection, exportAll } from './backup.js';   // 「整体备份」一节（备份全部数据 / 从备份恢复；逻辑都在 backup.js）；exportAll 给「先备份再清空」用（只在函数体里调用）
-import { forgetDir } from './backup-dest.js';
-import { stopMirrorNow } from './mirror.js';   // 「清空所有数据」时先断开镜像（只在函数体里调用）   // 「清空所有数据」时连记住的备份文件夹一起忘掉（只在函数体里调用）
+import { forgetDir } from './backup-dest.js';   // 「清空所有数据」时连记住的备份文件夹一起忘掉（只在函数体里调用）
+import { stopMirrorNow } from './mirror.js';   // 「清空所有数据」时先断开镜像（只在函数体里调用）
 import { tavernSection } from './tavern-ui.js'; // 「和酒馆整体互通」一节（酒馆整体备份 zip 的导入 / 导出成酒馆目录结构；逻辑都在 tavern-ui.js）
 import { pwaSection } from './pwa-ui.js';       // 「安装到主屏幕」一节（只在网页版显示；逻辑在 pwa-ui.js / src/pwa.js）
 import { renderProviderTab } from './tab-provider.js';   // 「接口」页（和 tab-provider.js 有循环依赖：这里只在函数体里调用）
@@ -122,7 +122,7 @@ function renderResetPage() {
                 epLine),
             h('div', null, '不会被清的：主题、面板收起、提示弹窗的「不再提示」、脚本的显示和「允许直接操作页面」这几样——它们只是这台设备的界面偏好。')),
         h('div', { class: 'row' },
-            h('button', { class: 'primary', 'data-fk': 'reset-with-backup', title: '先走「完整备份…」（会问密码等）；备份文件真的下载了，才接着问要不要清空',
+            h('button', { class: 'primary', 'data-fk': 'reset-with-backup', title: '先走「完整备份」（会问密码等）；备份文件真的下载了，才接着问要不要清空',
                 onclick: resetAfterBackup }, '先备份再清空（推荐）'),
             h('button', { class: 'danger', 'data-fk': 'reset-now', title: '不备份，确认后直接清空', onclick: () => resetAll() }, '不备份直接清空')),
     );

@@ -47,6 +47,7 @@ import { effectiveWiSettings } from '../../worldinfo.js';
 import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt, fixedRules } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
+import { cleanKinCard, kinPayNote } from '../../phone-transfer.js';
 import { isGroupChat } from '../../phone-kind.js';
 import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName, normalizeNotice, noticeText, memberChangeNote, formerMembers } from '../../phone-group.js';
 import { phoneTimeText } from '../../phone-auto.js';
@@ -364,6 +365,30 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     if (!auto) {
         try { const np = (await import('./music/player.js')).nowPlaying(); if (np) args.nowPlaying = np; } catch { /* 当没在听 */ }
     }
+    // 亲属卡（2026-12-09，phone-transfer.js）：
+    //   payNames：历史里用亲属卡付的转账（payBy）后面写「（用X的亲属卡支付）」，X = 卡名（备注名不进提示）；卡主就是这个私聊的角色 = 「你」；卡读不到 = 不写名字
+    //   kinBound：私聊、角色把亲属卡绑给了用户、转账规则开着 → 最后一条 system 提一句（状态会变，不放第一条 system）
+    //   kinNote：私聊、会话最后一条是扣款通知（用户刚用这个角色的卡付了钱，排队给它发的这一次）→ 最后一条 system 里说明，并允许只回 [不发]（kinSkip）
+    let kinSkip = false;
+    {
+        const payIds = [...new Set(session.messages.map(m => m.payBy).filter(Boolean))];
+        if (payIds.length) {
+            const names = new Map();
+            for (const pid of payIds) {
+                if (!isGroup && pid === cardId) { names.set(pid, '你'); continue; }
+                const c = await readCard(pid).catch(() => null);
+                if (c?.name) names.set(pid, c.name);
+            }
+            args.payNames = names;
+        }
+        if (!isGroup && on('transfer') && cleanKinCard(session.kinCard)) args.kinBound = true;
+        const last = session.messages[session.messages.length - 1];
+        if (!isGroup && !auto && last?.role === 'system' && last.kinpay === true) {
+            const withUser = freshMsgs.length > 0;
+            args.kinNote = kinPayNote(withUser);
+            kinSkip = !withUser;
+        }
+    }
     const profile = phoneMem.record?.profile ?? null;
     const avatarNoteAt = avatarNoteDue(profile, session);
     if (avatarNoteAt) args.avatarNote = avatarChangedNote(profile.avatarDesc);
@@ -380,7 +405,7 @@ export async function phonePromptFor(session, { auto = null } = {}) {
             if (images.size) args.images = images;
         }
     }
-    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null, rules, presetId: pr.id };
+    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null, rules, presetId: pr.id, kinSkip };
 }
 
 /**
@@ -511,6 +536,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const avatar = !auto && bubbles.length && presetRuleOn(preset, 'avatar') ? await resolveAvatar(pickAvatarAction(split.avatar, { webImage: ctx.args.webImage, ...(ctx.args.webSources ? { sources: ctx.args.webSources } : {}) }), session, phoneGen.abort.signal) : null;
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
         if (!bubbles.length && skipLines && auto && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
+        // 亲属卡扣款通知那一次（2026-12-09，ctx.kinSkip）：用户亲手触发、但角色可以选择不回——只回了 [不发] = 什么都不写、不算出错（界面不出「回复是空的」）
+        if (!bubbles.length && skipLines && ctx.kinSkip && !error && !split.kin) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         // [收款]（2026-12-03，phone-transfer.js）：平时的请求里（含重新生成：它不像成员变动那样不可逆，和换头像标记同一条线）执行；自动请求 / 接话请求不执行
         const receipt = !auto && presetRuleOn(preset, 'transfer') && split.receipts > 0;
         // [收到外卖]（2026-12-03，phone-takeout.js）：同 [收款]，各管各的；只对已到送达时间的生效（写入时在 phone-store.js 判断）
@@ -518,7 +545,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         // 聊天里让角色去给朋友圈点赞 / 评论（2026-12-03，phone-moments.js）：同 [收款]——平时的请求和重新生成里执行，自动请求 / 接话请求不执行（标记行 splitReply 已经去掉了）
         // 群里只认这次请求开始时的成员说的（以前在过、这批没被拉回来的人的行本来就丢掉）
         const momentMarks = !auto && presetRuleOn(preset, 'moment') && split.momentMarks?.length ? split.momentMarks.filter(mk => !g || session.cards.includes(mk.from)) : [];
-        if (!bubbles.length && !memberMarks.length && !receipt && !takeoutReceipt && !momentMarks.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
+        // 亲属卡（2026-12-09，phone-transfer.js）：[绑定亲属卡] / [解绑亲属卡] 同 [收款]——平时的请求和重新生成里执行，自动请求 / 接话请求不执行；只在私聊（群里 splitReply 不记）；跟着转账的开关
+        const kin = !auto && !g && presetRuleOn(preset, 'transfer') && (split.kin === 'bind' || split.kin === 'unbind') ? split.kin : null;
+        if (!bubbles.length && !memberMarks.length && !receipt && !takeoutReceipt && !momentMarks.length && !kin) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
         // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
@@ -534,7 +563,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         } : null;
         // 被作废了（cancelPhoneReply：清空 / 删除这个会话）：收到的也不写。从这里到 appendReply 发起写入之间没有 await
         if (phoneGen.discard) return { ok: false, added: 0, replaced: 0, aborted: true, notes };
-        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members, receipt, takeoutReceipt, seen,
+        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members, receipt, takeoutReceipt, kin, seen,
             ...(auto && !member ? { auto: true, at: auto.at } : {}) });
         // 气泡写成了（被拒会在上一句抛错）才去点赞 / 评论：另一个事务（朋友圈是另一条记录），失败了只记日志——气泡已经存下，不能因为朋友圈写不进去当整次失败
         if (momentMarks.length) {

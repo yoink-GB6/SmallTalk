@@ -17,6 +17,10 @@ const ICONS = {
     clippings: wrap('<path d="M14.5 4.5l5 5-8 8H6.5v-5z"/><path d="M12.5 6.5l5 5"/><path d="M4 21h16"/>'),
     // Ideas：一只灯泡（外面几道小光线）
     ideas: wrap('<path d="M9 17.5h6M10 20.5h4"/><path d="M12 3.5a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3.5Z"/><path d="M12 1v.8M4.2 4.2l.6.6M19.8 4.2l-.6.6M2 11h.8M21.2 11H22"/>'),
+    // Feedback（意见箱）：一只带投信口的箱子，一张纸条正往口里塞
+    feedback: wrap('<rect x="3.5" y="10" width="17" height="10.5" rx="1.8"/><path d="M8.5 13.5h7"/><path d="M9 13.5V4h6v9.5"/><path d="M11 7h2M11 9.5h2"/>'),
+    // Feedback 标题栏右端的刷新：一道带箭头的圆弧
+    'fb-refresh': wrap('<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4v4h-4"/>'),
     // Ideas 里「仅自己可见」条目上的小锁
     'ideas-lock': wrap('<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>'),
     // 锁屏的假指纹：几圈不闭合的弧

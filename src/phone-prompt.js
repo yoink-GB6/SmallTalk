@@ -29,7 +29,7 @@ import { PHOTO_TOKENS } from './phone-photo.js';
 import { freshUserMessages } from './phone-queue.js';
 import { webImageRule, pagesBlock } from './phone-web.js';
 import { phoneTimeText } from './phone-auto.js';
-import { TRANSFER_RULE, transferHistoryText } from './phone-transfer.js';
+import { TRANSFER_RULE, transferHistoryText, KIN_RULE, kinPayHistoryText, kinPayPromptLine, KIN_BOUND_NOTE } from './phone-transfer.js';
 import { TAKEOUT_RULE, takeoutHistoryText } from './phone-takeout.js';
 import { charAvatarLine, cleanAvatarDesc, avatarRule, groupAvatarRule } from './phone-avatar.js';
 import { mergeTimeline, MOMENT_CHAT_RULE, GROUP_MOMENT_CHAT_RULE } from './phone-moments.js';
@@ -57,7 +57,8 @@ export function fixedRules({ appoint, webImage, group = false, rules = null }) {
     // 聊天里让角色去给朋友圈点赞 / 评论（2026-12-03，phone-moments.js MOMENT_CHAT_RULE）：私聊、群聊各一版，平时 / 自动都拼（执行只在用户亲手发消息的那次回复和重新生成里，phone-gen.js）
     return { ...(appoint && on('appoint') ? { appointRule: CALENDAR_RULE } : {}),
         ...(on('avatar') ? { avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage) } : {}),
-        ...(on('transfer') ? { transferRule: TRANSFER_RULE } : {}), ...(on('takeout') ? { takeoutRule: TAKEOUT_RULE } : {}),
+        // 亲属卡（2026-12-09，phone-transfer.js KIN_RULE）：私聊的转账规则后面接一句；群里这两个标记不执行，不教。跟着转账的开关走（关了一起不拼）
+        ...(on('transfer') ? { transferRule: group ? TRANSFER_RULE : TRANSFER_RULE + KIN_RULE } : {}), ...(on('takeout') ? { takeoutRule: TAKEOUT_RULE } : {}),
         ...(group && on('member') ? { memberRule: MEMBER_RULE } : {}),
         ...(on('moment') ? { momentRule: group ? GROUP_MOMENT_CHAT_RULE : MOMENT_CHAT_RULE } : {}) };
 }
@@ -141,7 +142,7 @@ export function withCharAvatar(description, desc) {
  * 朋友圈事件（role 'moment'，phone-moments.js mergeTimeline 并进来的，2026-11-29）：变成 role 'system' 的一条（另带 moment: true），相邻的几件事合成一条；
  *   和气泡一起算进最后 n 条。
  */
-export function historyMessages(messages, n, { stickers, userName, charName, speakerLabel = null, extraEvents = null, gaps = false }) {
+export function historyMessages(messages, n, { stickers, userName, charName, speakerLabel = null, extraEvents = null, gaps = false, payName = null }) {
     const byId = new Map(stickers.map(s => [s.id, s]));
     const list = (Array.isArray(messages) ? messages : []).filter(m => m.role === 'user' || m.role === 'assistant' || m.role === 'moment');
     let recent = n > 0 ? list.slice(-n) : [];
@@ -170,7 +171,9 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
             continue;
         }
         const st = m.sticker ? byId.get(m.sticker) : null;
-        const raw = st ? stickerToken(st.name) : takeoutHistoryText(transferHistoryText(m.content, m.received), m.received);   // 已领取的转账带「（已收款）」，已确认的外卖带「（已收到）」
+        let raw = st ? stickerToken(st.name) : takeoutHistoryText(transferHistoryText(m.content, m.received), m.received);   // 已领取的转账带「（已收款）」，已确认的外卖带「（已收到）」
+        // 用亲属卡付的转账（2026-12-09，PhoneMessage.payBy）：后面再带「（用X的亲属卡支付）」；没有这个字段的消息一个字不变
+        if (m.payBy && !st) raw = kinPayHistoryText(raw, typeof payName === 'function' ? payName(m.payBy) : '');
         // 群聊：成员说的每一行写成「名字：内容」（和要它输出的格式一样，示范比说明管用）；用户的照旧
         const text = speakerLabel && m.role === 'assistant' ? `${speakerLabel(m.from)}：${raw}` : raw;
         const piece = m.image ? { text, image: m.image } : { text };
@@ -235,8 +238,14 @@ export function buildPhonePrompt(args) {
     const withNotices = group && Array.isArray(args.messages) && args.messages.some(m => m?.role === 'system' && m.notice)
         ? args.messages.map(m => { const nt = m?.role === 'system' ? normalizeNotice(m.notice) : null; return nt ? { role: 'moment', at: m.at, content: noticePromptLine(nt, noticeName) } : m; })
         : args.messages;
-    const timeline = mergeTimeline(withNotices, args.momentEvents);
-    const hist = historyMessages(timeline, preset.history, { stickers, userName, charName, speakerLabel, extraEvents: args.groupEvents, gaps: preset.timeHint });
+    // 亲属卡的扣款通知（2026-12-09，system 行上的 kinpay: true，只在卡主的私聊里）：同群通知，变成历史里的一行「[亲属卡通知] 您的亲属卡已扣款 …」。没有 = 逐字节不变
+    const withKin = Array.isArray(withNotices) && withNotices.some(m => m?.role === 'system' && m.kinpay === true)
+        ? withNotices.map(m => (m?.role === 'system' && m.kinpay === true ? { role: 'moment', at: m.at, content: kinPayPromptLine(m.content) } : m))
+        : withNotices;
+    // payNames（2026-12-09）：用亲属卡付的转账里卡主叫什么（卡 id → 名字；卡主就是这个私聊的角色时调用方给「你」）
+    const payNames = args.payNames instanceof Map ? args.payNames : new Map(Object.entries(args.payNames ?? {}));
+    const timeline = mergeTimeline(withKin, args.momentEvents);
+    const hist = historyMessages(timeline, preset.history, { stickers, userName, charName, speakerLabel, extraEvents: args.groupEvents, gaps: preset.timeHint, payName: id => payNames.get(id) ?? '' });
     // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（phone-queue.js freshUserMessages，2026-12-03：认回复上的 unseen——
     // 回复中用户又发的消息排在那批回复前面，但那次请求没看到它们，仍算新的）
     const given = args.images instanceof Map ? args.images : new Map(Object.entries(args.images ?? {}));
@@ -364,6 +373,9 @@ export function buildPhonePrompt(args) {
     // 上一批回复没看到的用户消息（2026-12-03，lateMessagesNote）：有才放，放在末尾这条里，前缀不动；自动请求里出现这种情况同样带
     const late = lateMessagesNote(args.messages, freshMsgs);
     if (late) tailLines.push(late);
+    // 亲属卡（2026-12-09，phone-gen.js 给）：绑着时提一句（kinBound）；会话最后一条是扣款通知时的说明（kinNote）。都没有 = 逐字节不变
+    if (args.kinBound === true) tailLines.push(KIN_BOUND_NOTE);
+    if (typeof args.kinNote === 'string' && args.kinNote) tailLines.push(args.kinNote);
     // 主动消息 / 约定到点的那次请求的说明（args.autoNote，phone-auto.js proactiveNote / appointNote）：放在整个提示的最末尾，前面的前缀一个字都不动
     if (typeof args.autoNote === 'string' && args.autoNote) tailLines.push(args.autoNote);
     const tail = tailLines.length ? { role: 'system', content: tailLines.join('\n') } : null;
