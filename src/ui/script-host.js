@@ -703,7 +703,7 @@ function storageWrite(r, ch) {
 
 /** 脚本改了自己的按钮（replaceScriptButtons 等）：写回卡里的脚本（card.scripts，第一次改时整棵树拷进去），存盘，重画按钮排。不重建沙箱 */
 function setScriptButtons(r, scriptId, list) {
-    if (typeof scriptId !== 'string') throw new Error('SmallTalk 没法确定是哪个脚本在调用');
+    if (typeof scriptId !== 'string') throw new Error('Juttu 没法确定是哪个脚本在调用');
     const why = r.cardId !== persist.cardId ? '角色卡已经换了' : ui.switching ? '正在切换存档' : restoreActive() ? '正在恢复，请稍等'
         : persist.stopped ? '已停止保存' : persist.readOnly ? '这个标签页是只读的' : null;
     if (why) throw new Error(`按钮没有改：${why}`);

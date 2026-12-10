@@ -6,7 +6,7 @@
 //   里列出的【每一个】设置原样写进预设文件——其中不只是采样参数和提示词条目，还有一批「连接」性质的设置（第四列 is_connection 为 true），
 //   包括反代密码 proxy_password、可能带着 Authorization 的 custom_include_headers。所以用户分享 / 备份的预设文件里经常夹带着这些东西。
 //   酒馆自己在导入、导出预设时会按 sensitiveFields（约 287 行）弹窗提醒「要不要去掉」。
-//   SmallTalk 完全不用这些字段（接口在「接口」页单独配置，见 openai-shared.js），留着只有坏处：
+//   Juttu 完全不用这些字段（接口在「接口」页单独配置，见 openai-shared.js），留着只有坏处：
 //   它们会进 IndexedDB，再以明文出现在「预设」页的导出、不加密的整体备份、导出成酒馆目录的 zip 里。
 //   所以所有预设【进入系统的入口】都过一遍 sanitizePreset，【所有导出出口】再过一遍兜底（存储里可能还有以前导入时留下的）。
 //
@@ -134,5 +134,5 @@ export function presetHasSensitive(preset) {
  */
 export function sanitizeNotice(filledNames, what = '这个预设') {
     if (!filledNames?.length) return '';
-    return `${what}里带着酒馆的连接信息（${sensitiveCategories(filledNames).join('、')}），SmallTalk 用不到，已去掉`;
+    return `${what}里带着酒馆的连接信息（${sensitiveCategories(filledNames).join('、')}），Juttu 用不到，已去掉`;
 }

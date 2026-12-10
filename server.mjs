@@ -328,7 +328,7 @@ function runCodex(res, body, raw) {
   const { system, prompt } = flatten(body, raw);
   const reader = createCodexReader({
     // 工具调用类的条目：内容不转发，只记类型（不记内容：里面可能有命令行、文件路径）
-    onToolItem: (type) => console.log(`smalltalk: codex 的事件里出现了工具调用类条目（类型 ${type}），没有转发`),
+    onToolItem: (type) => console.log(`juttu: codex 的事件里出现了工具调用类条目（类型 ${type}），没有转发`),
   });
   runCli(res, {
     file: CODEX, tmpPrefix: 'smalltalk-codex-',
@@ -569,14 +569,14 @@ function openBrowser(url) {
     : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
   try {
     const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
-    child.on('error', () => console.log(`smalltalk: 没能自动打开浏览器，请手动访问 ${url}`));
+    child.on('error', () => console.log(`juttu: 没能自动打开浏览器，请手动访问 ${url}`));
     child.unref();
   } catch {
-    console.log(`smalltalk: 没能自动打开浏览器，请手动访问 ${url}`);
+    console.log(`juttu: 没能自动打开浏览器，请手动访问 ${url}`);
   }
 }
 
-// 端口被占用时，探一下占着的是不是另一个 SmallTalk（/api/health 返回 JSON 且有布尔 ok 和 claudePath 键）。
+// 端口被占用时，探一下占着的是不是另一个 Juttu（/api/health 返回 JSON 且有布尔 ok 和 claudePath 键）。
 function probeSmallTalk() {
   return new Promise((resolve) => {
     const req = http.get(`${PAGE_URL}api/health`, { timeout: 2000 }, (res) => {
@@ -598,23 +598,23 @@ function probeSmallTalk() {
 
 server.on('error', async (err) => {
   if (err.code !== 'EADDRINUSE') {
-    console.error(`smalltalk: 启动失败：${err.message}`);
+    console.error(`juttu: 启动失败：${err.message}`);
     process.exit(1);
   }
   if (await probeSmallTalk()) {
-    console.log(`smalltalk: 已经在运行了（${PAGE_URL}），不用再开一份。`);
+    console.log(`juttu: 已经在运行了（${PAGE_URL}），不用再开一份。`);
     if (OPEN_FLAG) openBrowser(PAGE_URL);
     process.exit(0);
   }
   // 故意不自动换端口：聊天数据存在浏览器的 IndexedDB 里，按"协议+主机+端口"隔离，
   // 换了端口，原来的存档就看不到了。
-  console.error(`smalltalk: 端口 ${PORT} 被别的程序占用了。`);
+  console.error(`juttu: 端口 ${PORT} 被别的程序占用了。`);
   console.error('存档是和端口绑定的（换端口会看不到原来的存档），所以不会自动换端口。');
   console.error('请关掉占用该端口的程序后重试。');
   process.exit(1);
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`smalltalk: ${PAGE_URL}  (claude: ${CLAUDE || '未找到'})`);
+  console.log(`juttu: ${PAGE_URL}  (claude: ${CLAUDE || '未找到'})`);
   if (OPEN_FLAG) openBrowser(PAGE_URL);
 });

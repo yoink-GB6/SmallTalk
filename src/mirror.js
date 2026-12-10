@@ -25,8 +25,10 @@ export const README_NAME = '镜像说明.txt';
 export const NOMEDIA_NAME = '.nomedia';
 export const TRASH_DIR = '已删除';
 export const BUNDLE_DIR = '整体备份';
-export const BUNDLE_NAME = 'SmallTalk 整体备份.json.gz';
-export const BUNDLE_NAME_PLAIN = 'SmallTalk 整体备份.json';   // 浏览器不支持压缩时
+export const BUNDLE_NAME = 'Juttu 整体备份.json.gz';
+export const BUNDLE_NAME_PLAIN = 'Juttu 整体备份.json';   // 浏览器不支持压缩时
+/** 改名前（应用叫 SmallTalk 时）写下的每日整包：只在恢复时作为退路去找，从不写、从不删 */
+export const LEGACY_BUNDLE_NAMES = ['SmallTalk 整体备份.json.gz', 'SmallTalk 整体备份.json'];
 /** 默认的时长（测试里可以调小，见 ui/mirror.js 的测试钩子） */
 export const QUIET_MS = 8000;
 export const MAX_WAIT_MS = 60000;
@@ -424,20 +426,20 @@ export const backoffMs = n => Math.min(10 * 60 * 1000, 30 * 1000 * 2 ** Math.max
 /** 连续失败几次就暂停、等用户点 */
 export const FAIL_PAUSE = 5;
 
-/** 设备子文件夹的默认名字：SmallTalk 镜像（Edge 3f9a） */
+/** 设备子文件夹的默认名字：Juttu 镜像（Edge 3f9a） */
 export function defaultSubName(userAgent, code) {
     const ua = String(userAgent ?? '');
     const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '浏览器';
     const os = /Android/.test(ua) ? ' 安卓' : /Windows/.test(ua) ? ' Windows' : /Mac OS X/.test(ua) ? ' Mac' : /Linux/.test(ua) ? ' Linux' : '';
-    return `SmallTalk 镜像（${browser}${os} ${code}）`;
+    return `Juttu 镜像（${browser}${os} ${code}）`;
 }
 
 /** 镜像说明.txt 的内容 */
 export function readmeText(name) {
     return [
-        `这个文件夹（${name}）是 SmallTalk 自动写的「镜像」：页面里的数据按类别拆成一个个文件，改了哪个就重写哪个。`,
+        `这个文件夹（${name}）是 Juttu 自动写的「镜像」：页面里的数据按类别拆成一个个文件，改了哪个就重写哪个。`,
         '',
-        '· 只从页面往这里写，这里的文件改了不会读回页面。要把数据拿回 SmallTalk：手机 Settings →「备份」→「从备份文件夹恢复」，选这个镜像。',
+        '· 只从页面往这里写，这里的文件改了不会读回页面。要把数据拿回 Juttu：手机 Settings →「备份」→「从备份文件夹恢复」，选这个镜像。',
         '· 内容是明文，不含任何 API key（接口只记了名字、地址和模型名单）。恢复后要到「接口」页重新填 key。带 key 的加密备份请用页面里的「完整备份」。',
         '· 页面里删掉的东西，这里对应的文件挪进「已删除」文件夹（按日期分），不会直接删掉；不需要了可以自己清。',
         '· 「整体备份」文件夹里是每天最多更新一次的一整份备份（.json.gz，带上一份），不含音乐和书。',
@@ -482,7 +484,7 @@ export function assembleEntries(jsons, bins) {
     const book = id => { if (!media.books.has(id)) media.books.set(id, {}); return media.books.get(id); };
     for (const { path, env } of jsons) {
         if (!isObj(env) || env.format !== ITEM_FORMAT || typeof env.key !== 'string' || !mirrorKind(env.key)) { skipped.push(`${path}：不是镜像写的文件，跳过`); continue; }
-        if (Number.isInteger(env.v) && env.v > MIRROR_VERSION) { skipped.push(`${path}：是更新版本的 SmallTalk 写的，跳过`); continue; }
+        if (Number.isInteger(env.v) && env.v > MIRROR_VERSION) { skipped.push(`${path}：是更新版本的 Juttu 写的，跳过`); continue; }
         const { key, data } = env;
         const order = Number.isFinite(env.order) ? env.order : 0;
         switch (mirrorKind(key)) {

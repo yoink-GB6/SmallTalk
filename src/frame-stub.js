@@ -141,7 +141,7 @@ export function frameStubMain(BOOT) {
             return ' —— 这张卡访问了 parent/top，被沙箱拦截（前端卡运行在没有同源权限的沙箱 iframe 里，不能读写宿主页面）';
         }
         var m = /ReferenceError:\s*(?:Can't find variable:\s*)?([\w$]+)/.exec(msg);
-        if (m) return ' —— 这张卡用到了 SmallTalk 没有提供的全局变量 ' + m[1];
+        if (m) return ' —— 这张卡用到了 Juttu 没有提供的全局变量 ' + m[1];
         if (/SecurityError/.test(msg)) return ' —— 沙箱（opaque origin）拦截了这次访问';
         return '';
     }
@@ -257,7 +257,7 @@ export function frameStubMain(BOOT) {
         return new Promise(function (resolve, reject) {
             var id = ++seq;
             var timer = setTimeout(function () {
-                if (pending.delete(id)) reject(new Error('SmallTalk: ' + method + ' 超过 120 秒没有回应'));
+                if (pending.delete(id)) reject(new Error('Juttu: ' + method + ' 超过 120 秒没有回应'));
             }, 120000);
             pending.set(id, { resolve: resolve, reject: reject, timer: timer });
             try {
@@ -265,7 +265,7 @@ export function frameStubMain(BOOT) {
             } catch (e) {
                 clearTimeout(timer);
                 pending.delete(id);
-                reject(new TypeError('SmallTalk: ' + method + ' 的参数无法跨 iframe 传递（不能含函数、DOM 节点等）：' + toText(e)));
+                reject(new TypeError('Juttu: ' + method + ' 的参数无法跨 iframe 传递（不能含函数、DOM 节点等）：' + toText(e)));
             }
         });
     }

@@ -30,7 +30,7 @@ import { musicManifest, bookFileObject, MUSIC_MANIFEST, BOOKS_MANIFEST, seqName 
 import {
     mirrorKind, itemsForKey, assignPath, pathKey, stemOf, safeRel, isReservedPath, itemLeak, normalizeManifest, trashPath, withSuffix,
     bundleDue, backoffMs, FAIL_PAUSE, defaultSubName, readmeText, classifyBinary, assembleEntries, imageTypeOfExt, safeStem, fallbackWant,
-    MIRROR_FORMAT, ITEM_FORMAT, MIRROR_VERSION, MANIFEST_NAME, README_NAME, NOMEDIA_NAME, TRASH_DIR, BUNDLE_DIR, BUNDLE_NAME, BUNDLE_NAME_PLAIN, QUIET_MS, MAX_WAIT_MS, DAY_MS,
+    MIRROR_FORMAT, ITEM_FORMAT, MIRROR_VERSION, MANIFEST_NAME, README_NAME, NOMEDIA_NAME, TRASH_DIR, BUNDLE_DIR, BUNDLE_NAME, BUNDLE_NAME_PLAIN, LEGACY_BUNDLE_NAMES, QUIET_MS, MAX_WAIT_MS, DAY_MS,
 } from '../mirror.js';
 
 // ───────────────────────────── 测试钩子、时间 ─────────────────────────────
@@ -841,7 +841,7 @@ export async function restoreFromMirror(sub) {
     let r = null;
     try { r = await readMirror(sub); } catch (e) { console.warn('读镜像失败', e?.name, e?.message); r = null; }
     if (r?.ok) {
-        const file = new File([r.text], 'smalltalk-备份-镜像.json', { type: 'application/json' });
+        const file = new File([r.text], 'juttu-备份-镜像.json', { type: 'application/json' });
         r.text = null;
         const notes = [keyNote, ...(r.skipped.length ? [`镜像里有 ${r.skipped.length} 个文件读不出来或缺了，跳过了：${r.skipped.slice(0, 5).join('；')}${r.skipped.length > 5 ? '……' : ''}`] : [])];
         if (r.skipped.length) console.warn('从镜像恢复时跳过：', r.skipped);
@@ -852,7 +852,7 @@ export async function restoreFromMirror(sub) {
     let bundle = null;
     try {
         const d = await sub.getDirectoryHandle(BUNDLE_DIR);
-        for (const n of [BUNDLE_NAME, BUNDLE_NAME_PLAIN]) { try { bundle = await (await d.getFileHandle(n)).getFile(); break; } catch { /* 没有这个 */ } }
+        for (const n of [BUNDLE_NAME, BUNDLE_NAME_PLAIN, ...LEGACY_BUNDLE_NAMES]) { try { bundle = await (await d.getFileHandle(n)).getFile(); break; } catch { /* 没有这个 */ } }
     } catch { /* 没有整体备份文件夹 */ }
     if (!bundle) return void toast(`「${sub.name}」里没有读得出来的镜像文件，也没有每日整包，什么都没有恢复`, 'error');
     toast(`「${sub.name}」的散文件读不出来，改用每日整包恢复`);

@@ -177,8 +177,8 @@ export async function openMediaZip(file) {
     const m = byPath.get(MEDIA_MARKER);
     if (!m) {
         const tavern = zip.entries.some(e => e.path === 'settings.json' || /^(characters|chats|worlds|OpenAI Settings)\//.test(e.path ?? ''));
-        return { ok: false, error: tavern ? '这是酒馆（SillyTavern）的整体备份 zip，不是 SmallTalk 的。请到 Settings「备份」页的「和酒馆整体互通」里导入'
-            : '这个 zip 不是 SmallTalk 的整体备份（里面没有 smalltalk-media.json）' };
+        return { ok: false, error: tavern ? '这是酒馆（SillyTavern）的整体备份 zip，不是 Juttu 的。请到 Settings「备份」页的「和酒馆整体互通」里导入'
+            : '这个 zip 不是 Juttu 的整体备份（里面没有 smalltalk-media.json）' };
     }
     let marker;
     try {

@@ -12,7 +12,7 @@
 //   script         cardvars:<cardId>.scripts[脚本 id]；没写过时读卡里这个脚本的 data（初值）。只有脚本里能用（option.script_id 不认，照酒馆助手：永远是调用者自己）
 //   message        某一楼当前候选的楼层变量（ChatMessage.variables，script-sync.js messageVarsOf / setMessageVars）。
 //                  message_id 不给 / 'latest'：读 = 最后一条没隐藏的楼，写 = 最后一楼（酒馆助手就是这样不对称的）；数字可以是负数（从末尾数）
-//   preset / extension   SmallTalk 不支持：读到 {}、写被忽略，各记一次日志
+//   preset / extension   Juttu 不支持：读到 {}、写被忽略，各记一次日志
 // 合并：insertOrAssignVariables 是深合并（数组整体替换），insertVariables 只补没有的；deleteVariable 按 lodash 路径（'a.b'、'a[0]'）删，
 //   返回 {variables, delete_occurred}（以前返回 boolean、只删顶层键）。规则在 vars-ops.js。
 // 变量写的拒绝条件（varWriteBlocked）：正在切换（frameHost.call 已经整个拒绝）、正在恢复备份、已停止保存、只读标签页。
@@ -185,7 +185,7 @@ function resolveScope(ctx, option, method, write) {
             return { kind: 'character' };
         case 'script':
             if (ctx?.kind !== 'script') throw new Error(`${method}：{type: 'script'} 只能在酒馆助手脚本里用，前端卡里没有脚本变量`);
-            if (typeof ctx.scriptId !== 'string' || !ctx.scriptId) throw new Error(`${method}：SmallTalk 没法确定是哪个脚本在调用，没有脚本变量`);
+            if (typeof ctx.scriptId !== 'string' || !ctx.scriptId) throw new Error(`${method}：Juttu 没法确定是哪个脚本在调用，没有脚本变量`);
             return { kind: 'script', scriptId: ctx.scriptId };
         case 'message': {
             const len = state.chat.length;
@@ -202,7 +202,7 @@ function resolveScope(ctx, option, method, write) {
             return { kind: 'message', index };
         }
         case 'preset': case 'extension':
-            logOnce(ctx, 'unimplemented', `${method}({type: '${type}'})：SmallTalk ${type === 'preset' ? '暂不支持预设变量' : '不支持扩展变量'}，读到的是 {}、写入被忽略`);
+            logOnce(ctx, 'unimplemented', `${method}({type: '${type}'})：Juttu ${type === 'preset' ? '暂不支持预设变量' : '不支持扩展变量'}，读到的是 {}、写入被忽略`);
             return { kind: 'empty' };
         default:
             throw new Error(`${method}：不认识的变量类型 ${safeJson(type)}（应为 chat / global / character / script / message）`);

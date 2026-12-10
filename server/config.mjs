@@ -49,13 +49,13 @@ export function loadConfig() {
   let raw;
   try { raw = fs.readFileSync(configFile(), 'utf8'); }
   catch (e) {
-    if (e.code !== 'ENOENT' && !warned) { warned = true; console.warn('smalltalk: 无法读取配置文件，使用默认配置'); }
+    if (e.code !== 'ENOENT' && !warned) { warned = true; console.warn('juttu: 无法读取配置文件，使用默认配置'); }
     return defaultConfig();
   }
   let j;
   try { j = JSON.parse(raw); } catch {
     // 注意：不要把 JSON.parse 的错误信息打出来——Node 的报错会带上文件内容片段，里面可能有 key
-    if (!warned) { warned = true; console.warn(`smalltalk: 配置文件损坏（${configFile()}），暂用默认配置；下次保存设置时会被覆盖`); }
+    if (!warned) { warned = true; console.warn(`juttu: 配置文件损坏（${configFile()}），暂用默认配置；下次保存设置时会被覆盖`); }
     return defaultConfig();
   }
   if (!j || typeof j !== 'object' || Array.isArray(j)) return defaultConfig();

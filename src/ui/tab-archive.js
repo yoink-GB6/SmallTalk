@@ -25,6 +25,7 @@ import { importChatFiles } from './import-chats.js';   // 同上：只在函数�
 import { openImportMenu } from './import-menu.js';
 import { guideCardPresent, importGuideCard } from './guide-card.js';   // 循环依赖（guide-card.js → archive.js → 本文件）：只在函数体里调用
 import { sessionsUsingCard } from './phone/phone-store.js';   // 只在函数体里调用（和 archive.js 同样的循环依赖顾虑）
+import { scrollChatToEnd } from './chat.js';   // 循环依赖：只在函数体里调用
 import { closePhoneToHome, isMeetupShown } from './phone/phone.js';   // 这一页现在住在手机的 Meetup 里；进入 RP = 收起手机（规则见 enterRp）
 import { writerOwnsTab, drawWriter, openWriter, editCard } from './card-writer.js';   // 循环依赖：只在函数体里调用
 
@@ -461,7 +462,7 @@ function chatRow(c, x, ro) {
         // 只读标签页里切不了别的存档，但选择模式下点它是勾选，所以那时不禁用
         h('button', { class: 'arch-main', 'data-fk': `chat:${x.id}`, disabled: ro && !active && !batch,
             title: batch ? `选中 / 取消存档「${x.name}」` : active ? `当前存档：${x.name}` : (ro ? RO_TIP : `切换到存档「${x.name}」${c.active ? '' : `（角色卡「${c.name}」）`}`),
-            onclick: () => { if (c.id === persist.cardId && x.id === persist.chatId) closePhoneToHome(); else act(() => openChat(c.id, x.id)).then(enterRp); } },   // 点的就是当前存档：直接收起手机
+            onclick: () => { if (c.id === persist.cardId && x.id === persist.chatId) { closePhoneToHome(); scrollChatToEnd(); } else act(() => openChat(c.id, x.id)).then(enterRp); } },   // 点的就是当前存档：直接收起手机，并回到最后一条（之前可能被 Clippings 跳转 / 搜索滚到了别处）
             // 时间放进悬停提示；楼数拿出来显示在改名按钮左边（当前存档的数字取 state.chat.length，见 archive.js liveChats）
             h('span', { class: 'arch-text' }, h('span', { class: 'arch-name', title: timeText(x.updatedAt) }, x.name))),
         // 「当前」小标记去掉了（同卡那一行）：靠 .current 的边框、aria-current 和 title（「当前存档：…」）认

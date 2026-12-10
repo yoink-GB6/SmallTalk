@@ -395,7 +395,7 @@ async function bootArchive() {
     if (lock === 'busy') {
         persist.readOnly = true;
         persist.readOnlyByLock = true;   // 手机里的只读标记和提示据此说「在别处也开着」（state.js readOnlyText）
-        showStoreError('另一个 SmallTalk 标签页正开着，这个标签页只能看：这里的任何改动都不会保存。'
+        showStoreError('另一个 Juttu 标签页正开着，这个标签页只能看：这里的任何改动都不会保存。'
             + '关掉另一个标签页（或者在那边刷新）后，这里会自动刷新并接手；也可以点「在这里用」把它接过来。', { takeover: true });
         waitForWriterLock();
     } else {
@@ -433,7 +433,7 @@ async function bootArchive() {
     if (!meta) return;   // 全新的浏览器：什么都没有，第一次保存时再写
     if (meta.version !== SCHEMA_VERSION) {
         persist.readOnly = true;
-        showStoreError(`存储版本是 ${meta.version}，这个版本的 SmallTalk 只认识 ${SCHEMA_VERSION}。为了不弄坏数据，这次不会保存任何改动。`);
+        showStoreError(`存储版本是 ${meta.version}，这个版本的 Juttu 只认识 ${SCHEMA_VERSION}。为了不弄坏数据，这次不会保存任何改动。`);
         return;
     }
     markMetaSaved(meta);

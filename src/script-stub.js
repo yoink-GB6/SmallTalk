@@ -66,7 +66,7 @@ export function scriptStubMain(BOOT, LIB) {
         msg.smalltalk = true;
         msg.frameId = FRAME_ID;
         // 直通：宿主那边当场做结构化克隆（参数里有函数 / DOM 节点时和 postMessage 一样同步抛 DataCloneError）
-        if (TRUSTED) { if (!BRIDGE) throw new Error('SmallTalk：找不到宿主'); BRIDGE.receive(msg); return; }
+        if (TRUSTED) { if (!BRIDGE) throw new Error('Juttu：找不到宿主'); BRIDGE.receive(msg); return; }
         HOST.postMessage(msg, '*');
     }
     /** 直通模式：同步读之前让宿主把攒着的改动先推过来（同步送达）。沙箱模式什么都不做 */
@@ -226,7 +226,7 @@ export function scriptStubMain(BOOT, LIB) {
     // 原生的 alert / confirm / prompt 看起来像主页面自己弹的，能骗用户输入 key，所以沙箱不给 allow-modals；这里换成「记一条日志、返回空」，
     // 免得调用它们的脚本直接报错。window.open 和链接的点击改走宿主（宿主只认 http(s)、自己先问用户、noopener 打开）；表单提交不支持。
     function noDialog(name, ret) {
-        return function () { logOnce(caller(), 'unsupported', '脚本想弹出原生对话框（' + name + '），SmallTalk 不支持：可以用 toastr 或在自己的界面里显示'); return ret; };
+        return function () { logOnce(caller(), 'unsupported', '脚本想弹出原生对话框（' + name + '），Juttu 不支持：可以用 toastr 或在自己的界面里显示'); return ret; };
     }
     if (!TRUSTED) { try { W.alert = noDialog('alert', undefined); W.confirm = noDialog('confirm', false); W.prompt = noDialog('prompt', null); W.print = noDialog('print', undefined); } catch (e) { /* ignore */ } }
     function openViaHost(url) {
@@ -248,7 +248,7 @@ export function scriptStubMain(BOOT, LIB) {
     });
     if (!TRUSTED) document.addEventListener('submit', function (e) {
         e.preventDefault();
-        logOnce(caller(), 'unsupported', '脚本的表单想提交，SmallTalk 不支持（沙箱里不能提交表单；脚本可以自己监听 submit 处理）');
+        logOnce(caller(), 'unsupported', '脚本的表单想提交，Juttu 不支持（沙箱里不能提交表单；脚本可以自己监听 submit 处理）');
     });
 
     // ───────── 悬浮区：量脚本画的东西占的矩形，报给宿主裁剪（第 5 期，宿主一侧见 ui/script-host.js「悬浮区」）─────────
@@ -397,10 +397,10 @@ export function scriptStubMain(BOOT, LIB) {
     // ───────── 错误归属 ─────────
 
     function hint(msg) {
-        if (/cross-origin|Blocked a frame|跨源|Permission denied to access/i.test(msg)) return ' —— 脚本访问了 parent / top（酒馆的页面），被沙箱拦截：SmallTalk 里脚本运行在独立的沙箱里，碰不到主页面';
+        if (/cross-origin|Blocked a frame|跨源|Permission denied to access/i.test(msg)) return ' —— 脚本访问了 parent / top（酒馆的页面），被沙箱拦截：Juttu 里脚本运行在独立的沙箱里，碰不到主页面';
         if (/Failed to resolve module specifier|Invalid relative url|bare specifier/i.test(msg)) return ' —— import 的地址不对：沙箱里没有相对路径（./x.js），外部模块要写完整的 https:// 地址';
         var m = /ReferenceError:\s*(?:Can't find variable:\s*)?([\w$]+)/.exec(msg);
-        if (m) return ' —— 脚本用到了 SmallTalk 没有提供的全局变量 ' + m[1];
+        if (m) return ' —— 脚本用到了 Juttu 没有提供的全局变量 ' + m[1];
         if (/SecurityError/.test(msg)) return ' —— 沙箱（opaque origin）拦截了这次访问';
         return '';
     }
@@ -457,7 +457,7 @@ export function scriptStubMain(BOOT, LIB) {
         return new Promise(function (resolve, reject) {
             var id = ++seq;
             var timer = setTimeout(function () {
-                if (pending.has(id)) { settleVar(pending.get(id)); pending.delete(id); reject(new Error('SmallTalk: ' + method + ' 超过 120 秒没有回应')); }
+                if (pending.has(id)) { settleVar(pending.get(id)); pending.delete(id); reject(new Error('Juttu: ' + method + ' 超过 120 秒没有回应')); }
             }, 120000);
             var rec = { resolve: resolve, reject: reject, timer: timer, varKey: varKey, sid: sid };
             if (varKey) pendingVar[varKey] = (pendingVar[varKey] || 0) + 1;
@@ -468,7 +468,7 @@ export function scriptStubMain(BOOT, LIB) {
                 clearTimeout(timer);
                 pending.delete(id);
                 settleVar(rec);
-                reject(new TypeError('SmallTalk: ' + method + ' 的参数没法传给宿主（不能含函数、DOM 节点等）：' + toText(e)));
+                reject(new TypeError('Juttu: ' + method + ' 的参数没法传给宿主（不能含函数、DOM 节点等）：' + toText(e)));
             }
         });
     }
@@ -619,7 +619,7 @@ export function scriptStubMain(BOOT, LIB) {
             return { key: type, get: function () { return M.vars[type] || {}; }, set: function (v) { M.vars[type] = v; } };
         }
         if (type === 'script') {
-            if (sid == null) throw new Error(method + '：SmallTalk 没法确定是哪个脚本在调用（请直接在脚本里调，不要经过别的库）');
+            if (sid == null) throw new Error(method + '：Juttu 没法确定是哪个脚本在调用（请直接在脚本里调，不要经过别的库）');
             return { key: 's:' + sid, get: function () { return M.vars.script[sid] || {}; }, set: function (v) { M.vars.script[sid] = v; } };
         }
         if (type === 'message') {
@@ -662,7 +662,7 @@ export function scriptStubMain(BOOT, LIB) {
         var sidOf = function () { return fixedSid !== null ? fixedSid : caller(); };
         var need = function (fn) {
             var s = sidOf();
-            if (s == null) throw new Error(fn + '：SmallTalk 没法确定是哪个脚本在调用（请直接在脚本里调，不要经过别的库）');
+            if (s == null) throw new Error(fn + '：Juttu 没法确定是哪个脚本在调用（请直接在脚本里调，不要经过别的库）');
             return s;
         };
         var api = {};
@@ -803,7 +803,7 @@ export function scriptStubMain(BOOT, LIB) {
     }
 
     // ───────── 找酒馆页面元素：只报告、不改返回值 ─────────
-    // 酒馆里脚本的 $ 是酒馆主页面的 jQuery，下面这些都是酒馆页面上的元素；SmallTalk 的沙箱里没有它们
+    // 酒馆里脚本的 $ 是酒馆主页面的 jQuery，下面这些都是酒馆页面上的元素；Juttu 的沙箱里没有它们
     var TAVERN = [
         ['#send_textarea', '输入框'], ['#send_but', '发送按钮'], ['#send_form', '输入区'], ['#chat', '聊天区'], ['.mes_text', '楼层的正文'],
         ['.mes_buttons', '楼层的按钮'], ['.mes', '楼层'], ['#extensionsMenu', '扩展菜单'], ['#qr--bar', '快速回复栏'], ['#leftSendForm', '输入区左边的按钮'],
@@ -827,7 +827,7 @@ export function scriptStubMain(BOOT, LIB) {
         var hit = tavernHit(sel);
         if (!hit) return;
         if (sid === undefined) sid = caller();
-        logOnce(sid, 'unsupported', '脚本「' + nameOf(sid) + '」想操作酒馆页面的 ' + hit[0] + '（' + hit[1] + '），SmallTalk 不支持：脚本运行在独立的沙箱里，没有酒馆的页面元素');
+        logOnce(sid, 'unsupported', '脚本「' + nameOf(sid) + '」想操作酒馆页面的 ' + hit[0] + '（' + hit[1] + '），Juttu 不支持：脚本运行在独立的沙箱里，没有酒馆的页面元素');
     }
     var JQ = null;
     var jqCache = Object.create(null);
@@ -868,7 +868,7 @@ export function scriptStubMain(BOOT, LIB) {
     var unimpl = Object.create(null);
     function unimplemented(name) {
         if (!unimpl[name]) {
-            var why = BOOT.unimplemented[name] || 'SmallTalk 暂不支持';
+            var why = BOOT.unimplemented[name] || 'Juttu 暂不支持';
             unimpl[name] = function () {
                 var s = caller();
                 logOnce(s, why.indexOf('不支持') === 0 && why.indexOf('暂') < 0 ? 'unsupported' : 'unimplemented', '脚本「' + nameOf(s) + '」调用了 ' + name + '：' + why);
@@ -890,7 +890,7 @@ export function scriptStubMain(BOOT, LIB) {
         };
         return new Proxy(c, {
             get: function (t, p) {
-                if (typeof p === 'string' && !(p in t) && p !== 'then' && p !== 'toJSON') logOnce(caller(), 'unsupported', 'SmallTalk 没有提供 SillyTavern.getContext().' + p + '（读到的是 undefined）');
+                if (typeof p === 'string' && !(p in t) && p !== 'then' && p !== 'toJSON') logOnce(caller(), 'unsupported', 'Juttu 没有提供 SillyTavern.getContext().' + p + '（读到的是 undefined）');
                 return t[p];
             },
         });
@@ -955,7 +955,7 @@ export function scriptStubMain(BOOT, LIB) {
         STREAM_TOKEN_RECEIVED_FULLY: 'js_stream_token_received_fully', STREAM_TOKEN_RECEIVED_INCREMENTALLY: 'js_stream_token_received_incrementally',
         GENERATION_ENDED: 'js_generation_ended',
     };
-    impl.tavern_events = Object.assign({}, BOOT.tavernEvents);   // 酒馆 event_types 的全集（名字 → 值）；SmallTalk 真的会发的见 script-host.js emitTavernEvent 的调用方
+    impl.tavern_events = Object.assign({}, BOOT.tavernEvents);   // 酒馆 event_types 的全集（名字 → 值）；Juttu 真的会发的见 script-host.js emitTavernEvent 的调用方
     function toast(type) {
         return function (message, title) { rpc('toastr', [type, toText(message), title === undefined ? '' : toText(title)], caller()).then(null, function () {}); };
     }
@@ -1072,10 +1072,10 @@ export function scriptStubMain(BOOT, LIB) {
  * 摘自酒馆助手 4.12.2 的 TavernHelper 全集里我们没实现的那些（只是名字，用来让「typeof xxx === 'function'」的脚本不直接 ReferenceError，
  * 也让用户在日志里看到卡要什么）。
  */
-const LATER = 'SmallTalk 暂不支持（以后的版本可能会做）';
-const NOT_NOW = 'SmallTalk 暂不支持（这一类功能先不做：脚本改世界书 / 预设、往发送内容里插东西、注册新的宏）';
-const NEVER_SERVER = '不支持：它要用酒馆的服务器 / 酒馆主页面，SmallTalk 没有';
-const NEVER_KEY = '不支持：它要用别的接口地址和 key，SmallTalk 只用你在手机 Settings 的「接口」页选的接口';
+const LATER = 'Juttu 暂不支持（以后的版本可能会做）';
+const NOT_NOW = 'Juttu 暂不支持（这一类功能先不做：脚本改世界书 / 预设、往发送内容里插东西、注册新的宏）';
+const NEVER_SERVER = '不支持：它要用酒馆的服务器 / 酒馆主页面，Juttu 没有';
+const NEVER_KEY = '不支持：它要用别的接口地址和 key，Juttu 只用你在手机 Settings 的「接口」页选的接口';
 export const SCRIPT_UNIMPLEMENTED = Object.freeze({
     ...Object.fromEntries(['audioEnable', 'audioImport', 'audioMode', 'audioPlay', 'audioSelect', 'playAudio', 'pauseAudio', 'getAudioList', 'replaceAudioList',
         'appendAudioList', 'getAudioSettings', 'setAudioSettings', 'getCurrentAudio', 'rotateChatMessages', 'formatAsDisplayedMessage', 'refreshOneMessage',
@@ -1101,7 +1101,7 @@ export const SCRIPT_UNIMPLEMENTED = Object.freeze({
 export const SCRIPT_BRIDGED = Object.freeze(['setChatMessages', 'setChatMessage', 'createChatMessages', 'deleteChatMessages',
     'replaceVariables', 'insertOrAssignVariables', 'insertVariables', 'deleteVariable', 'triggerSlash', 'substitudeMacros', 'eventEmit', 'toastr', 'reloadIframe', 'replaceScriptButtons', 'openUrl', 'storageWrite']);
 
-/** 酒馆 1.19.0 public/scripts/events.js 的 event_types 全集（只是名字 → 值；脚本里 tavern_events.X 要拿到对的字符串）。SmallTalk 真的会发哪些见 ui/script-host.js emitTavernEvent 的调用方 */
+/** 酒馆 1.19.0 public/scripts/events.js 的 event_types 全集（只是名字 → 值；脚本里 tavern_events.X 要拿到对的字符串）。Juttu 真的会发哪些见 ui/script-host.js emitTavernEvent 的调用方 */
 export const TAVERN_EVENTS = Object.freeze({
     APP_INITIALIZED: 'app_initialized', APP_READY: 'app_ready', EXTRAS_CONNECTED: 'extras_connected', MESSAGE_SWIPED: 'message_swiped', MESSAGE_SENT: 'message_sent',
     MESSAGE_RECEIVED: 'message_received', MESSAGE_EDITED: 'message_edited', MESSAGE_DELETED: 'message_deleted', MESSAGE_UPDATED: 'message_updated', MESSAGE_FILE_EMBEDDED: 'message_file_embedded',

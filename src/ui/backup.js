@@ -580,7 +580,7 @@ function askExport({ n, hasKeys, server, epError, canEncrypt, readOnly, stickers
         media.tracks ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-music-row' }, musicBox, h('span', null, `带上音乐（${media.tracks} 首，约 ${toMb(media.trackBytes)} MB）`)) : null,
         media.books ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-books-row' }, booksBox, h('span', null, `带上书（${media.books} 本，约 ${toMb(media.bookBytes)} MB）`)) : null,
         media.tracks || media.books ? zipNote : null,
-        h('p', { class: 'dim imp-note' }, '用来换设备（电脑 ↔ 手机、换浏览器、从本地版搬到网页版）。文件只保存在你自己的设备上，SmallTalk 不会上传到任何地方。'),
+        h('p', { class: 'dim imp-note' }, '用来换设备（电脑 ↔ 手机、换浏览器、从本地版搬到网页版）。文件只保存在你自己的设备上，Juttu 不会上传到任何地方。'),
     ];
     // 连着备份文件夹（2026-12-02，ui/backup-dest.js）：一个勾，默认勾着 = 存进文件夹（固定文件名、覆盖写）；取消 = 这次照常下载
     const dirBox = h('input', { type: 'checkbox', 'data-fk': 'bkx-to-dir', checked: true });

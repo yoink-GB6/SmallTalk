@@ -110,7 +110,7 @@ export function backupFileName(date, { hasKeys = false, encrypted = false, gzip 
     const tag = hasKeys ? '-含APIkey-谨慎传播' : encrypted ? '-已加密' : '';
     // 加密的外面是 JSON 容器（可读的头部 + base64），不叫 .gz；hasKeys 一定是加密的，同理
     const ext = gzip && !hasKeys && !encrypted ? '.json.gz' : '.json';
-    return `smalltalk-备份${tag}-${stamp}${ext}`;
+    return `juttu-备份${tag}-${stamp}${ext}`;
 }
 
 /**
@@ -341,20 +341,20 @@ export function exportSelfCheck(out, { encrypted, hasKeys, secrets = [], plain =
  */
 export function parseBackup(text, { fromEncrypted = false } = {}) {
     let data;
-    try { data = JSON.parse(text); } catch { return { ok: false, error: '这个文件不是 JSON，不像 SmallTalk 的备份文件' }; }
-    if (!isObj(data)) return { ok: false, error: '文件内容不是一个对象，不像 SmallTalk 的备份文件' };
+    try { data = JSON.parse(text); } catch { return { ok: false, error: '这个文件不是 JSON，不像 Juttu 的备份文件' }; }
+    if (!isObj(data)) return { ok: false, error: '文件内容不是一个对象，不像 Juttu 的备份文件' };
     if (isEncryptedBackup(data)) {
         // 加密容器里不该再套一层加密容器（我们不会这样写）
-        if (fromEncrypted) return { ok: false, error: '解密出来的内容不是 SmallTalk 的备份，文件可能损坏了' };
+        if (fromEncrypted) return { ok: false, error: '解密出来的内容不是 Juttu 的备份，文件可能损坏了' };
         const why = encryptedHeaderProblem(data);
         return why ? { ok: false, error: why } : { ok: false, encrypted: true, file: data };
     }
-    if (data.format !== BACKUP_FORMAT) return { ok: false, error: '这个 JSON 不是 SmallTalk 的备份文件（缺少 format: "smalltalk-backup"）。角色卡、预设、世界书请用各自的导入按钮' };
+    if (data.format !== BACKUP_FORMAT) return { ok: false, error: '这个 JSON 不是 Juttu 的备份文件（缺少 format: "smalltalk-backup"）。角色卡、预设、世界书请用各自的导入按钮' };
     // 嵌套极深的数据（手改 / 损坏的文件，比如两万层的数组）：后面的去重比较、结构化拷贝、写进 IndexedDB 都是递归的，会爆栈抛 RangeError。
     // 整份拒绝、什么都不写，并且说人话（以前提示里是 Maximum call stack size exceeded）
     if (tooDeep(data, MAX_DEPTH)) return { ok: false, error: `备份里有嵌套得极深（超过 ${MAX_DEPTH} 层）的数据，文件可能损坏了或被改过，没法处理` };
     if (!Number.isInteger(data.version) || data.version < 1) return { ok: false, error: '备份文件的版本号不对，文件可能损坏了' };
-    if (data.version > BACKUP_VERSION) return { ok: false, error: `这个备份是更新版本的 SmallTalk 导出的（备份版本 ${data.version}），这个版本只认识 ${BACKUP_VERSION}。为了不写坏数据，没有导入` };
+    if (data.version > BACKUP_VERSION) return { ok: false, error: `这个备份是更新版本的 Juttu 导出的（备份版本 ${data.version}），这个版本只认识 ${BACKUP_VERSION}。为了不写坏数据，没有导入` };
     if (!Array.isArray(data.cards)) return { ok: false, error: '备份文件的形状不对（cards 不是数组），文件可能损坏了' };
     if (data.presets !== undefined && !Array.isArray(data.presets)) return { ok: false, error: '备份文件的形状不对（presets 不是数组），文件可能损坏了' };
     if (data.global !== undefined && data.global !== null && !isObj(data.global)) return { ok: false, error: '备份文件的形状不对（global 不是对象），文件可能损坏了' };
@@ -366,7 +366,7 @@ export function parseBackup(text, { fromEncrypted = false } = {}) {
         const dropped = !fromEncrypted && Array.isArray(data.endpoints) && data.endpoints.some(e => isObj(e) && 'apiKey' in e);
         const list = cleanBackupEndpoints(data.endpoints, { allowKeys: fromEncrypted });
         if (list.length) data.endpoints = list; else delete data.endpoints;
-        if (dropped) notes.push('这个备份文件没有加密，却在接口里写着 API key（SmallTalk 自己不会导出这样的文件），为了安全没有使用这些 key');
+        if (dropped) notes.push('这个备份文件没有加密，却在接口里写着 API key（Juttu 自己不会导出这样的文件），为了安全没有使用这些 key');
     }
     // imgSearch（2026-11-29，用户自己加的图片搜索接口，types.js「图片搜索接口」）：规矩同 endpoints——形状不对不拒绝整个文件；
     // 明文文件里的 apiKey 一律丢掉并说一句，只有从加密容器里解出来的才保留
@@ -374,7 +374,7 @@ export function parseBackup(text, { fromEncrypted = false } = {}) {
         const dropped = !fromEncrypted && Array.isArray(data.imgSearch) && data.imgSearch.some(e => isObj(e) && 'apiKey' in e);
         const list = cleanBackupImgSearch(data.imgSearch, { allowKeys: fromEncrypted });
         if (list.length) data.imgSearch = list; else delete data.imgSearch;
-        if (dropped) notes.push('这个备份文件没有加密，却在图片搜索接口里写着 key（SmallTalk 自己不会导出这样的文件），为了安全没有使用这些 key');
+        if (dropped) notes.push('这个备份文件没有加密，却在图片搜索接口里写着 key（Juttu 自己不会导出这样的文件），为了安全没有使用这些 key');
     }
     // refEndpoints：以前的版本导出时记下「聊天 / 记忆用的模型指向哪个接口地址」，恢复到空浏览器时据此自动指回去。
     // 旧文件里的这个字段直接丢掉；现在由 selection（下面）取代：只补本机还空着的那几处
@@ -1010,7 +1010,7 @@ export function planBackupImport(backup, existing, { newId, now, fresh = false, 
         summary.presetsAdded++;
     });
     // 提示只说类别（反代地址 / 密码……），不出现任何值；重复而跳过的预设也算（它的密码同样没进来）
-    if (cleanedNames.length) summary.notes.push(`${cleanedNames.length} 个预设（${cleanedNames.slice(0, 3).map(n => `「${n}」`).join('、')}${cleanedNames.length > 3 ? ' 等' : ''}）里带着酒馆的反代地址 / 密码等连接信息，SmallTalk 用不到，已去掉`);
+    if (cleanedNames.length) summary.notes.push(`${cleanedNames.length} 个预设（${cleanedNames.slice(0, 3).map(n => `「${n}」`).join('、')}${cleanedNames.length > 3 ? ' 等' : ''}）里带着酒馆的反代地址 / 密码等连接信息，Juttu 用不到，已去掉`);
 
     // ── 卡和存档 ──
     // 内容签名 → 导入后挂到哪张卡（已有的卡，或这次新建的卡）。备份里两张一模一样的卡也会并成一张
@@ -1240,7 +1240,7 @@ export const worldReenabledText = r => `「${r.name}」自带的世界书保持�
 /**
  * 备份里的 global → 可以拿来用的拷贝（新对象，深拷贝）。只去掉两类键：
  *   - migrate.js 的 NON_GLOBAL_KEYS（card / avatar / chat / variables）：它们属于「当前卡 / 当前存档」。
- *     SmallTalk 自己导出的 global 不会有它们；手改或恶意构造的备份要是带着，写进全局记录后会被赋进运行时 state，
+ *     Juttu 自己导出的 global 不会有它们；手改或恶意构造的备份要是带着，写进全局记录后会被赋进运行时 state，
  *     紧接着的保存就会把【当前存档的聊天换成文件里的内容、把当前卡写成别的卡】。
  *   - UNSAFE_KEYS（__proto__ / constructor / prototype）：JSON.parse 会把 "__proto__" 当成普通的自有键，
  *     之后一旦被赋给别的对象，换掉的是那个对象的原型。

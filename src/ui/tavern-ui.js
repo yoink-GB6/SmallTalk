@@ -253,8 +253,8 @@ export async function importTavernZip(file) {
         let zip;
         try { zip = await openZip(file); } catch (e) { return void toast(`没有导入「${file.name}」：${openErrorText(e)}。什么都没有写入。`, 'error'); }
         const a = await analyzeTavernZip(zip);
-        // SmallTalk 自己带音乐 / 书的整体备份也是 zip（2026-11-30，根目录有标记文件 smalltalk-media.json）：认出来就指个路，别只说「不是酒馆的备份」
-        if (!a.ok && zip.entries.some(e => e.path === MEDIA_MARKER)) return void toast(`没有导入「${file.name}」：这是 SmallTalk 自己的整体备份（带音乐 / 书的 zip），请用上面的「从备份恢复」。什么都没有写入。`, 'error');
+        // Juttu 自己带音乐 / 书的整体备份也是 zip（2026-11-30，根目录有标记文件 smalltalk-media.json）：认出来就指个路，别只说「不是酒馆的备份」
+        if (!a.ok && zip.entries.some(e => e.path === MEDIA_MARKER)) return void toast(`没有导入「${file.name}」：这是 Juttu 自己的整体备份（带音乐 / 书的 zip），请用上面的「从备份恢复」。什么都没有写入。`, 'error');
         if (!a.ok) return void toast(`没有导入「${file.name}」：${a.error}。什么都没有写入。`, 'error');
 
         const sel = await askImport(a, file.name);

@@ -450,10 +450,10 @@ export function applyWorldRules(books, cards, globalWorlds) {
 /** 导出的勾选：角色卡、聊天记录（依附于卡）、额外世界书、预设 */
 export const EXPORT_ALL = Object.freeze({ cards: true, chats: true, worlds: true, presets: true });
 
-/** 导出的文件名：SmallTalk导出-酒馆格式-20261122.zip（本地日期） */
+/** 导出的文件名：Juttu导出-酒馆格式-20261122.zip（本地日期） */
 export function tavernExportFileName(date = new Date()) {
     const p = n => String(n).padStart(2, '0');
-    return `SmallTalk导出-酒馆格式-${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}.zip`;
+    return `Juttu导出-酒馆格式-${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}.zip`;
 }
 
 /**

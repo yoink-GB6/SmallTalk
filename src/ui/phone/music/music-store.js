@@ -89,7 +89,7 @@ export const totalBytes = () => mem.index.tracks.reduce((n, t) => n + t.bytes, 0
 /** 配额满之类的底层错误换成人话；别的（比如「这个标签页是只读的」）原样 */
 function humanError(e) {
     if (e?.name === 'QuotaExceededError' || /quota/i.test(String(e?.message ?? ''))) {
-        return new Error('浏览器给 SmallTalk 的存储空间不够了，这首歌没有存进去（已经存的歌不受影响）。可以先删掉一些歌，或清理浏览器里别的网站数据。');
+        return new Error('浏览器给 Juttu 的存储空间不够了，这首歌没有存进去（已经存的歌不受影响）。可以先删掉一些歌，或清理浏览器里别的网站数据。');
     }
     return e instanceof Error ? e : new Error(String(e));
 }

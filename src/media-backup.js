@@ -71,7 +71,7 @@ export const PATH_RULES = { audio: AUDIO_PATH, cover: COVER_PATH, lyric: LRC_PAT
 /** zip 外层的文件名：普通备份的文件名把 .json 换成 .zip（带 key 时的警示词跟着留着） */
 export const zipNameFor = innerName => String(innerName).replace(/\.json$/i, '') + '.zip';
 /** 普通备份在 zip 里的名字是不是合法：根目录下、我们的命名规矩（smalltalk-备份…json），不能带路径 */
-export const okInnerName = n => typeof n === 'string' && n.length <= 200 && /^smalltalk-备份[^/\\]*\.json$/.test(n) && !/[\x00-\x1f\x7f]/.test(n);
+export const okInnerName = n => typeof n === 'string' && n.length <= 200 && /^(?:juttu|smalltalk)-备份[^/\\]*\.json$/.test(n) && !/[\x00-\x1f\x7f]/.test(n);
 
 // ───────────────────────────── 认文件头 ─────────────────────────────
 
@@ -192,9 +192,9 @@ export function bookFileObject(entry, record, highlights) {
  * @param {any} raw  JSON.parse 的结果
  */
 export function parseMarker(raw) {
-    if (!isObj(raw) || raw.format !== MEDIA_FORMAT) return { ok: false, error: '这个 zip 里的标记文件不对，不像 SmallTalk 的整体备份' };
+    if (!isObj(raw) || raw.format !== MEDIA_FORMAT) return { ok: false, error: '这个 zip 里的标记文件不对，不像 Juttu 的整体备份' };
     if (!isInt(raw.version) || raw.version < 1) return { ok: false, error: '这个 zip 的版本号不对，文件可能损坏了' };
-    if (raw.version > MEDIA_VERSION) return { ok: false, error: `这个备份是更新版本的 SmallTalk 导出的（zip 版本 ${raw.version}），这个版本只认识 ${MEDIA_VERSION}。为了不写坏数据，没有导入` };
+    if (raw.version > MEDIA_VERSION) return { ok: false, error: `这个备份是更新版本的 Juttu 导出的（zip 版本 ${raw.version}），这个版本只认识 ${MEDIA_VERSION}。为了不写坏数据，没有导入` };
     if (!okInnerName(raw.backup)) return { ok: false, error: '这个 zip 的标记文件里，普通备份的文件名不对，文件可能被改过' };
     return { ok: true, marker: { backup: raw.backup, music: raw.music === true, books: raw.books === true } };
 }

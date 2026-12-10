@@ -4,7 +4,7 @@
 //
 // 为什么是 gzip（而不是自己定一个容器）：
 //   · 浏览器原生支持，零依赖；同一份数据导出端压、恢复端解，不用写任何压缩算法。
-//   · .json.gz 是通用格式：用户在电脑上用任何解压工具都能把它还原成那份可读的 .json（旧版本的 SmallTalk 读不了 .gz，解开后照样能恢复）。
+//   · .json.gz 是通用格式：用户在电脑上用任何解压工具都能把它还原成那份可读的 .json（旧版本的 Juttu 读不了 .gz，解开后照样能恢复）。
 //   · 文件头固定是 1F 8B 08（gzip 魔数 + deflate），一眼认得出，不靠扩展名。
 //
 // 防解压炸弹：解压是流式的，边解边数字节，超过上限（MAX_UNPACKED_BYTES）立刻取消读取并拒绝——不会先整个解出来再判断。
@@ -84,7 +84,7 @@ export async function gunzipText(input, { maxBytes = MAX_UNPACKED_BYTES } = {}) 
         if (!notText) { try { parts.push(dec.decode(r.value, { stream: true })); } catch { notText = true; parts.length = 0; } }
     }
     if (!notText) { try { parts.push(dec.decode()); } catch { notText = true; } }
-    if (notText) throw new GzipError('not-text', '压缩的备份文件里解出来的不是文字，不像 SmallTalk 的备份');
+    if (notText) throw new GzipError('not-text', '压缩的备份文件里解出来的不是文字，不像 Juttu 的备份');
     return parts.join('');
 }
 

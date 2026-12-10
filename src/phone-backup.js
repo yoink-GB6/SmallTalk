@@ -178,7 +178,7 @@ export function stickersFile(record, images) {
 export function parseStickersFile(text) {
     let d;
     try { d = JSON.parse(text); } catch { return { ok: false, error: '这个文件不是 JSON' }; }
-    if (!isObj(d) || d.format !== STICKERS_FORMAT || !Array.isArray(d.stickers)) return { ok: false, error: '这不是 SmallTalk 的表情包文件' };
+    if (!isObj(d) || d.format !== STICKERS_FORMAT || !Array.isArray(d.stickers)) return { ok: false, error: '这不是 Juttu 的表情包文件' };
     if (d.version !== 1) return { ok: false, error: '表情包文件的版本不认识' };
     return { ok: true, stickers: d.stickers };
 }

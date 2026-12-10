@@ -6,7 +6,9 @@
 // 所以「这个文件里有没有 key、是不是加密的、是不是 zip」从名字上照样看得出来。
 
 /** 备份文件名的开头（backup.js backupFileName 的规矩） */
-export const NAME_PREFIX = 'smalltalk-备份';
+export const NAME_PREFIX = 'juttu-备份';
+/** 改名前（应用叫 SmallTalk 时）写下的备份文件名开头：恢复时仍认得，但新写的一律用 NAME_PREFIX，旧文件不动不删 */
+export const LEGACY_NAME_PREFIX = 'smalltalk-备份';
 /** 上一份的标记：smalltalk-备份-上一份.json.gz */
 export const PREV_TAG = '-上一份';
 
@@ -46,7 +48,7 @@ export function previousName(name) {
  * @returns {{ext: string, previous: boolean} | null}
  */
 export function recognizeBackupName(name) {
-    if (typeof name !== 'string' || !name.startsWith(NAME_PREFIX)) return null;
+    if (typeof name !== 'string' || !(name.startsWith(NAME_PREFIX) || name.startsWith(LEGACY_NAME_PREFIX))) return null;
     const ext = extOf(name);
     if (!ext) return null;
     if (name.endsWith('.crswap')) return null;   // Chromium 写到一半的临时文件（createWritable 的 swap 文件）

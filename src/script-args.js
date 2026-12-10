@@ -26,7 +26,7 @@ export function parseSandboxMessage(d, ids) {
             const method = typeof d.method === 'string' ? d.method.slice(0, 100) : '';
             const args = Array.isArray(d.args) ? d.args : [];
             if (sid === undefined) return { kind: 'call', id: d.id, method, args, scriptId: null, reject: `不认识的脚本 id ${JSON.stringify(String(d.scriptId)).slice(0, 80)}（只认这个沙箱启动时装进来的脚本）` };
-            if (!BRIDGED.has(method)) return { kind: 'call', id: d.id, method, args, scriptId: sid, reject: `SmallTalk 不支持 ${method || '(空)'}` };
+            if (!BRIDGED.has(method)) return { kind: 'call', id: d.id, method, args, scriptId: sid, reject: `Juttu 不支持 ${method || '(空)'}` };
             return { kind: 'call', id: d.id, method, args, scriptId: sid };
         }
         case 'log': {

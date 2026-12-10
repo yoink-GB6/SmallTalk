@@ -50,8 +50,8 @@ export function presetFile(p) {
 /** 下载用的文件名：「手机聊天预设-名字.json」（名字里文件系统不认的字符换成 -） */
 export const presetFileName = name => `手机聊天预设-${String(name ?? '').replace(/[\\/:*?"<>|\r\n]+/g, '-').trim() || '未命名'}.json`;
 
-const NOT_OURS = '这不是 SmallTalk 的手机聊天预设文件，也不是能认的别的应用的聊天预设（酒馆预设 / RP 预设请到右侧面板的「预设」页导入）';
-const TAVERN = '这不是 SmallTalk 的手机聊天预设文件：它是酒馆 / RP 的预设，手机聊天不认（请到右侧面板的「预设」页导入）';
+const NOT_OURS = '这不是 Juttu 的手机聊天预设文件，也不是能认的别的应用的聊天预设（酒馆预设 / RP 预设请到右侧面板的「预设」页导入）';
+const TAVERN = '这不是 Juttu 的手机聊天预设文件：它是酒馆 / RP 的预设，手机聊天不认（请到右侧面板的「预设」页导入）';
 
 /** 规范化过的预设里有几条文字条目、开着几条（导入完的提示用） */
 export function blockStats(p) {

@@ -50,7 +50,7 @@ export class BackupCryptoError extends Error {
 
 export const WRONG_PASSWORD = '密码不对，或文件已损坏';
 const UNAVAILABLE = '这个浏览器现在不提供加密功能（网页不是在安全环境里打开的：需要 https:// 地址，或在本机用 localhost / 127.0.0.1 打开），'
-    + '所以没法加密 / 解密备份。请换用 https 地址或本机地址打开 SmallTalk 再试。';
+    + '所以没法加密 / 解密备份。请换用 https 地址或本机地址打开 Juttu 再试。';
 
 /** 拿到 crypto.subtle；没有（非安全上下文，比如 http://局域网IP）就抛一个看得懂的错，而不是 "Cannot read properties of undefined" */
 function subtle() {
@@ -113,9 +113,9 @@ function b64Len(s, n) {
  * 我们只认识自己写出的那一种组合：算法名、哈希名不对就拒绝，不去猜。
  */
 export function encryptedHeaderProblem(data) {
-    if (!isEncryptedBackup(data)) return '不是 SmallTalk 的加密备份文件';
+    if (!isEncryptedBackup(data)) return '不是 Juttu 的加密备份文件';
     if (!Number.isInteger(data.version) || data.version < 1) return '加密备份的版本号不对，文件可能损坏了';
-    if (data.version > ENCRYPTED_VERSION) return `这个加密备份是更新版本的 SmallTalk 导出的（加密格式版本 ${data.version}），这个版本只认识 ${ENCRYPTED_VERSION}。为了不写坏数据，没有恢复`;
+    if (data.version > ENCRYPTED_VERSION) return `这个加密备份是更新版本的 Juttu 导出的（加密格式版本 ${data.version}），这个版本只认识 ${ENCRYPTED_VERSION}。为了不写坏数据，没有恢复`;
     if (typeof data.exportedAt !== 'string') return '加密备份的头部不完整（缺少导出时间），文件可能损坏了';
     if (typeof data.hasKeys !== 'boolean') return '加密备份的头部不完整（缺少 hasKeys），文件可能损坏了';
     const k = data.kdf, c = data.cipher;

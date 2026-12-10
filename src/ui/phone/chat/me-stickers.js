@@ -86,7 +86,7 @@ export function makeStickers() {
     async function doExport() {
         const obj = await attempt(() => exportStickers());
         if (!obj) return;
-        download('smalltalk-stickers.json', JSON.stringify(obj));
+        download('juttu-stickers.json', JSON.stringify(obj));
     }
     impInput.addEventListener('change', async () => {
         const file = impInput.files?.[0];
@@ -267,7 +267,7 @@ export function makeStickers() {
         if (!obj) return;
         const n = obj.categories.reduce((a, c) => a + c.content.length, 0);
         if (!n) { toast('选中的表情图片都丢了，没有可导出的', 'error'); return; }
-        download('smalltalk-sticker-library.json', JSON.stringify(obj));
+        download('juttu-sticker-library.json', JSON.stringify(obj));
         toast(`导出了 ${n} 个表情`);
     }
 

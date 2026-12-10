@@ -1,5 +1,5 @@
 // 打包脚本：把 SmallTalk 做成"解压、双击即用"的 Windows 压缩包。
-// 用法：node scripts/pack-zip.mjs        产物：dist/smalltalk-win-x64.zip
+// 用法：node scripts/pack-zip.mjs        产物：dist/juttu-win-x64.zip
 //
 // 打包到底是什么？就是三件事：
 //   1. 挑出运行必需的文件（白名单），摆成目标目录结构；
@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { DIST, PAGE_FILES, PAGE_DIRS, SERVER_FILES, SERVER_DIRS, assertInsideDist, copyWhitelist, countFiles } from './pack-common.mjs';
 
 const STAGE = path.join(DIST, 'smalltalk');          // 压缩包里的顶层文件夹就叫 smalltalk
-const ZIP = path.join(DIST, 'smalltalk-win-x64.zip');
+const ZIP = path.join(DIST, 'juttu-win-x64.zip');
 
 // ── 白名单：只有这些会进包（页面 + 本地服务）。白名单写在 pack-common.mjs，和网页版的打包脚本共用。
 // 用白名单而不是"全拷再删"，因为以后项目里新增的东西（测试、笔记、个人卡）默认不会被误带出去。
@@ -36,12 +36,12 @@ copyWhitelist(STAGE, { files: FILES, dirs: DIRS });
 fs.copyFileSync(process.execPath, path.join(STAGE, 'node.exe'));
 
 // 第 4 步：启动脚本。只用 ASCII（cmd 按系统代码页读文件，中文内容会乱码），换行必须是 CRLF。
-const CMD_NAME = '启动 SmallTalk.cmd'; // 文件名是 Unicode，由压缩工具和解压工具处理；内容保持 ASCII
+const CMD_NAME = '启动 Juttu.cmd'; // 文件名是 Unicode，由压缩工具和解压工具处理；内容保持 ASCII
 const cmd = [
   '@echo off',
   'rem Go to the folder this script lives in, so relative paths work.',
   'cd /d "%~dp0"',
-  'title SmallTalk',
+  'title Juttu',
   // 必须写明 "%~dp0node.exe"（%~dp0 = 这个脚本所在的文件夹），不能只写 node.exe：
   // 只写名字时 cmd 通常会先在当前目录找，但系统设了 NoDefaultCurrentDirectoryInExePath 时会跳过当前目录、
   // 直接去 PATH 上找——那样用到的就是对方电脑上装的 Node（没装就启动失败），而不是包里这份。实测踩到过。
@@ -54,11 +54,11 @@ fs.writeFileSync(path.join(STAGE, CMD_NAME), cmd, 'ascii');
 
 // 第 5 步：使用说明。UTF-8 带 BOM（\uFEFF）：记事本靠 BOM 才认得出这是 UTF-8，否则中文会乱码。
 const readme = [
-  'SmallTalk 使用说明',
-  '==================',
+  'Juttu 使用说明',
+  '==============',
   '',
   '【启动】',
-  '双击「启动 SmallTalk.cmd」。会弹出一个黑色窗口，随后自动打开浏览器（地址 http://127.0.0.1:5178/）。',
+  '双击「启动 Juttu.cmd」。会弹出一个黑色窗口，随后自动打开浏览器（地址 http://127.0.0.1:5178/）。',
   '',
   '【退出】',
   '关掉那个黑色窗口就是退出。',

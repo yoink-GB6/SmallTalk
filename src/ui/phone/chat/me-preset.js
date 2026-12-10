@@ -259,7 +259,7 @@ export function makePreset() {
         const p = await attempt(() => createChatPreset());
         if (p) { open.add(p.id); sync(); }
     } }, '新建');
-    const importBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-preset-import', title: '导入从 SmallTalk 手机里导出的聊天预设文件（.json），也认别的手机聊天应用导出的聊天预设；酒馆 / RP 预设不认', onclick: () => fileInput.click() }, '导入');
+    const importBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-preset-import', title: '导入从 Juttu 手机里导出的聊天预设文件（.json），也认别的手机聊天应用导出的聊天预设；酒馆 / RP 预设不认', onclick: () => fileInput.click() }, '导入');
 
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'preset' }, note,
         h('p', { class: 'ph-me-dim' }, '每个会话用哪套，在聊天右上角菜单的「聊天预设」里选；没单独选过的会话用标着「全局默认」的那套。改完离开输入框就保存，改的是那一套本身，所有用它的会话一起变。'),

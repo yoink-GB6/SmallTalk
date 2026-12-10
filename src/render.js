@@ -904,7 +904,7 @@ async function handleCall(rec, d, { host, messageId, log }) {
     // 白名单：卡可以发任意方法名，但只有 BRIDGED_API 里的才会到达 host.call。
     if (!BRIDGED_NAMES.has(method)) {
         log('unimplemented', `${method}（不在桥接白名单里）`);
-        reply(false, `SmallTalk 不支持 ${method}`);
+        reply(false, `Juttu 不支持 ${method}`);
         return;
     }
     log('call', `${method}(${args.map((a) => shortText(a, 120)).join(', ')})`);

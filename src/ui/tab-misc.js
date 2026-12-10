@@ -110,7 +110,7 @@ function renderResetPage() {
     box.replaceChildren(
         h('div', { class: 'section-title' }, '数据'),
         h('div', { class: 'dim reset-desc', 'data-fk': 'reset-desc' },
-            h('div', null, '清空会删掉这个浏览器里 SmallTalk 的全部数据，删掉就找不回来了：'),
+            h('div', null, '清空会删掉这个浏览器里 Juttu 的全部数据，删掉就找不回来了：'),
             h('ul', { class: 'reset-list' },
                 h('li', null, '角色卡，所有存档和聊天记录（连同外置记忆、作者注释、划线 / 摘抄）'),
                 h('li', null, '预设、世界书、正则、人设和便签、变量'),
