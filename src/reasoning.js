@@ -186,6 +186,23 @@ export function stripThinking(text, tags) {
     return t;
 }
 
+/**
+ * 工具型调用（外置记忆的逐轮压缩 / 合并段）用：去掉模型输出开头的思考，只剩正文。
+ * 规则就是 splitReasoning（内置两组 + 用户追加的标签，含收紧过的「只有结尾」那条），这里只多告诉调用方一件事：
+ * 输出是不是「只有思考」——开头的思考没闭合（思考写到一半被 max_tokens 截断），或去掉思考后正文是空的。
+ * 调用方据此报错，绝不能把 <think> 或半截思考当结果存下来。不看「杂项」页的拆思考开关（摘要里永远不该有思考）。
+ * 没有思考时 text 原样返回（和没有这个函数时逐字一样）。
+ * @param {unknown} text
+ * @param {string[]} [tags]  用户追加的标签名（默认读 thinkTags()）
+ * @returns {{text: string, onlyThinking: boolean}}
+ */
+export function dropLeadingThinking(text, tags) {
+    const r = splitReasoning(text, { tags: tags ?? thinkTags() });
+    if (!r.found) return { text: r.content, onlyThinking: false };
+    if (r.open || !r.content.trim()) return { text: '', onlyThinking: true };
+    return { text: r.content, onlyThinking: false };
+}
+
 // ───────────────────────────── 开关（「杂项」页，当前选择类，不进备份） ─────────────────────────────
 
 /** localStorage 键：只在关掉时写 '0'（默认开，不存这个键）。data-inventory.js LOCAL_STORAGE_PREFS 登记 */

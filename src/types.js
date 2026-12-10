@@ -574,7 +574,7 @@ export {};
 //         划线的来源位置加上 offset 仍是原文偏移（思考块不在 .mes_text 里，在里面选字不出划线按钮）；Clippings 的「原貌」同样画收起的折叠块。
 //   发送：promptContent → computePrompt 的 transformChat 在提示词正则【之前】去掉（= 酒馆 add_to_prompts: false），世界书扫描也不看它；
 //         没闭合的（生成停在想到一半）照发原文。上下文上限按去掉后的字数算（assemble 算的就是发出去的内容）。
-//   外置记忆：memory.js turnCleaner 先 promptContent 再跑正则；「回复太短直接当摘要」按去掉后的正文算；已有摘要不重压。
+//   外置记忆：memory.js turnCleaner 先 promptContent 再跑正则；「回复太短直接当摘要」按去掉后的正文算；已有摘要不重压。【另】压缩模型自己的输出（逐轮 / 合并段）一律先 reasoning.js dropLeadingThinking 去掉开头思考、不看开关；只剩思考（没闭合或去掉后为空）= 这一轮失败，不存摘要（2026-12-10）。
 // 开关：localStorage['smalltalk.splitThink']，只在关掉时写 '0'（默认开；酒馆的 auto_parse 默认关）。关掉 = 三处都按原文，和以前一模一样。
 //   行为开关（当前选择类）：不进备份，data-inventory.js LOCAL_STORAGE_PREFS 登记。
 // 用户追加的标签名：localStorage['smalltalk.thinkTags']（规范化的逗号分隔字符串，空 = 不存键；reasoning.js thinkTags / normalizeThinkTags：
@@ -1136,8 +1136,10 @@ export {};
 //   已有数据：下面的「只新增」规则；备份里有可应用的设置时弹框问一句。
 //   恢复进行中整页盖着「正在恢复…」的遮罩（ui/backup.js withRestoreOverlay：其它元素 inert、键盘事件在捕获阶段吞掉，结束一定撤掉）。
 //   读回校验失败而撤销也失败时停止保存（stopSaving），页面顶上提示「恢复没有完整完成，请刷新页面」。
-//   接口（planEndpointImport）：本机没有同地址（规范化后的 baseUrl）的 → 新建，带上备份里的 key（如果有），再写回模型名单；
-//     本机已有同地址的 → 名字和模型名单不动；key：本机已有就保留本机的，本机没填而备份里有就用备份里的补上。
+//   接口（planEndpointImport，2026-12-10 改成按条数）：按规范化后的 baseUrl 分组，同一地址备份里 N 条、本机已有 M 条：
+//     先用备份里带 key 的条目给本机同地址没 key 的接口补 key（一条 key 只补一个、一个接口只被补一次；名字和模型名单不动），
+//     剩下的备份条目按顺序先抵掉本机已有的条数（跳过），多出来的新建（带 key、再写回模型名单）。空浏览器 = 备份几条建几条；恢复两次不增多。
+//     备份里的去重（cleanBackupEndpoints）：带 key 的按「地址 + key」，不带 key 的不去重（同中转站多个 key 的接口都保留）。
 //     「同地址」= 规范化后的字符串完全相等（同主机不同路径、大小写、:443 都不算）。新建的和本机已有接口重名 → 名字加「（来自备份）」。
 //     一个接口失败不影响其它；结果摘要里说明新建、补 key、跳过、失败各几个，并逐个列出新建接口的主机名（URL.host，国际化域名是 punycode）
 //     和带不带 key，从不出现 key 本身。

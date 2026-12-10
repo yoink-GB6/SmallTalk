@@ -8,6 +8,7 @@ import { foldCut, memorySystem, MEMORY_SKIP, MEMORY_BATCH_DEFAULT, MEMORY_SUMMAR
 import { createMemoryQueue, MEMORY_REQUEST_GAP_MS, MEMORY_MAX_FAILS } from '../memory-queue.js';
 import { runRegexScripts } from '../regex.js';
 import { complete, backendKind } from '../llm.js';
+import { dropLeadingThinking } from '../reasoning.js';
 import { $, h, toast } from './dom.js';
 import { chatWriteBlocked } from './chat.js';   // 循环依赖（chat.js 导入本文件）：只在函数体里调用
 import { mountMemoryTab } from './chat-search.js';   // 记忆页最上面的搜索块（每次重画要重新挂回去）
@@ -42,15 +43,33 @@ export function foldChat(chat) {
 }
 
 /**
+ * 给「会先思考的模型」留的 max_tokens 余量（逐轮压缩和合并段都加）。
+ * max_tokens 是服务端的硬上限，思考（<think>…</think>）也算在里面：只给摘要那么点额度，思考就把它吃光、摘要一个字都写不出来。
+ * 不思考的模型写完摘要自己就停，付费接口按实际输出计费，所以多给的余量不多花钱；摘要本身的长度上限（截断用的 cap）不含这份余量。
+ * 本地版的命令行类接口（Claude Code / Codex）不认 params，这个数对它们没有影响。
+ */
+const THINK_ROOM = 1800;
+
+/** 压缩模型只输出了思考（没闭合、或去掉思考后是空的）：这一轮当失败，不存任何摘要 */
+const ONLY_THINKING = '压缩模型只输出了思考，没写出摘要（可以换一个不思考的模型，或重试）';
+
+/** 压缩模型的输出 → 去掉开头的思考后的正文。永远去（不看「杂项」页的拆思考开关）；只剩思考就抛错走失败路径 */
+function summaryOutput(out) {
+    const r = dropLeadingThinking(out);
+    if (r.onlyThinking) throw new Error(ONLY_THINKING);
+    return r.text;
+}
+
+/**
  * 把若干行摘要合并成一段（记忆再压缩，规则见 memory-fold.js 文件头「合并段」）。
  * 和 summarizeTurn 同一个摘要模型、同一种调用（本地版的命令行接口也一样走 complete）。
- * max_tokens 按合并段的字数放宽（默认 240 字 → 720），所以和逐轮压缩的请求（默认 200）分得开
+ * max_tokens = 按合并段字数放宽的 cap（默认 240 字 → 720）+ THINK_ROOM，所以和逐轮压缩的请求（默认 200 + THINK_ROOM）分得开
  */
 export async function mergeRows(texts) {
     const ref = state.memory.modelRef ?? { endpoint: 'claude-code', model: 'haiku' };
     const len = mergeLenOf(state.memory);
     const cap = Math.max(600, len * 3);
-    const out = await complete(mergeSystem(len), mergeBody(texts), { endpoint: ref.endpoint, model: ref.model || undefined, params: { max_tokens: cap, temperature: 0.3 } });
+    const out = summaryOutput(await complete(mergeSystem(len), mergeBody(texts), { endpoint: ref.endpoint, model: ref.model || undefined, params: { max_tokens: cap + THINK_ROOM, temperature: 0.3 } }));
     // 合成一段：去掉可能的引子（「以下是合并后的摘要：」）、开头的序号 / 引号，多行接成一行
     const lines = out.split('\n').map(s => s.trim()).filter(Boolean);
     const text = (lines.length > 1 && /[:：]$/.test(lines[0]) ? lines.slice(1) : lines).join('')
@@ -108,10 +127,10 @@ async function summarizeTurnInfo(i) {
     // 压缩用的「接口 + 模型」是「记忆」页选的（可以和聊天不是同一个接口）；claude-code 下 model '' = 默认模型，不传
     const ref = state.memory.modelRef ?? { endpoint: 'claude-code', model: 'haiku' };
     const len = summaryLenOf(state.memory);
-    // 字数调大时 max_tokens 和截断上限跟着放宽（默认 60 字时仍是 200 / 200，和以前一样）
+    // 字数调大时截断上限跟着放宽（默认 60 字时是 200）；max_tokens 在它上面再加 THINK_ROOM 给思考留余地
     const cap = Math.max(200, len * 3);
-    const out = await complete(memorySystem(len), body, { endpoint: ref.endpoint, model: ref.model || undefined, params: { max_tokens: cap, temperature: 0.3 } });
-    // 取第一行；万一模型还是先说了句「以下是摘要：」这样的引子，就跳过它
+    const out = summaryOutput(await complete(memorySystem(len), body, { endpoint: ref.endpoint, model: ref.model || undefined, params: { max_tokens: cap + THINK_ROOM, temperature: 0.3 } }));
+    // 先去掉了开头的思考（summaryOutput）；再取第一行；万一模型还是先说了句「以下是摘要：」这样的引子，就跳过它
     const lines = out.split('\n').map(s => s.trim()).filter(Boolean);
     const line = (lines.find(s => !/[:：]$/.test(s)) ?? lines[0] ?? '')
         .replace(/^(?:[-*•]|\d+[.、)])\s*/, '').replace(/^["“「]|["”」]$/g, '').slice(0, cap);

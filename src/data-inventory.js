@@ -271,7 +271,7 @@ export const STORE_KEYS = {
         key: 'endpoints', what: '网页版（direct）的接口列表和 API key（{version: 2, endpoints}）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
         how: '不按键原样搬：经 llm.js exportEndpointsForBackup 进备份的 endpoints 字段（带 key 时整个文件强制加密）；'
-            + '恢复时 planEndpointImport：没有同地址的新建，同地址的只在本机没 key 时补 key。'
+            + '恢复时 planEndpointImport：按地址分组，备份里带 key 的先给本机同地址没 key 的各补一个，剩下的抵掉本机已有条数后多出来的新建（同地址多个 key 都保留，恢复两次不增多）。'
             + '每个接口可选的 modelCtx（模型 → 服务端实际上下文，2026-12-08，拉模型列表时顺带记下）随接口进备份，新建时和模型名单一起写回；同地址的已有接口不动',
     },
     imgSearch: {

@@ -458,7 +458,14 @@ function cleanOneEndpoint(e, allowKeys) {
 }
 
 /**
- * endpoints → 干净的列表（不是数组 → []；坏项丢掉；同一个地址只留第一条；最多 MAX_ENDPOINTS 条）。
+ * endpoints → 干净的列表（不是数组 → []；坏项丢掉；最多 MAX_ENDPOINTS 条）。
+ * 去重（2026-12-10 改；以前「同一个地址只留第一条」，用户在同一个中转站地址下填了几个不同 key 的接口，备份里只剩第一个）：
+ *   - 带 key 的：【规范化地址 + key】都相同才算重复，只留第一条。同地址不同 key 都保留。
+ *   - 不带 key 的（本地版导出、选了不带 key、明文文件里的 key 被丢掉之后）：【不去重】，有几条留几条。
+ *     没按「地址 + 名字」区分，是因为没填名字时名字默认就是主机名，同一个中转站下的几个接口名字、模型名单往往一模一样，
+ *     按名字去重照样会把它们并成一条。重复恢复不会越建越多由 planEndpointImport 按条数比较保证；条数有 MAX_ENDPOINTS 封顶。
+ *   带 key 的和不带 key 的互不相干（各算各的）。
+ * 去重用的 Set 里的键含 key，只在内存里，从不打印、不进报错、不出这个函数。
  * @param {any} raw
  * @param {{allowKeys?: boolean}} [opts]  allowKeys：保留 apiKey（默认不保留）
  */
@@ -467,8 +474,12 @@ export function cleanBackupEndpoints(raw, { allowKeys = false } = {}) {
     const out = [], seen = new Set();
     for (const e of raw) {
         const c = cleanOneEndpoint(e, allowKeys);
-        if (!c || seen.has(c.baseUrl)) continue;
-        seen.add(c.baseUrl);
+        if (!c) continue;
+        if (c.apiKey) {
+            const k = `${c.baseUrl}\u0000${c.apiKey}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+        }
         out.push(c);
         if (out.length >= MAX_ENDPOINTS) break;
     }
@@ -486,11 +497,15 @@ export function endpointsForExport(list) {
 }
 
 /**
- * 导入：备份里的接口各怎么处理。纯函数，不改输入。按【规范化后的 baseUrl】和本机比：
- *   - 本机没有同地址的 → create：新建，带上备份里的 key（如果有），再写回模型名单。
- *   - 本机有同地址的 → 名字和模型名单不动（那是用户自己的东西）；key：
- *       本机已有 key → 保留本机的（skipped）；本机没填 key 而备份里有 → fill：用备份里的补上。
- *       本机有好几个同地址的接口：每个没 key 的都补；全都有 key 才算跳过。
+ * 导入：备份里的接口各怎么处理。纯函数，不改输入。按【规范化后的 baseUrl】分组和本机比（2026-12-10 改成按条数）：
+ *   同一个地址，备份里有 N 条、本机已有 M 条（本机读不到 key、只有 hasKey，所以没法按 key 认是不是同一个）：
+ *   1. 补 key：备份里带 key 的条目按顺序，各自给本机同地址里【还没 key、也还没被这次补过】的第一个接口补上（fill）。
+ *      一条备份 key 最多补一个本机接口，一个本机接口最多被补一次。本机接口的名字和模型名单不动（那是用户自己的东西）。
+ *   2. 剩下没用来补 key 的备份条目，按备份里的顺序：前 (M − 补了的个数) 条算「本机已经有了」跳过（skipped），其余新建（create）。
+ *      也就是恢复后本机这个地址至少有 N 条：空浏览器 = 备份里几条建几条；同一份备份恢复第二次，M ≥ N，不再新建。
+ *      本机有 key 的那几条到底是备份里的哪一条认不出来，按顺序算——可能跳过的恰好是本机没有的那个 key，
+ *      这时用户自己再加一次（宁可少建，不越恢复越多）。
+ *   本机没有这个地址 = M 为 0：全部新建，带上备份里的 key（如果有），再写回模型名单。
  * 「同地址」= 规范化后的字符串【完全相等】。宁可漏认（多建一个），不可错认（把 key 补到别处去）：
  *   同主机不同路径、大小写不同、写没写 :443 都不算同地址。不要放宽成按主机名比较。
  * 新建的接口和本机已有接口（含内置的 Claude Code / Codex）【重名】时，名字后加「（来自备份）」：
@@ -515,19 +530,28 @@ export function planEndpointImport(items, existing) {
         byUrl.get(u).push(e);
     }
     const create = [], fill = []; let skipped = 0, renamed = 0;
-    for (const c of cleanBackupEndpoints(items, { allowKeys: true })) {
-        const mine = byUrl.get(c.baseUrl);
-        if (!mine) {
-            const name = backupEndpointName(c.name, taken);
-            taken.add(name);
-            if (name === c.name) create.push(c);
-            else { renamed++; create.push({ ...c, name, renamed: true }); }   // renamed：只给界面数「改了名的里有几个建成功了」
-            continue;
-        }
-        const empty = c.apiKey ? mine.filter(e => !e.hasKey) : [];
-        if (empty.length) for (const e of empty) fill.push({ id: e.id, name: e.name, apiKey: c.apiKey });
-        else skipped++;
-    }
+    const list = cleanBackupEndpoints(items, { allowKeys: true });
+    // 第 1 步：补 key。free：每个地址本机还没 key、还没被补过的接口（按本机列表顺序）；absorb：每个地址还能「算本机已有」跳过几条
+    const free = new Map(), absorb = new Map(), used = new Set();
+    for (const [u, mine] of byUrl) { free.set(u, mine.filter(e => !e.hasKey)); absorb.set(u, mine.length); }
+    list.forEach((c, i) => {
+        const slots = c.apiKey ? free.get(c.baseUrl) : null;
+        if (!slots?.length) return;
+        const e = slots.shift();
+        fill.push({ id: e.id, name: e.name, apiKey: c.apiKey });
+        absorb.set(c.baseUrl, absorb.get(c.baseUrl) - 1);
+        used.add(i);
+    });
+    // 第 2 步：剩下的按备份顺序，先抵掉本机已有的条数，多出来的新建
+    list.forEach((c, i) => {
+        if (used.has(i)) return;
+        const left = absorb.get(c.baseUrl) ?? 0;
+        if (left > 0) { absorb.set(c.baseUrl, left - 1); skipped++; return; }
+        const name = backupEndpointName(c.name, taken);
+        taken.add(name);
+        if (name === c.name) create.push(c);
+        else { renamed++; create.push({ ...c, name, renamed: true }); }   // renamed：只给界面数「改了名的里有几个建成功了」
+    });
     return { create, fill, skipped, renamed };
 }
 

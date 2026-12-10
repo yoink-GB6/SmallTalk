@@ -19,7 +19,7 @@
 // 接缝：apps.js 遇到 'feedback' 调 buildFeedbackBody() 要内容区、标题的 onclick 是 feedbackTitleTap。
 import { h, toast } from '../../dom.js';
 import { setPtr, bindPullRefresh } from '../pull-refresh.js';
-import { onAppHome, onPhoneShown, onAppLayers, phoneNavChanged, setAppBadge, isPhoneOpen, phoneView } from '../phone.js';
+import { onAppHome, onAppBack, onPhoneShown, onAppLayers, phoneNavChanged, setAppBadge, isPhoneOpen, phoneView } from '../phone.js';
 import { clockText, dayKey, dayLabel, listTime } from '../chat/chat-ui.js';
 import { openDialog, askConfirm } from '../../dialog.js';
 import {
@@ -428,7 +428,6 @@ function paintThread() {
     const note = stateNote(S.tStatus, S.tError, !msgs.length && !pend.length, '这个会话里没有消息了。', () => loadThread(S.thread));
     el.list.replaceChildren(
         h('div', { class: 'fb-toolbar' },
-            h('button', { type: 'button', class: 'btn', 'data-fk': 'fb-thread-back', onclick: closeThread }, '‹ 会话列表'),
             h('b', { class: 'fb-code' }, shortCode(S.thread))),
         ...withDays([...msgs, ...pend]), ...(note ? [note] : []));
     el.foot.hidden = false;
@@ -443,7 +442,16 @@ function paint(toEnd = false) {
     const admin = isAdmin();
     el.root.dataset.mode = admin ? (S.thread ? 'thread' : 'admin') : 'visitor';
     if (!admin) paintVisitor(); else if (S.thread) paintThread(); else paintAdminHome();
+    syncBackTitle();
     if (el.root.dataset.mode !== 'admin' && (toEnd || atEnd)) sc.scrollTop = sc.scrollHeight;
+}
+
+/** 标题栏返回键的说明跟着走：在会话里 = 回会话列表，否则回桌面（点击处理见 onAppBack） */
+function syncBackTitle() {
+    const back = el.root?.closest('.ph-view')?.querySelector('.ph-back');
+    if (!back) return;
+    back.title = S.thread ? '返回会话列表' : '返回桌面';
+    back.setAttribute('aria-label', back.title);
 }
 
 /** 输入框跟着内容长高（最多约 5 行） */
@@ -466,8 +474,10 @@ export function buildFeedbackBody() {
         const pv = el.root.closest('.ph-view');
         if (pv && el.ptr.parentNode !== pv) { pv.append(el.ptr); bindPullRefresh(el.list, { ptr: el.ptr, busy: () => S.pulling || !!flight, pulling: () => S.pulling, pull: pullRefresh, syncText: '刷新中……' }); }
         syncBadge();
+        syncBackTitle();
         enterRefresh();   // 每次显示出来都拉一次（和 onAppHome 合并成一次）
     });
+    onAppBack('feedback', () => { if (!S.thread) return false; closeThread(); return true; });   // 标题栏返回：会话里 = 回列表（closeThread 会通知层栈，不残留 thread 层）
     onAppLayers('feedback', () => (S.thread ? [{ id: 'thread', close: closeThread }] : []));
     // 应用开着、页面从后台回到前台：再拉一次（没有定时轮询）
     document.addEventListener('visibilitychange', () => { if (!document.hidden && shown()) refreshOnce({ quiet: true }); });

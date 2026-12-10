@@ -998,7 +998,7 @@ const SLOT_TEXT = { chat: '聊天', memory: '记忆压缩', phone: '手机 Chat'
 
 /**
  * 把备份里的接口恢复到本机。只走 llm.js 的 createEndpoint / updateEndpoint（两种后端同一个签名，都是「页面把 key 交出去」的正常路径）。
- * 规则见 planEndpointImport：没有同地址的新建（带 key）；同地址的不动名字和名单，本机没 key 而备份有就补上。
+ * 规则见 planEndpointImport：同地址的先给本机没 key 的补 key（一条 key 补一个），剩下的超出本机已有条数的新建（带 key）。
  * 每个接口各自 try/catch：一个失败不影响下一个。日志里只记接口名字和接口层的报错文字（接口层的报错已抹 key），不记 key。
  * 返回 {text, failed}
  */

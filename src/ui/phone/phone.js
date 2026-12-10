@@ -101,6 +101,13 @@ const appLayers = new Map();           // 应用 id → 它自己的下一级层
  */
 export function onAppLayers(id, fn) { appLayers.set(id, fn); }
 
+const appBacks = new Map();            // 应用 id → 标题栏返回键的自定义处理（onAppBack）
+/**
+ * 登记某个应用标题栏返回键的自定义处理：fn() 返回 true = 应用自己处理了（比如退一级），返回 false = 照常回桌面。
+ * 没登记的应用不受影响。返回键的 title / aria-label 由应用自己跟着改（Settings 的做法见 setSettingsPage）。
+ */
+export function onAppBack(id, fn) { appBacks.set(id, fn); }
+
 /** 手机这一组层现在应当是什么（见文件头「后退键」） */
 function navLayers() {
     const out = [];   // 手机开着本身不算层：锁屏 / 桌面是根
@@ -567,7 +574,7 @@ export function initPhone() {
     const status = createStatusBar(extra);
     const appViews = APPS.filter(a => a.kind === 'view').map(a => buildAppView(a, a.id === 'settings'
         ? { back: settingsBack, openPage: setSettingsPage }
-        : { back: () => showView('home'), openPage: () => {} }));
+        : { back: () => { if (!appBacks.get(a.id)?.()) showView('home'); }, openPage: () => {} }));
     root = h('div', { id: 'phone', 'data-open': '0', 'data-view': 'lock', role: 'dialog', 'aria-label': '手机' },
         h('div', { class: 'ph-frame' },
             h('div', { class: 'ph-screen' },
