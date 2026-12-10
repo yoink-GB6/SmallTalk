@@ -84,7 +84,7 @@ importPicker.addEventListener('change', async () => {
         skipped.push(f.name);
     }
     if (skipped.length) toast(`「${skipped.join('」「')}」不是角色卡或聊天记录，请到对应的页（世界书、正则、预设、人设）导入`, 'error');
-    if (good.length) await act(() => importFiles(good));
+    if (good.length) await act(() => importFiles(good, { single: files.length === 1 }));   // 选了几个按原数算（筛掉的也算）：多选时不问「应用全局美化」
 });
 
 const chatPicker = h('input', { type: 'file', id: 'archive-file-input', accept: '.jsonl', multiple: true, hidden: true });

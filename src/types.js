@@ -161,6 +161,9 @@ export {};
  * 生效条件：有这条记录，且现在每个启用脚本的哈希都在 fp 里（trustCovers）。不满足 → script-host 删掉记录、提示一次，脚本回到沙箱。
  * 用户自己在「脚本」区保存代码时，如果保存前信任有效，保存后按新代码重记（tab-scripts.js saveDraft）——是用户自己写的，不算「没看过的新代码」。
  * 删卡时删记录（archive.js deleteCard → forgetTrust）。
+ * 打开只有两条路，都要用户在确认框（trust-confirm.js askTrust）里点「打开」：「脚本」区的勾选框（界面叫「应用全局美化」），
+ * 和 2026-12-10 起的「导入单张卡后主动问」（importer.js importFiles → tab-scripts.js offerTrustAfterImport；脚本像要改页面才问，
+ * script-trust.js scriptsWantPage；不用 = 什么都不记）。两条路共用 tab-scripts.js askAndTrust，确认后再核对当前卡和 scriptsBlocked()。
  *
  * script-host.js 给界面的接口：
  *   trustedNow(cardId = 当前卡) → boolean   有记录且覆盖当前启用的脚本（只读，不删记录）

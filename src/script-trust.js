@@ -117,3 +117,34 @@ export function withTrust(list, id, entry) {
     if (entry) out.push({ id, fp: [...entry.fp] });
     return out.slice(-TRUST_MAX_CARDS);
 }
+
+// ───────── 导入时要不要顺便问一句（ui/tab-scripts.js offerTrustAfterImport 用） ─────────
+//
+// 用户导入单张带脚本的卡后，如果脚本「看起来想改整个页面」，就直接弹「应用全局美化」的确认框，省得他自己去脚本区勾。
+// 这里只是猜，宁可漏问不要乱问（问错了用户点「不用」就行，漏问了他还能自己去勾）。
+//
+// 规则：任一个【启用的】脚本的代码里出现「从 iframe 里伸手去拿外层页面」的写法——
+//   1. window.parent / window.top（也认 self. / globalThis. 开头），后面不是 .postMessage、也不是 === / !== 这类比较
+//      （postMessage 是跟外层说话，沙箱里本来就行；`window.top !== window` 只是在判断自己在不在 iframe 里）；
+//   2. 不带 window. 的 parent / top 直接接 .document / .window / .frames / .jQuery / .$
+//      （前面不能是字母数字、$、点：rect.top.x、node.parent.document 这类别的对象的属性不算）。
+//   这些在沙箱里都会被拦下（script-stub.js 里「访问了 parent / top（酒馆的页面），被沙箱拦截」那条报错认的就是它们），
+//   在酒馆里则是脚本拿到整个页面的门路；往外层 head / body 塞 <style> 的写法都得先经过它们，所以不单列。
+// 不算的（故意）：
+//   - $('head').append('<style>…') 这类不经 parent 的：Juttu 沙箱里 $ 是沙箱自己的 jQuery，常见的悬浮球脚本就这么写、在沙箱里本来就好用；
+//   - $('#chat') / $('.mes') 这类查酒馆页面元素的（script-stub.js 的 TAVERN 表）：多半是读一下，也常有找不到就算了的写法，问了容易打扰。
+// 只在注释 / 字符串里出现也算命中（不做语法分析），无所谓。
+const WANT_PAGE_RES = [
+    /(?<![\w$.])(?:window|self|globalThis)\s*\.\s*(?:parent|top)\b(?!\s*(?:\.\s*postMessage\b|[!=]==?))/,
+    /(?<![\w$.])(?:parent|top)\s*\.\s*(?:(?:document|window|frames|jQuery)\b|\$)/,
+];
+
+/**
+ * 这组（启用的）脚本看起来想改整个页面吗。坏数据 = false，永不抛错
+ * @param {unknown} list  一般是 enabledScriptsOf(cardScripts(card))
+ * @returns {boolean}
+ */
+export function scriptsWantPage(list) {
+    if (!Array.isArray(list)) return false;
+    return list.some(s => typeof s?.content === 'string' && WANT_PAGE_RES.some(re => re.test(s.content)));
+}

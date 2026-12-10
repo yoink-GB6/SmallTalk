@@ -174,7 +174,7 @@ function wanted() {
         if (!trusted) {
             // 卡被「更新」、代码被换掉、又启用了一个当时没在跑的脚本：都是没看过的新代码，信任作废（只说一次：记录删了，下次就不会再进来）
             writeTrust(withTrust(readTrust(), persist.cardId, null));
-            const text = '这张卡的脚本变了，已关闭「允许直接操作页面」，脚本回到沙箱里运行（要用的话请检查过后重新打开）';
+            const text = '这张卡的脚本变了，已关闭「应用全局美化」，脚本回到沙箱里运行（要用的话请检查过后重新打开）';
             try { toast(text, 'error'); } catch { /* ignore */ }
             try { frameHost.log({ scriptId: null, scriptName: '脚本沙箱', cardId: persist.cardId, level: 'warn', text }); } catch { /* ignore */ }
         }
@@ -226,7 +226,7 @@ function build(list, trusted = false) {
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     // 自动播放：跨源 iframe 要靠权限策略委托才能出声（脚本的音乐播放器 new Audio().play()）。这不是 sandbox 的标志，不放宽任何隔离
     iframe.setAttribute('allow', 'autoplay');
-    iframe.setAttribute('title', trusted ? '酒馆助手脚本（允许直接操作页面）' : '酒馆助手脚本的悬浮界面');
+    iframe.setAttribute('title', trusted ? '酒馆助手脚本（应用全局美化）' : '酒馆助手脚本的悬浮界面');
     iframe.className = 'script-sandbox';
     iframe.dataset.fk = 'script-sandbox';
     if (trusted) {

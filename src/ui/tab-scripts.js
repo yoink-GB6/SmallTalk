@@ -29,6 +29,7 @@ import { cardScripts, newScript, parseScriptFile, scriptFileObject, flattenScrip
 import { safeFileName } from '../card-export.js';
 import { restartScripts, reconcileScripts, scriptStatus, scriptsRunState, floatHidden, setFloatHidden, trustedNow, setTrusted, retrust } from './script-host.js';   // 循环依赖：只在函数体里调用
 import { askTrust } from './trust-confirm.js';
+import { scriptsWantPage } from '../script-trust.js';
 import { logLineText, renderMiscLog } from './tab-misc.js';   // 同上
 
 /** 每张卡（state.card 对象）一份的界面状态：展开的 id、草稿。换卡 / 重新读档换了对象，自然清掉 */
@@ -455,6 +456,53 @@ function viewSig() {
  * 只读标签页 / 生成中等不能改脚本的时候一起禁用（scriptsBlocked）：只读标签页本来就不运行脚本。
  */
 let trustAsking = false;
+
+/**
+ * 弹确认框 → 用户点了「打开」→ 重新核对 → 打开。勾选框和导入后主动问（offerTrustAfterImport）走的是这同一段，
+ * 所以两边的核对条件、提示、重画完全一样。调用方先查过 scriptsBlocked()。
+ * 没点「打开」（不用 / 取消 / Esc / 点遮罩 / 后退）= 什么都不做、不提示、不记任何东西。
+ * @param {boolean} fromImport  true = 导入后程序主动问的（确认框多一句为什么问，取消按钮叫「不用」）
+ */
+async function askAndTrust(fromImport) {
+    if (trustAsking || !state.card) return;
+    const cardAtStart = state.card;
+    const names = enabledScriptsOf(cardScripts(state.card)).map(s => displayName(s));
+    trustAsking = true;
+    let yes;
+    try { yes = await askTrust({ cardName: state.card.name || '(未命名)', scriptNames: names, fromImport }); } finally { trustAsking = false; }
+    if (yes !== true) return;
+    if (state.card !== cardAtStart || scriptsBlocked()) { toast('确认期间换了卡或开始了别的操作，没有打开', 'error'); renderScriptsTab(true); return; }
+    if (!setTrusted(true)) toast('这台设备存不了设置（浏览器禁用了本地存储？），没有打开', 'error');
+    else toast(names.length ? '已对这张卡应用全局美化' : '已打开；这张卡现在没有启用的脚本', 'ok');
+    renderScriptsTab(true);
+}
+
+// 【给测试留的开关】浏览器测试（browser-tests/harness.mjs 的 setNoBootPhone，startEdge 默认调）在整个测试浏览器里放 cookie「smalltalk_test_no_trust_ask=1」，
+//   页面看到它就不在导入时主动问（不然导入带直通写法夹具卡的那些脚本都会被确认框挡住）。和 guide-card.js 的 smalltalk_test_no_guide 同一个做法；
+//   真实用户的浏览器里没有这个 cookie（页面自己从不写它）。要测的脚本用 harness.mjs 的 trustAsk(h, true) 删掉它（不用刷新，每次导入时现读）。
+const TEST_NO_TRUST_ASK_COOKIE = 'smalltalk_test_no_trust_ask=1';
+const testNoTrustAsk = () => { try { return document.cookie.split(/;\s*/).includes(TEST_NO_TRUST_ASK_COOKIE); } catch { return false; } };
+
+/**
+ * 导入单张卡之后（importer.js importFiles 在导入做完、页面画好之后调，不 await）：脚本看起来想改整个页面
+ *（script-trust.js scriptsWantPage，只是猜）就直接弹「应用全局美化」的确认框，省得用户自己翻到脚本区去勾。
+ * 只问这一次：点「不用」不记「问过了」，以后也不会再自动问（只有导入时才问）；想开就去脚本区勾。
+ * 不问：当前卡已经不是导入的那张（导入后又切走了）、只读 / 停止保存 / 恢复中 / 切换中 / 生成中（scriptsBlocked）、已经是信任状态、
+ *   没有启用的脚本或看着不像要改页面、测试开关在、别的确认框（勾选框那个）正开着。
+ * 调用方自己管「只在单个文件、经界面导入时」：一次导入多个文件、酒馆 zip、整体备份 / 镜像恢复、说明书卡都不走这里。
+ * @param {{card: Object, cardId: string}} target  导入完那一刻的 state.card 和 persist.cardId
+ */
+export function offerTrustAfterImport(target) {
+    // 放到下一轮再看：导入的那把锁（archive.js op）早已放开，这一轮里跟着的重画（tab-archive.js act）也做完了；确认框开着时不占任何锁
+    setTimeout(() => {
+        if (testNoTrustAsk()) return;
+        if (!target?.card || state.card !== target.card || persist.cardId !== target.cardId) return;
+        if (scriptsBlocked() || trustedNow()) return;
+        if (!scriptsWantPage(enabledScriptsOf(cardScripts(state.card)))) return;
+        askAndTrust(true).catch(e => console.error(e));
+    }, 0);
+}
+
 function trustRow(locked) {
     const on = trustedNow();
     const box = h('input', { type: 'checkbox', 'data-fk': 'scr-trust', checked: on, disabled: locked,
@@ -463,22 +511,11 @@ function trustRow(locked) {
             e.target.checked = on;   // 先恢复成原样：确认之后由重画画出真正的状态
             const why = scriptsBlocked();
             if (why) { toast(why, 'error'); return; }
-            if (!want) { setTrusted(false); toast('已关闭「允许直接操作页面」，脚本回到沙箱里运行', 'ok'); renderScriptsTab(true); return; }
-            if (trustAsking) return;
-            const cardAtStart = state.card;
-            const names = enabledScriptsOf(cardScripts(state.card)).map(s => displayName(s));
-            trustAsking = true;
-            let yes;
-            try { yes = await askTrust({ cardName: state.card.name || '(未命名)', scriptNames: names }); } finally { trustAsking = false; }
-            if (!yes) return;
-            if (state.card !== cardAtStart || scriptsBlocked()) { toast('确认期间换了卡或开始了别的操作，没有打开', 'error'); renderScriptsTab(true); return; }
-            if (!setTrusted(true)) toast('这台设备存不了设置（浏览器禁用了本地存储？），没有打开', 'error');
-            else toast(names.length ? '已允许这张卡的脚本直接操作页面' : '已打开；这张卡现在没有启用的脚本', 'ok');
-            renderScriptsTab(true);
+            if (!want) { setTrusted(false); toast('已关闭「应用全局美化」，脚本回到沙箱里运行', 'ok'); renderScriptsTab(true); return; }
+            await askAndTrust(false);
         } });
     return h('div', { class: 'scr-trust', 'data-fk': 'scr-trust-row' },
-        h('label', { class: 'inline', title: '打开后这张卡的脚本不在沙箱里运行，能直接改页面（和酒馆里一样）。只记在这台设备上' }, box, '允许直接操作页面'),
-        h('div', { class: 'scr-trust-warn', 'data-fk': 'scr-trust-warn' }, '打开后这张卡的脚本能读到页面上的一切，包括 API key。只对信得过的卡打开。'));
+        h('label', { class: 'inline', title: '不勾脚本也会运行，只是关在沙箱里、改不了页面本身；勾上后这张卡的脚本能直接改整个页面（和酒馆里一样）。只记在这台设备上' }, box, '应用全局美化'));   // 能读到什么写在确认框里（trust-confirm.js），页面上不再常驻红字（用户 2026-12-10 定）
 }
 
 /** @param {boolean} [force]  true = 不管签名，一定重建（本页自己的操作之后） */
@@ -502,14 +539,12 @@ export function renderScriptsTab(force = false) {
     const locked = !!scriptsBlocked();
     tab.replaceChildren(...[   // replaceChildren 不像 h() 那样跳过 null，先滤掉
         h('div', { class: 'row scr-bar', 'data-fk': 'scr-bar' }),
-        // 安全告知（用户定的：一行灰字，不弹窗）
-        h('div', { class: 'dim scr-note', 'data-fk': 'scr-note' }, '脚本是卡作者写的代码，能读到这张卡的聊天并联网。'),
         persist.readOnly ? h('div', { class: 'dim scr-note', 'data-fk': 'scr-readonly' }, '只读标签页不运行脚本') : null,
+        tree.length ? trustRow(locked) : null,   // 顺序（用户 2026-12-10 定）：小标题 → 一排按钮 → 「应用全局美化」
         // 「隐藏悬浮界面」（第 5 期）：脚本照常运行，只是它画在聊天区上的东西不显示（防止挡住聊天又关不掉）。这台设备上按卡记，不进存储
-        tree.length ? h('label', { class: 'inline scr-float', title: trustedNow() ? '「允许直接操作页面」开着时脚本直接画在页面上，没有悬浮界面，这个开关不起作用' : '脚本照常运行，只是它画在聊天区上的界面不显示、不挡点击（只记在这台设备上）' },
+        tree.length ? h('label', { class: 'inline scr-float', title: trustedNow() ? '「应用全局美化」开着时脚本直接画在页面上，没有悬浮界面，这个开关不起作用' : '脚本照常运行，只是它画在聊天区上的界面不显示、不挡点击（只记在这台设备上）' },
             h('input', { type: 'checkbox', 'data-fk': 'scr-float-hide', checked: floatHidden(), disabled: trustedNow(),
                 onchange: e => { setFloatHidden(e.target.checked); lastSig = viewSig(); } }), '隐藏悬浮界面') : null,
-        tree.length ? trustRow(locked) : null,
         tree.length
             ? h('div', { class: 'plist scr-list', 'data-fk': 'scr-list' }, tree.map(t => (t.type === 'folder' ? folderBox(t, locked) : scriptBox(t, locked))))
             : h('div', { class: 'empty', 'data-fk': 'scr-empty' }, '这张卡没有脚本。'),

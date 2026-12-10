@@ -120,7 +120,7 @@ function renderResetPage() {
                 h('li', null, '手机 Music 里的歌曲、歌单和歌词'),
                 h('li', null, '各种设置（外置记忆、上下文上限、世界书扫描深度、选用的模型等），以及记住的备份文件夹（文件夹里的备份文件不会被删）'),
                 epLine),
-            h('div', null, '不会被清的：主题、面板收起、提示弹窗的「不再提示」、脚本的显示和「允许直接操作页面」这几样——它们只是这台设备的界面偏好。')),
+            h('div', null, '不会被清的：主题、面板收起、提示弹窗的「不再提示」、脚本的显示和「应用全局美化」这几样——它们只是这台设备的界面偏好。')),
         h('div', { class: 'row' },
             h('button', { class: 'primary', 'data-fk': 'reset-with-backup', title: '先走「完整备份」（会问密码等）；备份文件真的下载了，才接着问要不要清空',
                 onclick: resetAfterBackup }, '先备份再清空（推荐）'),

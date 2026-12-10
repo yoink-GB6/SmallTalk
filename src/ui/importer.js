@@ -15,6 +15,7 @@ import { importPersonasJson } from './tab-persona.js';   // 循环依赖：只�
 import { importTavernZip } from './tavern-ui.js';         // 同上：只在函数体里调用
 import { importChatFiles } from './import-chats.js';   // 同上：只在函数体里调用
 import { restoreActive } from './backup.js';            // 同上：只在函数体里调用
+import { offerTrustAfterImport } from './tab-scripts.js';   // 同上：只在函数体里调用
 
 // ───────────────────────────── 导入 ─────────────────────────────
 
@@ -32,9 +33,16 @@ export function importBlockedReason() {
     return null;
 }
 
-export async function importFiles(files) {
+/**
+ * @param {File[]} files
+ * @param {{single?: boolean}} [opts]  single：用户这次是不是只给了一个文件（默认按 files.length 算；Meetup 的「导入角色」先筛过一遍，
+ *   传它选了几个——选了两个、筛掉一个时也不算「单个」）。单个角色卡导入成功、切过去了，就看看要不要顺便问「应用全局美化」
+ *  （tab-scripts.js offerTrustAfterImport）。多个文件一起导入不问。
+ */
+export async function importFiles(files, { single = files.length === 1 } = {}) {
     const why = importBlockedReason();
     if (why) return void toast(why, 'error');
+    let trustTarget = null;   // 单个角色卡导入成功后那一刻的当前卡（offerTrustAfterImport 用来核对「还是不是导入的那张」）
     const chatFiles = [];   // .jsonl 聊天记录：其余文件处理完后一起交给 importChatFiles（按角色名对到卡，同名 / 对不上时弹选择框）
     for (const file of files) {
         try {
@@ -51,14 +59,14 @@ export async function importFiles(files) {
             if (/\.png$/i.test(file.name) || file.type === 'image/png') {
                 const bytes = new Uint8Array(await file.arrayBuffer());
                 const avatar = await readDataUrl(file);
-                await setCard(parseCard(readCardFromPng(bytes)), avatar);
+                if (await setCard(parseCard(readCardFromPng(bytes)), avatar) && single) trustTarget = { card: state.card, cardId: persist.cardId };
                 continue;
             }
             const json = JSON.parse(await file.text());
             const name = file.name.replace(/\.json$/i, '');
             const kind = detectJsonKind(json);
             if (kind === 'card') {
-                await setCard(parseCard(json), '');
+                if (await setCard(parseCard(json), '') && single) trustTarget = { card: state.card, cardId: persist.cardId };
             } else if (kind === 'preset') {
                 // 先清洗（migrate.js cleanPresetBody）：去掉酒馆写进预设的连接信息（反代地址 / 密码、附加请求头……，SmallTalk 不用），
                 // 校正预设自带正则的字段类型。去掉了有内容的连接信息时提示一句——只说类别，不出现值
@@ -109,11 +117,16 @@ export async function importFiles(files) {
     save();
     renderAll();
     if (chatFiles.length) await importChatFiles(chatFiles);
+    // 不 await：导入这件事到这里已经做完，确认框是之后另弹的（里面再核对一遍当前卡、只读等，见 offerTrustAfterImport）
+    if (trustTarget) offerTrustAfterImport(trustTarget);
 }
 
-/** 导入角色卡：新增一张卡并切过去（同名时 archive.addCard 会问是更新还是另存），不会覆盖别的卡和存档 */
+/**
+ * 导入角色卡：新增一张卡并切过去（同名时 archive.addCard 会问是更新还是另存），不会覆盖别的卡和存档
+ * @returns {Promise<boolean>} 真的导入 / 更新了（这时它就是当前卡）= true
+ */
 export async function setCard(parsed, avatar) {
-    if (!await addCard(parsed, avatar)) return;
+    if (!await addCard(parsed, avatar)) return false;
     const bits = [];
     if (parsed.worldEntries.length) bits.push(`世界书 ${parsed.worldEntries.length} 条`);
     if (parsed.regexScripts.length) bits.push(`正则 ${parsed.regexScripts.length} 条`);
@@ -121,6 +134,7 @@ export async function setCard(parsed, avatar) {
     const nScripts = flattenScripts(parseCardScripts(parsed.raw)).length;
     if (nScripts) bits.push(`脚本 ${nScripts} 个（暂不运行）`);
     toast(`已导入角色卡「${parsed.name}」${bits.length ? '：' + bits.join('，') : ''}`, 'ok');
+    return true;
 }
 
 /** 弹出文件选择框读一个 JSON，交给 handler(json, 不带扩展名的文件名) */
