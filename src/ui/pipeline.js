@@ -15,6 +15,7 @@ import { $, debounce } from './dom.js';
 import { state, ui, card, preset, persist } from './state.js';
 import { foldChat } from './memory.js';
 import { foldSendFloors, memoryChunkTexts, placeMemory } from '../memory-fold.js';
+import { tablesOf, tablesForChat } from '../memory-table.js';
 import { renderInspector } from './shell.js';
 import { recordSent } from './sent-log.js';
 import { modelCtxOf } from './model-picker.js';   // 只在函数体里调用
@@ -153,6 +154,14 @@ export function computePrompt(chat, { commit }) {
         sendChat = sendFloors.map(i => chat[i]);
     }
     const memTexts = memoryChunkTexts(fold.rows, fold.raw);
+    // 记忆表格（memory-table.js；「记忆」页的开关，外置记忆也要开着）：整个聊天的改动执行出来的当前表格，
+    // 作为单独一条 system 插在聊天记录深度 1（最后一条消息之前，同酒馆 @深度 1；assemble 的 depthMessages，和作者注释 / 世界书 @深度同一套插入）。
+    // 为什么放这么靠后：表格每压一轮就可能变，放在记忆块里会让记忆块往后的整段历史每轮都吃不到提示缓存；放在深度 1，
+    // 它前面的预设、记忆块、原文历史都不受它影响，缓存只断在最后一小段。打缓存标记的断点（openai-shared.js cacheBreakpoints）
+    // 跳过 system、标在深度 1 的那条回复上——正好在表格之前，所以下一次请求还能命中。
+    // 预算：和别的注入条目一样在聊天循环里占（从新到旧放，它挨着最新那条，几乎不会被丢）。开关关着 / 表格是空的 → 不传，下面每一步都和以前逐字相同
+    const tableText = state.memory?.enabled && state.memory.table === true ? tablesForChat(tablesOf(chat), state.persona.name || 'User') : '';
+    const depthMessages = tableText ? [{ depth: 1, role: 'system', text: tableText, src: { kind: 'memory', id: 'memory-table', label: '记忆表格' } }] : undefined;
 
     // 3''. 上下文上限：先外置记忆、后上限。
     //   - 已经被摘要替代的旧楼层不在 sendChat 里，自然不计入预算；
@@ -180,10 +189,14 @@ export function computePrompt(chat, { commit }) {
         // 作者注释：「这一轮插不插」按 macroChat（完整记录，含隐藏楼层——酒馆数的是整个 chat 里的 is_user）数用户消息；
         // 「聊天内」的深度和别的 @深度 条目一样按发出去的 sendChat 数（隐藏的楼不算、折叠进记忆的楼不在里面）
         authorNote: currentAuthorNote(),
+        depthMessages,
     });
 
     // 记忆块插进去（memory-fold.js placeMemory：没有发原文的轮时只有一块、插在第一条聊天记录前面，和以前逐字相同）
     const placed = placeMemory(messages, fold.rows, fold.raw);
+    if (tableText) log.push({ level: 'info', message: messages.some(m => m.sources?.some(s => s.id === 'memory-table'))
+        ? `外置记忆：记忆表格 ${tableText.length} 字，单独一条插在最后一条消息之前（深度 1）`
+        : '外置记忆：记忆表格超出上下文上限，这次没发' });
     if (fold.raw) {
         const rawTurns = fold.raw.filter(i => chat[i]?.role === 'assistant').length;
         log.push({ level: 'info', message: `外置记忆：第 0–${fold.cut - 1} 楼里有 ${rawTurns} 轮设成了发原文（「记忆」页手动切的），按时间顺序照发原文；`

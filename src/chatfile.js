@@ -125,6 +125,9 @@ function lineToMessage(line) {
         if (ours.memoryStale !== undefined) { if (ours.memoryStale === true) msg.memoryStale = true; delete ours.memoryStale; }
         // 「这一轮发原文」（memory-fold.js 文件头）：同上，只认 true。挂在不该挂的楼上的，打开存档时 normalizeMerged 清掉
         if (ours.memoryRaw !== undefined) { if (ours.memoryRaw === true) msg.memoryRaw = true; delete ours.memoryRaw; }
+        // 记忆表格的改动（memory-table.js）：只认数组，里面每一条坏不坏执行时再管（tablesOf 跳过认不出的）
+        if (Array.isArray(ours.memoryTable)) { msg.memoryTable = ours.memoryTable; delete ours.memoryTable; }
+        if (Array.isArray(ours.memoryTableEdit)) { msg.memoryTableEdit = ours.memoryTableEdit; delete ours.memoryTableEdit; }
         if (!Object.keys(ours).length) delete extra.smalltalk;
     }
     // swipes / swipe_id：形状合法（字符串数组、swipe_id 是范围内的整数）才拆出来；否则原样留在 st 里，
@@ -229,7 +232,7 @@ function messageToLine(msg, sendDateFallback) {
         if (!(typeof line.send_date === 'number' && parseStDate(line.send_date) === msg.sendDate)) line.send_date = msg.sendDate;
     } else if (!imported) line.send_date = sendDateFallback;
     if (!(imported && 'mes' in line && !msg.content)) line.mes = msg.content ?? '';
-    const OURS = ['memory', 'memoryError', 'memoryMerged', 'memoryIn', 'memoryStale', 'memoryRaw'];   // 挂在 extra.smalltalk 下的（见 lineToMessage）
+    const OURS = ['memory', 'memoryError', 'memoryMerged', 'memoryIn', 'memoryStale', 'memoryRaw', 'memoryTable', 'memoryTableEdit'];   // 挂在 extra.smalltalk 下的（见 lineToMessage）
     const hasOurs = OURS.some(k => msg[k] !== undefined);
     const needExtra = !imported || msg.role === 'system' || hasOurs;
     const extra = isObj(line.extra) ? line.extra : needExtra ? (line.extra = {}) : {};
@@ -395,6 +398,9 @@ function loadInfo(msg, info) {
         delete st.extra.smalltalk.memoryStale;
         // 「发原文」的标记不跟候选走（它在 ChatMessage.memoryRaw 上、换候选时留着）：旧候选 extra 里带过来的副本扔掉，免得导出时写回旧值
         delete st.extra.smalltalk.memoryRaw;
+        // 记忆表格的改动同理：memoryTable 属于旧候选的那次压缩，memoryTableEdit 留在消息上不跟候选走——旧副本都扔掉
+        delete st.extra.smalltalk.memoryTable;
+        delete st.extra.smalltalk.memoryTableEdit;
         if (!Object.keys(st.extra.smalltalk).length) delete st.extra.smalltalk;
     }
 }
@@ -426,6 +432,7 @@ export function selectSwipe(msg, newId) {
     delete msg.memory;
     delete msg.memoryError;
     delete msg.memoryStale;   // 「原文改过」说的是旧候选的摘要，摘要都没了
+    delete msg.memoryTable;   // 记忆表格的改动和摘要是同一次压缩的产物，一起作废（手改的 memoryTableEdit 留着）
     return true;
 }
 
@@ -454,5 +461,6 @@ export function appendSwipe(msg, text, now = new Date().toISOString()) {
     delete msg.memory;
     delete msg.memoryError;
     delete msg.memoryStale;
+    delete msg.memoryTable;
     return msg;
 }

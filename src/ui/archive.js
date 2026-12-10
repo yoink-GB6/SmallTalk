@@ -630,7 +630,8 @@ function untouched() {
     if (!g || state.chat.length > 1) return false;
     const m = state.chat[0];
     if ((m?.content ?? '') !== g.text || (!m && g.text !== '')) return false;
-    if (m && (m.memory !== undefined || m.memoryError !== undefined || m.memoryMerged !== undefined || m.memoryIn !== undefined || m.role !== 'assistant')) return false;
+    if (m && (m.memory !== undefined || m.memoryError !== undefined || m.memoryMerged !== undefined || m.memoryIn !== undefined
+        || m.memoryTable !== undefined || m.memoryTableEdit !== undefined || m.role !== 'assistant')) return false;
     // 在开场白上划过线：算动过（划线是用户攒的内容，原地换开场白会把它们一起清掉），新开一个存档、旧的留着
     if (persist.chatMeta.highlights?.length) return false;
     return JSON.stringify(state.variables.local ?? {}) === g.vars;

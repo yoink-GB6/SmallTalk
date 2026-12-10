@@ -35,6 +35,13 @@ export {};
  *   隐藏的楼照样不发、上下文上限照常从最老的丢（不因标记绕过）。编辑 / 换候选 / 重新生成不清它（摘要作废、标记留着），回复删了它跟着没。
  *   跟着 .jsonl 的 extra.smalltalk、整体备份往返；参与 chatSig 判重（和 memory 一样是存档内容）；脚本和前端卡读不到。
  *   默认不写：只在标了时有这个键。读档时值不是 true、挂在非回复楼或已换上的合并段成员上的删掉。规则见 src/memory-fold.js 文件头「这一轮发原文」
+ * @property {MemoryTableOp[]} [memoryTable]  「记忆表格」（2026-12-11，memory.table 开着时）：这一轮压缩时压缩模型顺便交回的表格改动，和 memory 同一次写、
+ *   挂在同一条回复上。没有改动 / 开关关着时不写这个键。换候选 / 重新生成 / 删楼让这一轮作废时跟摘要一起删（memory-fold.js dropMemory、chatfile.js selectSwipe / appendSwipe）；
+ *   「原文改过」不动它；合并段（再压缩）不动它；开关关着时的压缩、不发请求的短回复不碰它。
+ * @property {MemoryTableOp[]} [memoryTableEdit]  用户在「记忆」页手改表格的改动，追加在当时最后一条回复上，排在本楼 memoryTable 之后执行。
+ *   换候选 / 重新生成不清（是用户自己的内容）；这一楼被删时跟着没。
+ *   两者都跟着 .jsonl 的 extra.smalltalk、整体备份往返，参与 chatSig 判重（和 memory 一样是存档内容），分支时跟着消息深拷贝；脚本和前端卡读不到。
+ *   当前表格不另存：从第 0 楼起把每楼的 memoryTable、memoryTableEdit 依次执行（src/memory-table.js tablesOf）。表 / 列的定义只在 memory-table.js TABLES。
  * @property {true} [hidden]  隐藏楼层（酒馆的「隐藏消息」，jsonl 里是 is_system: true）：留在记录里、照常显示（变淡）、能编辑能搜，
  *                              但【原文不发给模型】，也不参与楼层深度、世界书扫描、上下文上限。只在隐藏时写 true，平时不写这个字段。
  *                              【不碰外置记忆】（2026-11-23）：隐藏 / 取消隐藏不作废摘要、不拆合并段、不触发压缩；已有的摘要照旧发。
@@ -43,6 +50,18 @@ export {};
  *                              逐项规则和酒馆出处见 src/memory-fold.js 的「隐藏楼层」小节、src/ui/pipeline.js computePrompt。
  *                              老存档（这个功能以前导入的：st.is_system 为真、没有 hidden）：有写权限的标签页打开这个存档时
  *                              自动按隐藏处理并提示一句（chatfile.js legacyHiddenFloors，ui/archive.js adoptLegacyHidden）。
+ */
+
+/**
+ * 记忆表格的一条改动（src/memory-table.js 文件头）。全按 id 存（表 id、列 id、行 id），改 TABLES 里的中文名不影响旧数据；
+ * 行按【行 id】引用、不按行号：前面某一楼的改动被换掉（重压、补压、拆段后重压、删中间的楼、最后一楼换候选）时，后面的修改 / 删除仍落在原来那一行。
+ * 指向已删掉的表 / 列、找不到的行 id、重复的 add 行 id（后来的忽略）、形状不对的改动执行时跳过。
+ * @typedef {Object} MemoryTableOp
+ * @property {string} t   表 id（TABLES[].id）
+ * @property {'add'|'set'|'del'} op  add = 末尾加一行；set = 改那一行 v 里写了的格子（空串 = 清空）；del = 删那一行
+ * @property {string} id  行 id（≤ 64 字）。add：新行的 id，生成改动的那一刻定好并存下（压缩结果在解析时、手改在点「加一行」时；默认 bytes.js randomToken），
+ *   重放时不重新生成；set / del：要改 / 删的那一行。压缩模型看到和写的是行号，memory-table.js parseTableOps 按「这一楼之前的表格」换成行 id 再存
+ * @property {Record<string, string>} [v]  {列 id: 文字}（add / set）；每格按列的 maxLen 截断（按码点）
  */
 
 /**
@@ -526,6 +545,11 @@ export {};
  *        上下文上限（酒馆的 openai_max_context / openai_max_tokens）。不传或 null = 不限，输出与没有这个功能时逐字节相同。
  *        reserved：调用方要另外插进去、但必须先占预算的 token 数（外置记忆块）。调用方用 resolveContextLimit 从设置 + 预设算出来
  * @param {(text: string) => number} [args.estimateTokens]  字数 → token 的估算函数，默认 tokens.js 的 estimateTokens
+ * @param {{depth: number, role: 'system'|'user'|'assistant', text: string, src: Source}[]} [args.depthMessages]
+ *        调用方另给的、按深度插进聊天记录的【单独一条】消息（现在只有外置记忆的记忆表格：深度 1、system）。走和作者注释 / 世界书 @深度
+ *        同一套插入（同一深度里排在那些条目之上），但不和它们合并成一条、不跑宏（文字是我们自己生成的）；和别的注入条目一样在聊天循环里占预算，
+ *        但放不下时只跳过它自己、更旧的历史照放（别的注入条目仍是「放不下就停」）。
+ *        不传 / 空数组时输出逐字节不变
  * @returns {{messages: AssembledMessage[], log: AssembleLogEntry[], budget?: AssembleBudget}}  budget 只在有上限时才有
  *
  * 预算规则（详见 assemble.js 文件头「上下文预算」）：非聊天内容先占，聊天记录（连同按深度注入的条目）从新到旧放，
@@ -761,7 +785,11 @@ export {};
  *   界面不再读写它，读到旧值忽略，不主动清理。仍在 OPTIONAL_GLOBAL_KEYS / SELECTION_KEYS 里，所以旧值照旧不进备份、存储里没有时 state 上也删掉。
  * @property {Record<string, string|number>} globalVariables   对应 Variables.global
  * @property {WorldInfoSettings} wi
- * @property {{enabled: boolean, model: string, keep: number, batch?: number, summaryLen?: number, mergeEvery?: number}} memory
+ * @property {{enabled: boolean, model: string, keep: number, batch?: number, summaryLen?: number, mergeEvery?: number, table?: true}} memory
+ *   table：「记忆表格」开关（2026-12-11，src/memory-table.js）。只认 true，关着不写这个键。属于「设置」，跟着 memory 进整体备份、
+ *   恢复到已有数据时跟「外置记忆设置」那句问话走（backup.js 整个 memory 对象去掉 modelRef 后就是设置，不用另外登记）。
+ *   开着（且 enabled）时：逐轮压缩顺便填表（max_tokens 多 500）、表格作为单独一条 system 插在聊天记录深度 1（最后一条消息之前，Assemble 的 depthMessages）
+ *   发给聊天模型，记忆块不变；关着时两样都和以前逐字相同
  *   mergeEvery：「每 x 条记忆再次压缩」（记忆再压缩，src/memory-fold.js 文件头「合并段」）。属于「设置」，和 summaryLen 一样跟着 memory 进整体备份、
  *   恢复到已有数据时跟「外置记忆设置」那句问话走。【默认不写】= 不做（界面上留空 / 0 / 乱填都是删掉这个键）。
  *   读入容错 mergeEveryOf：不是正整数 = 0（不做），1–3 按 4，超过 200 按 200。改它不动已有的合并段，只影响之后的合并

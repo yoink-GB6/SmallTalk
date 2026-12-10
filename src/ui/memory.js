@@ -6,6 +6,8 @@ import { foldCut, memorySystem, MEMORY_SKIP, MEMORY_BATCH_DEFAULT, MEMORY_SUMMAR
     normalizeMerged, commitMerged, nextMergeGroup, mergeGroups, mergeFingerprint, applyMerge, dissolveMerged,
     isMemoryStale, segmentStale, clearSegmentStale, isMemoryRaw } from '../memory-fold.js';
 import { createMemoryQueue, MEMORY_REQUEST_GAP_MS, MEMORY_MAX_FAILS } from '../memory-queue.js';
+import { TABLES, tablesOf, tableInstructions, tablesForCompressor, splitTableOutput, parseTableOps, fillUser } from '../memory-table.js';
+import { randomToken } from '../bytes.js';
 import { runRegexScripts } from '../regex.js';
 import { complete, backendKind } from '../llm.js';
 import { dropLeadingThinking } from '../reasoning.js';
@@ -47,8 +49,11 @@ export function foldChat(chat) {
  * max_tokens 是服务端的硬上限，思考（<think>…</think>）也算在里面：只给摘要那么点额度，思考就把它吃光、摘要一个字都写不出来。
  * 不思考的模型写完摘要自己就停，付费接口按实际输出计费，所以多给的余量不多花钱；摘要本身的长度上限（截断用的 cap）不含这份余量。
  * 本地版的命令行类接口（Claude Code / Codex）不认 params，这个数对它们没有影响。
+ * 2026-12-11 从 1800 调到 4000：用户用会思考的本地 Qwen 做「合并段」时思考超过了 1800，报「只输出了思考」——合并的输入（几十行摘要）
+ * 比逐轮长，思考也跟着长。逐轮和合并共用这一个数；不思考的模型照样写完自己停，不多花。
+ * 默认：逐轮 200 + 4000 = 4200、合并 720 + 4000 = 4720、开着记忆表格的逐轮再 + 500 = 4700（浏览器测试按这些数认请求）。
  */
-const THINK_ROOM = 1800;
+const THINK_ROOM = 4000;
 
 /** 压缩模型只输出了思考（没闭合、或去掉思考后是空的）：这一轮当失败，不存任何摘要 */
 const ONLY_THINKING = '压缩模型只输出了思考，没写出摘要（可以换一个不思考的模型，或重试）';
@@ -122,21 +127,41 @@ async function summarizeTurnInfo(i) {
     }
     // 这一轮的输入：紧挨在前面的那串用户输入。隐藏的也算（隐藏只管原文发不发，规则见 memory-fold.js 文件头「隐藏楼层」）
     const inputs = turnInputs(state.chat, i).map(j => clean(state.chat[j]));
-    const body = (inputs.length ? `【${state.persona.name || 'User'} 的输入】\n${inputs.join('\n')}\n\n` : '')
+    const userName = state.persona.name || 'User';
+    let body = (inputs.length ? `【${userName} 的输入】\n${inputs.join('\n')}\n\n` : '')
         + `【${msg.name} 的回复】\n${reply}`;
     // 压缩用的「接口 + 模型」是「记忆」页选的（可以和聊天不是同一个接口）；claude-code 下 model '' = 默认模型，不传
     const ref = state.memory.modelRef ?? { endpoint: 'claude-code', model: 'haiku' };
     const len = summaryLenOf(state.memory);
     // 字数调大时截断上限跟着放宽（默认 60 字时是 200）；max_tokens 在它上面再加 THINK_ROOM 给思考留余地
     const cap = Math.max(200, len * 3);
-    const out = summaryOutput(await complete(memorySystem(len), body, { endpoint: ref.endpoint, model: ref.model || undefined, params: { max_tokens: cap + THINK_ROOM, temperature: 0.3 } }));
-    // 先去掉了开头的思考（summaryOutput）；再取第一行；万一模型还是先说了句「以下是摘要：」这样的引子，就跳过它
-    const lines = out.split('\n').map(s => s.trim()).filter(Boolean);
+    // 记忆表格（memory-table.js）：开关开着时同一次请求顺便填表——system 后面接填表说明，正文后面接「这一楼之前的表格」（带行号），
+    // max_tokens 再加一份 TABLE_ROOM。开关关着时 system、正文、max_tokens 都和以前逐字相同（浏览器测试按 max_tokens 4200 认压缩请求）
+    const withTable = tableOn();
+    const before = withTable ? tablesOf(state.chat, i) : null;
+    let system = memorySystem(len);
+    if (withTable) {
+        system += '\n' + tableInstructions(userName, before);
+        body += '\n\n' + tablesForCompressor(before, userName);
+    }
+    const out = summaryOutput(await complete(system, body, { endpoint: ref.endpoint, model: ref.model || undefined, params: { max_tokens: cap + THINK_ROOM + (withTable ? TABLE_ROOM : 0), temperature: 0.3 } }));
+    // 表格那一段（含没写标签的改动行）先拆出来，不让它被当成摘要；剩下的照旧：取第一行，万一模型先说了句「以下是摘要：」这样的引子，就跳过它。
+    // 表格段写坏 / 没写：改动为空，只留摘要，不算失败。只有改动、没有摘要：照旧算「返回了空内容」失败（可重试）。
+    // 模型写的行号在 parseTableOps 里按 before（这一楼之前的表格）换成行 id 再存
+    const split = withTable ? splitTableOutput(out) : { summary: out, block: null };
+    const lines = split.summary.split('\n').map(s => s.trim()).filter(Boolean);
     const line = (lines.find(s => !/[:：]$/.test(s)) ?? lines[0] ?? '')
         .replace(/^(?:[-*•]|\d+[.、)])\s*/, '').replace(/^["“「]|["”」]$/g, '').slice(0, cap);
     if (!line) throw new Error('压缩模型返回了空内容');
-    return { line, sent: true };
+    // table：开关开着时才有这个键（数组，可能是空的 = 这一轮没有要改的）；关着时没有 = 不碰这一轮原有的 memoryTable
+    return withTable ? { line, sent: true, table: parseTableOps(split.block, before, userName) } : { line, sent: true };
 }
+
+/** 记忆表格的开关（存在 state.memory.table，只认 true；默认不写） */
+const tableOn = () => state.memory?.table === true;
+
+/** 开了记忆表格时逐轮压缩的 max_tokens 再多给这么多（表格改动那一段的输出） */
+const TABLE_ROOM = 500;
 
 // ───────────── 压缩用的模型「现在能不能用」（只有网页版会拦；本地版照旧，失败就记失败） ─────────────
 // 网页版里压缩用的引用默认指向 claude-code（网页版没有它）、或指向被删的接口、或没填模型名：这些都是「还没选好」，
@@ -379,7 +404,15 @@ async function summarizeOne({ msg }) {
     try {
         const r = await summarizeTurnInfo(i);
         sent = r.sent;
-        apply = m => { if (m.content !== snapshot || m.memory || coveredByMerge(m)) return false; m.memory = r.line; delete m.memoryError; return true; };
+        apply = m => {
+            if (m.content !== snapshot || m.memory || coveredByMerge(m)) return false;
+            m.memory = r.line;
+            delete m.memoryError;
+            // 记忆表格：这一次带了表格（开关开着、真的发了请求）才动 memoryTable——有改动就整份换成这次的，没有就删键（默认不写）。
+            // 没带（开关关着、短回复不发请求）就不碰：关掉开关不该让以前填好的表格丢掉
+            if (r.table) { if (r.table.length) m.memoryTable = r.table; else delete m.memoryTable; }
+            return true;
+        };
     } catch (e) {
         sent = true;
         // 压缩期间用户把接口删了 / 清了模型：这不是这一轮的错，别记失败，停下（选好后会再触发）
@@ -498,6 +531,11 @@ export function renderMemoryTab() {
                             save(); renderMemoryTab(); ensureMemories();
                         } }),
                     '条记忆再次压缩'),
+                // 记忆表格（memory-table.js）：开着时压缩模型每轮顺便填表、表格单独一条插在最后一条消息之前发给聊天模型。默认关、关着不写字段。
+                // 改了只影响之后的压缩（已经压好的轮不补填，想补就点那一行的「重压」）；发送内容跟着变，所以走 changed() 刷新拼装预览
+                h('label', { class: 'inline', title: `开着时，压缩模型每轮顺便把要点整理进表格（${TABLES.map(t => t.name).join('、')}）；表格单独一条、放在最后一条消息之前发给聊天模型。已经压好的轮不会补填` },
+                    h('input', { type: 'checkbox', id: 'mem-table', checked: m.table === true, disabled: locked, title: locked ? lockedTitle : null,
+                        onchange: e => { if (e.target.checked) m.table = true; else delete m.table; changed(); } }), '记忆表格'),
                 h('span', { class: 'spacer' }),
                 h('button', { 'data-fk': 'mem-retry', disabled: locked, title: locked ? lockedTitle : '压缩还没有摘要的轮次，并重试失败的', onclick: () => { resumeMemories(); renderMemoryTab(); } }, '补全 / 重试')),
             unusableNote,
@@ -516,6 +554,7 @@ export function renderMemoryTab() {
         const shown = reasons.slice(0, 3).join('；') + (reasons.length > 3 ? ' 等' : '');
         kids.push(h('div', { class: 'log-line warn', 'data-fk': 'mem-fail-summary', style: 'margin-bottom:8px' }, `有 ${failed.length} 轮压缩失败：${shown}`));
     }
+    if (m.enabled && m.table === true) kids.push(tablesSection(locked ? lockedTitle : null, changed));
     if (!turns.length) {
         kids.push(h('div', { class: 'empty' }, '还没有回复。每次回复结束后，会在后台把这一轮压成一句话。'));
         return void mountMemoryTab(tab, kids);
@@ -615,4 +654,57 @@ export function renderMemoryTab() {
         h('thead', null, h('tr', null, ['楼', '状态','这一轮的摘要（可直接改）', '原文→摘要', ''].map(t => h('th', null, t)))),
         h('tbody', null, rows)));
     mountMemoryTab(tab, kids);
+}
+
+// ───────────── 记忆表格（memory-table.js）：「记忆」页里的三张表 ─────────────
+// 显示的是整个聊天的改动执行出来的当前表格（tablesOf）。表、列全按 TABLES 通用地画，这里不写任何具体的表名 / 列名。
+// 手改（改一格、加一行、删一行）= 往当时最后一条回复的 memoryTableEdit 末尾追加一条改动，然后 save()。
+// 为什么挂在最后一条回复上：改动按楼层顺序执行，挂在最后，才能保证它在所有已有改动之后执行、行号对得上用户看到的表；
+// 删掉这一楼时手改跟着没（和「删楼 = 回到那时候」一致）。还没有任何回复时没地方挂，不让改。
+
+/**
+ * @param {string|null} lockedTitle  只读 / 停止保存时的提示（null = 可改）
+ * @param {() => void} changed       存盘 + 刷新拼装预览 + 重画本页
+ */
+function tablesSection(lockedTitle, changed) {
+    const user = state.persona.name || 'User';
+    const tables = tablesOf(state.chat);
+    const lastReply = state.chat.findLastIndex(x => x?.role === 'assistant');
+    const epoch = persist.epoch;
+    const editable = !lockedTitle && lastReply >= 0;
+    /** 追加一条手改。拦法和「记忆」页切换发原文一样（chatWriteBlocked：生成中、只读、恢复中、停止保存、旧画面都不改） */
+    const edit = op => {
+        const why = chatWriteBlocked(epoch, '改记忆表格');
+        if (why === '') return;
+        if (why) { toast(why, 'error'); return renderMemoryTab(); }
+        const k = state.chat.findLastIndex(x => x?.role === 'assistant');
+        if (k < 0) return renderMemoryTab();
+        const msg = state.chat[k];
+        msg.memoryTableEdit = [...(Array.isArray(msg.memoryTableEdit) ? msg.memoryTableEdit : []), op];
+        changed();
+    };
+    const out = [h('div', { class: 'section-title' }, '记忆表格')];
+    if (lastReply < 0) out.push(h('div', { class: 'dim', 'data-fk': 'mem-table-none' }, '还没有回复：等有了回复才能手改表格。'));
+    for (const t of TABLES) {
+        const rows = tables[t.id];
+        const head = h('tr', null, h('th', null, '#'), ...t.columns.map(c => h('th', null, fillUser(c.name, user))), h('th', null, ''));
+        // 改动按行 id 记（memory-table.js 文件头「为什么按行 id」）：前面哪一楼以后被重压、多一行少一行，手改都只落在这一行上
+        const body = rows.map((r, k) => h('tr', { 'data-fk': 'mem-table-row', 'data-row-id': r.id },
+            h('td', { class: 'dim mono' }, String(k + 1)),
+            ...t.columns.map(c => h('td', null, h('input', { class: 'mem', value: r.v[c.id] ?? '', disabled: !editable, title: lockedTitle,
+                'data-col': c.id,
+                onchange: e => edit({ t: t.id, op: 'set', id: r.id, v: { [c.id]: e.target.value } }) }))),
+            h('td', null, h('button', { class: 'btn danger', 'data-fk': 'mem-table-del', disabled: !editable, title: lockedTitle ?? '删掉这一行',
+                onclick: () => edit({ t: t.id, op: 'del', id: r.id }) }, '✕'))));
+        out.push(h('div', { class: 'mem-table', 'data-table': t.id },
+            h('div', { class: 'mem-table-head' },
+                h('strong', null, t.name),
+                h('span', { class: 'dim' }, `${rows.length} 行${t.maxRows ? ` / 建议不超过 ${t.maxRows}` : ''}`),
+                h('span', { class: 'spacer' }),
+                h('button', { class: 'btn', 'data-fk': 'mem-table-add', disabled: !editable, title: lockedTitle ?? '在末尾加一个空行，再点格子填写',
+                    onclick: () => edit({ t: t.id, op: 'add', id: randomToken(), v: {} }) }, '加一行')),   // 行 id 点的这一刻定好、存下
+            h('div', { class: 'mem-table-scroll' },
+                h('table', { class: 'grid' }, h('thead', null, head), h('tbody', null, rows.length ? body : h('tr', null, h('td', { class: 'dim', colspan: t.columns.length + 2 }, '（空）')))))));
+    }
+    return h('div', { class: 'mem-tables', 'data-fk': 'mem-tables' }, ...out);
 }

@@ -148,7 +148,8 @@ export const GLOBAL_FIELDS = {
         how: '它也是「聊天用哪个模型」，属于当前选择：导出时不写；旧备份里带着也忽略（不然读档时 migrateModelRefs 会拿它换算出一个 chatModel）',
     },
     memory: {
-        what: '外置记忆设置 {enabled, keep, summaryLen?, mergeEvery?, modelRef}（modelRef = 记忆压缩用的「接口 + 模型」；summaryLen = 每条摘要的目标字数，默认不写 = 60；'
+        what: '外置记忆设置 {enabled, keep, summaryLen?, mergeEvery?, table?, modelRef}（modelRef = 记忆压缩用的「接口 + 模型」；summaryLen = 每条摘要的目标字数，默认不写 = 60；'
+            + 'table = 「记忆表格」开关，只认 true、关着不写（2026-12-11，memory-table.js）；'
             + 'mergeEvery = 「每 x 条记忆再次压缩」，默认不写 = 不做（memory-fold.js mergeEveryOf：非正整数 = 不做，1–3 按 4，上限 200）；'
             + 'batch 界面已隐藏，固定 10（2026-11-22 用户定）：存储 / 备份里残留的 batch 值运行时被忽略，见 memory-fold.js）',
         kind: 'setting', backup: 'yes', restore: 'ask', fresh: 'remap', export: null,
@@ -234,6 +235,9 @@ export const STORE_KEYS = {
             + '不发给模型，前端卡和脚本读不到；读档时挂在没压好的楼上的删掉；'
             + '「这一轮发原文」（memoryRaw，2026-12-08 加：「记忆」页点状态标识手动定的，那一轮即使有摘要也发原文）也挂在消息上、跟着备份和 .jsonl 往返、'
             + '参与 chatSig（和摘要一样是存档内容），前端卡和脚本读不到；读档时坏值和挂错地方的删掉；'
+            + '「记忆表格」的改动（memoryTable = 压缩模型交回的、memoryTableEdit = 用户在「记忆」页手改的，2026-12-11 加，memory-table.js）也挂在回复上：'
+            + '跟着备份和 .jsonl 的 extra.smalltalk 往返、参与 chatSig、分支时跟着消息走、删楼时跟着没，前端卡和脚本读不到；表格本身不另存，从各楼的改动现算（tablesOf），'
+            + '开关开着时会发给模型（单独一条，插在最后一条消息之前）；'
             + '会发给模型（记忆块）；前端卡读不到（getChatMessages / getContextSnapshot 不给 memory 一类字段）。读档时 normalizeMerged 清掉坏段和孤儿标记'
             + '（按旧规矩存下的、成员跳过隐藏回复的已换上的段先升级再判断）。隐藏标记（hidden）不碰记忆：隐藏的楼已有的摘要照旧发。'
             + '楼层变量（ChatMessage.variables，酒馆助手的 message 作用域，2026-11-23 第 2 期加）挂在消息上：跟着存档进备份、参与 chatSig、'

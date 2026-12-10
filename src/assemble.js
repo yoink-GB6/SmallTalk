@@ -767,7 +767,12 @@ export function assemble(args) {
         return { chatIndex: i, role, name: m.name, text };
     }).reverse();
 
-    const depths = [...new Set([...injectable.map((p) => p.injection_depth), ...extensionPrompts.map((e) => e.depth)])]
+    // 调用方另给的单独一条（types.js Assemble 的 depthMessages：外置记忆的记忆表格）。复用下面同一套按深度插入，
+    // 但每条自成一条消息（不和同深度同角色的扩展提示合并）、不跑宏（文字是我们自己生成的，里面万一有 {{ 不该被当成宏）。不传 = 空，下面一切照旧
+    const extraDepth = (Array.isArray(args.depthMessages) ? args.depthMessages : [])
+        .filter((e) => isValidDepth(e?.depth) && ROLES.includes(e.role) && str(e.text))
+        .map((e) => ({ depth: e.depth, role: e.role, parts: [part(e.text, e.src)] }));
+    const depths = [...new Set([...injectable.map((p) => p.injection_depth), ...extensionPrompts.map((e) => e.depth), ...extraDepth.map((e) => e.depth)])]
         .filter(isValidDepth).sort((a, b) => a - b);
     let totalInserted = 0;
     for (const d of depths) {
@@ -794,6 +799,9 @@ export function assemble(args) {
                 if (joinParts(parts)) roleMessages.push({ injected: true, role, parts: withDepth(parts, d) });
             }
         }
+        // 单独一条的放在最后 push：下面整体翻转之后，它在这一深度的注入里排最上面（离最新消息最远）
+        // optional: true = 放不进上下文上限时只跳过这一条、接着放更旧的历史（见下面的聊天循环）
+        for (const e of extraDepth) if (e.depth === d) roleMessages.push({ injected: true, optional: true, role: e.role, parts: withDepth(e.parts, d) });
         if (roleMessages.length) {
             // 在倒序数组里插到下标 d + 已插入条数；超出长度时 splice 自动追加到末尾（=最终的最上方）
             history.splice(d + totalInserted, 0, ...roleMessages);
@@ -845,6 +853,9 @@ export function assemble(args) {
             }
             // 空楼层记 0 token；canAfford(0) 只在预算已经是负数时才不成立
             const t = m ? tok(m) : 0;
+            // 调用方另给的单独一条（depthMessages，记忆表格）放不下：只跳过它自己，更旧的历史照放——它只是附加信息，
+            // 不该因为它太大把聊天记录一起挤掉。酒馆原有的注入条目照旧「放不下就停」（不传 depthMessages 时这里永远走不到）
+            if (t > remaining && h.optional) { dropped.optional = (dropped.optional ?? 0) + 1; continue; }
             if (t > remaining) { stopAt = i; break; }
             remaining -= t;
             if (m) { spent.chat += t; kept.push(m); } else emptyFloors.push(h.chatIndex);
@@ -966,6 +977,7 @@ export function assemble(args) {
     if (dropped.injected) warn(head + `${dropped.injected} 条按深度注入的消息落在被丢掉的楼层之间，跟着一起没发。`);
     if (dropped.examples) warn(head + `聊天记录之后剩下的预算不够，${dropped.examples} 块示例对话没发（示例在聊天记录之后才占预算）。`);
     if (dropped.sendIfEmpty) warn(head + 'send_if_empty 那条 user 消息放不下，没发。');
+    if (dropped.optional) warn(head + `${dropped.optional} 条附加消息（记忆表格）放不下，这次没发；聊天记录照常放。`);
     return { messages, log, budget };
 }
 

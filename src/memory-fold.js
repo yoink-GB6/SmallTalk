@@ -4,6 +4,8 @@
 //   invalidateTurnAt  这一轮的回复整个换了（换候选、重新生成）：这一轮的摘要作废
 //   invalidateAfterDelete  删掉了任意几楼（前端卡的 deleteChatMessages）：受影响的轮的摘要作废
 // 界面那一侧（压缩、「记忆」页）在 src/ui/memory.js；请求一个个排队发的调度在 src/memory-queue.js。
+// 「记忆表格」（memory.table 开关）在 src/memory-table.js：这里只管一件事——这一轮作废时表格改动 memoryTable 跟摘要一起删（dropMemory）。
+// 表格发给聊天模型时不进记忆块（单独一条、聊天记录深度 1，见 ui/pipeline.js computePrompt），记忆块和不开表格时逐字相同。
 //
 // 「一轮」的定义（和 ui/memory.js summarizeTurn 取材的范围一致）：一条 assistant 回复，加上紧挨在它前面的那一串连续的 user 输入。
 // 摘要挂在回复上（ChatMessage.memory）。什么时候作废（2026-11-29 用户改的规则）：
@@ -765,12 +767,17 @@ export function turnReplyIndex(chat, i) {
     return -1;
 }
 
-/** 把一条回复上的摘要（和压缩失败的记录、「原文改过」的标记）去掉，交给 ensureMemories 重压。返回有没有真的去掉什么 */
+/**
+ * 把一条回复上的摘要（和压缩失败的记录、「原文改过」的标记、这一轮压缩交回的表格改动）去掉，交给 ensureMemories 重压。返回有没有真的去掉什么。
+ * 表格改动（memoryTable，memory-table.js）和摘要是同一次压缩的产物、描述的是同一段原文，所以一起作废、重压时一起重新得到；
+ * 用户手改的 memoryTableEdit【不动】（那是用户自己的内容，不属于哪个候选）。
+ */
 function dropMemory(msg) {
-    if (!msg || (msg.memory === undefined && msg.memoryError === undefined && msg.memoryStale === undefined)) return false;
+    if (!msg || (msg.memory === undefined && msg.memoryError === undefined && msg.memoryStale === undefined && msg.memoryTable === undefined)) return false;
     delete msg.memory;
     delete msg.memoryError;
     delete msg.memoryStale;   // 摘要没了，「摘要过时」也就无从说起
+    delete msg.memoryTable;
     return true;
 }
 
