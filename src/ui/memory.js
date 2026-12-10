@@ -12,6 +12,7 @@ import { runRegexScripts } from '../regex.js';
 import { complete, backendKind } from '../llm.js';
 import { dropLeadingThinking } from '../reasoning.js';
 import { $, h, toast } from './dom.js';
+import { askText } from './dialog.js';
 import { chatWriteBlocked } from './chat.js';   // 循环依赖（chat.js 导入本文件）：只在函数体里调用
 import { mountMemoryTab } from './chat-search.js';   // 记忆页最上面的搜索块（每次重画要重新挂回去）
 import { state, ui, save, persist, idsOfEpoch, patchStoredChat } from './state.js';
@@ -596,20 +597,35 @@ export function renderMemoryTab() {
         badge.addEventListener('click', () => toggleRaw(msg));
         badge.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleRaw(msg); } });
     };
+    // 手改摘要（每一轮的、合并段的共用）：点摘要弹出页内弹框，一个大一点的多行框。
+    // 取消 / 点外面 / Esc / 后退 = 不改；没变化不写；保存前重新核对前置条件（和 toggleRaw 同一套拒绝）和"弹框开着期间摘要被重压 / 删掉"。
+    // current = 打开时的文字；now() = 保存时这条摘要现在的文字（undefined = 已不在）；apply(v) = 原来的保存路径（v 已去首尾空白，空 = 清空）
+    const editSummary = async (current, now, apply) => {
+        const block = () => { const why = chatWriteBlocked(epoch, '编辑摘要'); if (why === '') return true; if (why) { toast(why, 'error'); return true; } return false; };
+        if (block()) return;
+        const text = await askText({ title: '编辑摘要', value: current, rows: 9, hint: '清空 = 这一轮 / 这一段回到待压缩；写成「-」表示这一轮不进记忆块。',
+            fk: 'mem-edit-dialog', textFk: 'mem-edit-text', okFk: 'mem-edit-ok', cancelFk: 'mem-edit-cancel', panelClass: 'ph-chat-dlg mem-edit-dlg' });
+        if (text === null) return;
+        const v = text.trim();
+        if (v === current.trim()) return;
+        if (block()) return;
+        if (now() === undefined || now() !== current) { toast('这一条摘要在你编辑期间变了，没有保存', 'error'); return renderMemoryTab(); }
+        apply(v);
+    };
     const segRow = s => {
         const anchorMsg = state.chat[s.anchor];
         const redo = () => { const a = state.chat.indexOf(anchorMsg); if (a >= 0) dissolveMerged(state.chat, a); };
         const orig = s.members.reduce((n, k) => n + state.chat[k].content.length, 0);
-        const input = h('input', { class: 'mem', value: s.text, 'data-fk': 'mem-merged-text',
-            title: `这 ${s.members.length} 轮的摘要合并成的一段（可直接改；清空 = 作废这一段，回到逐轮压缩）`,
-            onchange: e => {
-                const v = e.target.value.trim();
+        // 只读的一行预览，点一下弹出页内弹框改（editSummary）；不在这一行里就地编辑
+        const input = h('input', { class: 'mem', value: s.text, readOnly: true, style: 'cursor:pointer','data-fk': 'mem-merged-text',
+            title: `这 ${s.members.length} 轮的摘要合并成的一段（点一下编辑；清空 = 作废这一段，回到逐轮压缩）`,
+            onclick: () => editSummary(s.text, () => anchorMsg.memoryMerged?.text, v => {
                 if (!anchorMsg.memoryMerged) return renderMemoryTab();
                 // 改了段的文字 = 用户手动更新了这一段：成员上的「原文改过」一起清掉。清空 = 拆段（已换上的段拆的时候标记一起清，见 dissolve）
                 if (v) { anchorMsg.memoryMerged = { ...anchorMsg.memoryMerged, text: v }; clearSegmentStale(state.chat, s); }
                 else { redo(); setTimeout(() => redoFirst(state.chat[s.members[0]]), 0); }
                 changed();
-            } });
+            }) });
         return h('tr', { class: s.pending ? '' : 'hit', 'data-fk': 'mem-merged-row' },
             h('td', { class: 'dim mono' }, `${segmentStart(state.chat, s)}–${s.anchor}`),
             // 合并段里的轮不能单独切成发原文（段是一整段文字，没法只拿掉其中一轮；memory-fold.js 文件头「这一轮发原文」）：这个标识不可点
@@ -624,10 +640,13 @@ export function renderMemoryTab() {
     const rows = turns.filter(({ i }) => !segOf.has(i) || segOf.get(i).members[0] === i).map(({ msg, i }) => {
         if (segOf.has(i)) return segRow(segOf.get(i));
         const pending = ui.memoryPending === msg;
-        const input = h('input', { class: 'mem', value: msg.memory ?? '', placeholder: pending ? '压缩中…' : '（还没有摘要，可以直接手写）',
-            title: msg.memory === MEMORY_SKIP ? '「-」表示这一轮没有值得记的内容，不会进记忆块' : '写成「-」可以让这一轮不进记忆块',
+        const input = h('input', { class: 'mem', value: msg.memory ?? '', readOnly: true, style: 'cursor:pointer',placeholder: pending ? '压缩中…' : '（还没有摘要，点一下可以手写）',
+            title: msg.memory === MEMORY_SKIP ? '「-」表示这一轮没有值得记的内容，不会进记忆块（点一下编辑）' : '点一下编辑；写成「-」可以让这一轮不进记忆块',
             // 手动改了摘要（含清空、改成「-」）：「原文改过」的提示就不用了
-            onchange: e => { const v = e.target.value.trim(); delete msg.memoryStale; if (v) { msg.memory = v; delete msg.memoryError; } else delete msg.memory; changed(); } });
+            onclick: () => editSummary(msg.memory ?? '', () => msg.memory ?? '', v => {
+                if (state.chat.indexOf(msg) < 0) return renderMemoryTab();
+                delete msg.memoryStale; if (v) { msg.memory = v; delete msg.memoryError; } else delete msg.memory; changed();
+            }) });
         // 隐藏的楼照常列出它的摘要（隐藏不碰记忆，摘要照发，见 memory-fold.js 文件头「隐藏楼层」），另加一个小小的「已隐藏」。
         // 整轮隐藏、还没压过的：不压、不算待压缩，只显示「已隐藏」；隐藏的回复在切点之后不发原文，不显示「原文发送」
         const hid = isHidden(msg), wholeHidden = turnFullyHidden(state.chat, i);
