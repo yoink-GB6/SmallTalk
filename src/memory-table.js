@@ -101,6 +101,31 @@ function cellText(col, v) {
     return cutChars(String(v).replace(/\s*[\r\n]+\s*/g, ' ').trim(), col.maxLen ?? CELL_MAX_DEFAULT);
 }
 
+/**
+ * 一行 → 多行文本（给界面的编辑框用）：一格一行，按列的固定顺序，空格留空行占位，所以总是「列数」行。
+ * @param {{columns: {id: string}[]}} t
+ * @param {Record<string,string>} [v]  这一行的 {列 id: 文字}（新增时不给）
+ */
+export const rowToLines = (t, v = {}) => t.columns.map(c => String(v?.[c.id] ?? '')).join('\n');
+
+/**
+ * 多行文本 → 相对原来这一行的改动：第 i 行 → 第 i 列；多出来的行并进最后一列（空格接起来），少的列当空。
+ * 每格走和执行改动时同一套整理（去换行 / 两头空白 / 按列 maxLen 截断），所以和原值比较的是"存下来会变成什么"。
+ * @returns {{empty: boolean, cells: Record<string,string>, changed: Record<string,string>}}
+ *   empty = 所有格子都是空的（界面上 = 删掉这一行）；cells = 全部列整理后的文字；changed = 只含和 v 不同的列
+ */
+export function linesToRow(t, text, v = {}) {
+    const lines = String(text ?? '').split(/\r\n|\r|\n/);
+    const n = t.columns.length;
+    const cells = {}, changed = {};
+    t.columns.forEach((c, i) => {
+        const raw = i < n - 1 ? (lines[i] ?? '') : lines.slice(i).join(' ');
+        cells[c.id] = cellText(c, raw) ?? '';
+        if (cells[c.id] !== String(v?.[c.id] ?? '')) changed[c.id] = cells[c.id];
+    });
+    return { empty: t.columns.every(c => cells[c.id] === ''), cells, changed };
+}
+
 const validId = id => typeof id === 'string' && id !== '' && id.length <= ROW_ID_MAX;
 
 /** 空表格：{表 id: []}。每一行是 {id: 行 id, v: {列 id: 文字}} */

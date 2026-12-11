@@ -2333,9 +2333,8 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 #tab-memory .mem-tables { margin-bottom: 12px; }
 #tab-memory .mem-table { margin-top: 8px; }
 #tab-memory .mem-table-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-#tab-memory .mem-table-scroll { overflow-x: auto; }
-#tab-memory .mem-table-scroll table.grid { width: auto; min-width: 100%; }
-#tab-memory .mem-table-scroll input.mem { min-width: 7em; }
+#tab-memory .mem-table-row { padding: 6px 10px; margin-bottom: 6px; cursor: pointer; }
+#tab-memory .mem-table-cell { line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
 
 /* 界面精简：存档页 */
 .arch-pick-hit { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; cursor: pointer; }

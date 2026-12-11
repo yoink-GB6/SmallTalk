@@ -6,7 +6,7 @@ import { foldCut, memorySystem, MEMORY_SKIP, MEMORY_BATCH_DEFAULT, MEMORY_SUMMAR
     normalizeMerged, commitMerged, nextMergeGroup, mergeGroups, mergeFingerprint, applyMerge, dissolveMerged,
     isMemoryStale, segmentStale, clearSegmentStale, isMemoryRaw } from '../memory-fold.js';
 import { createMemoryQueue, MEMORY_REQUEST_GAP_MS, MEMORY_MAX_FAILS } from '../memory-queue.js';
-import { TABLES, tablesOf, tableInstructions, tablesForCompressor, splitTableOutput, parseTableOps, fillUser } from '../memory-table.js';
+import { TABLES, tablesOf, tableInstructions, tablesForCompressor, splitTableOutput, parseTableOps, fillUser, rowToLines, linesToRow } from '../memory-table.js';
 import { randomToken } from '../bytes.js';
 import { runRegexScripts } from '../regex.js';
 import { complete, backendKind } from '../llm.js';
@@ -702,28 +702,46 @@ function tablesSection(lockedTitle, changed) {
         msg.memoryTableEdit = [...(Array.isArray(msg.memoryTableEdit) ? msg.memoryTableEdit : []), op];
         changed();
     };
+    /**
+     * 点一行（或「＋」）弹出和摘要编辑同一种弹框：一格一行，按列的固定顺序（memory-table.js rowToLines / linesToRow）。
+     * 只为变了的格子写一条 set；全清空 = 删这一行；新增时全空 = 不写。取消 / 点外面 / Esc / 后退 = 不改。
+     * row = null 是新增。保存前重新核对前置条件：同一个存档（epoch）、没被拦、这一行还在而且没被压缩结果改过。
+     */
+    const editRow = async (t, row) => {
+        const block = () => { const why = chatWriteBlocked(epoch, '改记忆表格'); if (why === '') return true; if (why) { toast(why, 'error'); return true; } return false; };
+        if (!editable) { if (lockedTitle) toast(lockedTitle, 'error'); return; }
+        if (block()) return;
+        const before = row ? JSON.stringify(row.v) : '';
+        const hint = '每行依次是：' + t.columns.map(c => fillUser(c.name, user)).join(' / ') + '。空着就留空行；全部清空再保存 = 删掉这一行。';
+        const text = await askText({ title: row ? `编辑：${t.name}` : `新增：${t.name}`, value: rowToLines(t, row?.v), rows: Math.max(t.columns.length + 1, 6), hint,
+            fk: 'mem-table-edit-dialog', textFk: 'mem-table-edit-text', okFk: 'mem-table-edit-ok', cancelFk: 'mem-table-edit-cancel', panelClass: 'ph-chat-dlg mem-edit-dlg' });
+        if (text === null) return;
+        const res = linesToRow(t, text, row?.v);
+        if (row ? (!res.empty && !Object.keys(res.changed).length) : res.empty) return;   // 没变化 / 新增却全空：不写
+        if (block()) return;
+        if (row) {
+            const now = tablesOf(state.chat)[t.id].find(r => r.id === row.id);
+            if (!now || JSON.stringify(now.v) !== before) { toast('编辑期间这一行变了，没有保存', 'error'); return renderMemoryTab(); }
+            // 改动按行 id 记（memory-table.js 文件头「为什么按行 id」）：前面哪一楼以后被重压、多一行少一行，手改都只落在这一行上
+            return edit(res.empty ? { t: t.id, op: 'del', id: row.id } : { t: t.id, op: 'set', id: row.id, v: res.changed });
+        }
+        edit({ t: t.id, op: 'add', id: randomToken(), v: res.cells });   // 行 id 保存的这一刻定好、存下
+    };
     const out = [h('div', { class: 'section-title' }, '记忆表格')];
     if (lastReply < 0) out.push(h('div', { class: 'dim', 'data-fk': 'mem-table-none' }, '还没有回复：等有了回复才能手改表格。'));
     for (const t of TABLES) {
         const rows = tables[t.id];
-        const head = h('tr', null, h('th', null, '#'), ...t.columns.map(c => h('th', null, fillUser(c.name, user))), h('th', null, ''));
-        // 改动按行 id 记（memory-table.js 文件头「为什么按行 id」）：前面哪一楼以后被重压、多一行少一行，手改都只落在这一行上
-        const body = rows.map((r, k) => h('tr', { 'data-fk': 'mem-table-row', 'data-row-id': r.id },
-            h('td', { class: 'dim mono' }, String(k + 1)),
-            ...t.columns.map(c => h('td', null, h('input', { class: 'mem', value: r.v[c.id] ?? '', disabled: !editable, title: lockedTitle,
-                'data-col': c.id,
-                onchange: e => edit({ t: t.id, op: 'set', id: r.id, v: { [c.id]: e.target.value } }) }))),
-            h('td', null, h('button', { class: 'btn danger', 'data-fk': 'mem-table-del', disabled: !editable, title: lockedTitle ?? '删掉这一行',
-                onclick: () => edit({ t: t.id, op: 'del', id: r.id }) }, '✕'))));
+        // 每行一个小块：每格一行、不写列名、空格不占行；整块可点
+        const blocks = rows.map(r => h('div', { class: 'card mem-table-row', 'data-fk': 'mem-table-row', 'data-row-id': r.id, role: 'button', tabindex: editable ? '0' : '-1',
+            title: lockedTitle ?? '点一下编辑（全部清空再保存 = 删掉这一行）', onclick: () => editRow(t, r),
+            onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); editRow(t, r); } } },
+            ...(t.columns.some(c => r.v[c.id]) ? t.columns.filter(c => r.v[c.id]).map(c => h('div', { class: 'mem-table-cell', 'data-col': c.id }, r.v[c.id])) : [h('div', { class: 'dim' }, '（空行）')])));
         out.push(h('div', { class: 'mem-table', 'data-table': t.id },
             h('div', { class: 'mem-table-head' },
                 h('strong', null, t.name),
-                h('span', { class: 'dim' }, `${rows.length} 行${t.maxRows ? ` / 建议不超过 ${t.maxRows}` : ''}`),
-                h('span', { class: 'spacer' }),
-                h('button', { class: 'btn', 'data-fk': 'mem-table-add', disabled: !editable, title: lockedTitle ?? '在末尾加一个空行，再点格子填写',
-                    onclick: () => edit({ t: t.id, op: 'add', id: randomToken(), v: {} }) }, '加一行')),   // 行 id 点的这一刻定好、存下
-            h('div', { class: 'mem-table-scroll' },
-                h('table', { class: 'grid' }, h('thead', null, head), h('tbody', null, rows.length ? body : h('tr', null, h('td', { class: 'dim', colspan: t.columns.length + 2 }, '（空）')))))));
+                h('span', { class: 'dim' }, `${rows.length} 行${t.maxRows ? ` / 建议不超过 ${t.maxRows}` : ''}`)),
+            ...(rows.length ? blocks : [h('div', { class: 'dim' }, '（空）')]),
+            h('button', { class: 'btn', 'data-fk': 'mem-table-add', disabled: !editable, title: lockedTitle ?? '新增一行', onclick: () => editRow(t, null) }, '＋')));
     }
     return h('div', { class: 'mem-tables', 'data-fk': 'mem-tables' }, ...out);
 }
