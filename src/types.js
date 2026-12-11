@@ -582,7 +582,12 @@ export {};
  * @callback MountMessage          把 HTML 放进容器，并把其中的前端卡 <pre> 升级成沙箱 iframe
  * @param {HTMLElement} container
  * @param {string} html            formatMessage 的输出
- * @param {{messageId: number, host: FrameHost}} options
+ * @param {{messageId: number, host: FrameHost, eager?: boolean}} options
+ *   eager（2026-12-11 性能修复第二批）：true = 这一楼的前端卡立刻建 iframe（chat.js 给最后一楼传）；默认晚建——先放 150px 的占位
+ *   .smalltalk-frontend-pending（在原来的 .smalltalk-frontend 包裹里、「查看源码」照旧），#chat 里的观察器看到它接近视野（上下各 1.25 屏、停留 150ms）
+ *   或 chat.js scrollChatToEnd → buildFramesInView 发现它在视野里时，才经唯一入口 render.js createFrame 建 iframe；建好不回收。
+ *   建的那一刻才 host.call('getContextSnapshot')，所以快照是建的时候最新的；没建的收不到 emitFrameEvent。
+ *   localStorage smalltalk.eagerFrames = '1' 时恢复全部立刻建（逃生开关）。getFrameStats() 多了 pending（还没建的占位数）
  * @returns {void}
  */
 
@@ -3238,12 +3243,59 @@ export {};
 //   FeedbackMessage = {id, fromAdmin, content, at（毫秒）}；FeedbackPost = {id, content, hasVote, at, myVote: 1|-1|0, up?, down?}；
 //   FeedbackThread = {thread, lastAt, lastFromAdmin, lastContent, count}。坏行丢掉；返回不是对象 / 没有 ok:true = 失败，页面照常显示。
 //   服务端来的文字一律只当纯文字渲染（textContent），不过 Markdown / HTML。
-// ═════════════════════════════ 保险箱（vault，试验中，2026-12-11 第 ① 阶段；src/vault/、src/llm-vault.js、src/ui/vault-host.js） ═════════════════════════════
+// ═════════════════════════════ 保险箱（vault；2026-12-11 第 ② 阶段：给 key 设密码；src/vault/、src/llm-vault.js、src/vault-state.js、src/vault-migrate.js、src/ui/vault-*.js） ═════════════════════════════
+// 【第 ② 阶段现行契约，和下面第 ① 阶段的记录冲突时以这里为准】设计 docs/vault-plan.md（末尾「第 ② 阶段实现记录」）。
+//
+// 两种模式（只在网页版 direct；本地版永远不走保险箱）：
+//   明文模式（默认，没设密码）：和以前一模一样——key 明文存在 'endpoints' / 'imgsearch'，页面直连，不建保险箱 iframe。第 ① 阶段的试验开关 smalltalk.vault 已删除。
+//   保险箱模式（存储里有 'vault' 键）：key 只以密文落盘；主页面存储里没有任何明文 key（唯一例外：迁移做到一半的「明文 + 密文并存」过渡态，
+//     下次锁屏解锁时补完；这期间保险箱模式下一切改接口的操作都被拒——llm-vault.js mustEdit / commit、MIGRATION_PENDING）；带 key 的请求由保险箱 iframe 代发（llm.js direct() → llm-vault.js）。
+//   解锁过渡页：保险箱 → 主页面另有一种没有 id 的消息 {type: 'vault-ui-busy', busy: true | false | 'done'}（开始 / 没成 / 成了算密钥推导），主页面据此画「Hyvä juttu.」（ui/vault-boot.js showSplash，data-fk="vault-splash"）。
+//
+// 存储键：
+//   'vault'      VaultBlob（src/vault/keyring.js）= {format: 'smalltalk-vault', version: 1, vaultId: 16 字节 b64, updatedAt: ISO,
+//                wraps: [{kind: 'password', kdf: {name: 'PBKDF2', hash: 'SHA-256', iterations（写 3000000；读时只认 100000～10000000）, salt: 16 字节 b64}, iv: 12 字节 b64, data: AES-GCM(密码钥匙, DEK 32 字节)}, …以后的 kind: 'prf'（不认识的 kind 跳过）],
+//                body: {iv, data: AES-GCM(DEK, JSON 正文)}}。正文 = {v: 1, endpoints: Endpoint[]（含 apiKey、models、modelCtx）, imgsearch: 图片搜索接口[]（含 apiKey）}。
+//                AAD：包装 ['smalltalk-vault', 1, vaultId, kind, 'PBKDF2', 'SHA-256', iterations, salt]；正文 ['smalltalk-vault', 1, vaultId, 'body', updatedAt]。
+//                第 ② 阶段【不进整体备份、不进镜像】（data-inventory.js STORE_KEYS.vault），第 ③ 阶段再对接。
+//   'endpoints'  保险箱模式下是公开缓存 {version: 2, endpoints: [{id, name, type, baseUrl, models, modelsFetchedAt, modelCtx?, hasKey}]}（没有 apiKey；llm-vault.js storeEndpoint）。
+//   'imgsearch'  保险箱模式下是公开缓存 {version: 1, list: [publicProvider 的结果（没有 apiKey，有 hasKey）]}。
+//   sessionStorage 'smalltalk.vaultTodo' = 'setup'|'change'|'disable'：接口页点了「给 key 设个密码 / 改密码 / 不再加密」就记下并重新加载，启动锁屏上读一次就删（ui/vault-boot.js）。
+//   权威的那份是密文；公开缓存只给显示用。保险箱每改一次表，回一份新密文 + 公开信息，主页面在一个事务里写 'vault' + 'endpoints' + 'imgsearch'（llm-vault.js commit）；
+//   写失败就让保险箱 reloadBlob(存储里那份) 回到存储的状态。
+//
+// 启动顺序（app.js；ui/vault-boot.js）：decideVaultBoot（initArchive 之前：读 'vault' 和待办；要走保险箱就关闸门 src/vault-state.js closeGate）
+//   → initArchive、建界面 → runVaultBoot：手机钉在锁屏（phone.js holdVaultLock，测试开关也不管），html[data-vault-locked] 盖住整页（宽屏手机居中），
+//   建保险箱、握手 → 保险箱在锁屏占位上画密码框（解锁 / 跳过 / 忘了密码？）→ 解锁后顺带做锁屏上才能做的事（设密码迁移、改密码、不再加密、补完做到一半的迁移）
+//   → seal（封存）→ 开闸门 → renderAll。闸门关着时：render.js createFrame / upgradePre 不建楼层前端卡（留占位，开门时补），script-host.js wanted 返回 'locked'（沙箱和直通模式都不建）。
+//   这保证握手（只认第一次 hello）和收密码时页面上只有我们自己的代码。封存后保险箱拒绝 unlock / setup / importPlain / changePassword / disable。
+//   跳过 = vaultInfo.unlocked 为假：要 key 的请求报 VAULT_LOCKED_TEXT（「还没解锁 key：刷新页面……」）；自动请求在落盘计数之前被挡（phone-gen.js modelProblem、memory.js memoryRefStatus 问 vaultLocked）。
+//   只读标签页：照样能解锁、能发请求；不做设密码 / 改密码 / 关掉 / 补迁移，也不能在保险箱里增删改接口（canWrite）。
+//   保险箱起不来 / 被拆 / 重新加载 / 版本对不上：锁屏上说明 +「刷新」「跳过」；之后的请求报错提示刷新。【没有退回直连】。
+//
+// 协议 v2（vault-protocol.js REQUEST_TYPES 的注释是逐条的权威说明）：状态 ready → open（unlock / setup）→ sealed-open；ready → sealed-locked（跳过）。
+//   只有 setup / importPlain 能带明文 key（而且只在封存前、对应状态下执行）；别的消息任意深度出现 apiKey / password / key… 字段一律拒绝。
+//   地址和 key 只从保险箱自己的表单进来：editEndpoint（名字 / 地址 / key / 粘贴连接信息）、editImgSearch（key 框 + 测试，只用新填的 key）。
+//   站点绑定：接口地址改了一个字（逐字比较，比原来的同源更严）而没在表单里同时填新 key → 表单报错不保存；图片搜索的模板 / key 放法改了同理。
+//   updateEndpoint 只收 name / models / modelCtx（带 baseUrl 就拒绝）；addEndpoint 只收 name / baseUrl（不带 key，恢复备份用）。
+//   出门检查：回给主页面的值里有 apiKey 这类字段 → 整条换成内部错误（只有 disable 例外）；长 key（≥ 8）出现在文字里 → 换成 [已隐藏]。
+//   保险箱 → 主页面另有一种没有 id 的消息 {type: 'vault-ui-size', h}：界面要多高，主页面据此调占位高度（ui/vault-host.js placeVault：iframe 不挪，用 position: fixed 盖在占位上）。
+//
+// 迁移（src/vault-migrate.js，绝不丢 key）：任何时候存储里要么有完整明文，要么有核对过的密文，可以两样并存（P + V），绝不两样都没有。
+//   设密码：setup（保险箱自检：同一密码从头解一遍逐项比对）→ 只写密文（P + V）→ 读回 + verifyBlob → 一个事务把明文换成公开缓存（V）；每步失败回到 P。
+//   不再加密：disable → 先写回明文（P + V）→ 读回核对 → 删密文（P）。改密码：DEK 不变，原子替换 'vault' 一个键，读回后 reloadBlob 让保险箱认新包装。
+//   启动时发现 P + V（上次做到一半）：按保险箱模式走，解锁后 finishMigration（importPlain 并进 → 写 → 核对 → 去掉明文）。
+//
+// 保险箱模式下的备份 / 镜像 / 恢复（第 ② 阶段的过渡，第 ③ 阶段再改）：exportEndpointsForBackup 不带 apiKey（同本地版），完整备份 / 一键备份都不带 key，导出框里一句说明；
+//   镜像的「加密的接口和 key」那一行不可用（一句说明，keysCapable 为假）；恢复时备份里的 key 去掉（只恢复名字 / 地址 / 模型名单，摘要里说一句），
+//   镜像的加密 key 文件跳过（主页面不解开）；图片搜索接口经保险箱 imgImport 并入（不带 key）。没解锁时恢复接口会失败（摘要里有原因），别的照常。
+//
+// ───── 以下是第 ① 阶段（2026-12-11 上午）的记录：开关、过渡消息、退回直连都已作废，留着备查 ─────
 // 设计全文 docs/vault-plan.md（J 节「第 ① 阶段」、末尾「第 ① 阶段实现记录」）。目标是以后让 key 藏在页面够不着的地方；这一阶段只把「带着 key 发请求」
 // 搬进一个隔离的小页面（sandbox="allow-scripts" 的 srcdoc iframe，没有 allow-same-origin，下称保险箱）里做，【key 仍明文存在 endpoints / imgsearch 里，
 // 由主页面每次请求前递进去】——没有安全收益，只为把代发这条路做出来、测稳。
 //
-// 开关：localStorage['smalltalk.vault'] === '1'（llm.js VAULT_SWITCH_KEY；页面加载时读一次）。默认不存 = 关 = 和以前逐字节一样（llm.js direct() 直接返回 llm-direct.js 的实例）。
+// 开关（已删除）：localStorage 的 smalltalk.vault === '1'（llm.js VAULT_SWITCH_KEY；页面加载时读一次）。默认不存 = 关 = 和以前逐字节一样（llm.js direct() 直接返回 llm-direct.js 的实例）。
 //   界面上没有入口；本地版（server 后端）永远不走保险箱；backendKind() 开着时仍报 'direct'（界面不用分）。
 //   开着时由保险箱发的：生成（generate / complete，含记忆压缩、手机 Chat、各种自动请求、「测试连接」）、拉模型列表（fetchEndpointModels）、
 //   用户自己加的图片搜索接口（ui/phone/web-image.js fetchProvider → llm.js vaultImgSearch；必应 / 维基那两步不带 key，照旧在页面里发）。

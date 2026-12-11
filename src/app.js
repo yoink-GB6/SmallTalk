@@ -27,6 +27,7 @@ import { bindChatSearch } from './ui/chat-search.js';
 import { bindHighlights } from './ui/highlight-ui.js';
 import { bindGuideNav } from './ui/guide-nav.js';
 import { emitTavernEvent } from './ui/script-host.js';
+import { decideVaultBoot, runVaultBoot, vaultSplashDone } from './ui/vault-boot.js';
 
 // ───────────────────────────── 事件绑定 ─────────────────────────────
 
@@ -134,7 +135,9 @@ function initBackKey() {
     new MutationObserver(refresh).observe(document.body, { childList: true });
 }
 
-import('./llm.js').then(m => m.prepareVault());   // 保险箱（试验中，types.js「保险箱」）：开关开着的网页版尽早建好，不等它；关着 / 本地版什么都不做
+// 保险箱（types.js「保险箱」，ui/vault-boot.js）：用户给 key 设了密码（或这次要在锁屏上设）就先关闸门——从这里起建卡的 iframe、酒馆助手脚本、
+// 直通模式都被挡住，直到锁屏上解锁 / 跳过、保险箱封存（下面 runVaultBoot）。明文模式（没设密码）、本地版：返回 null，什么都不做
+const vaultBoot = await decideVaultBoot();
 await initArchive();
 bind();
 initDrawer();
@@ -152,8 +155,12 @@ bindArchive();
 bindChatSearch();     // 「记忆」页最上面的聊天搜索框
 bindHighlights();      // 划线：选中文字出按钮、画高亮、点高亮出备注浮层（src/ui/highlight-ui.js）
 bindGuideNav();       // 说明书卡消息里的「带我去 → …」按钮：点了才导航（src/ui/guide-nav.js；只对说明书卡）
+// 保险箱模式：手机钉在锁屏上，保险箱在时钟下面画密码框；解锁 / 跳过、做完锁屏上才能做的事（设密码、改密码、不再加密）、封存之后才返回、开闸门。
+// 卡的内容（聊天楼层、前端卡、脚本）从下面的 renderAll 才开始画 / 跑——所以锁屏期间页面上只有我们自己的代码
+if (vaultBoot) await runVaultBoot(vaultBoot);
 renderAll();
 scrollChatToEnd();
+if (vaultBoot) requestAnimationFrame(() => vaultSplashDone());   // 解锁过渡页（有的话）：应用画好的下一帧再淡出
 openPhoneAtBoot();    // 打开页面先是手机锁屏（2026-11-29 用户定的；浏览器测试用一个 cookie 关掉它，见 phone.js）
 initPwaUi();          // 网页版：注册离线缓存、盯着有没有新版本（不 await，不挡启动；本地版什么都不做）
 refreshEndpoints();   // 读接口列表 → 「预设」页顶部 / 记忆页的模型选择器、手机图标上的红点和健康灯

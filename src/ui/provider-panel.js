@@ -10,7 +10,7 @@ import { listEndpoints, createEndpoint, updateEndpoint, deleteEndpoint, fetchEnd
 import { CLI_TYPES as BUILTIN_TYPES } from '../openai-shared.js';   // 内置的命令行类接口的类型（纯常量，不是界面模块）
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { describeFilled } from '../conn-info.js';   // 粘贴连接信息：解析是纯函数，提示文字不含 key
-import { wireConnPaste, connPasteButton } from './conn-paste.js';
+import { wireConnPaste, connPasteButton } from './conn-paste.js'; import { vaultMode, vaultModeRows, vaultAddForm, vaultEditBtn } from './provider-vault.js';   // 保险箱模式（types.js「保险箱」）：地址和 key 只在保险箱的表单里填
 
 /** 小工具：建元素。props 里 text → textContent，其余当属性/事件处理。 */
 function el(tag, props = {}, ...children) {
@@ -55,7 +55,7 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
     // 两种形态现在只留这一句（接口地址的写法提示挪进了地址输入框的 placeholder）。key 的存放位置没变：
     // 网页版在浏览器自己的存储里，本地版在本机服务端，页面都读不回来
     modeBox.className = 'ep-mode ' + kind;
-    modeBox.replaceChildren(el('div', { className: 'dim', text: '模型和API Key仅保存在本设备' }));
+    modeBox.replaceChildren(el('div', { className: 'dim', text: '模型和API Key仅保存在本设备' }), ...vaultModeRows(kind, (t, bad) => say(t, bad)));
   }
   paintMode();
   const say = (text, isError) => { status.className = 'log-line' + (isError ? ' error' : ' dim'); status.textContent = text; };
@@ -65,7 +65,7 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
 
   container.append(
     el('div', { className: 'section-title', text: '模型接口' }),
-    modeBox, claudeBox, listBox, emptyNote, buildAddForm(), status);
+    modeBox, claudeBox, listBox, emptyNote, vaultMode() ? vaultAddForm(addedInVault, (t, bad) => say(t, bad)) : buildAddForm(), status);
 
   listEndpoints().then(async (eps) => {
     kind = await backendKind(); paintMode();
@@ -90,7 +90,8 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
       el('div', { className: 'dim mono', text: ep.detail || '' }));
   }
 
-  // ── 添加接口 ──
+  // ── 添加接口 ── （保险箱模式下换成 provider-vault.js 的按钮，加成功后走 addedInVault：和下面 add() 成功之后同一套）
+  function addedInVault(ep) { listBox.append(buildRow(ep, true)); emptyNote.hidden = true; upsert(ep); let picked = null; try { picked = onAdded ? onAdded(ep) : null; } catch (e) { console.error(e); } say(picked === 'picked' ? `已添加「${ep.name}」并设为聊天用的接口（模型 ${ep.models[0]}），可以直接聊天了。` : `已添加「${ep.name}」。接下来可以点「获取模型列表」，再到右侧面板的「预设」页顶部选它来聊天。`); }
   function buildAddForm() {
     const nameI = el('input', { type: 'text', placeholder: '给它起个名字，如 DeepSeek', autocomplete: 'off' });
     const urlI = el('input', { type: 'text', placeholder: 'https://api.example.com/v1（不要带 /chat/completions）', autocomplete: 'off', spellcheck: 'false' });
@@ -279,14 +280,14 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
         el('div', { className: 'kv' },
           el('label', { text: '备注' }), nameI, el('label', { text: '接口地址' }), urlI,
           el('label', { text: 'API Key' }), el('div', { className: 'row' }, keyI, keyBadge, clearBtn)),
-        el('div', { className: 'row' }, saveBtn, delBtn),
+        el('div', { className: 'row' }, vaultMode() ? vaultEditBtn(() => ep.id, (e) => { apply(e, true); upsert(e); rsay('已保存。'); }, rsay) : saveBtn, delBtn),
         el('div', { className: 'section-title', text: '模型' }),
         modelsInfo, filterI, modelList,
         el('div', { className: 'row' }, fetchBtn, addModelI, addModelBtn),
         el('div', { className: 'section-title', text: '测试' }),
         el('div', { className: 'row' }, testI, dl, testBtn),
         rowMsg));
-    apply(ep, true);
+    apply(ep, true); if (vaultMode()) { nameI.disabled = true; urlI.disabled = true; keyI.hidden = true; clearBtn.hidden = true; }   // 保险箱模式：名字 / 地址 / key 在保险箱的表单里改
     return row;
   }
 }

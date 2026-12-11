@@ -19,6 +19,17 @@
 
 import { frameStubMain, BRIDGED_API, LOCAL_API, UNIMPLEMENTED_API } from './frame-stub.js';
 import { randomToken } from './bytes.js';
+import { gateOpen, onGateOpen } from './vault-state.js';   // 保险箱的闸门（纯模块，不 import 任何东西）
+
+// 闸门打开时（保险箱封存了）补建被挡住的前端卡：不在 #chat 里的（root 为 null）直接建；在 #chat 里的重新交给观察器——
+// observe 会立刻回调一次当前的相交状态，近的就建，远的照旧等滚到附近。明文模式下闸门从不关，这里永远不会被调用
+onGateOpen(() => {
+    for (const p of [...pendingFrames]) {
+        if (!p.root) { createFrame(p); continue; }
+        const io = frameObservers.get(p.root);
+        if (io) { io.unobserve(p.placeholder); io.observe(p.placeholder); }
+    }
+});
 
 // ───────────────────────────── 选项 ─────────────────────────────
 
@@ -695,6 +706,103 @@ function pruneDisconnected() {
     for (const rec of [...frames.values()]) {
         if (!rec.iframe.isConnected) rec.dispose();
     }
+    // 还没建的占位同理：楼层节点被直接摘掉（chat.js renderChat 楼数变少时只 remove、不 unmountMessage）的占位从表里拿掉，免得一直攥着
+    for (const p of [...pendingFrames]) {
+        if (!p.placeholder.isConnected) p.dispose();
+    }
+}
+
+// ───────────────────────────── 前端卡 iframe 晚建（2026-12-11 性能修复第二批） ─────────────────────────────
+// 为什么：以前画楼层时每个前端卡都立刻建 iframe。100 楼的美化存档 = 49 个 iframe 同时建，每个重新下载约 760 KB 的库
+// （沙箱 iframe 的 origin 是 opaque，用不上离线缓存也用不上 HTTP 缓存）、各自解析执行、srcdoc 里还各带一份整个聊天记录，
+// 安卓上主线程连续卡 5–7 秒、渲染进程 0.8 GB，往上一翻就白屏（docs/perf-notes-20261211.md 第 3、4 节，第 5 节 ①）。
+//
+// 现在：
+//   - 画楼层时前端卡的位置先放一个占位（.smalltalk-frontend-pending，和 iframe 刚建好、还没长高时一样是 150px 高的空白块，
+//     页面总高度不会因为晚建而变成 0、滚动条不乱跳）；外面的 .smalltalk-frontend 包裹和「查看源码」照旧，class 约定不变。
+//   - IntersectionObserver（root = #chat，上下各留 FRAME_NEAR_MARGIN）看到占位接近视野、并在那里停留 NEAR_DWELL_MS 之后才真正建 iframe（createFrame）；
+//     一口气甩过去的楼不建。
+//   - 建好之后【不回收】（用户定的：卡在 iframe 里的状态——展开的面板、输入的东西、计时器——不能因为滚走再回来就重置）。
+//   - 最后一楼由调用方传 eager 立刻建（绝大多数卡只关心最新一楼；流式结束 / 刚收到的回复都是最后一楼）；
+//     进存档时视野里的由 chat.js scrollChatToEnd 调 buildFramesInView 同步建，不等观察器下一帧的回调。
+//   - 建的那一刻才向宿主要上下文快照（getContextSnapshot），所以晚建的 iframe 拿到的是【那一刻最新的】聊天和名字，不是画楼层时的旧快照。
+//     宿主的事件（emitFrameEvent）只发给已经建好、订阅过的 iframe；还没建的收不到，等建的时候它自己读最新状态。
+//   - 晚建的 iframe 从 150px 长到真实高度，走的是 setFrameHeight 同一套滚动补偿：用户往上翻时，视野上方新建的 iframe 长高不会把眼前的字推走。
+//   - 逃生开关：localStorage EAGER_FRAMES_KEY = '1' 时恢复"全部立刻建"（没有界面入口；登记在 data-inventory.js）。
+//     没有 IntersectionObserver 的环境、不在 #chat 里的容器也立刻建（和以前一样）。
+
+/** 逃生开关的键：'1' = 所有前端卡 iframe 画楼层时立刻建（旧行为） */
+export const EAGER_FRAMES_KEY = 'smalltalk.eagerFrames';
+/** 逃生开关开着没有。每次画楼层时现读（改了键刷新前就生效于新画的楼；读不了 localStorage 当没开） */
+export function eagerFramesOn() {
+    try { return globalThis.localStorage?.getItem(EAGER_FRAMES_KEY) === '1'; } catch { return false; }
+}
+/** 观察器的上下余量：相对 #chat 自己的高度，上下各 1.25 屏（百分比的 rootMargin 按 root 的尺寸算） */
+const FRAME_NEAR_MARGIN = '125% 0px 125% 0px';
+/** 占位的高度 = iframe 刚建好时的默认高度（upgradePre 里 iframe 的 height:150px），换成 iframe 的那一下高度不变、不跳 */
+const PLACEHOLDER_HEIGHT = 150;
+/** 观察器看到占位进入余量后，停留多久才建（毫秒）；见 observerFor */
+const NEAR_DWELL_MS = 150;
+
+/** 还没建的前端卡：{placeholder, build, dispose, root} */
+const pendingFrames = new Set();
+/** #chat → 它的观察器（实际只有一个 #chat） */
+const frameObservers = new Map();
+
+function observerFor(root) {
+    let io = frameObservers.get(root);
+    if (io) return io;
+    io = new globalThis.IntersectionObserver((entries) => {
+        for (const e of entries) {
+            const p = e.target.__smalltalkPending;
+            if (!p) continue;
+            if (!e.target.isConnected) { p.dispose(); continue; }
+            // 进入余量后停留 NEAR_DWELL_MS 才建，提前离开就作罢：一口气甩到顶（fling）时一路掠过的楼不会全被建出来
+            // （实测不加这一下时，100 楼甩到顶会把 49 个几乎全建了，又回到改之前的内存；慢慢翻时余量有一屏多，晚这一点点看不出来）
+            if (e.isIntersecting) { if (!p.nearTimer) p.nearTimer = setTimeout(() => { p.nearTimer = 0; createFrame(p); }, NEAR_DWELL_MS); }
+            else if (p.nearTimer) { clearTimeout(p.nearTimer); p.nearTimer = 0; }
+        }
+    }, { root, rootMargin: FRAME_NEAR_MARGIN });
+    frameObservers.set(root, io);
+    return io;
+}
+
+/**
+ * 同步把 root 视野里（不含上下余量）还没建的前端卡建出来。chat.js scrollChatToEnd（进存档、发送、刷新后定位到底）调它：
+ * 进存档时停在底部，最后几楼要立刻出来，不等观察器异步回调晚一拍。余量里的交给观察器（下一帧），不在这一下里一起建，免得进存档这一刻的主线程又堆起来。
+ * 只读一次排版（调用方刚改过 scrollTop，本来就要排版），没有占位时什么都不读。
+ * @param {HTMLElement} root  #chat
+ */
+export function buildFramesInView(root) {
+    if (!root || !pendingFrames.size) return;
+    const list = [...pendingFrames].filter(p => p.root === root);
+    if (!list.length) return;
+    const r = root.getBoundingClientRect();
+    const hits = list.filter((p) => {
+        if (!p.placeholder.isConnected) return false;
+        const b = p.placeholder.getBoundingClientRect();
+        return b.height > 0 && b.bottom > r.top && b.top < r.bottom;   // display:none（折叠的楼）高度是 0，不算
+    });
+    for (const p of hits) createFrame(p);
+}
+
+/**
+ * 唯一的「真正建前端卡 iframe」入口：立刻建（eager / 逃生开关）、观察器看到、buildFramesInView 都走这里。
+ * 以后要加"什么时候允许建卡的 iframe"之类的闸门（比如保险箱解锁前不建），加在这一个函数开头就全管到了；
+ * 被闸门挡住时不要把 p 从 pendingFrames 里拿掉，放行后再对还在表里的调一遍 createFrame 即可（p.built 防止重复建）。
+ * @param {{placeholder: HTMLElement, build: () => void, built?: boolean, disposed?: boolean, dispose: () => void}} p
+ */
+export function createFrame(p) {
+    if (!p || p.built || p.disposed) return;
+    if (!p.placeholder.isConnected) { p.dispose(); return; }
+    // 保险箱的闸门（src/vault-state.js，2026-12-11）：锁屏上解锁 / 跳过、保险箱封存之前不建卡的 iframe。p 留在表里，闸门打开时补（见下面 onGateOpen）
+    if (!gateOpen()) return;
+    if (p.nearTimer) { clearTimeout(p.nearTimer); p.nearTimer = 0; }
+    p.built = true;
+    pendingFrames.delete(p);
+    for (const io of frameObservers.values()) io.unobserve(p.placeholder);
+    delete p.placeholder.__smalltalkPending;
+    p.build();
 }
 
 /**
@@ -797,9 +905,11 @@ export function emitFrameEvent(name, args = [], filter = {}) {
     }
 }
 
-/** 调试 / 测试用：当前活着的 iframe 数和 message 监听器数（应当相等）。 */
+/** 调试 / 测试用：当前活着的 iframe 数和 message 监听器数（应当相等）；pending = 还没建的前端卡占位数（晚建，见上面「前端卡 iframe 晚建」） */
 export function getFrameStats() {
-    return { frames: frames.size, listeners: liveMessageListeners };
+    let pending = 0;
+    for (const p of pendingFrames) if (p.placeholder.isConnected) pending++;
+    return { frames: frames.size, listeners: liveMessageListeners, pending };
 }
 
 /** 释放容器里所有 iframe 的监听器（mountMessage 再次调用时会自动做）。 */
@@ -814,9 +924,10 @@ export function unmountMessage(container) {
 /**
  * @param {HTMLElement} container
  * @param {string} html  formatMessage 的输出
- * @param {{messageId: number, host: import('./types.js').FrameHost}} opts
+ * @param {{messageId: number, host: import('./types.js').FrameHost, eager?: boolean}} opts
+ *   eager：这一楼的前端卡立刻建 iframe（chat.js 给最后一楼传 true）；不传 = 晚建，滚到附近才建（见「前端卡 iframe 晚建」）
  */
-export function mountMessage(container, html, { messageId, host }) {
+export function mountMessage(container, html, { messageId, host, eager = false }) {
     unmountMessage(container);
     pruneDisconnected();
     container.innerHTML = html;
@@ -825,30 +936,34 @@ export function mountMessage(container, html, { messageId, host }) {
     if (!container.style.contain) container.style.contain = 'paint';
     if (!container.style.isolation) container.style.isolation = 'isolate';
 
+    // 晚建要有观察器和滚动容器（#chat）；拿不到（没有 IntersectionObserver、容器不在 #chat 里）或开了逃生开关就和以前一样立刻建
+    const root = container.closest?.('#chat') ?? null;
+    const now = eager || !root || typeof globalThis.IntersectionObserver !== 'function' || eagerFramesOn();
     const disposers = [];
     let index = 0;
     for (const pre of Array.from(container.querySelectorAll('pre'))) {
         if (pre.closest('.smalltalk-frontend')) continue; // 已被外层前端卡收进「查看源码」
         const code = pre.textContent || '';
         if (!isFrontend(code)) continue;
-        disposers.push(upgradePre(pre, code, { messageId, host, frameIndex: index++ }));
+        disposers.push(upgradePre(pre, code, { messageId, host, frameIndex: index++, root, now }));
     }
     containerFrames.set(container, disposers);
 }
 
-function upgradePre(pre, code, { messageId, host, frameIndex }) {
+/**
+ * 把一个前端卡代码块换成「包裹 + 占位 + 查看源码」，并安排什么时候建 iframe（now = 立刻，否则交给观察器）。
+ * 返回这个前端卡的 dispose（不管建没建：建了就释放 iframe 的监听，没建就停止观察、以后也不再建）。
+ */
+function upgradePre(pre, code, { messageId, host, frameIndex, root, now }) {
     const doc = pre.ownerDocument;
-    const win = doc.defaultView;
-    const frameId = randomToken();
 
     const wrapper = doc.createElement('div');
     wrapper.className = 'smalltalk-frontend';
-    const iframe = doc.createElement('iframe');
-    iframe.setAttribute('sandbox', FRAME_SANDBOX);
-    iframe.setAttribute('referrerpolicy', 'no-referrer');
-    iframe.setAttribute('title', '前端卡');
-    iframe.className = 'smalltalk-frontend-frame';
-    iframe.style.cssText = 'display:block;width:100%;border:0;height:150px;';
+    // 占位：和 iframe 刚建好时同样的块级 150px（样式写在内联里，和 iframe 一样不依赖 style.css；没有底色，顶栏跟色会跳过它）
+    const placeholder = doc.createElement('div');
+    placeholder.className = 'smalltalk-frontend-pending';
+    placeholder.setAttribute('aria-hidden', 'true');
+    placeholder.style.cssText = `display:block;width:100%;height:${PLACEHOLDER_HEIGHT}px;`;
     const details = doc.createElement('details');
     details.className = 'smalltalk-frontend-source';
     const summary = doc.createElement('summary');
@@ -856,7 +971,50 @@ function upgradePre(pre, code, { messageId, host, frameIndex }) {
     details.append(summary);
     pre.replaceWith(wrapper);
     details.append(pre);
-    wrapper.append(iframe, details);
+    wrapper.append(placeholder, details);
+
+    let disposeFrame = null;   // 建好之后 = 那个 iframe 的 rec.dispose
+    const p = {
+        placeholder, root, built: false, disposed: false, nearTimer: 0,
+        build() { disposeFrame = buildFrame(placeholder, code, { messageId, host, frameIndex }); },
+        dispose() {
+            if (p.disposed) return;
+            p.disposed = true;
+            if (p.nearTimer) { clearTimeout(p.nearTimer); p.nearTimer = 0; }
+            if (disposeFrame) { disposeFrame(); return; }
+            pendingFrames.delete(p);
+            for (const io of frameObservers.values()) io.unobserve(placeholder);
+            delete placeholder.__smalltalkPending;
+        },
+    };
+    if (now && gateOpen()) {
+        // 立刻建：不进 pendingFrames，也不用观察器（root 可能是 null）
+        p.built = true;
+        p.build();
+    } else {
+        // 晚建；或闸门关着（保险箱还没封存）——先放进表里，闸门打开时补建（gateReopen）
+        placeholder.__smalltalkPending = p;
+        pendingFrames.add(p);
+        if (root && typeof globalThis.IntersectionObserver === 'function') observerFor(root).observe(placeholder);
+    }
+    return () => p.dispose();
+}
+
+/**
+ * 真正建 iframe（只由 createFrame / upgradePre 的立刻建调用）：占位换成 iframe，装监听，向宿主要【此刻】的上下文快照，设 srcdoc。
+ * 返回 iframe 记录的 dispose。
+ */
+function buildFrame(placeholder, code, { messageId, host, frameIndex }) {
+    const doc = placeholder.ownerDocument;
+    const win = doc.defaultView;
+    const frameId = randomToken();
+    const iframe = doc.createElement('iframe');
+    iframe.setAttribute('sandbox', FRAME_SANDBOX);
+    iframe.setAttribute('referrerpolicy', 'no-referrer');
+    iframe.setAttribute('title', '前端卡');
+    iframe.className = 'smalltalk-frontend-frame';
+    iframe.style.cssText = `display:block;width:100%;border:0;height:${PLACEHOLDER_HEIGHT}px;`;
+    placeholder.replaceWith(iframe);
 
     let logCount = 0;
     const log = (level, text) => {

@@ -63,6 +63,7 @@ import { h, toast } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { buildScriptSrcdoc } from '../script-stub.js';
 import { randomToken } from '../bytes.js';
+import { gateOpen } from '../vault-state.js';   // 保险箱的闸门（纯模块）
 import { diffChat } from '../script-sync.js';
 import { parseSandboxMessage, scrubSecrets, cleanButtonList, parseRegions, regionsClipPath } from '../script-args.js';
 import { cardScripts, enabledScriptsOf, stripCodeFence, flattenScripts } from '../scripts.js';
@@ -161,6 +162,9 @@ export function retrust(trustedBefore) {
 
 /** 现在该不该跑；该跑返回 {list, trusted}（要装的脚本、是不是直通模式），不该返回原因 */
 function wanted() {
+    // 保险箱的闸门（src/vault-state.js，2026-12-11 第 ② 阶段）：锁屏上解锁 / 跳过、保险箱封存之前，卡的脚本一个都不跑——
+    // 沙箱和直通模式（跑在主页面里，能改我们的函数、能拿到端口）都在这之后才建。闸门打开后 app.js 的 renderAll 末尾会再 reconcile 一次
+    if (!gateOpen()) return 'locked';
     if (!state.card || !persist.cardId) return 'nocard';
     if (persist.readOnly) return 'readonly';
     if (persist.stopped) return 'stopped';
@@ -216,6 +220,7 @@ const libUrl = name => new URL(FRAME_LIBS.find(l => l.name === name).path, docum
 
 /** 建一个新沙箱装 list 里的脚本（先拆旧的）。trusted：直通模式（见文件头） */
 function build(list, trusted = false) {
+    if (!gateOpen()) return;   // 兜底：调用方都先过 wanted()，这里再挡一次（保险箱封存之前不建任何跑卡代码的 iframe）
     teardown();
     const host = trusted ? document.body : (document.querySelector('#sheld') ?? document.body);
     const frameId = randomToken();

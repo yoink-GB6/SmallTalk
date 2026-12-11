@@ -425,7 +425,9 @@ async function batchDelete(cards) {
 }
 
 function avatarOf(c) {
-    return c.avatar ? h('img', { class: 'arch-avatar', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none' }, (c.name ?? '?').slice(0, 1));
+    // loading / decoding 写在 src 前面（h() 按顺序设属性，lazy 要在设 src 之前才管用）：.arch-avatar 是固定 32px，懒加载不改布局。
+    // 头像多是整张 PNG 的 data URL：decoding=async 让解码不挡这一帧的绘制；data URL 的 loading=lazy 在各浏览器里是否真推迟解码需要真机确认
+    return c.avatar ? h('img', { class: 'arch-avatar', loading: 'lazy', decoding: 'async', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none' }, (c.name ?? '?').slice(0, 1));
 }
 
 function cardBlock(c, ro) {

@@ -263,7 +263,8 @@ function fillLocal(box) {
     const miss = () => box.replaceChildren(h('span', { class: 'ph-bub-missing', 'data-fk': 'mo-img-missing' }, MISSING_IMG));
     momentImage(box.dataset.imgid).then(x => {
         if (!x) return miss();
-        const img = h('img', { alt: '朋友圈图片', draggable: false, src: x.dataUrl, 'data-fk': 'mo-img-el' });
+        // 本机图本来就是滚到才读（上面的观察器）；这里只加 decoding=async，解码不挡绘制（格子有 aspect-ratio，布局不等图）
+        const img = h('img', { alt: '朋友圈图片', draggable: false, decoding: 'async', src: x.dataUrl, 'data-fk': 'mo-img-el' });
         if (x.w && x.h) box.style.setProperty('--ar', `${x.w} / ${x.h}`);
         img.addEventListener('click', () => openViewer(x.dataUrl));
         box.replaceChildren(img);
@@ -274,7 +275,7 @@ function fillLocal(box) {
 function webImg(wi) {
     const miss = () => h('span', { class: 'ph-bub-imgfail', 'data-fk': 'mo-webimg-miss' }, WEB_IMAGE_FAIL_TEXT);
     if (!wi.thumb) return miss();
-    const img = h('img', { alt: wi.title || wi.q, draggable: false, 'data-fk': 'mo-webimg', class: 'ph-mo-webimg' });
+    const img = h('img', { alt: wi.title || wi.q, draggable: false, 'data-fk': 'mo-webimg', class: 'ph-mo-webimg', decoding: 'async' });   // 没有固定尺寸：只 async、不 lazy
     img.referrerPolicy = 'no-referrer';
     const cors = wi.src !== 'custom';   // 用户自己加的图片搜索接口的图不加 crossorigin（很多图床不回跨域头），理由同 chat-room.js webImageContent
     if (cors) img.crossOrigin = 'anonymous';

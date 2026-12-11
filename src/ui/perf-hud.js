@@ -2,7 +2,7 @@
 //
 // 为什么要它：用户在安卓上遇到"翻聊天记录时大片白屏 / 整页白掉"，无头浏览器里分不清是"主线程被前端卡 iframe 占住了"（等一会儿会自己好）
 // 还是"渲染进程内存太大被系统杀了"（不会好、要刷新）。打开这个开关后屏幕角上常驻一小块数字，白屏前后看一眼 / 截个图就知道是哪一种：
-//   楼层 N · iframe 已长好 K / 总数 M · JS 堆 X MB（只有 Chrome 系有 performance.memory）· 最近 10 秒最长的一次长任务 Y ms（支持 longtask 才有）。
+//   楼层 N · iframe 已长好 K / 总数 M（，未建 P：晚建还没建的占位数）· JS 堆 X MB（只有 Chrome 系有 performance.memory）· 最近 10 秒最长的一次长任务 Y ms（支持 longtask 才有）。
 // 另外页面隐藏 / 卸载时把最后一组数字存进 localStorage（PERF_HUD_LAST_KEY），下次打开且开关开着时多显示一行「上次离开时：…」——
 // 进程被杀时来不及做任何事，但"切到后台"那一刻的 visibilitychange 通常来得及，所以能看到崩之前大概是什么样。
 //
@@ -38,6 +38,8 @@ function sample() {
         floors: Array.isArray(state.chat) ? state.chat.length : 0,
         frames: frames.length,
         sized: frames.filter(isFrameSized).length,
+        // 还没建的前端卡占位（2026-12-11 晚建：滚到附近才建 iframe，见 render.js「前端卡 iframe 晚建」）
+        pending: document.querySelectorAll('#chat .smalltalk-frontend-pending').length,
     };
     const mem = performance.memory;   // 非标准，只有 Chrome 系有
     if (mem && Number.isFinite(mem.usedJSHeapSize)) out.heapMB = Math.round(mem.usedJSHeapSize / 1048576);
@@ -51,7 +53,8 @@ function sample() {
 
 /** 一组数字 → 一行字（缺的项不写） */
 function lineOf(s) {
-    const parts = [`楼层 ${s.floors}`, `iframe ${s.sized}/${s.frames}`];
+    // 「iframe 5/5，未建 44」：未建的只在有时才写（旧的「上次离开时」记录里没有这一项）
+    const parts = [`楼层 ${s.floors}`, `iframe ${s.sized}/${s.frames}${s.pending > 0 ? `，未建 ${s.pending}` : ''}`];
     if (Number.isFinite(s.heapMB)) parts.push(`堆 ${s.heapMB} MB`);
     if (Number.isFinite(s.longMs)) parts.push(`10秒内最长卡 ${Math.round(s.longMs)} ms`);
     return parts.join(' · ');

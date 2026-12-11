@@ -11,6 +11,7 @@ import { phoneWriteBlocked } from '../phone-store.js';
 import { listImgSearch, saveImgSearch, deleteImgSearch, setImgSearchOn, moveImgSearch, testImgSearch, onImgSearchChange } from '../imgsearch-store.js';
 import { IMGSEARCH_TEMPLATES, LIMITS } from '../../../phone-imgsearch.js';
 import { applyBlocked, attempt } from './me-common.js';
+import { vaultInfo } from '../../../vault-state.js';   // 保险箱模式（纯模块）
 
 const BUILTIN_TITLE = '图片搜索来源：必应，维基';
 
@@ -66,6 +67,7 @@ export function makeImgSearchSection() {
     /** 表单。p = 要改的那条（公开版），null = 新加 */
     function openForm(p) {
         formOpen = true;
+        const inVault = vaultInfo.mode === 'vault';
         addBtn.hidden = true;
         const field = (label, input, hint, fk) => h('label', { class: 'ph-me-field', ...(fk ? { 'data-fk': fk } : {}) }, h('span', { class: 'ph-me-label' }, label), input, hint ? h('span', { class: 'ph-me-hint' }, hint) : null);
         const tpl = h('select', { 'data-fk': 'me-imgs-tpl' }, h('option', { value: '' }, '从模板填…'), ...IMGSEARCH_TEMPLATES.map(t => h('option', { value: t.id }, t.name)));
@@ -88,9 +90,12 @@ export function makeImgSearchSection() {
         const keyRow = field('key', h('div', { class: 'ph-me-imgs-keyrow' }, key, clearBtn), '只存在这个浏览器里；界面上不会再显示出来。', 'me-imgs-keyfield');
         const prefixRow = field('前缀（可选）', prefix, '加在 key 前面一起放进请求头，注意末尾的空格。', 'me-imgs-prefixfield');
         const headerRow = field('请求头名', header, null, 'me-imgs-headerfield');
+        // 保险箱模式（给 key 设了密码，types.js「保险箱」）：这个表单里没有 key 框、没有「测试」——点「保存」时弹出保险箱自己的框，在那里填 key、测试
+        const vaultNote = h('p', { class: 'ph-me-hint', 'data-fk': 'me-imgs-vault-note' }, 'key 加了密码：点「保存」后在弹出的保险箱框里填 key（也在那里测试）。');
         const showByKeyIn = () => {
             const k = keyIn.value;
-            keyRow.hidden = k === 'none';
+            keyRow.hidden = k === 'none' || inVault;
+            vaultNote.hidden = !inVault || k === 'none';
             prefixRow.hidden = !(k === 'header' || k === 'customHeader');
             headerRow.hidden = k !== 'customHeader';
         };
@@ -135,6 +140,7 @@ export function makeImgSearchSection() {
         saveBtn.addEventListener('click', async () => {
             let res;
             try { res = await saveImgSearch(draft(), p?.id); } catch (e) { return say(e?.message ? String(e.message) : String(e), true); }
+            if (res?.cancelled) return say('没有保存（在保险箱的框里取消了）');
             key.value = '';
             close();
             if (res.keyCleared) toast('请求地址换了网站，原来保存的 key 已经清除了（不会把给别的网站的 key 发过去），请重新填写。', 'error');
@@ -148,11 +154,12 @@ export function makeImgSearchSection() {
             field('擅长什么（可选）', note, '一句话，会写进给角色看的规则里，帮它挑来源（它写 [图片@名字:关键词] 就先用这一家）。', 'me-imgs-notefield'),
             field('请求地址模板', url, '必须 https://。用 {q} 代表关键词；key 要放在地址里的话用 {key}。比如 https://pixabay.com/api/?key={key}&q={q}'),
             field('key 放哪', keyIn),
-            keyRow, prefixRow, headerRow,
+            keyRow, vaultNote, prefixRow, headerRow,
             field('结果里图片地址的位置', path, '用点隔开：名字取字段，数字取数组第几个（从 0 数），* 表示数组里第一个取得到的（省略下标也一样）。比如 hits.*.webformatURL、results.0.urls.small、photos.*.src.medium'),
             h('div', { class: 'ph-me-btnrow' }, testBtn, saveBtn, cancelBtn),
             result));
         showByKeyIn();
+        testBtn.hidden = inVault;
         applyBlocked(el);
         name.focus();
     }

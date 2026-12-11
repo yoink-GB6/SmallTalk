@@ -1,7 +1,7 @@
 // 聊天区：开新对话、渲染楼层、编辑 / 删除、发送、流式生成、重新生成、swipe（左右切换候选）、错误面板与忙碌状态。
 
 import { substitute } from '../macros.js';
-import { formatMessage, mountMessage, unmountMessage } from '../render.js';
+import { formatMessage, mountMessage, unmountMessage, buildFramesInView } from '../render.js';
 import { generate, samplerParamsFromPreset } from '../llm.js';
 import { $, h, toast } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
@@ -150,7 +150,9 @@ export function renderChat() {
         ui.rendered.set(i, text);
         const body = $('.mes_text', row);
         try {
-            mountMessage(body, formatMessage(text), { messageId: i, host });
+            // 前端卡 iframe 晚建（render.js「前端卡 iframe 晚建」）：最后一楼立刻建（绝大多数卡只关心最新一楼；刚收到的回复 / 流式收尾都是最后一楼），
+            // 别的楼先放占位、滚到附近才建
+            mountMessage(body, formatMessage(text), { messageId: i, host, eager: i === state.chat.length - 1 });
             decorateGuideButtons(body);   // 说明书卡的带路 / 翻页按钮：补上公共按钮样子、按名单重写字（ui/guide-nav.js）；别的卡什么都不做
         } catch (e) {
             console.error(e);
@@ -335,6 +337,8 @@ export function scrollChatToEnd() {
     const sh = box.scrollHeight;
     box.scrollTop = sh;
     lastTop = box.scrollTop; lastHeight = sh;
+    // 进存档 / 刷新 / 发送后停在底部：视野里还没建的前端卡（最后一楼之外的那几楼）同步建出来，不等观察器下一帧的回调晚一拍
+    buildFramesInView(box);
 }
 
 /** 生成过程中内容变高之后的补滚（流式片段、收尾重画）：用户不在底部就什么都不做 */

@@ -13,6 +13,7 @@
 | Vue | 3.5.13 | `vue/3.5.13/vue.global.prod.min.js` | https://cdnjs.cloudflare.com/ajax/libs/vue/3.5.13/vue.global.prod.min.js | 见上游（文件头无声明） | 前端卡 iframe |
 | Lodash | 4.17.21 | `lodash/4.17.21/lodash.min.js` | https://cdnjs.cloudflare.com/ajax/libs/lodash.js/4.17.21/lodash.min.js | MIT（文件头） | 前端卡 iframe（卡代码用到 `_` 时才加载） |
 | Tailwind CSS（浏览器版） | 4.1.12 | `tailwindcss-browser/4.1.12/index.global.js` | https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.1.12/dist/index.global.js | MIT（文件内嵌的输出横幅） | 前端卡 iframe |
+| Great Vibes（连笔手写体，只取 latin 子集，含 ä） | Fontsource 5.2.8 | `great-vibes/5.2.8/great-vibes-latin-400-normal.woff2`，许可全文 `great-vibes/5.2.8/OFL.txt` | https://cdn.jsdelivr.net/npm/@fontsource/great-vibes@5.2.8/files/great-vibes-latin-400-normal.woff2；许可 https://raw.githubusercontent.com/google/fonts/main/ofl/greatvibes/OFL.txt（上游 https://github.com/googlefonts/great-vibes） | SIL OFL 1.1（Copyright 2015 The Great Vibes Pro Project Authors） | 主页面：保险箱解锁时的过渡页「Hyvä juttu.」（`phone.css` 保险箱段的 `@font-face`，只有过渡页出现时浏览器才去取） |
 | Font Awesome Free | 6.7.2 | `font-awesome/6.7.2/css/all.min.css` 和 `webfonts/`（woff2 + ttf 共 8 个） | https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/ （css 与 webfonts 目录） | 图标 CC BY 4.0，字体 SIL OFL 1.1，代码 MIT（文件头） | 前端卡 iframe |
 
 ## 前端卡 iframe 怎么加载到字体

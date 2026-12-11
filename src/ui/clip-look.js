@@ -43,7 +43,59 @@ import { chatDoc, mapFloor, rawToVisible, visibleHighlights } from '../highlight
 import { allScripts, macroContext, displayMapFor, displaySplit } from './pipeline.js';   // 循环依赖：只在函数体里调用
 import { paintReasoning } from './reasoning-block.js';   // 楼层里「思考」的折叠块（叶子模块）
 import { collectText, makeRange, SKIP } from './highlight-ui.js';         // 同上
-import { chatSurfaceColor, floorLayerColor } from './topbar-tint.js';                     // 这个模块不导入任何东西
+import { chatSurfaceColor, floorLayerColor, layerColor, pickOpaque } from './topbar-tint.js';                     // 这个模块不导入任何东西
+
+// ───────────── 非当前卡的原貌放进 Shadow DOM（2026-12-12，用户定的） ─────────────
+// 为什么：当前卡开了「应用全局美化」（直通模式）时，卡的脚本往整站写样式、改页面，会染到别的卡的原貌上。
+// 非当前卡的原貌内容画在窗口元素（宿主，仍是 .clip-look）的 shadow 里：整站的样式、脚本写进 document.head 的 <style> 都够不着；
+// 里面只有 style.css 的一份拷贝（见 lookSheet）+ 这张卡自己的正则 / <style>。当前卡照旧画在普通 DOM 里（带着全局美化的效果）。
+// 这是外观隔离，不是安全边界（shadow 是 open 的，测试要进去看）。
+// 样式办法：把 style.css（只认 href 是 style.css 的那张表，脚本注入的 <style> 没有 href，进不来）的规则逐条改写选择器后做成一张
+// 共用的 CSSStyleSheet 挂给每个 shadow：:root / html → .lk-root（shadow 里的外层包裹，带着 :root 的 data-* 属性和 class），
+// body → .lk-body（shadow 里没有，只是不报错）。于是 :root{主题变量}、:root[data-theme=…] .mes… 这类依赖外祖先的规则在 shadow 里照样匹配；
+// 变量由 .lk-root 自己重新声明，宿主上被全局美化改过的 :root 变量传不进来。
+// 带不进来的：写在 #chat / #sheld / body 下面的规则（shadow 里没有这些祖先，如 #chat .mes_head 的手型）；@font-face / @property（本来就是文档级的，字体照样能用）；
+// phone.css 里手机壳对变量的局部改写（原来靠 copyRootVars 写回；现在直接用 style.css 的主题值，两者在窗口里本来就是想要一致）；
+// 运行时才写到 :root 行内的变量（装饰图 --xx-deco-pick 等，只有桌面 / 壁纸用，不影响楼层排版）。
+let sheetCache;   // undefined 还没建；null 建不了（退回不用 shadow，原样画在普通 DOM 里）；否则 CSSStyleSheet
+const rewriteSel = s => s.replace(/:root(?![\w-])/g, '.lk-root').replace(/(^|[\s,(>+~])html(?![\w-])/g, '$1.lk-root').replace(/(^|[\s,(>+~])body(?![\w-])/g, '$1.lk-body');
+function sheetText(rules) {
+    let out = '';
+    for (const r of rules) {
+        try {
+            if (r instanceof CSSStyleRule) out += rewriteSel(r.selectorText) + r.cssText.slice(r.selectorText.length) + '\n';
+            else if (r instanceof CSSMediaRule) out += `@media ${r.media.mediaText} {\n${sheetText(r.cssRules)}}\n`;
+            else if (r instanceof CSSSupportsRule) out += `@supports ${r.conditionText} {\n${sheetText(r.cssRules)}}\n`;
+            else if (r instanceof CSSKeyframesRule) out += r.cssText + '\n';
+            // @font-face / @property / @import 等：文档级的，shadow 里不用也能用到；跳过
+        } catch { /* 一条规则读不出来就跳过 */ }
+    }
+    return out;
+}
+const SHEET_PRE = '.lk-root { all: initial; display: block; }\n';   // 先把宿主上继承来的字体 / 颜色等全断掉（自定义属性不受 all 影响）
+// 窗口盒子（限高、滚动、内边距、边框、底色）留给宿主；shadow 里的 .clip-look 只是让"在 .clip-look 里"的选择器（卡 <style> 前缀等）能匹配的锚点
+const SHEET_POST = '.lk-root > .clip-look { margin: 0; max-height: none; overflow: visible; padding: 0; border: 0; border-radius: 0; background: none; cursor: inherit; }\n';
+function lookSheet() {
+    if (sheetCache !== undefined) return sheetCache;
+    sheetCache = null;
+    try {
+        if (typeof CSSStyleSheet === 'undefined' || !('adoptedStyleSheets' in Document.prototype) || typeof Element.prototype.attachShadow !== 'function') return null;
+        let text = '';
+        for (const s of document.styleSheets) if (s.href && /\/style\.css(?:[?#]|$)/.test(s.href)) text += sheetText(s.cssRules);
+        if (!text) return null;
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(SHEET_PRE + text + SHEET_POST);
+        sheetCache = sheet;
+    } catch (e) { console.warn('原貌：样式表准备失败，退回不隔离', e?.message ?? e); }
+    return sheetCache;
+}
+/** shadow 里的外层包裹：带 :root 的 data-* 属性和 class（主题规则认它们） */
+function lkRoot() {
+    const root = h('div', { class: 'lk-root' });
+    for (const a of document.documentElement.attributes) if (a.name.startsWith('data-')) root.setAttribute(a.name, a.value);
+    for (const c of document.documentElement.classList) root.classList.add(c);
+    return root;
+}
 
 const BODY_CLASS = 'clip-look-body';   // 原貌里的 .mes_text 另带这个 class（本文件和样式认它）
 const LOOK_SKIP = `${SKIP}, .clip-look-frontend`;   // 可见文字的拼法：同聊天区，再跳过我们自己的前端卡占位
@@ -231,15 +283,51 @@ async function mount(el, chatId, hl, onFail) {
     try { r = data && renderFloor(chatId, data, floor); } catch (e) { console.warn('原貌：渲染失败', e?.message ?? e); }
     if (!r) { el.remove(); onFail?.(); return; }   // 那一楼不在了 / 对不上：不出原貌，调用方退回纯文字行
     const { mes, body } = buildFloor(r.html, data.messages[floor], r.split);
-    for (const [n, v] of rootVarsFor(el.parentElement ?? el)) el.style.setProperty(n, v);
-    el.replaceChildren(mes);
+    // 非当前卡 → shadow（见上面「非当前卡的原貌放进 Shadow DOM」）；当前卡 / 建不了 shadow → 普通 DOM
+    const sheet = src.cardId !== persist.cardId ? lookSheet() : null;
+    let anchor = null;   // shadow 里的 .clip-look
+    if (sheet) {
+        const sr = el.shadowRoot ?? el.attachShadow({ mode: 'open' });
+        sr.adoptedStyleSheets = [sheet];
+        anchor = h('div', { class: 'clip-look' }, mes);
+        const root = lkRoot();
+        root.append(anchor);
+        sr.replaceChildren(root);
+        // 宿主窗口的盒子：外层的规则吃宿主上的变量（可能被全局美化改过）、也可能被 * {…} 之类的整站样式碰到，这里用 shadow 里的主题值行内钉死（!important）
+        const cs = getComputedStyle(root), v = n => cs.getPropertyValue(n).trim();
+        const pin = (n, val) => { if (val) el.style.setProperty(n, val, 'important'); };
+        pin('padding', '8px');
+        if (v('--border-width') && v('--line')) pin('border', `${v('--border-width')} solid ${v('--line')}`);
+        pin('border-radius', v('--radius-control'));
+    } else {
+        for (const [n, v] of rootVarsFor(el.parentElement ?? el)) el.style.setProperty(n, v);
+        el.replaceChildren(mes);
+    }
     // 窗口底色（用户定的顺序）：① 这一楼自己画出来的卡的层（这张卡自己的正则 / <style> 给大块上的底色，非当前卡也跟它自己的走）；
     // ② 取不到 = 上面 rootVarsFor 已经写好的聊天区此刻的底色；③ 再没有 = style.css 的默认。
     // ① 要量宽度，所以在放进页面之后取（getBoundingClientRect 当场排版，还没画到屏幕上，不会先闪一下 ② 的颜色）
     let own = null;
     try { own = floorLayerColor(body, { skip: '.clip-look-frontend' }); } catch { /* 量不出来就用 ② */ }
-    if (own) el.style.setProperty('background', own);
-    el.dataset.bg = own ? 'floor' : el.style.background ? 'chat' : 'default';
+    if (sheet) {
+        // 非当前卡：① 本楼卡的层 → ② 主题默认的聊天区底色（--bg-chat，垫在页面底 --bg-page 上；不看聊天区此刻的颜色，那可能是当前卡的美化画的）
+        if (own) el.style.setProperty('background', own, 'important');
+        let theme = null;
+        if (!own) {
+            // 聊天区 / 页面底两层（#chat 用 --bg-chat、body 用 --bg-page，style.css 的规则），在 shadow 里用同样的变量量一遍，取第一个不透明的（同 topbar-tint chatSurfaceColor 的规则，只是量的是主题值、不是此刻页面上被美化过的）
+            const probe = (c, i) => h('div', { style: `position:absolute;width:0;height:0;background-color:var(${c});background-image:var(${i})` });
+            const pa = probe('--bg-chat', '--bg-image-chat'), pb = probe('--bg-page', '--bg-image-page');
+            anchor.parentElement.append(pa, pb);
+            theme = pickOpaque([pa, pb].map(p => { const c = getComputedStyle(p); return layerColor(c.backgroundColor, c.backgroundImage) ?? c.backgroundColor; }));
+            pa.remove(); pb.remove();
+        }
+        const base = own ?? (theme ? `rgb(${theme.map(Math.round).join(' ')})` : null);
+        if (base) el.style.setProperty('background', base, 'important');
+        el.dataset.bg = own ? 'floor' : theme ? 'chat' : 'default';   // 'chat'：窗口底色就是这一楼的面（同聊天区取到底色时），楼层不再画主题的气泡底；default：只有背景图，用 style.css 的默认
+        anchor.dataset.bg = el.dataset.bg;
+    } else {
+        if (own) el.style.setProperty('background', own);
+        el.dataset.bg = own ? 'floor' : el.style.background ? 'chat' : 'default';
+    }
     el.removeAttribute('aria-busy');
     // 标亮：可见文字 → 对照表（同聊天区 highlight-ui.js viewOf：mapFloor + displayMap），再把划线的原文区间换成 DOM Range
     let range = null;

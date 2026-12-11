@@ -377,7 +377,8 @@ function fillImage(img, sticker, fallback) {
 /** 图片气泡的内容：缩略图（点开看大图）；图不在这台设备上（备份时没带图片、图被删了）→ 灰色的一行字 */
 function photoContent(m) {
     const MISSING = '图片不在这台设备上';
-    const img = h('img', { class: 'ph-bub-photo', alt: '图片', draggable: false });
+    // 只加 decoding=async（解码不挡绘制）；不加 loading=lazy：气泡图没有固定宽高（只有上限），懒加载晚到会让聊天记录跳
+    const img = h('img', { class: 'ph-bub-photo', alt: '图片', draggable: false, decoding: 'async' });
     getImage(m.image).then(x => {
         if (!x) { img.replaceWith(h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-photo-missing' }, MISSING)); return; }
         img.src = x.dataUrl;
@@ -397,7 +398,7 @@ function webImageContent(m) {
     // 搜不到 / 加载失败：像聊天软件里「图片加载失败」的灰色占位（和图片气泡一样的框，文字不带关键词；2026-11-29 用户定的）
     const miss = () => h('span', { class: 'ph-bub-imgfail', 'data-fk': 'bub-webimg-miss' }, WEB_IMAGE_FAIL_TEXT);
     if (!wi.thumb) return { node: miss(), sticker: false, photo: true };
-    const img = h('img', { class: 'ph-bub-photo ph-bub-webphoto', alt: wi.title || wi.q, draggable: false, 'data-fk': 'bub-webimg' });
+    const img = h('img', { class: 'ph-bub-photo ph-bub-webphoto', alt: wi.title || wi.q, draggable: false, 'data-fk': 'bub-webimg', decoding: 'async' });   // 同上：只 async、不 lazy
     img.referrerPolicy = 'no-referrer';   // 不把我们的网址告诉图片服务器
     // 必应 / 维基的图：crossorigin=anonymous（它们回 access-control-allow-origin: *，所以能正常显示）。
     // 用户自己加的图片搜索接口（webimg.src === 'custom'，2026-11-29 复核后改的）：【不加】——很多图床不回跨域头，加了就永远是「图片加载失败」；
@@ -421,7 +422,7 @@ function bubbleContent(m) {
     if (tk) return { node: takeoutCard(tk, m), sticker: true, transfer: true, takeout: true };   // 外卖卡片：同样没有气泡框；transfer: true 让它共用转账那段「时间药丸挪到页脚」的样式
     const st = stickerFor(m);
     if (st) {
-        const img = h('img', { class: 'ph-bub-img', alt: `[表情:${st.name}]`, title: st.name, draggable: false });
+        const img = h('img', { class: 'ph-bub-img', alt: `[表情:${st.name}]`, title: st.name, draggable: false, decoding: 'async' });   // 只有上限没有固定尺寸：只 async、不 lazy（链接表情 loadStickerImg 自己设 lazy）
         fillImage(img, st, m.content);
         return { node: img, sticker: true };
     }
@@ -1347,7 +1348,8 @@ function renderStickers() {
         }, k || NO_FOLDER_LABEL)));
     }
     const grid = h('div', { class: 'ph-chat-st-grid' }, shown.map(st => {
-        const img = h('img', { alt: '', draggable: false });
+        // 表情面板的格子图是固定 46px（phone.css .ph-chat-st img）：懒加载不改布局，面板收着 / 滚不到的不解码
+        const img = h('img', { alt: '', draggable: false, loading: 'lazy', decoding: 'async' });
         fillImage(img, st, st.name);
         return h('button', { type: 'button', class: 'ph-chat-st', 'data-fk': `chat-st:${st.name}`, title: st.name, 'aria-label': `表情：${st.name}`, onclick: () => insertSticker(st.name) },
             img, h('span', null, st.name));

@@ -2,7 +2,7 @@
 // 纯模块（只用 MessagePort 的接口），Node 里能和 vault-ops.js 用 MessageChannel 接起来测。建 iframe、握手在 src/ui/vault-host.js。
 // 协议见 vault-protocol.js、types.js「保险箱」。
 
-import { errorFromInfo } from './vault-protocol.js';
+import { errorFromInfo, VAULT_UI_SIZE, VAULT_UI_BUSY } from './vault-protocol.js';
 
 const abortError = () => new DOMException('The operation was aborted.', 'AbortError');
 
@@ -19,9 +19,19 @@ export function createVaultClient(port) {
   let seq = 0;
   let dead = null;                  // 不为 null = 保险箱不在了，值是原因
   const pending = new Map();        // id → {onMessage(m), onFail(err)}
+  let onUiSize = null;              // 保险箱界面的高度变了（没有 id 的 VAULT_UI_SIZE 消息）
+  let onUiBusy = null;              // 保险箱开始 / 结束算密钥推导（没有 id 的 VAULT_UI_BUSY 消息）
 
   port.onmessage = (ev) => {
     const m = ev.data;
+    if (m && typeof m === 'object' && m.type === VAULT_UI_SIZE) {
+      if (onUiSize && Number.isFinite(m.h)) { try { onUiSize(Math.max(0, Math.min(4000, m.h))); } catch {} }
+      return;
+    }
+    if (m && typeof m === 'object' && m.type === VAULT_UI_BUSY) {
+      if (onUiBusy && (m.busy === true || m.busy === false || m.busy === 'done')) { try { onUiBusy(m.busy); } catch {} }
+      return;
+    }
     if (!m || typeof m !== 'object' || !Number.isSafeInteger(m.id)) return;
     const p = pending.get(m.id);
     if (p) p.onMessage(m);          // 不认识的 id（比如已经按「停止」放弃了的那次）就丢掉
@@ -82,6 +92,10 @@ export function createVaultClient(port) {
 
   return {
     call, stream,
+    /** 登记「保险箱界面要多高」的回调（ui/vault-host.js 用它调占位高度；0 = 收起了） */
+    onUiSize(fn) { onUiSize = typeof fn === 'function' ? fn : null; },
+    /** 登记「保险箱在算密钥推导」的回调（ui/vault-boot.js 用它画解锁过渡页）：true 开始 / false 没成 / 'done' 成了 */
+    onUiBusy(fn) { onUiBusy = typeof fn === 'function' ? fn : null; },
     fail(why) {
       if (dead) return;
       dead = String(why);

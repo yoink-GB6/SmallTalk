@@ -55,7 +55,9 @@ export function listTime(at, now = new Date()) {
  * @param {{me?: boolean, cls?: string}} [o]
  */
 export function avatarEl(src, name, { me = false, cls = '' } = {}) {
-    if (src) return h('img', { class: `ph-chat-av ${cls}`, src, alt: '', draggable: false });
+    // .ph-chat-av 各处都是固定宽高（phone.css），懒加载不改布局；loading / decoding 要写在 src 前面（h() 按顺序设）。
+    // 头像常是 data URL：decoding=async 让解码不挡绘制；data URL 的 loading=lazy 是否真推迟解码需要真机确认
+    if (src) return h('img', { class: `ph-chat-av ${cls}`, loading: 'lazy', decoding: 'async', src, alt: '', draggable: false });
     const ph = h('span', { class: `ph-chat-av ph-chat-av-none ${cls}`, 'aria-hidden': 'true' });
     if (me) ph.append(icon('chat-person'));
     else ph.textContent = Array.from(String(name || '?').trim())[0] ?? '?';

@@ -553,7 +553,7 @@ function drawPick(tab) {
         const others = cards.filter(c => c.id !== persist.cardId);
         body.replaceChildren(...(others.length ? others.map(c => h('button', { class: 'cw-pick-item', 'data-fk': `cw-pick:${c.id}`, type: 'button',
             title: `只读地看「${c.name}」的内容，不切换当前卡`, onclick: () => openCompare(c.id) },
-            c.avatar ? h('img', { class: 'arch-avatar', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none' }, String(c.name ?? '?').slice(0, 1)),
+            c.avatar ? h('img', { class: 'arch-avatar', loading: 'lazy', decoding: 'async', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none' }, String(c.name ?? '?').slice(0, 1)),   // 头像固定 32px：懒加载不改布局，同 tab-archive.js avatarOf
             h('span', { class: 'arch-name' }, c.name)))
             : [h('div', { class: 'empty' }, '没有别的卡可以对比')]));
     }, e => {

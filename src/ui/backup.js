@@ -57,6 +57,9 @@ import { buildBackup, backupFileName, parseBackup, planBackupImport, mergeIndex,
 import { encryptBackup, decryptBackup, cryptoAvailable, BackupCryptoError } from '../backup-crypto.js';
 import { selectionForBackup, planSelectionFill } from '../backup-selection.js';
 import { listEndpoints, createEndpoint, updateEndpoint, exportEndpointsForBackup, backendKind } from '../llm.js';
+import { vaultInfo } from '../vault-state.js';   // 保险箱模式（第 ② 阶段）：key 不离开保险箱，备份暂不带 key、恢复暂不恢复 key（第 ③ 阶段再对接）
+const VAULT_EXPORT_NOTE = 'key 加了密码（保险箱）：这一版的备份暂时不带 key（接口的名字、地址、模型名单照带），换设备后要重新填 key。';
+const VAULT_RESTORE_NOTE = 'key 加了密码（保险箱）：这一版暂时不从备份里恢复 key（接口的名字、地址、模型名单照常恢复），key 要到「接口」页在保险箱里重新填';
 import { h, toast, uid, download } from './dom.js';
 import { ui, persist, presets, flushNow, presetBlocked, reloadGlobalFromStore, reloadCardVars, stopSaving, STOPPED_TEXT, adoptRestoredHighlights, readOnlyText } from './state.js';
 import { runArchiveOp, openChat, showStoreError } from './archive.js';
@@ -278,6 +281,8 @@ async function runExport(mode) {
             epError = (epError ? epError + '；' : '') + '读不到图片搜索接口，这次备份不含它们';
             delete full.imgSearch;
         }
+        // 保险箱模式：接口层给的列表本来就没有 key（llm-vault.js exportEndpointsForBackup），对话框里说一句为什么
+        if (vaultInfo.mode === 'vault') epError = (epError ? epError + '；' : '') + VAULT_EXPORT_NOTE;
         // secrets：备份对象里所有的 key。就算这次选了「不带 key」（下面 run 里去掉），也照样拿它们在要下载的文本里搜一遍
         secrets = [...(full.endpoints ?? []), ...(full.imgSearch ?? [])].map(e => e.apiKey).filter(k => typeof k === 'string' && k);
         const n = countBackup(full);
@@ -882,6 +887,8 @@ export async function importBackupFile(file, { media: givenMedia = null, notes: 
         // 镜像里加密的接口和 key（2026-12-11）：主体已经恢复好了，这时才问密码（跳过 = 和以前一样不带 key）。
         // 解出来的明文只在 askPassword 返回值 → parseBackup 的局部变量里；带 key 的接口放进 backup.endpoints 后走下面同一条路，用完照旧 delete
         let keysBack = false;
+        // 保险箱模式：主页面不解开带 key 的文件（解开了明文 key 就在主页面里了），这一版先跳过（第 ③ 阶段改成在锁屏上由保险箱解）
+        if (keysFile && vaultInfo.mode === 'vault') { plan.summary.notes.push(VAULT_RESTORE_NOTE); keysFile = null; }
         if (keysFile) {
             let kp = null;
             try {
@@ -1031,6 +1038,17 @@ const SLOT_TEXT = { chat: '聊天', memory: '记忆压缩', phone: '手机 Chat'
  * 返回 {text, failed}
  */
 async function importEndpoints(items) {
+    // 保险箱模式：key 只能从保险箱的输入框进去（接口层收到带 key 的会拒绝），这一版把 key 去掉、只恢复名字 / 地址 / 模型名单，摘要里说一句
+    let vaultNote = '';
+    if (vaultInfo.mode === 'vault' && Array.isArray(items)) {
+        const n = items.filter(c => typeof c?.apiKey === 'string' && c.apiKey).length;
+        items = items.map(c => { if (!c || typeof c !== 'object') return c; const { apiKey: _drop, ...rest } = c; return rest; });
+        if (n) vaultNote = `；${VAULT_RESTORE_NOTE}（${n} 个）`;
+    }
+    const r = await importEndpointsInner(items);
+    return vaultNote ? { ...r, text: r.text + vaultNote } : r;
+}
+async function importEndpointsInner(items) {
     let existing = [];
     try { existing = await listEndpoints(); } catch (e) { return { text: `接口：读不到本机的接口列表（${e?.message ?? e}），没有恢复接口`, failed: items.length }; }
     const { create, fill, skipped } = planEndpointImport(items, existing);

@@ -18,6 +18,7 @@ import { mountMemoryTab } from './chat-search.js';   // 记忆页最上面的搜
 import { state, ui, save, persist, idsOfEpoch, patchStoredChat } from './state.js';
 import { renderModelPicker, refUnpicked, endpointById, endpointsLoading, onEndpointsChange } from './model-picker.js';
 import { allScripts, macroContext, placementOf, displayText, displaySplit, promptContent, refreshPreview } from './pipeline.js';
+import { vaultLocked } from '../vault-state.js';   // 保险箱这次没解锁（纯模块）
 import { restoreActive } from './backup.js';   // 循环依赖（backup.js 经 archive.js 间接导入本文件）：只在函数体里调用
 
 // ───────────────────────────── 外置记忆 ─────────────────────────────
@@ -194,6 +195,8 @@ export function memoryRefStatus() {
     hookEndpoints();
     if (webMode === null || (webMode && endpointsLoading())) return { state: 'wait' };
     if (!webMode) return { state: 'ok' };
+    // 保险箱这次没解锁（锁屏上跳过了，2026-12-11）：当成「没配好」——不发请求、不往消息上记失败，刷新解锁后照常补压
+    if (vaultLocked()) return { state: 'no', reason: '这次没解锁 key（刷新页面，在锁屏上输入密码后才会压缩）' };
     const ref = state.memory.modelRef ?? { endpoint: 'claude-code', model: 'haiku' };
     const ep = endpointById(ref.endpoint);
     if (!ep) return { state: 'no', reason: refUnpicked(ref) ? '还没选摘要模型' : '摘要模型用的接口已被删除' };
@@ -474,7 +477,7 @@ export function renderMemoryTab() {
     };
     // 队列状态（src/memory-queue.js）：一行短字「待压缩 37 · 待合并 2」，全做完就不显示；连续失败停下时另一行写原因。
     // 队列每做完一件活就更新（paintQueue），不重画整页
-    const queueLine = h('div', { class: 'dim', 'data-fk': 'mem-queue', hidden: true, style: 'margin-top:6px' });
+    const queueLine = h('div', { class: 'dim', 'data-fk': 'mem-queue', hidden: true });
     // 平时不带 log-line error（页面上别处按这个类找「有没有红色错误行」），停下时才加上
     const haltedLine = h('div', { 'data-fk': 'mem-queue-halted', hidden: true });
     paintQueue = () => {
@@ -534,17 +537,25 @@ export function renderMemoryTab() {
                     '条记忆再次压缩'),
                 // 记忆表格（memory-table.js）：开着时压缩模型每轮顺便填表、表格单独一条插在最后一条消息之前发给聊天模型。默认关、关着不写字段。
                 // 改了只影响之后的压缩（已经压好的轮不补填，想补就点那一行的「重压」）；发送内容跟着变，所以走 changed() 刷新拼装预览
-                h('label', { class: 'inline', title: `开着时，压缩模型每轮顺便把要点整理进表格（${TABLES.map(t => t.name).join('、')}）；表格单独一条、放在最后一条消息之前发给聊天模型。已经压好的轮不会补填` },
-                    h('input', { type: 'checkbox', id: 'mem-table', checked: m.table === true, disabled: locked, title: locked ? lockedTitle : null,
-                        onchange: e => { if (e.target.checked) m.table = true; else delete m.table; changed(); } }), '记忆表格'),
-                h('span', { class: 'spacer' }),
-                h('button', { 'data-fk': 'mem-retry', disabled: locked, title: locked ? lockedTitle : '压缩还没有摘要的轮次，并重试失败的', onclick: () => { resumeMemories(); renderMemoryTab(); } }, '补全 / 重试')),
+                ),
             unusableNote,
-            queueLine,
+            // 「待压缩 / 待合并」在左，「补全 / 重试」在这一行最右（2026-12-11 用户定）；队列空着时这一行只剩按钮
+            h('div', { class: 'mem-queue-row' }, queueLine,
+                h('button', { 'data-fk': 'mem-retry', disabled: locked, title: locked ? lockedTitle : '压缩还没有摘要的轮次，并重试失败的', onclick: () => { resumeMemories(); renderMemoryTab(); } }, '补全 / 重试')),
             haltedLine,
             mergeWork.error ? h('div', { class: 'log-line error', 'data-fk': 'mem-merge-error' }, `合并失败：${mergeWork.error}`) : null));
+    // 记忆表格的框（2026-12-11 用户定）：在外置记忆的框下面、同款——框头是勾选，勾了才展开，里面是各张表。外置记忆关着时不出现（表格靠压缩填）。
+    // 改了只影响之后的压缩（已经压好的轮不补填，想补就点那一行的「重压」）；发送内容跟着变，所以走 changed() 刷新拼装预览
+    const tableOn = m.table === true;
+    const tableBox = !m.enabled ? null : h('div', { class: 'mem-box' + (tableOn ? ' on' : ''), id: 'mem-table-box' },
+        h('div', { class: 'mem-box-head' },
+            h('label', { class: 'inline', title: `开着时，压缩模型每轮顺便把要点整理进表格（${TABLES.map(t => t.name).join('、')}）；表格单独一条、放在最后一条消息之前发给聊天模型。已经压好的轮不会补填` },
+                h('input', { type: 'checkbox', id: 'mem-table', checked: tableOn, disabled: locked, title: locked ? lockedTitle : null,
+                    onchange: e => { if (e.target.checked) m.table = true; else delete m.table; changed(); } }), '记忆表格')),
+        tableOn ? h('div', { class: 'mem-box-body mem-table-body' }, tablesSection(locked ? lockedTitle : null, changed)) : null);
     const kids = [
         box,
+        tableBox,
         m.enabled ? null : h('div', { class: 'dim', style: 'margin-bottom:8px' }, '已关闭：所有楼层照发原文，回复后也不再压缩。已有的摘要会留着。'),
     ].filter(Boolean);
     // 失败的轮：表格行里只留「失败」标记，原因在这里统一说一次（同样的原因每行重复一大句太吵）。
@@ -555,7 +566,6 @@ export function renderMemoryTab() {
         const shown = reasons.slice(0, 3).join('；') + (reasons.length > 3 ? ' 等' : '');
         kids.push(h('div', { class: 'log-line warn', 'data-fk': 'mem-fail-summary', style: 'margin-bottom:8px' }, `有 ${failed.length} 轮压缩失败：${shown}`));
     }
-    if (m.enabled && m.table === true) kids.push(tablesSection(locked ? lockedTitle : null, changed));
     if (!turns.length) {
         kids.push(h('div', { class: 'empty' }, '还没有回复。每次回复结束后，会在后台把这一轮压成一句话。'));
         return void mountMemoryTab(tab, kids);
@@ -727,21 +737,21 @@ function tablesSection(lockedTitle, changed) {
         }
         edit({ t: t.id, op: 'add', id: randomToken(), v: res.cells });   // 行 id 保存的这一刻定好、存下
     };
-    const out = [h('div', { class: 'section-title' }, '记忆表格')];
+    const out = [];   // 标题就是框头那个勾选（renderMemoryTab 的 tableBox）
     if (lastReply < 0) out.push(h('div', { class: 'dim', 'data-fk': 'mem-table-none' }, '还没有回复：等有了回复才能手改表格。'));
     for (const t of TABLES) {
         const rows = tables[t.id];
         // 每行一个小块：每格一行、不写列名、空格不占行；整块可点
-        const blocks = rows.map(r => h('div', { class: 'card mem-table-row', 'data-fk': 'mem-table-row', 'data-row-id': r.id, role: 'button', tabindex: editable ? '0' : '-1',
+        const blocks = rows.map(r => h('div', { class: 'mem-table-row', 'data-fk': 'mem-table-row', 'data-row-id': r.id, role: 'button', tabindex: editable ? '0' : '-1',
             title: lockedTitle ?? '点一下编辑（全部清空再保存 = 删掉这一行）', onclick: () => editRow(t, r),
             onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); editRow(t, r); } } },
             ...(t.columns.some(c => r.v[c.id]) ? t.columns.filter(c => r.v[c.id]).map(c => h('div', { class: 'mem-table-cell', 'data-col': c.id }, r.v[c.id])) : [h('div', { class: 'dim' }, '（空行）')])));
         out.push(h('div', { class: 'mem-table', 'data-table': t.id },
             h('div', { class: 'mem-table-head' },
                 h('strong', null, t.name),
-                h('span', { class: 'dim' }, `${rows.length} 行${t.maxRows ? ` / 建议不超过 ${t.maxRows}` : ''}`)),
-            ...(rows.length ? blocks : [h('div', { class: 'dim' }, '（空）')]),
-            h('button', { class: 'btn', 'data-fk': 'mem-table-add', disabled: !editable, title: lockedTitle ?? '新增一行', onclick: () => editRow(t, null) }, '＋')));
+                // 「＋」在小标题这一行的最右；不显示行数（2026-12-11 用户定）
+                h('button', { class: 'btn', 'data-fk': 'mem-table-add', disabled: !editable, title: lockedTitle ?? '新增一行', onclick: () => editRow(t, null) }, '＋')),
+            ...(rows.length ? blocks : [h('div', { class: 'dim' }, '（空）')])));
     }
     return h('div', { class: 'mem-tables', 'data-fk': 'mem-tables' }, ...out);
 }

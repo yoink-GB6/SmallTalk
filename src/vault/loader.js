@@ -23,8 +23,13 @@ export const VAULT_MODULES = Object.freeze([
   'phone-web.js',
   'phone-imgsearch.js',
   'imgsearch-fetch.js',
+  'backup-gzip.js',          // 第 ② 阶段：backup-crypto.js 依赖它（纯模块，只用 CompressionStream；保险箱里用不到压缩，但 import 要能解析）
+  'backup-crypto.js',        // 第 ② 阶段：密码 → 钥匙（derivePasswordKey）、分块 base64
+  'conn-info.js',            // 第 ② 阶段：保险箱表单里「粘贴一整段连接信息」的解析（纯函数）
+  'vault/keyring.js',        // 第 ② 阶段：密文格式和密钥层次
   'vault/vault-protocol.js',
   'vault/vault-ops.js',
+  'vault/vault-ui.js',       // 第 ② 阶段：保险箱自己画的界面（只用 DOM，不碰存储）
   'vault/vault-main.js',
 ]);
 export const VAULT_ENTRY = 'vault/vault-main.js';
@@ -93,7 +98,7 @@ export function vaultCsp(pageProtocol) {
 }
 
 /**
- * 拼保险箱的 srcdoc。页面里没有任何可见内容（这一阶段保险箱没有界面）。
+ * 拼保险箱的 srcdoc。页面本身是空的：界面（密码框、接口表单）由 vault-ui.js 在握手之后用 DOM 现画，不在这段 HTML 里。
  * @param {{sources: Record<string, string>, pageProtocol: string}} o  sources：VAULT_MODULES 里每个路径 → 源码
  */
 export function buildVaultSrcdoc({ sources, pageProtocol }) {

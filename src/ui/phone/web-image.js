@@ -38,13 +38,13 @@ async function timedGet(url, read, { signal, timeoutMs }) {
 /**
  * 向一条用户自己加的图片搜索接口请求一次（types.js「图片搜索接口」）。永远不抛错。
  * 真正发请求的代码在 src/imgsearch-fetch.js（纯模块，规矩写在那里）；这里只决定在哪发（2026-12-11）：
- * 网页版开着保险箱试验开关（types.js「保险箱」）时交给保险箱发，否则和以前一样在这个页面里发。
- * @param {Object} p   规范化过的一条（含 key）
+ * 网页版给 key 设了密码（保险箱模式，types.js「保险箱」）时交给保险箱发——p 只用它的 id，地址和 key 都用保险箱自己那份；否则和以前一样在这个页面里发。
+ * @param {Object} p   规范化过的一条（明文模式含 key；保险箱模式只有公开信息）
  * @param {string} q
  * @returns {Promise<{thumb: string} | {reason: string, kind: string}>}
  */
 export async function fetchProvider(p, q, opts = {}) {
-    const viaVault = await vaultImgSearch();   // null = 不走保险箱（开关关着 / 本地版 / 保险箱没起来）
+    const viaVault = await vaultImgSearch();   // null = 不走保险箱（明文模式 / 本地版）
     return viaVault ? viaVault(p, q, opts) : fetchProviderHere(p, q, opts);
 }
 

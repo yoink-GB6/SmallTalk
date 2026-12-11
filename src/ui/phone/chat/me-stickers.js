@@ -283,8 +283,8 @@ export function makeStickers() {
         name.addEventListener('keydown', e => { if (e.key === 'Enter') name.blur(); });
         const cell = h('div', { class: 'ph-me-stk', 'data-id': s.id, onclick: () => { if (selecting) toggle(s.id); } }, imgBox, name);
         // 本机图只读一次（同一个 id 的图不会变）；有链接的表情直接指向网址（loadStickerImg）。图丢了 / 链接打不开显示成「图片丢了」，格子照样在、能删
-        const img = h('img', { alt: '' });
-        const lost = () => { imgBox.replaceChildren(); imgBox.textContent = '图片丢了'; imgBox.classList.add('lost'); };
+        const img = h('img', { alt: '', loading: 'lazy', decoding: 'async' });   // 格子是固定 84px 高（.ph-me-stk-img）：懒加载不改布局
+        const lost =() => { imgBox.replaceChildren(); imgBox.textContent = '图片丢了'; imgBox.classList.add('lost'); };
         imgBox.append(img);
         loadStickerImg(img, s, lost);
         return { el: cell, imgBox, name };

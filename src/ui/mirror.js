@@ -19,6 +19,7 @@ import { isPhoneBusy } from './phone/phone-gen.js';                             
 import { setSettingsBadge } from './phone/phone.js';                                           // 同上
 import { exportImgSearchForBackup } from './phone/imgsearch-store.js';                         // 同上
 import { exportEndpointsForBackup, backendKind, listEndpoints } from '../llm.js';
+import { vaultInfo } from '../vault-state.js';   // 保险箱模式（纯模块）
 import { buildBackup, endpointsForExport, exportSelfCheck, cleanBackupEndpoints } from '../backup.js';
 // 加密的接口和 key（2026-12-11，只有网页版；见下面「加密的接口和 key」一节）
 import { deriveBackupKey, encryptBackupWithKey, backupKeyProblem, cryptoAvailable, isEncryptedBackup, encryptedHeaderProblem } from '../backup-crypto.js';
@@ -557,6 +558,8 @@ let keysCheckedRoot = null;
 
 /** 这个页面能不能用「加密的接口和 key」：网页版 + 有 WebCrypto */
 async function keysCapable() {
+    // 保险箱模式（第 ② 阶段）：主页面根本没有明文 key，这一行暂时不可用（renderKeys 里说一句；第 ③ 阶段改成直接写保险箱的密文）
+    if (vaultInfo.mode === 'vault') return false;
     try { return cryptoAvailable() && await backendKind() === 'direct'; } catch { return false; }
 }
 
@@ -723,6 +726,12 @@ async function dropKeys() {
 /** 镜像状态那块里「接口和 key」那一行（只在网页版画；本地版整块藏着）。异步：要先问后端种类、读钥匙记录 */
 async function renderKeys(el) {
     if (!el) return;
+    if (vaultInfo.mode === 'vault') {
+        el.hidden = false;
+        el.replaceChildren(h('div', { class: 'bkd-mirror-line', 'data-fk': 'mirror-keys-vault' },
+            h('span', { class: 'dim' }, 'key 加了密码（保险箱）：自动备份暂时不带 key（以后会把加密后的 key 一起带上）')));
+        return;
+    }
     if (!await keysCapable()) { el.hidden = true; el.replaceChildren(); return; }
     const rec = await loadKeysRec();
     const ro = persist.readOnly;

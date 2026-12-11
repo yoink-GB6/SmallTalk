@@ -94,6 +94,7 @@ const appBadges = new Set();           // 自己报了「有新东西」的应�
 let unread = 0;                        // Chat 里的未读总数（phone-store.js unreadTotal；桌面 Chat 图标上的数字、顶栏图标的红点）
 let refreshNav = null;                 // nav-history.js 给的 refresh（initPhone 里登记）
 const appLayers = new Map();           // 应用 id → 它自己的下一级层（onAppLayers）
+let vaultHold = false;                 // 保险箱锁屏（holdVaultLock）：手机钉在锁屏上，打开别的 / 收起 / 跳转 / 假指纹都不生效
 
 /**
  * 登记某个应用内部的下一级层（后退键用）：fn 返回 [{id, close}]，从下到上；close 应当就是那一级现有「返回」按钮的处理函数。
@@ -268,7 +269,7 @@ export function setSettingsItemHidden(pageId, hidden) {
  * @param {string} [sectionSelector] Settings 里某个元素的 CSS 选择器，比如 '#misc-manual'；不带或找不到就停在菜单页
  */
 export function openSettings(sectionSelector) {
-    if (!root) return;
+    if (!root || vaultHold) return;
     unlocked = true;                      // 跳转是用户自己点的，不再让他为此多点一次指纹
     if (!open) openPhone();
     unlocking = false;                    // 正在播解锁动效时跳进来：动效的收尾发现已经不用做了（finish 里 wasOpen 为假）
@@ -294,7 +295,7 @@ export function openSettings(sectionSelector) {
 
 /** 打开手机并进某个应用的视图（和 openSettings 一样：手机收着就打开，没解过锁直接当作解锁，不为一个跳转再点一次指纹） */
 function openAppView(id) {
-    if (!root) return;
+    if (!root || vaultHold) return;
     unlocked = true;
     if (!open) openPhone();
     unlocking = false;
@@ -366,7 +367,7 @@ function openPhoneImpl(focus) {
 }
 
 export function closePhone() {
-    if (!open) return;
+    if (!open || vaultHold) return;
     open = false;
     root.removeAttribute('data-boot');   // 启动那一下的「不播打开动画」只管第一次（openPhoneAtBoot）；收起后再打开照常有动画
     unlocking = false;
@@ -382,6 +383,7 @@ export function closePhone() {
  * 别的收起（Esc、Clippings 跳转、搜索）仍然是 closePhone：再打开回到原位。
  */
 export function closePhoneToHome() {
+    if (vaultHold) return;
     // 真的是从手机里的 Meetup / Clippings 进的（拖文件导入等别的路径进 RP 不算）。
     // Clippings（2026-12-05 用户定的统一规则）：单击摘抄跳到聊天后，点手机图标 = 桌面（和 Meetup 选存档一样），后退 = 回 Clippings；
     // 层栈同下面那套，只是占位层是 'app:clippings'（rpFrom 记来源）
@@ -418,13 +420,14 @@ function backToMeetup() {
 
 /** 顶栏的手机图标：见文件头「导航」 */
 export function togglePhone() {
+    if (vaultHold) return;
     if (!open) openPhone();
     else if (view === 'lock' || view === 'home') closePhone();
     else showView('home');
 }
 
 function unlock() {
-    if (unlocking || view !== 'lock') return;
+    if (unlocking || view !== 'lock' || vaultHold) return;
     unlocking = true;
     const lock = root.querySelector('.ph-view[data-view="lock"]');
     const finish = () => {
@@ -455,6 +458,7 @@ const homeResets = new Map();
 export function onAppHome(id, fn) { homeResets.set(id, fn); }
 
 function openFromHome(id) {
+    if (vaultHold) return;
     try { homeResets.get(id)?.(); } catch (e) { console.error(e); }
     if (id === 'settings' && settingsPage !== null) setSettingsPage(null);
     showView(id);
@@ -475,7 +479,7 @@ export function openPhoneAtBoot() {
     const lift = () => document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）
     let opened = false;
     try {
-        if (!root || testNoBoot() || open) return;
+        if (!root || (testNoBoot() && !vaultHold) || open) return;   // 保险箱锁屏不管测试开关：一定要停在锁屏上等密码
         // 启动这一下手机直接「在那里」：关掉 .ph-frame 的打开动画（ph-in 从 opacity 0 淡入，遮盖一撤那一两帧手机壳是透明的，RP 页就透出来了）；
         // 之后用户手动开合手机的动画照旧（遮盖撤掉后把标记去掉）
         root.setAttribute('data-boot', '');
@@ -490,6 +494,42 @@ export function openPhoneAtBoot() {
     const finish = () => { if (done) return; done = true; lift(); };   // data-boot 不能在这里去：去掉 = animation 从 none 变回 ph-in，动画会从头播一遍；留到收起手机时去（closePhone）
     requestAnimationFrame(() => requestAnimationFrame(finish));
     setTimeout(finish, 500);
+}
+
+// ── 保险箱锁屏（2026-12-11 第 ② 阶段；ui/vault-boot.js 用；types.js「保险箱」）──
+// 用户给 key 设了密码时，打开 / 刷新页面先停在这个锁屏上：时钟下面一块占位，保险箱的密码框（在保险箱自己的 iframe 里）盖在占位上；
+// 解锁或跳过之前手机钉在锁屏上——收起、点图标、跳转、Esc、假指纹都不生效（宽屏时页面其余部分被 html[data-vault-locked] 盖住，phone.css）。
+// 明文模式下这几个函数从不被调用，锁屏和以前一模一样。
+
+/**
+ * 钉住锁屏、在时钟下面放一块占位并返回它（调用方把保险箱的界面盖上去）。手机没开就打开（不管测试开关）。
+ * @returns {HTMLElement|null}
+ */
+export function holdVaultLock() {
+    if (!root) return null;
+    vaultHold = true;
+    unlocked = false;
+    root.setAttribute('data-vault-lock', '');
+    if (!open) openPhoneAtBoot(); else showView('lock');
+    const lock = root.querySelector('.ph-view[data-view="lock"]');
+    let slot = lock.querySelector('.ph-vault-slot');
+    if (!slot) {
+        slot = h('div', { class: 'ph-vault-slot', 'data-fk': 'vault-slot' });
+        lock.querySelector('.ph-lock-clock').after(slot);
+    }
+    return slot;
+}
+
+/** 保险箱封存了（解锁 / 跳过）：放开锁屏，进桌面（解锁成功 = 已经验过密码，不再让人点一次假指纹） */
+export function releaseVaultLock() {
+    if (!root || !vaultHold) return;
+    vaultHold = false;
+    root.removeAttribute('data-vault-lock');
+    root.querySelector('.ph-vault-slot')?.remove();
+    unlocked = true;
+    if (open) showView('home');
+    // 浏览器测试关掉了「启动开手机」（测试开关）：放开之后照那个开关收起，后面的脚本按「启动时手机收着」写
+    if (testNoBoot()) closePhone();
 }
 
 /** 电脑上抓状态栏拖动 */

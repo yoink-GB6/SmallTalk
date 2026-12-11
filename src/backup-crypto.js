@@ -152,6 +152,21 @@ async function deriveKey(password, saltBytes, iterations, usage) {
     return s.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes, iterations }, base, { name: 'AES-GCM', length: 256 }, false, [usage]);
 }
 
+/**
+ * 同上（NFC 规范化、PBKDF2-SHA-256 → AES-256-GCM、不可导出），给保险箱（src/vault/keyring.js，2026-12-11 第 ② 阶段）用：
+ * 那边要「加密 + 解密」两种用途都给（包 / 解包数据密钥），迭代次数也由它自己定范围（300 万次，比备份的上限高），所以这里不查范围。
+ * @param {string} password
+ * @param {Uint8Array} saltBytes
+ * @param {number} iterations
+ * @param {('encrypt'|'decrypt')[]} usages
+ * @returns {Promise<CryptoKey>}
+ */
+export async function derivePasswordKey(password, saltBytes, iterations, usages) {
+    const s = subtle();
+    const base = await s.importKey('raw', new TextEncoder().encode(String(password).normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
+    return s.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes, iterations }, base, { name: 'AES-GCM', length: 256 }, false, usages);
+}
+
 // ───────────────────────────── 加密 / 解密 ─────────────────────────────
 
 /**

@@ -278,6 +278,14 @@ export const STORE_KEYS = {
             + '恢复时 planEndpointImport：按地址分组，备份里带 key 的先给本机同地址没 key 的各补一个，剩下的抵掉本机已有条数后多出来的新建（同地址多个 key 都保留，恢复两次不增多）。'
             + '每个接口可选的 modelCtx（模型 → 服务端实际上下文，2026-12-08，拉模型列表时顺带记下）随接口进备份，新建时和模型名单一起写回；同地址的已有接口不动',
     },
+    vault: {
+        key: 'vault', what: '保险箱的密文（2026-12-11 第 ② 阶段，只有网页版、给 key 设了密码时才有；types.js「保险箱」）：VaultBlob {format, version, vaultId, updatedAt, wraps, body}，'
+            + '正文是「接口地址 ↔ key」表（接口 + 图片搜索接口，含 key），用随机数据密钥加密，数据密钥再用密码（PBKDF2 300 万次）包一层。有它 = 保险箱模式：endpoints / imgsearch 两个键只是不含 key 的公开缓存',
+        kind: 'content', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '第 ② 阶段【不进整体备份、不进镜像】（第 ③ 阶段再把密文本身带进去）；保险箱模式下的备份 / 镜像都不带 key（说明见 types.js），恢复时不动它。'
+            + '只在启动锁屏上、保险箱封存之前写入 / 删除（设密码、改密码、不再加密、补完迁移，src/vault-migrate.js），之后每次保险箱改了表和公开缓存在同一个事务里重写；「清空所有数据」时跟着删。'
+            + '不发给模型；沙箱里的前端卡和脚本碰不到；主页面读得到但解不开（数据密钥只在保险箱 iframe 的内存里）',
+    },
     imgSearch: {
         key: 'imgsearch', what: '用户自己加的图片搜索接口和它们的 key（{version: 1, list: [{id, name, url（地址模板，{q} / {key}）, host, keyIn, keyPrefix?, headerName?, path, note?（「擅长什么」，2026-11-30，写进给角色的搜图规则；判重不看）, apiKey?, off?}]}；2026-11-29，types.js「图片搜索接口」）。'
             + '两种版本都存在这个浏览器里（请求是页面直接发的，不经本地服务端）；没加过 = 没有这个键',
@@ -596,18 +604,23 @@ export const LOCAL_STORAGE_PREFS = {
         where: 'src/ui/perf-hud.js PERF_HUD_KEY；勾选框在 src/ui/tab-misc.js initPerfHudBox', default: '关（不建节点、不挂观察器）',
     },
     'smalltalk.perfHudLast': {
-        what: '「显示性能数字」开着时，页面隐藏 / 卸载那一刻的最后一组数字：JSON {at, floors, frames, sized, heapMB?, longMs?}，下次打开时显示成「上次离开时：…」（判断上次是不是崩了）。'
+        what: '「显示性能数字」开着时，页面隐藏 / 卸载那一刻的最后一组数字：JSON {at, floors, frames, sized, pending?, heapMB?, longMs?}，下次打开时显示成「上次离开时：…」（判断上次是不是崩了）。'
             + '开关关掉时一起删；坏数据 = 不显示那一行。不进备份',
         where: 'src/ui/perf-hud.js PERF_HUD_LAST_KEY', default: '没有',
+    },
+    'smalltalk.eagerFrames': {
+        what: '前端卡 iframe 晚建的逃生开关（2026-12-11 性能修复第二批）："1" = 恢复以前的「画楼层时所有前端卡 iframe 立刻全部建好」。'
+            + '默认不存（= 只建最后一楼、眼前和上下各约一屏多的，滚到附近才建、建了不回收）。万一某张卡依赖旧行为时用；界面上没有入口。行为开关，不进备份，恢复备份时不动',
+        where: 'src/render.js EAGER_FRAMES_KEY / eagerFramesOn', default: '晚建',
     },
     'smalltalk.noBubblePace': {
         what: '手机聊天里回复气泡「逐条冒出来」的开关："1" = 不排队、一批直接全出（默认不存；浏览器测试里默认设上）。界面偏好，不进备份',
         where: 'src/ui/phone/chat/chat-room.js paceOff', default: '逐条冒出来',
     },
-    'smalltalk.vault': {
-        what: '保险箱（试验中，2026-12-11 第 ① 阶段；types.js「保险箱」、docs/vault-plan.md）的暗开关："1" = 网页版里带着 key 的请求（生成、拉模型列表、图片搜索接口）改由一个隔离的小页面（sandbox iframe）去发。'
-            + '默认不存（= 关，和以前完全一样）；界面上没有入口；本地版不看它。这一阶段 key 仍明文存在 endpoints / imgsearch 里，开不开都一样安全。行为开关，不进备份，恢复备份时不动',
-        where: 'src/llm.js VAULT_SWITCH_KEY / vaultWanted（页面加载时读一次，改了要刷新）', default: '没有（关）',
+    'smalltalk.vaultTodo': {
+        what: '【在 sessionStorage 里】保险箱（2026-12-11 第 ② 阶段，types.js「保险箱」）的一次性待办：\'setup\'（给 key 设密码）| \'change\'（改密码）| \'disable\'（不再加密）。'
+            + '「接口」页点了对应按钮就记下并重新加载，启动锁屏上读一次就删，在那里（保险箱封存之前）由保险箱完成。不进备份。（第 ① 阶段的试验开关 smalltalk.vault 已删除）',
+        where: 'src/ui/vault-boot.js VAULT_TODO_KEY / requestVaultTodo', default: '没有',
     },
     'smalltalk.deskLayout': {
         what: '手机桌面图标的摆放，按列数分别记：JSON { "<列数>": { 应用 id: [行, 列] } }（列数按屏幕算，至少 4）。从没拖过 / 恢复默认后不存这个键。'

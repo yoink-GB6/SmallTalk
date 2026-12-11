@@ -67,6 +67,7 @@ import { state, persist, ui } from '../state.js';
 import { phoneMem, ensurePhoneLoaded, getSession, getImage, sessionLocked, appendReply, phoneWriteBlocked, markAvatarAsked, setAvatarDesc, existingCardIds, setSessionOptions } from './phone-store.js';
 import { momentEventsFor, applyChatMoments } from './moments-store.js';   // 循环依赖（moments-store → moments-gen → 这里）：只在函数体里调用
 import { createReplyQueue, freshUserMessages } from '../../phone-queue.js';
+import { vaultLocked } from '../../vault-state.js';   // 保险箱这次没解锁（纯模块）
 
 /**
  * splitReply 切出来的 [图片:关键词] 气泡（带 webq）：搜图，写成 webimg（{q, thumb, full?, page?, title?}；没搜到 / 出错 / 被停止 / 超出一次回复的上限 = 只有 {q}），并去掉 webq。
@@ -636,6 +637,9 @@ export function memberChangeBlocked(session) {
 
 /** 手机用的模型能不能用：能 = null。phoneModelProblem / phoneAutoBlocked / 头像描述都用这一份（phone-auto.js 以前另有一份，2026-12-07 收掉了） */
 function modelProblem(ref) {
+    // 保险箱模式、这次在锁屏上点了跳过（2026-12-11）：要 key 的请求都发不了。放在最前面——phoneAutoBlocked 在落盘计数之前问这里，
+    // 所以没解锁时主动消息 / 日历 / 朋友圈 / 头像描述 / 接话一律不发、不计数、不记失败
+    if (vaultLocked()) return '保险箱没解锁';
     if (endpointsLoading()) return '接口列表还在读';
     if (endpointsUnavailable()) return '接口列表读不出来';
     if (!ref || !endpointById(ref.endpoint)) return '手机用的模型没配好';

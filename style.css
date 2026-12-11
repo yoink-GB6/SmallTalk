@@ -2330,10 +2330,15 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 #tab-memory .mem-box-body[hidden] { display: none; }
 #tab-memory .mem-box-body .summary { margin-bottom: 0; }
 /* 记忆表格（ui/memory.js tablesSection）：只写布局，按钮用全站的 .btn；表格比面板宽时横向滚（手机宽度下列多） */
-#tab-memory .mem-tables { margin-bottom: 12px; }
-#tab-memory .mem-table { margin-top: 8px; }
-#tab-memory .mem-table-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-#tab-memory .mem-table-row { padding: 6px 10px; margin-bottom: 6px; cursor: pointer; }
+#tab-memory .mem-queue-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+#tab-memory .mem-queue-row > button { margin-left: auto; }
+/* 记忆表格在自己的框里（和外置记忆同款的 .mem-box）：外面有框了，里面各张表、各行之间只用横线分，不再套卡片 */
+#tab-memory .mem-table-body { padding: 0 10px; }
+#tab-memory .mem-table + .mem-table { border-top: var(--border-width) solid var(--line); }
+#tab-memory .mem-table { padding: 8px 0; }
+#tab-memory .mem-table-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+#tab-memory .mem-table-row { padding: 6px 0; cursor: pointer; border-top: var(--border-width) dashed var(--line); }
+#tab-memory .mem-table-row:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
 #tab-memory .mem-table-cell { line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
 
 /* 界面精简：存档页 */

@@ -46,35 +46,33 @@ let writeGuard = () => null;
  */
 export function setWriteGuard(fn) { writeGuard = typeof fn === 'function' ? fn : () => null; }
 
-// ───── 保险箱（试验中，默认关；types.js「保险箱」、docs/vault-plan.md）─────
-// 网页版里 localStorage smalltalk.vault = '1' 时，direct 后端里「带着 key 发请求」的那几个函数（发生成请求、拉模型列表、图片搜索）
-// 改由一个隔离的小页面（sandbox iframe）去发（llm-vault.js）。backendKind() 仍然报 'direct'：对界面来说还是网页版，什么都不用改。
-// 开关关着时下面的 direct() 和以前一字不差地走 llm-direct.js；本地版（server）永远不走保险箱。界面上没有入口（给我们和用户试用的暗开关）。
-export const VAULT_SWITCH_KEY = 'smalltalk.vault';
-function vaultWanted() {
-  try { return typeof document !== 'undefined' && typeof localStorage !== 'undefined' && localStorage.getItem(VAULT_SWITCH_KEY) === '1'; } catch { return false; }
-}
-/** 保险箱用不了、改由页面直接发：记一行日志（控制台 + 杂项页的日志；只有原因，不含 key） */
-function noteVaultFallback(why) {
-  const text = `保险箱（试验中）用不了，这次页面加载改由页面直接发请求：${why}`;
-  console.warn('juttu: ' + text);
-  import('./ui/frame-host.js').then((m) => m.frameHost.log({ scriptId: null, scriptName: '接口', level: 'warn', text })).catch(() => {});
-}
+// ───── 保险箱（第 ② 阶段；types.js「保险箱」、docs/vault-plan.md）─────
+// 网页版里用户给 key 设了密码（存储里有密文，键 'vault'）= 保险箱模式：direct 后端换成 llm-vault.js——
+// 带 key 的请求（生成、拉模型列表、图片搜索）由一个隔离的小页面（sandbox iframe）去发，主页面的存储里没有明文 key；接口的地址和 key 只能在保险箱自己的表单里改。
+// 是不是保险箱模式由启动锁屏（ui/vault-boot.js）在任何请求之前定下，记在 src/vault-state.js vaultInfo.mode，这次页面加载里不再变。
+// backendKind() 仍然报 'direct'：对界面来说还是网页版。没设密码（明文模式）时下面的 direct() 和以前一字不差地走 llm-direct.js；本地版（server）永远不走保险箱。
+// （第 ① 阶段那个试验开关 localStorage smalltalk.vault 已经删掉：明文模式不再经保险箱代发。）
 
 let directPromise = null;
+let directMode = null;   // 建 directPromise 时的 vaultInfo.mode
+let vaultStateMod = null;
 /** direct 后端的实例（懒加载）。存储用页面自己的 IndexedDB（store.js，键 'endpoints'） */
 function direct() {
+  // 防御：模式只在启动锁屏上变（设密码 / 关掉保险箱），那时还没有任何请求；万一在那之前就建过实例，模式变了要重建——
+  // 绝不能让一个明文模式的实例在保险箱模式下继续往 'endpoints' 里写明文 key
+  if (directPromise && vaultStateMod && vaultStateMod.vaultInfo.mode !== directMode) directPromise = null;
   if (!directPromise) {
-    directPromise = Promise.all([import('./llm-direct.js'), import('./store.js')])
-      .then(([d, s]) => {
+    directPromise = Promise.all([import('./llm-direct.js'), import('./store.js'), import('./vault-state.js')])
+      .then(([d, s, vs]) => {
+        vaultStateMod = vs;
+        directMode = vs.vaultInfo.mode;
         const plain = d.createDirectBackend({ kv: s.store, canWrite: () => writeGuard() });
-        if (!vaultWanted()) return plain;
-        // 保险箱后端：模块本身加载不了就直接用 plain（记日志）；建 iframe 在它里面异步进行，不挡列表和增删改
+        if (vs.vaultInfo.mode !== 'vault') return plain;
         return import('./llm-vault.js').then((v) => v.createVaultBackend({
-          plain, kv: s.store, canWrite: () => writeGuard(),
-          startHost: () => import('./ui/vault-host.js').then((m) => m.startVault()),
-          onFallback: noteVaultFallback,
-        }), (e) => { noteVaultFallback((e && e.message) || e); return plain; });
+          kv: s.store, canWrite: () => writeGuard(),
+          client: () => vs.vaultInfo.client, unlocked: () => vs.vaultInfo.unlocked, lockedText: vs.VAULT_LOCKED_HINT,
+          checkHealth: plain.checkHealth,
+        }));
       })
       .catch((e) => { directPromise = null; throw e; });
   }
@@ -82,28 +80,21 @@ function direct() {
 }
 
 /**
- * 启动时尽早把保险箱建起来（app.js 调；开关关着 / 本地版什么都不做）。不等它：建不起来由 llm-vault.js 记日志、退回页面直连。
+ * 保险箱模式下的后端（有 editEndpoint / editImgSearch / imgMutate / imgImport / imgSearch 这几个保险箱才有的函数）；明文模式 / 本地版 = null。
+ * 界面里「接口」页、图片搜索接口、恢复备份据此决定 key 走哪条路。
  */
-export function prepareVault() {
-  if (!vaultWanted()) return;
-  backendKind().then((k) => { if (k === 'direct') return direct(); }).catch(() => {});
+export async function vaultBackend() {
+  const d = await directOrNull().catch(() => null);
+  return d && d.isVault ? d : null;
 }
 
 /**
  * 图片搜索接口的请求要不要交给保险箱（ui/phone/web-image.js fetchProvider 用）：要就返回一个和 imgsearch-fetch.js fetchProvider 同签名的函数，
- * 不要（开关关着 / 本地版 / 保险箱后端没加载起来）返回 null，由调用方在页面里原地发。
+ * 不要（明文模式 / 本地版）返回 null，由调用方在页面里原地发。
  */
 export async function vaultImgSearch() {
-  if (!vaultWanted()) return null;
-  const d = await directOrNull().catch(() => null);
-  return d && typeof d.imgSearch === 'function' ? d.imgSearch : null;
-}
-
-/** 保险箱现在的状态（测试 / 排查用）：'off' | 'starting' | 'on' | 'fallback' */
-export async function vaultState() {
-  if (!vaultWanted()) return 'off';
-  const d = await directOrNull().catch(() => null);
-  return d && typeof d.vaultState === 'function' ? d.vaultState() : 'off';
+  const d = await vaultBackend();
+  return d ? d.imgSearch : null;
 }
 
 /** 是 direct 就返回它的实例，否则返回 null（走下面的 server 实现） */
@@ -246,6 +237,7 @@ export async function deleteEndpoint(id) {
  * 拿到结果的一方要负责：含 key 时整个备份必须加密后才能落到文件里；结果不进 state、DOM、console、提示文字。
  *
  *   direct（网页版）：[{name, baseUrl, models, apiKey}]，key 本来就存在这个浏览器里；没填 key 的 apiKey 为 ''。
+ *     保险箱模式（给 key 设了密码，llm-vault.js）：【没有 apiKey 字段】，同本地版——key 不离开保险箱（第 ③ 阶段再把密文本身带进备份）。
  *   server（本地服务版）：[{name, baseUrl, models}]，【没有 apiKey 字段】。key 在服务端，页面读不到——这是有意的隔离，
  *     不为备份加任何能让页面读到 key 的服务端接口，所以这里只是把 listEndpoints() 的公开信息挑出来。
  * 两种后端都不含 id、不含内置的 Claude Code。

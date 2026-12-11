@@ -43,7 +43,7 @@ function askTargetCard(o) {
     const title = o.total > 1 ? `导入聊天记录（${o.index} / ${o.total}）` : '导入聊天记录';
     const { overlay, panel, close, result } = openShell({ fk: 'ic-dialog', title, cancelValue: null });   // 外壳：ui/dialog.js（Esc / 点遮罩 / 后退 = 跳过）
     const items = o.cards.map(c => h('button', { type: 'button', class: 'ic-pick-item', 'data-fk': `ic-pick:${c.id}`, title: `导进「${c.name}」`, onclick: () => close(c.id) },
-        c.avatar ? h('img', { class: 'arch-avatar', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none' }, (c.name || '?').slice(0, 1)),
+        c.avatar ? h('img', { class: 'arch-avatar', loading: 'lazy', decoding: 'async', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none' }, (c.name || '?').slice(0, 1)),   // 头像固定 32px：懒加载不改布局，同 tab-archive.js avatarOf
         h('b', { class: 'arch-name' }, c.name || '(未命名)')));
     const skip = h('button', { type: 'button', 'data-fk': 'ic-skip', onclick: () => close(null) }, '跳过这个文件');
     const who = o.name ? `角色名「${o.name}」` : '里面找不到角色名';

@@ -2145,3 +2145,50 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .fb-check { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 .ph-view[data-view="feedback"] .ph-app-title { cursor: default; user-select: none; -webkit-user-select: none; }
 /* ═══ Feedback 段结束 ═══ */
+
+/* ═══ 保险箱段（2026-12-11 第 ② 阶段；ui/vault-boot.js、ui/vault-dialog.js、types.js「保险箱」）═══
+   保险箱的密码框 / 接口表单画在保险箱自己的 iframe 里，iframe 用 position: fixed 盖在下面这些占位上（ui/vault-host.js placeVault），占位的高度跟着保险箱报的界面高度。
+   明文模式下这些元素都不存在。 */
+/* 锁屏期间（解锁 / 跳过之前）：整页盖一层主题底色，手机（z-index 19）在它上面；宽屏时手机挪到屏幕正中（窄屏本来就铺满） */
+html[data-vault-locked] body::after { content: ""; position: fixed; inset: 0; z-index: 18; background: var(--bg); }
+@media (min-width: 901px) {
+  html[data-vault-locked] #phone { left: 50% !important; top: 50% !important; transform: translate(-50%, -50%); }
+}
+#phone[data-vault-lock] .ph-finger { display: none; }   /* 假指纹在保险箱锁屏上不出现（点它也不会解锁，phone.js unlock） */
+#phone .ph-vault-slot { width: min(320px, 88%); margin: 18px auto 0; min-height: 0; }
+#phone .ph-vault-note { width: min(320px, 88%); margin: 8px auto 0; text-align: center; }
+#phone .ph-vault-text { margin: 0 0 8px; font-size: 13px; line-height: 1.5; color: var(--ph-ink);
+  background: color-mix(in srgb, var(--panel) 85%, transparent); border-radius: var(--radius-card); padding: 8px 10px; }
+#phone .ph-vault-btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+#phone button.ph-vault-forgot { font-size: 12px; color: color-mix(in srgb, var(--ph-ink) 70%, transparent); text-decoration: underline; padding: 4px; }
+/* 封存之后的保险箱表单弹框：占位最少给一个高度（保险箱报上来之前不塌成 0） */
+.vault-dlg-slot { min-height: 40px; }
+.vault-dlg .imp-note { margin-top: 8px; }
+.ep-vault { align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+/* 解锁过渡页（ui/vault-boot.js showSplash）：点了「解锁」、密钥推导在算时整屏盖上，应用画好后淡出。
+   手写体 Great Vibes（vendor/great-vibes，SIL OFL 1.1）：@font-face 只是声明，过渡页真用到（或保险箱模式启动时 document.fonts.load）浏览器才去取，
+   明文模式的用户启动时不取。取不到就退回系统的手写体 / cursive。颜色全跟主题变量走（五套主题、深浅色都一样写） */
+@font-face {
+  font-family: "Juttu Splash";
+  src: url("vendor/great-vibes/5.2.8/great-vibes-latin-400-normal.woff2") format("woff2");
+  font-display: swap;
+}
+.vault-splash {
+  position: fixed; inset: 0; z-index: 45; display: flex; align-items: center; justify-content: center;
+  background: var(--bg); opacity: 0; transition: opacity .35s ease; pointer-events: auto;
+}
+.vault-splash.in { opacity: 1; }
+.vault-splash.out { opacity: 0; transition-duration: .4s; }
+.vault-splash-text {
+  font-family: "Juttu Splash", "Segoe Script", "Brush Script MT", "Snell Roundhand", cursive;
+  font-size: clamp(48px, 13vw, 92px); line-height: 1.3; padding: 0 .3em; white-space: nowrap;
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
+  clip-path: inset(0 100% 0 0); transform: translateY(6px);
+  animation: vault-splash-write .9s cubic-bezier(.4, .1, .3, 1) .05s forwards;
+}
+@keyframes vault-splash-write { to { clip-path: inset(0 -10% 0 0); transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .vault-splash, .vault-splash.out { transition: none; }
+  .vault-splash-text { animation: none; clip-path: none; transform: none; }
+}
+/* ═══ 保险箱段结束 ═══ */

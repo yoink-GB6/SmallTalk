@@ -23,6 +23,20 @@ import { patchPhone } from '../state.js';
 import { phoneWriteBlocked } from './phone-store.js';
 import { IMGSEARCH_KEY, MAX_PROVIDERS, TEST_QUERY, normalizeProviders, publicProvider, validateProvider, imgSearchForBackup, planImgSearchImport, templateHost } from '../../phone-imgsearch.js';
 import { fetchProvider } from './web-image.js';
+import { vaultInfo } from '../../vault-state.js';   // 保险箱模式（纯模块）
+import { vaultBackend } from '../../llm.js';
+// llm-vault.js / vault-dialog.js（→ vault-host.js → src/vault/*）只在保险箱模式下用到：函数体里 import()，不设密码的用户和本地版启动时一个都不取
+
+// ── 保险箱模式（2026-12-11 第 ② 阶段，types.js「保险箱」）──
+// 给 key 设了密码之后，'imgsearch' 键里只是公开缓存（没有 apiKey，只有 hasKey）；权威的那份（含 key、含决定 key 去处的模板）在保险箱的密文里。
+// 增删改都交给保险箱（llm-vault.js editImgSearch / imgMutate / imgImport），它改完把新密文和公开缓存一起交回来写存储；
+// key 只在保险箱自己画的框里填（保存时弹一个页内弹框，表单盖在上面，ui/vault-dialog.js）；搜图也在保险箱里发（web-image.js）。
+const inVault = () => vaultInfo.mode === 'vault';
+async function vb() {
+    const b = await vaultBackend();
+    if (!b) throw new Error('保险箱没准备好，请刷新页面');
+    return b;
+}
 
 const listeners = new Set();
 /** 订阅「图片搜索接口的列表变了」。返回取消订阅的函数 */
@@ -31,11 +45,13 @@ const emit = () => { for (const fn of listeners) { try { fn(); } catch (e) { con
 
 /** 存储里现读、规范化（含 key；只在本文件里用） */
 async function readAll() {
+    if (inVault()) return (await import('../../llm-vault.js')).readPublicImgSearch(await store.get(IMGSEARCH_KEY));   // 保险箱模式：公开缓存（没有 key，带 hasKey）
     return normalizeProviders(await store.get(IMGSEARCH_KEY));
 }
 
 /** 界面用的列表：顺序 = 搜图时试的顺序；每条只有 hasKey，没有 key */
 export async function listImgSearch() {
+    if (inVault()) return readAll();
     return (await readAll()).map(publicProvider);
 }
 
@@ -71,6 +87,18 @@ async function mutate(fn, { skipGuard = false } = {}) {
  * @returns {Promise<{provider: Object, keyCleared: boolean}>}  provider 是公开版
  */
 export async function saveImgSearch(draft, id) {
+    if (inVault()) {
+        // 保险箱模式：表单里的模板 / 名字交给保险箱；key 在保险箱自己的框里填（含「测试」）。取消 = {cancelled: true}，表单留着
+        const why = phoneWriteBlocked(); if (why) throw new Error(why);
+        const v = validateProvider({ ...draft, apiKey: undefined });
+        if (!v.ok) throw new Error(v.error);
+        const b = await vb();
+        const { inVaultDialog } = await import('../vault-dialog.js');
+        const r = await inVaultDialog('图片搜索接口', () => b.editImgSearch(draft, id));
+        if (!r) return { provider: null, keyCleared: false, cancelled: true };
+        emit();
+        return r;
+    }
     const v = validateProvider(draft);
     if (!v.ok) throw new Error(v.error);
     let saved = null, keyCleared = false;
@@ -94,34 +122,43 @@ export async function saveImgSearch(draft, id) {
 }
 
 /** 删一条 */
-export const deleteImgSearch = id => mutate(list => (list.some(p => p.id === id) ? list.filter(p => p.id !== id) : null));
+export const deleteImgSearch = id => (inVault() ? vaultMutate('delete', id) : mutate(list => (list.some(p => p.id === id) ? list.filter(p => p.id !== id) : null)));
+
+/** 保险箱模式下的删 / 开关 / 挪（保险箱改它的表、交回新密文） */
+async function vaultMutate(op, id, extra = {}) {
+    const why = phoneWriteBlocked(); if (why) throw new Error(why);
+    await (await vb()).imgMutate(op, id, extra);
+    emit();
+    return true;
+}
 
 /** 开 / 关一条（关着的搜图时不试） */
-export const setImgSearchOn = (id, on) => mutate(list => {
+export const setImgSearchOn = (id, on) => (inVault() ? vaultMutate('on', id, { on: !!on }) : mutate(list => {
     const i = list.findIndex(p => p.id === id);
     if (i < 0 || !list[i].off === !!on) return null;
     const next = [...list];
     const { off: _o, ...rest } = list[i];
     next[i] = on ? rest : { ...rest, off: true };
     return next;
-});
+}));
 
 /** 上移（dir = -1）/ 下移（+1）一位 */
-export const moveImgSearch = (id, dir) => mutate(list => {
+export const moveImgSearch = (id, dir) => (inVault() ? vaultMutate('move', id, { dir: dir < 0 ? -1 : 1 }) : mutate(list => {
     const i = list.findIndex(p => p.id === id);
     const j = i + (dir < 0 ? -1 : 1);
     if (i < 0 || j < 0 || j >= list.length) return null;
     const next = [...list];
     [next[i], next[j]] = [next[j], next[i]];
     return next;
-});
+}));
 
 /**
  * 搜图用：开着、而且能用的那几条（含 key），按顺序。读不出来 = []（搜图照常退回必应 / 维基）。
  * 「能用」（2026-11-30）：要 key 的得已经填了 key——没填的发不出请求（buildRequest 会报「还没填 key」），不该占「一次最多试 2 个」的名额，也不该出现在给角色看的来源列表里。
  */
 export async function enabledForSearch() {
-    try { return (await readAll()).filter(p => !p.off && (p.keyIn === 'none' || !!p.apiKey)); } catch { return []; }
+    // 保险箱模式：公开缓存里只有 hasKey（key 在保险箱里，搜图时 web-image.js 只把 id 交给保险箱）
+    try { return (await readAll()).filter(p => !p.off && (p.keyIn === 'none' || !!p.apiKey || (inVault() && p.hasKey === true))); } catch { return []; }
 }
 
 /**
@@ -130,6 +167,7 @@ export async function enabledForSearch() {
  * @returns {Promise<{ok: true, thumb: string} | {ok: false, reason: string}>}  reason 不含 key
  */
 export async function testImgSearch(draft, id, { signal } = {}) {
+    if (inVault()) return { ok: false, reason: 'key 加了密码：请点「保存」，在弹出的保险箱框里填 key 并测试' };
     try {
         let d = draft;
         if (id && !(typeof draft?.apiKey === 'string' && draft.apiKey.trim()) && !draft?.clearKey) {
@@ -160,6 +198,11 @@ export async function exportImgSearchForBackup() {
  */
 export async function importImgSearchFromBackup(items) {
     let res = { added: 0, filled: 0, skipped: 0, dropped: 0 };
+    if (inVault()) {
+        // 保险箱模式（第 ② 阶段）：只并入名字 / 模板，key 不恢复（llm-vault.js imgImport 去掉了 apiKey；第 ③ 阶段再对接加密的 key）。没解锁就并不进去
+        try { res = await (await vb()).imgImport(items); emit(); return res; }
+        catch (e) { return { ...res, failed: String(e?.message ?? e) }; }
+    }
     try {
         await mutate(list => {
             const r = planImgSearchImport(items, list, { newId: uid });
