@@ -18,8 +18,12 @@ import { restoreActive, restoreBlocked, importBackupFile, isBackupKey } from './
 import { isPhoneBusy } from './phone/phone-gen.js';                                            // 同上
 import { setSettingsBadge } from './phone/phone.js';                                           // 同上
 import { exportImgSearchForBackup } from './phone/imgsearch-store.js';                         // 同上
-import { exportEndpointsForBackup } from '../llm.js';
+import { exportEndpointsForBackup, backendKind, listEndpoints } from '../llm.js';
 import { buildBackup, endpointsForExport, exportSelfCheck, cleanBackupEndpoints } from '../backup.js';
+// 加密的接口和 key（2026-12-11，只有网页版；见下面「加密的接口和 key」一节）
+import { deriveBackupKey, encryptBackupWithKey, backupKeyProblem, cryptoAvailable, isEncryptedBackup, encryptedHeaderProblem } from '../backup-crypto.js';
+import { selectionForBackup } from '../backup-selection.js';
+import { confirmBox } from './dialog.js';
 import { cleanBackupImgSearch } from '../phone-imgsearch.js';
 import { compressionAvailable, gzipVerified } from '../backup-gzip.js';
 import { dataUrlToBlob, randomToken } from '../bytes.js';
@@ -31,6 +35,7 @@ import {
     mirrorKind, itemsForKey, assignPath, pathKey, stemOf, safeRel, isReservedPath, itemLeak, normalizeManifest, trashPath, withSuffix,
     bundleDue, backoffMs, FAIL_PAUSE, defaultSubName, readmeText, classifyBinary, assembleEntries, imageTypeOfExt, safeStem, fallbackWant,
     MIRROR_FORMAT, ITEM_FORMAT, MIRROR_VERSION, MANIFEST_NAME, README_NAME, NOMEDIA_NAME, TRASH_DIR, BUNDLE_DIR, BUNDLE_NAME, BUNDLE_NAME_PLAIN, LEGACY_BUNDLE_NAMES, QUIET_MS, MAX_WAIT_MS, DAY_MS,
+    KEYS_NAME, keysBackupObject, keysObjectHasKeys,
 } from '../mirror.js';
 
 // ───────────────────────────── 测试钩子、时间 ─────────────────────────────
@@ -433,6 +438,11 @@ async function runNow({ full = false, allowDelete = true, verify = false, ask = 
         }
         if (dirtyMem) { cfg.dirty = true; dirtyMem = false; }
         await maybeBundle();
+        // 加密的接口和 key（只有网页版、设了密码才写；没变就跳过）。失败照镜像的失败处理（退避 / 暂停），但不把刚写好的散文件的键重新排进待写
+        try { await writeKeysFile(); } catch (e) {
+            if (e instanceof Cancelled) throw e;
+            throw Object.assign(e instanceof Error ? e : new Error(String(e)), { failedKeys: [] });
+        }
         fails = 0;
         cfg.lastOkAt = now();
         firstRun = false;
@@ -522,6 +532,232 @@ async function maybeBundle() {
     cfg.dirty = false;
 }
 
+// ───────────────────────────── 加密的接口和 key（2026-12-11，只有网页版） ─────────────────────────────
+//
+// 为什么：镜像是明文、常被网盘同步上云，所以散文件和每日整包里绝不写 key；可用户换浏览器 / 换网址后从文件夹恢复时，想让接口和 key 一起回来。
+// 做法（用户同意的）：设一次密码 → 本机只存一把由密码推导出的【不可导出】钥匙 + 盐 + 迭代次数（backup-crypto.js deriveBackupKey），【不存密码】；
+//   之后跟着镜像的正常节奏，接口 / key / 正在用的模型变了就悄悄用这把钥匙重新加密、写设备子文件夹里的 KEYS_NAME（每次新的随机 IV），不再问；
+//   恢复时输一次密码（现成的 decryptBackup 照文件头里的盐重新推导）。文件格式和「完整备份」的加密容器完全一样。
+// 只在网页版：本地版的 key 在服务端，页面拿不到（exportEndpointsForBackup 不给 apiKey），这一行不显示、不写。
+// 钥匙记录存在小库 smalltalk-backupdest 的 'mirrorkeys'（data-inventory.js STORE_KEYS.mirrorKeys）：不进备份、不进镜像、不在 localStorage。
+//   「断开」/「换一个」文件夹时【留着】：重新连上、开了镜像就接着写（不用再设一遍密码，简单）；「清空所有数据」「不再备份 key」时删掉。
+// 「变没变」：不存明文 key、也不存它的可逆形式——把要加密的内容用一把【这次打开页面时随机生成、不可导出】的 HMAC 钥匙算个摘要，只留在内存里比较。
+//   刷新页面后摘要没了，于是每次打开页面后的第一轮会重写一次这个小文件（简单，代价可以忽略）。
+// 明文（带 key 的对象和它的 JSON）只活在 writeKeysFile 的局部变量里，用完置空；不进日志、不进提示、不挂在任何全局对象上。
+
+const KEYS_KV = 'mirrorkeys';
+let keysRec;              // undefined = 还没读；null = 没设；否则 {key: CryptoKey（不可导出）, salt, iterations}
+let keysDigest = null;    // 上次写进文件的内容的 HMAC（十六进制，只在内存里）
+let hmacKey = null;       // 这次页面会话的随机 HMAC 钥匙（不可导出，只在内存里）
+// 这次页面会话里已经核对过「文件夹里原有那份是不是本机这把钥匙写的」的设备子文件夹句柄（换文件夹 / 接着用别人的子文件夹时 root 会换成新的句柄，就要重新核对）。
+// 为什么要核对：接着用别的设备的子文件夹、或换了文件夹时，那里原有的加密文件可能是别的密码写的、甚至是唯一一份 key 备份（比如恢复时点了「跳过」），
+// 不能一上来就直接盖掉。判断办法：读它的容器头，kdf.salt 和本机钥匙记录的盐一样 = 本机这把写的（直接覆盖）；不一样或读不出头 = 别人的，先挪进「已删除」再写。
+// 盐是设密码时随机生成的 16 字节，两次设密码撞上的概率可以忽略。「已删除」里多一份密文不算泄露。
+let keysCheckedRoot = null;
+
+/** 这个页面能不能用「加密的接口和 key」：网页版 + 有 WebCrypto */
+async function keysCapable() {
+    try { return cryptoAvailable() && await backendKind() === 'direct'; } catch { return false; }
+}
+
+async function loadKeysRec() {
+    if (keysRec !== undefined) return keysRec;
+    let v = null;
+    try { v = await destKv.get(KEYS_KV); } catch (e) { console.warn('读不出加密钥匙的记录', e?.name); }
+    // 读回来的记录不对（不是不可导出的 AES-GCM 钥匙……）就当没设：绝不拿一把来路不明的钥匙去加密
+    if (keysRec === undefined) keysRec = v && !backupKeyProblem(v) ? v : null;
+    return keysRec;
+}
+
+async function digestOf(text) {
+    hmacKey ??= await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, new TextEncoder().encode(text)));
+    return Array.from(sig, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** 要加密的内容（带 key）：接口（endpointsForExport 的形状）、图片搜索接口、正在用的接口 + 模型（selection，同完整备份）。读不到接口列表就抛（这次不写） */
+async function keysPayload() {
+    const endpoints = endpointsForExport(await exportEndpointsForBackup());
+    let imgSearch = [];
+    try { imgSearch = await exportImgSearchForBackup(); } catch { imgSearch = []; }
+    let selection = null;
+    if (endpoints.length) {
+        try {
+            const g = await store.get('global'), phone = await store.get('phone');
+            selection = selectionForBackup({ chat: g?.chatModel, memory: g?.memory?.modelRef, phone: phone?.modelRef }, await listEndpoints(), endpoints);
+        } catch { selection = null; }
+    }
+    return { endpoints, imgSearch, selection };
+}
+
+/**
+ * runNow 每轮跑一次（写完散文件、每日整包之后）：网页版、设了密码、内容变了（或文件不在了）才写。
+ * 设 / 改密码后把 keysDigest 清空，下一轮就一定重写。失败抛出，交给 runNow 的失败处理；摘要没更新，下一轮再写。
+ */
+async function writeKeysFile() {
+    if (!await keysCapable()) return;
+    const rec = await loadKeysRec();
+    if (!rec) return;
+    // 这个子文件夹这次还没核对过（刚打开页面、换了文件夹、接着用了别人的）：不管内容变没变都要走到下面的核对 + 写
+    if (keysCheckedRoot !== root) keysDigest = null;
+    let p = await keysPayload();
+    let text = JSON.stringify([p.endpoints, p.imgSearch, p.selection]);
+    const dg = await digestOf(text);
+    text = null;
+    if (dg === keysDigest && await fileAt(KEYS_NAME)) { p = null; return; }
+    const at = new Date(now());
+    let obj = keysBackupObject({ ...p, now: at });
+    p = null;
+    const hasKeys = keysObjectHasKeys(obj);
+    const secrets = await loadSecrets();
+    let plain = JSON.stringify(obj);
+    const file = await encryptBackupWithKey(plain, rec, { hasKeys, now: at, compress: compressionAvailable() });
+    plain = null;
+    const out = JSON.stringify(file);
+    // 写之前最后一道（同完整备份的导出自检）：必须是只有已知头部 + 密文的容器，头部里搜不到任何 key
+    const why = exportSelfCheck(out, { encrypted: true, hasKeys, secrets, plain: obj });
+    obj = null;
+    if (why) throw Object.assign(new Error(`加密的接口和 key 没通过安全检查（${why}），没有写`), { leak: true });
+    // 这次会话里第一次写这个子文件夹：原有的那份不是本机这把钥匙写的 → 先挪进「已删除」，不直接盖掉（见 keysCheckedRoot 的注释）
+    if (keysCheckedRoot !== root) {
+        const there = await fileAt(KEYS_NAME);
+        if (there && await keysFileSalt(there) !== rec.salt) await trashRel(KEYS_NAME);
+        keysCheckedRoot = root;
+    }
+    await writeRel(KEYS_NAME, 'text', out);
+    // 写的途中用户点了「不再备份 key」或改了密码：这份是旧钥匙加密的，删掉（改了密码的话下一轮用新钥匙重写）
+    if (keysRec !== rec) { await removeRel(KEYS_NAME); keysDigest = null; return; }
+    keysDigest = dg;
+}
+
+/** 一个加密文件头里的盐（读不出 / 不是我们的加密容器 = null）。只读明文头部，不解密 */
+async function keysFileSalt(file) {
+    try {
+        if (file.size > 16 * 1024 * 1024) return null;
+        const o = JSON.parse(await file.text());
+        return isEncryptedBackup(o) && !encryptedHeaderProblem(o) ? o.kdf.salt : null;
+    } catch { return null; }
+}
+
+/** 镜像开着时，设备子文件夹里有没有这个加密文件（本机没设密码时，状态行要如实说「这里有一份别人的」）。只查不问权限 */
+async function keysFileThere() {
+    try { return !!cfg?.on && !!(await ensureRoot({ ask: false })) && !!(await fileAt(KEYS_NAME)); } catch { return false; }
+}
+
+/**
+ * 设 / 改密码的框：两个 type="password" 的框（至少 8 位、两遍一样），确认后在框里推导钥匙（PBKDF2 60 万次，手机上一两秒）。
+ * 返回 deriveBackupKey 的结果（钥匙记录）；取消返回 null。不管怎么关的，两个框都先清空（密码不留在 DOM 里）。
+ */
+function askKeysPassword(changing) {
+    const shell = openShell({ fk: 'mirror-keys-dialog', title: changing ? '改密码' : '设置密码', panelClass: 'bkx-panel', cancelValue: null });
+    const pw = (fk, label) => h('input', { type: 'password', class: 'bkx-pw', 'data-fk': fk, 'aria-label': label, autocomplete: 'new-password', autocapitalize: 'off' });
+    const p1 = pw('mirror-keys-pw1', '密码'), p2 = pw('mirror-keys-pw2', '再输一遍');
+    shell.result.then(() => { p1.value = ''; p2.value = ''; });
+    const err = h('p', { class: 'bkx-error', 'data-fk': 'mirror-keys-error', role: 'alert', hidden: true });
+    const busy = h('p', { class: 'bkx-busy', 'data-fk': 'mirror-keys-busy', 'aria-live': 'polite', hidden: true }, '正在生成钥匙…（手机上可能要一两秒）');
+    const say = t => { err.textContent = t || ''; err.hidden = !t; };
+    const go = async () => {
+        if (shell.busy() || shell.closed()) return;
+        const a = p1.value, b = p2.value;
+        if (!a) return say('请输入密码');
+        if ([...a].length < 8) return say('密码太短：至少 8 位');
+        if (a !== b) return say('两次输入的密码不一样');
+        say('');
+        shell.setBusy(true); busy.hidden = false;
+        await new Promise(r => setTimeout(r, 30));   // 让「正在生成钥匙…」先画出来
+        try { const rec = await deriveBackupKey(a); shell.close(rec); } catch (e) {
+            shell.setBusy(false); busy.hidden = true;
+            say(`没设成：${e instanceof Error && e.name === 'BackupCryptoError' ? e.message : '浏览器的加密功能报错了'}`);
+        }
+    };
+    shell.panel.append(
+        h('div', { class: 'bk-body imp-body' },
+            h('p', { class: 'imp-lead' }, '设了密码后，自动备份会把接口和 key 用这个密码加密后一起存进文件夹；从文件夹恢复时要输这个密码。'),
+            h('p', { class: 'bkx-warn' }, '忘了密码这个文件就解不开（没有任何找回办法），只能重新填 key。密码本身不会保存在任何地方。'),
+            h('div', { class: 'bkx-pwrow' }, h('label', null, h('span', null, '密码'), p1)),
+            h('div', { class: 'bkx-pwrow' }, h('label', null, h('span', null, '再输一遍'), p2)),
+            err, busy),
+        h('div', { class: 'bk-foot' },
+            h('button', { type: 'button', 'data-fk': 'mirror-keys-cancel', onclick: () => { if (!shell.busy()) shell.close(null); } }, '取消'),
+            h('button', { type: 'button', class: 'primary', 'data-fk': 'mirror-keys-ok', onclick: go }, '确定')));
+    shell.overlay.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.isComposing) { e.preventDefault(); go(); } });
+    document.body.append(shell.overlay);
+    p1.focus();
+    return shell.result;
+}
+
+/** 「设置密码」/「改密码」：推导钥匙 → 存本机 → 立刻重写加密文件（在这次点击里，没权限就问） */
+async function setKeysPassword(changing) {
+    if (persist.readOnly || persist.stopped) return void toast(readOnlyText() ?? '这个标签页是只读的', 'error');
+    if (!await keysCapable()) return;
+    const rec = await askKeysPassword(changing);
+    if (!rec) return;
+    try { await destKv.set(KEYS_KV, rec); } catch (e) {
+        console.warn('存不下加密钥匙', e?.name);
+        return void toast('这个浏览器存不下加密钥匙，密码没有设上', 'error');
+    }
+    keysRec = rec;
+    keysDigest = null;   // 下一轮一定重写（改密码 = 用新钥匙重写，旧密码就解不开新文件了）
+    redrawBlocks();
+    toast(changing ? '密码改好了：接口和 key 会用新密码重新加密写进文件夹' : '密码设好了：接口和 key 会加密后跟着自动备份写进文件夹');
+    await runNow({ ask: true });
+}
+
+/** 「不再备份 key」：删掉本机的钥匙，再把文件夹里的加密文件直接删掉（不挪进「已删除」）；删不掉要说文件还在 */
+async function dropKeys() {
+    const yes = await confirmBox(`删掉本机记着的加密钥匙，并删掉文件夹里的「${KEYS_NAME}」。之后自动备份里就不带接口的 key 了（别的文件照旧）。`, { title: '不再备份 key', ok: '删掉', danger: true });
+    if (!yes) return;
+    try { await destKv.del(KEYS_KV); } catch (e) { console.warn('删不掉加密钥匙', e?.name); return void toast('删不掉本机的加密钥匙，什么都没改', 'error'); }
+    keysRec = null;
+    keysDigest = null;
+    redrawBlocks();
+    let why = '';
+    try {
+        if (!await ensureRoot({ ask: true })) why = '没有这个文件夹的读写权限';
+        else { await removeRel(KEYS_NAME); if (await fileAt(KEYS_NAME)) why = '删了但它还在'; }
+    } catch (e) { why = errText(e); }
+    if (why) toast(`本机的钥匙删掉了，但文件夹里的「${KEYS_NAME}」还在（${why}）：可以自己到文件夹里删掉它`, 'error');
+    else toast(`不再备份 key：本机的钥匙和文件夹里的「${KEYS_NAME}」都删掉了`);
+}
+
+/** 镜像状态那块里「接口和 key」那一行（只在网页版画；本地版整块藏着）。异步：要先问后端种类、读钥匙记录 */
+async function renderKeys(el) {
+    if (!el) return;
+    if (!await keysCapable()) { el.hidden = true; el.replaceChildren(); return; }
+    const rec = await loadKeysRec();
+    const ro = persist.readOnly;
+    const roTip = ro ? (readOnlyText() ?? '这个标签页是只读的') : '';
+    el.hidden = false;
+    if (!rec) {
+        // 本机没设密码，但文件夹里已经有一份（别的设备 / 以前设的密码写的）：如实说。点「设置密码」后第一次写会先把它挪进「已删除」
+        const foreign = await keysFileThere();
+        el.replaceChildren(
+            h('div', { class: 'bkd-mirror-line' },
+                h('span', { class: 'bkd-mirror-status', 'data-fk': 'mirror-keys-state' }, foreign ? '这个文件夹里有一份加密的接口和 key（不是这台设备设的密码）' : '接口和 key 没有备份'),
+                h('button', { class: 'btn', 'data-fk': 'mirror-keys-set', disabled: ro, title: roTip, onclick: () => setKeysPassword(false) }, '设置密码')),
+            h('div', { class: 'dim bkx-row-sub', 'data-fk': 'mirror-keys-note' }, '设了密码后，自动备份会把接口和 key 加密后一起存；恢复时要输这个密码。忘了密码这个文件就解不开，只能重新填 key。'));
+    } else {
+        el.replaceChildren(
+            h('div', { class: 'bkd-mirror-line' },
+                h('span', { class: 'bkd-mirror-status', 'data-fk': 'mirror-keys-state' }, '接口和 key 已加密备份'),
+                h('button', { class: 'btn', 'data-fk': 'mirror-keys-change', disabled: ro, title: roTip, onclick: () => setKeysPassword(true) }, '改密码'),
+                h('button', { class: 'btn', 'data-fk': 'mirror-keys-drop', disabled: ro, title: roTip, onclick: () => dropKeys() }, '不再备份 key')));
+    }
+}
+
+/**
+ * 从镜像恢复时（restoreFromMirror）：子文件夹里有加密的接口和 key 就读出来（只读文件、不解密；头部不对 = 当没有）。
+ * 返回加密容器对象（JSON.parse 后的）或 null。
+ */
+async function readKeysFile(sub) {
+    try {
+        const f = await (await sub.getFileHandle(KEYS_NAME)).getFile();
+        if (f.size > 16 * 1024 * 1024) return null;
+        const o = JSON.parse(await f.text());
+        return isEncryptedBackup(o) && !encryptedHeaderProblem(o) ? o : null;
+    } catch { return null; }
+}
+
 // ───────────────────────────── 开 / 关 / 断开 ─────────────────────────────
 
 /** 选好的文件夹里已有的镜像子文件夹：[{name, device}]（读它们的清单；最多看 500 项） */
@@ -553,7 +789,7 @@ function askSub(found, suggested) {
     shell.panel.append(
         h('div', { class: 'bk-body imp-body' },
             h('p', { class: 'imp-lead' }, '数据会按类别拆成一个个文件写进一个子文件夹，改了哪个就只重写哪个。每台设备 / 每个浏览器用自己的子文件夹。'),
-            h('p', { class: 'bkx-warn', 'data-fk': 'mirror-sub-note' }, '镜像里是明文，不含 API key；带 key 的加密备份仍用手动的整体备份。'),
+            h('p', { class: 'bkx-warn', 'data-fk': 'mirror-sub-note' }, '镜像里是明文，不含 API key；带 key 的备份用手动的完整备份（网页版也可以开启后在这里设个密码，把接口和 key 加密后一起存）。'),
             h('div', { class: 'bkx-pwrow' }, h('label', null, h('span', null, '子文件夹'), input)),
             found.length ? h('p', { class: 'dim imp-note' }, '这个文件夹里已经有镜像了（可能是别的设备的）。接着用会往那里写；同一个子文件夹别让两台设备一起写：') : null,
             found.length ? h('div', { class: 'bkd-files' }, ...found.map(f => h('button', { type: 'button', class: 'bkd-file', 'data-fk': 'mirror-adopt', 'data-name': f.name,
@@ -621,9 +857,12 @@ export function stopMirrorNow() {
     cancelReq = true;
     cfg = null;
     destKv.del(DEST_KEY).catch(() => {});
+    // 加密的接口和 key 的钥匙也删掉（文件夹里的加密文件不动：同「文件夹内容一个不动」）
+    keysRec = null; keysDigest = null;
+    destKv.del(KEYS_KV).catch(() => {});
 }
 
-/** 「断开」/「换一个」文件夹（ui/backup-dest.js）：镜像关掉，只留设备标识 */
+/** 「断开」/「换一个」文件夹（ui/backup-dest.js）：镜像关掉，只留设备标识。加密的接口和 key 的钥匙（'mirrorkeys'）留着：重新连上、开了镜像就接着写 */
 export async function mirrorDirForgotten() {
     if (stopped) { try { await destKv.del(DEST_KEY); } catch { /* 无所谓 */ } return; }
     await loadCfg();
@@ -684,7 +923,9 @@ function renderStatus(block) {
     if (sub) sub.textContent = cfg?.sub ? `写到子文件夹「${cfg.sub}」` : '';
 }
 
-function redrawBlocks() { for (const el of document.querySelectorAll('[data-fk="mirror-block"]')) renderStatus(el); }
+function redrawBlocks() {
+    for (const el of document.querySelectorAll('[data-fk="mirror-block"]')) { renderStatus(el); renderKeys(el.querySelector('[data-fk="mirror-keys"]')); }
+}
 
 /**
  * 「自动散装备份所有」那一行下面（连着文件夹时）的镜像状态（2026-12-09：没有开关了，选了文件夹就开、断开就关）：
@@ -707,7 +948,10 @@ export function mirrorBlock() {
                 h('button', { class: 'btn', 'data-fk': 'mirror-resume', hidden: true, onclick: async () => { await runNow({ full: true, ask: true }); } }, '继续'),
                 h('button', { class: 'btn', 'data-fk': 'mirror-reconcile', disabled: ro, title: roTip || '把所有数据和文件夹里的文件对一遍：缺的补上、变了的重写、删了的挪进「已删除」',
                     onclick: async () => { await runNow({ full: true, verify: true, ask: true }); } }, '现在对账一遍'),
-                h('button', { class: 'btn', 'data-fk': 'mirror-cancel', hidden: true, onclick: () => { cancelReq = true; } }, '取消'))));
+                h('button', { class: 'btn', 'data-fk': 'mirror-cancel', hidden: true, onclick: () => { cancelReq = true; } }, '取消')),
+            // 加密的接口和 key（2026-12-11，只有网页版；renderKeys 异步填）
+            h('div', { 'data-fk': 'mirror-keys', hidden: true })));
+    renderKeys(block.querySelector('[data-fk="mirror-keys"]'));
     loadCfg().then(() => {
         if (cfg?.on && status.state === 'off') status = { ...status, state: 'pending' };
         renderStatus(block);
@@ -724,7 +968,7 @@ const MAX_JSON_BYTES = 512 * 1024 * 1024;
 async function walk(dir, prefix = '', out = []) {
     for await (const [name, entry] of dir.entries()) {
         const rel = prefix + name;
-        if (!prefix && (name === TRASH_DIR || name === BUNDLE_DIR || name === MANIFEST_NAME || name === README_NAME || name === NOMEDIA_NAME)) continue;
+        if (!prefix && (name === TRASH_DIR || name === BUNDLE_DIR || name === MANIFEST_NAME || name === README_NAME || name === NOMEDIA_NAME || name === KEYS_NAME)) continue;
         if (entry.kind === 'directory') await walk(entry, rel + '/', out);
         else if (!name.endsWith('.crswap')) { try { out.push({ rel, file: await entry.getFile() }); } catch { /* 读不了的文件跳过 */ } }
     }
@@ -837,15 +1081,18 @@ export async function readMirror(sub, onProgress) {
 export async function restoreFromMirror(sub) {
     const why = restoreBlocked();
     if (why) return void toast(why, 'error');
-    const keyNote = '镜像里没有 API key：接口和图片搜索接口的 key 要到「接口」页重新填';
+    // 加密的接口和 key（2026-12-11）：有就交给 importBackupFile，主体恢复完后问一次密码（可以跳过）；没有 / 跳过了才说「key 要重新填」
+    const keysFile = await readKeysFile(sub);
+    const keyNote = keysFile ? '没有输密码解开「接口和key（加密）」：接口和图片搜索接口的 key 要到「接口」页重新填'
+        : '镜像里没有 API key：接口和图片搜索接口的 key 要到「接口」页重新填';
     let r = null;
     try { r = await readMirror(sub); } catch (e) { console.warn('读镜像失败', e?.name, e?.message); r = null; }
     if (r?.ok) {
         const file = new File([r.text], 'juttu-备份-镜像.json', { type: 'application/json' });
         r.text = null;
-        const notes = [keyNote, ...(r.skipped.length ? [`镜像里有 ${r.skipped.length} 个文件读不出来或缺了，跳过了：${r.skipped.slice(0, 5).join('；')}${r.skipped.length > 5 ? '……' : ''}`] : [])];
+        const notes = r.skipped.length ? [`镜像里有 ${r.skipped.length} 个文件读不出来或缺了，跳过了：${r.skipped.slice(0, 5).join('；')}${r.skipped.length > 5 ? '……' : ''}`] : [];
         if (r.skipped.length) console.warn('从镜像恢复时跳过：', r.skipped);
-        await importBackupFile(file, { media: r.media, notes });
+        await importBackupFile(file, { media: r.media, notes, keyNotes: [keyNote], keysFile });
         return;
     }
     // 散文件读不出一份像样的备份：用子文件夹里的每日整包
@@ -856,5 +1103,5 @@ export async function restoreFromMirror(sub) {
     } catch { /* 没有整体备份文件夹 */ }
     if (!bundle) return void toast(`「${sub.name}」里没有读得出来的镜像文件，也没有每日整包，什么都没有恢复`, 'error');
     toast(`「${sub.name}」的散文件读不出来，改用每日整包恢复`);
-    await importBackupFile(bundle, { media: r?.media ?? null, notes: [keyNote, '这次用的是镜像里的每日整包（不是最新的散文件）'] });
+    await importBackupFile(bundle, { media: r?.media ?? null, notes: ['这次用的是镜像里的每日整包（不是最新的散文件）'], keyNotes: [keyNote], keysFile });
 }

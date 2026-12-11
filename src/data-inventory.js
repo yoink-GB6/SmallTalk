@@ -509,6 +509,16 @@ export const STORE_KEYS = {
         how: '这台设备的当前选择 / 状态：不进备份、不进镜像自身、恢复时不动、空浏览器 = 镜像没开。和 backupDir 放在同一个小库（只读标签页也能读；不进提醒备份的数据指纹）。'
             + '断开 / 换文件夹时只留 device；「清空所有数据」时整条删掉（文件夹里的镜像文件不动）。不发给模型，前端卡和脚本碰不到',
     },
+    mirrorKeys: {
+        key: 'idb:smalltalk-backupdest/mirrorkeys', what: '镜像里「接口和key（加密）.json」用的加密钥匙（2026-12-11，只有网页版，types.js「镜像文件夹」）：{key: CryptoKey（AES-GCM 256，'
+            + 'extractable: false，只能加密）, salt: 推导时的 16 字节盐（base64）, iterations: 600000}。由用户设的密码经 PBKDF2 推导；【不存密码】，钥匙的原始字节页面也读不出来',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '这台设备的状态：不进备份、不进镜像（镜像里只有用它加密出的文件，恢复时靠密码 + 文件头里的盐重新推导，用不到这把钥匙）、恢复时不动、空浏览器 = 没设密码。'
+            + '设 / 改密码时写；「不再备份 key」「清空所有数据」时删；断开 / 换文件夹时留着（重新连上、开了镜像接着用）。读回来不是不可导出的 AES-GCM 钥匙就当没设（backup-crypto.js backupKeyProblem）。'
+            + '不发给模型；沙箱里的前端卡和脚本碰不到这个库。注意：不可导出 ≠ 只能加密——AES-GCM 有 encrypt 权限又能自选 IV 就能还原密钥流，'
+            + '所以拿到这条记录的同源代码（本页面、直通模式的卡）能解开用它加密过的所有文件版本（含网盘历史版本）；这些代码本来就读得到当前明文 key，多暴露的只是旧版本里已经删掉的 key。'
+            + '它拿不到密码，也解不开完整备份导出的加密文件（盐不同）',
+    },
     ideasCache: {
         key: 'ideasCache', what: '手机 Ideas 公开条目的本机缓存（2026-12-08）：{version: 1, fullAt, items: [{id, content, author, tags, likes, createdAt, updatedAt}]}。进入应用先画它、再后台增量同步（只问新增 / 改过 / 被删的）；单独一个键，不在 global 里',
         kind: 'pointer', backup: 'no', restore: 'none', fresh: 'none', export: null,

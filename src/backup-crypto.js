@@ -168,16 +168,74 @@ export async function encryptBackup(plainText, password, { hasKeys, now = new Da
     if (typeof password !== 'string' || !password) throw new BackupCryptoError('password', '没有设置密码');
     if (typeof hasKeys !== 'boolean') throw new BackupCryptoError('failed', 'hasKeys 必须是 true / false');
     if (!Number.isInteger(iterations) || iterations < MIN_KDF_ITERATIONS || iterations > MAX_KDF_ITERATIONS) throw new BackupCryptoError('failed', '迭代次数不在允许范围内');
+    subtle();
+    const salt = globalThis.crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+    const key = await deriveKey(password, salt, iterations, 'encrypt');
+    return seal(plainText, key, bytesToBase64(salt), iterations, { hasKeys, now, compress });
+}
+
+// ───────────────────────────── 预先推导好的钥匙（镜像文件夹里的「接口和key（加密）.json」，2026-12-11） ─────────────────────────────
+//
+// 自动备份要「设一次密码、之后每次悄悄加密、不再问」，又不能把密码存下来。做法：设密码时用 密码 + 随机盐 跑一次同样的 PBKDF2（同样 600000 次），
+// 得到一把【不可导出】（extractable: false）、只能用来加密的 AES-GCM CryptoKey，连同盐和迭代次数存在本机（ui/mirror.js，小库 smalltalk-backupdest）。
+// 之后每次用这把钥匙加密、每次新的随机 IV；容器头里写的是【当初推导用的那个盐】——所以写出来的文件和 encryptBackup 的一模一样，
+// 恢复时现成的 decryptBackup(文件, 密码) 照头里的盐重新推导就能解开（恢复只需要密码 + 文件）。
+// 同一把钥匙加密很多次是 AES-GCM 的正常用法：只要 IV 每次随机不重复（12 字节随机 IV，按 NIST 的建议这样用到 2^32 次以内都安全，自动备份远到不了）。
+// 不可导出只是拿不到钥匙的原始字节，【不等于只能加密】：AES-GCM 是计数器模式，有 encrypt 权限又能自选 IV，就能还原出任意 IV 的密钥流，
+// 从而解开这把钥匙加密过的所有文件版本（包括网盘里留着的历史版本）。所以拿到这条钥匙记录的同源代码（本页面、直通模式的卡；沙箱里的卡碰不到这个库）
+// 能解开这些文件——但这些代码本来就读得到当前的明文 key，实际多暴露的只是「旧版本里、后来已经删掉的 key」。
+// 它拿不到密码（PBKDF2 单向），也解不开「完整备份」导出的加密文件（那些每次用新盐重新推导，钥匙不同）。
+
+/**
+ * 密码 → 预先推导好的加密钥匙（只能加密，不可导出）。
+ * @param {string} password
+ * @param {{iterations?: number}} [o]   iterations 只给测试改小（默认 600000）
+ * @returns {Promise<{key: CryptoKey, salt: string, iterations: number}>}  salt 是 16 字节的 base64
+ */
+export async function deriveBackupKey(password, { iterations = KDF_ITERATIONS } = {}) {
+    if (typeof password !== 'string' || !password) throw new BackupCryptoError('password', '没有设置密码');
+    if (!Number.isInteger(iterations) || iterations < MIN_KDF_ITERATIONS || iterations > MAX_KDF_ITERATIONS) throw new BackupCryptoError('failed', '迭代次数不在允许范围内');
+    subtle();
+    const salt = globalThis.crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+    return { key: await deriveKey(password, salt, iterations, 'encrypt'), salt: bytesToBase64(salt), iterations };
+}
+
+/** 存在本机的钥匙记录看着对不对（读回来时用：坏了就当没设密码，不拿它去加密） */
+export function backupKeyProblem(rec) {
+    if (!isObj(rec)) return '不是对象';
+    const k = rec.key;
+    if (typeof CryptoKey === 'undefined' || !(k instanceof CryptoKey)) return '不是 CryptoKey';
+    if (k.extractable !== false) return '钥匙是可导出的（我们不会这样存）';
+    if (k.algorithm?.name !== 'AES-GCM' || k.algorithm?.length !== 256 || !k.usages.includes('encrypt')) return '钥匙的算法不对';
+    if (!b64Len(rec.salt, SALT_BYTES)) return '盐的格式不对';
+    if (!Number.isInteger(rec.iterations) || rec.iterations < MIN_KDF_ITERATIONS || rec.iterations > MAX_KDF_ITERATIONS) return '迭代次数不对';
+    return null;
+}
+
+/**
+ * 用预先推导好的钥匙加密（每次新随机 IV）。写出的容器和 encryptBackup 同形，decryptBackup(文件, 当初的密码) 能解开。
+ * @param {string} plainText
+ * @param {{key: CryptoKey, salt: string, iterations: number}} rec   deriveBackupKey 的结果
+ * @param {{hasKeys: boolean, now?: Date, compress?: boolean}} opts  同 encryptBackup
+ */
+export async function encryptBackupWithKey(plainText, rec, { hasKeys, now = new Date(), compress = false } = {}) {
+    if (typeof plainText !== 'string') throw new BackupCryptoError('failed', '要加密的内容不是文字');
+    if (typeof hasKeys !== 'boolean') throw new BackupCryptoError('failed', 'hasKeys 必须是 true / false');
+    if (backupKeyProblem(rec)) throw new BackupCryptoError('failed', '本机存的加密钥匙不对，请重新设置密码');
+    subtle();
+    return seal(plainText, rec.key, rec.salt, rec.iterations, { hasKeys, now, compress });
+}
+
+/** 两种加密入口共用的后半段：拼头部（盐是推导钥匙时用的那个）、可选 gzip、AES-GCM（新随机 IV，头部做 AAD） */
+async function seal(plainText, key, saltB64, iterations, { hasKeys, now, compress }) {
     const s = subtle();
     const gz = compress && compressionAvailable();
-    const salt = globalThis.crypto.getRandomValues(new Uint8Array(SALT_BYTES));
     const iv = globalThis.crypto.getRandomValues(new Uint8Array(IV_BYTES));
     const head = {
         format: ENCRYPTED_FORMAT, version: gz ? ENCRYPTED_VERSION_GZIP : ENCRYPTED_VERSION_PLAIN, exportedAt: now.toISOString(), hasKeys,
-        kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations, salt: bytesToBase64(salt) },
+        kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations, salt: saltB64 },
         cipher: { name: 'AES-GCM', iv: bytesToBase64(iv) },
     };
-    const key = await deriveKey(password, salt, iterations, 'encrypt');
     let body;
     try { body = gz ? await gzipText(plainText) : new TextEncoder().encode(plainText); } catch {
         throw new BackupCryptoError('failed', '压缩失败（浏览器的压缩功能报错了）');

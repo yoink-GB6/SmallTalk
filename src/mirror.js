@@ -13,8 +13,8 @@ import { globalForBackup } from './backup.js';
 import { sanitizePreset, isSensitivePresetField } from './preset-sanitize.js';
 import { safeFileName } from './card-export.js';
 import { fnv1a } from './backup-remind.js';
-import { cleanBackupEndpoints } from './backup.js';
-import { cleanBackupImgSearch } from './phone-imgsearch.js';
+import { cleanBackupEndpoints, BACKUP_FORMAT, BACKUP_VERSION } from './backup.js';
+import { cleanBackupImgSearch, sameShape } from './phone-imgsearch.js';
 
 export const MIRROR_FORMAT = 'smalltalk-mirror';
 export const ITEM_FORMAT = 'smalltalk-mirror-item';
@@ -408,8 +408,67 @@ export function normalizeManifest(raw, { device = '', name = '' } = {}) {
     return out;
 }
 
-/** 镜像自己管的、不会是某个条目的路径（清单、说明、整体备份、已删除） */
-export const isReservedPath = p => p === MANIFEST_NAME || p === README_NAME || p === NOMEDIA_NAME || p.startsWith(TRASH_DIR + '/') || p.startsWith(BUNDLE_DIR + '/');
+/** 镜像自己管的、不会是某个条目的路径（清单、说明、加密的接口和 key、整体备份、已删除） */
+export const isReservedPath = p => p === MANIFEST_NAME || p === README_NAME || p === NOMEDIA_NAME || p === KEYS_NAME || p.startsWith(TRASH_DIR + '/') || p.startsWith(BUNDLE_DIR + '/');
+
+// ───────────────────────────── 加密的接口和 key（2026-12-11，只有网页版） ─────────────────────────────
+//
+// 镜像本身是明文、绝不含 key。设了密码之后，设备子文件夹根上多一个固定名字的文件 KEYS_NAME：一个加密备份容器（和「完整备份」加密时同一种格式，
+// backup-crypto.js encryptBackupWithKey），里面是一份【只有接口的】普通备份对象（keysBackupObject）。
+// 它是保留路径（isReservedPath）：不进清单、对账不碰它、恢复扫散文件时跳过；只由 ui/mirror.js 自己写 / 删。
+// 恰好是一份合法的加密备份：就算拿到别处，「从备份恢复」选它、输密码也能恢复（只恢复接口）。
+
+export const KEYS_NAME = '接口和key（加密）.json';
+
+/**
+ * 要加密进 KEYS_NAME 的那份备份对象：普通备份的形状（format / version / exportedAt / cards: []），只带
+ * endpoints（带 key，endpointsForExport 的形状）、imgSearch（带 key）、selection（正在用的接口 + 模型，不含 key）。没有的不写。
+ * 恢复时 parseBackup(明文, {fromEncrypted: true}) 原样校验它（只有从加密容器里出来的才保留 apiKey）。
+ * @param {{endpoints?: Object[], imgSearch?: Object[], selection?: Object|null, now: Date}} o
+ */
+export function keysBackupObject({ endpoints = [], imgSearch = [], selection = null, now }) {
+    return {
+        format: BACKUP_FORMAT, version: BACKUP_VERSION, exportedAt: now.toISOString(), cards: [],
+        ...(endpoints.length ? { endpoints } : {}), ...(imgSearch.length ? { imgSearch } : {}), ...(selection ? { selection } : {}),
+    };
+}
+
+/**
+ * 恢复时把加密文件里的 key 并进主体（镜像散文件 / 每日整包拼出的备份）。纯函数，不改入参。
+ * 为什么不整份替换：加密文件和散文件不一定一样新（加密文件写失败过、或是别的设备 / 更早写的），整份换成加密文件里的会丢掉主体里新加的接口。
+ * 规则：
+ *   · 接口：主体里的条目全部留着（顺序不变）。加密文件里【带 key】的条目按地址（已规范化的 baseUrl）找主体里同地址、还没有 key 的条目，
+ *     同地址多条时按顺序一一对应（和 backup.js planEndpointImport 的「同地址多条」同一个思路）；主体里根本没有这个地址的 → 这条追加进来；
+ *     主体里有这个地址但都已配上了（加密文件里同地址的条目比主体多）→ 不追加（主体更新、多出来的多半是后来删掉的）。加密文件里不带 key 的条目不用（主体里已有它的信息）。
+ *   · 图片搜索接口：同理，判重用 phone-imgsearch.js sameShape（地址模板、key 放法、请求头、位置）。
+ *   · selection：主体有就用主体的，没有才用加密文件里的。
+ * 两边都要是 parseBackup 清洗过的（主体是明文来源：本来就没有 apiKey；加密文件是 fromEncrypted：保留 apiKey）。
+ * @param {{endpoints?: Object[], imgSearch?: Object[], selection?: Object}} main
+ * @param {{endpoints?: Object[], imgSearch?: Object[], selection?: Object}} keys
+ * @returns {{endpoints: Object[], imgSearch: Object[], selection: Object|null}}
+ */
+export function mergeKeysBackup(main, keys) {
+    const fill = (mainList, keyList, same) => {
+        const out = (Array.isArray(mainList) ? mainList : []).map(e => ({ ...e }));
+        const used = new Set();
+        for (const k of Array.isArray(keyList) ? keyList : []) {
+            if (!isObj(k) || typeof k.apiKey !== 'string' || !k.apiKey) continue;
+            const matches = out.filter(e => same(e, k));
+            if (!matches.length) { out.push({ ...k }); used.add(out[out.length - 1]); continue; }
+            const slot = matches.find(e => !used.has(e) && !e.apiKey);
+            if (slot) { slot.apiKey = k.apiKey; used.add(slot); }
+        }
+        return out;
+    };
+    return {
+        endpoints: fill(main?.endpoints, keys?.endpoints, (a, b) => a.baseUrl === b.baseUrl),
+        imgSearch: fill(main?.imgSearch, keys?.imgSearch, sameShape),
+        selection: main?.selection ?? keys?.selection ?? null,
+    };
+}
+
+/** 那份对象里有没有 key（写进加密容器的明文头 hasKeys，只用于提示） */
+export const keysObjectHasKeys = o => [...(o.endpoints ?? []), ...(o.imgSearch ?? [])].some(e => typeof e?.apiKey === 'string' && e.apiKey);
 
 /** 「已删除」里的路径：已删除/<本地日期 YYYY-MM-DD>/<原路径> */
 export function trashPath(path, now) {
@@ -445,6 +504,7 @@ export function readmeText(name) {
         '· 「整体备份」文件夹里是每天最多更新一次的一整份备份（.json.gz，带上一份），不含音乐和书。',
         '· .smalltalk-mirror.json 是清单（记着哪个文件对应哪条数据），请不要改它。',
         '· .nomedia 是个空文件，告诉安卓别把这里的图片收进相册，请不要删它。在相册里删图等于删掉镜像里的文件（下次对账会补回来，但最好别删）。',
+        `· 「${KEYS_NAME}」只在网页版设了密码后才有：接口和 key 用那个密码加密后存在这里，恢复时要输密码；忘了密码它就解不开，只能重新填 key。`,
         '· 每台设备 / 每个浏览器用自己的子文件夹；别让两台设备往同一个子文件夹里写。',
         '',
     ].join('\r\n');

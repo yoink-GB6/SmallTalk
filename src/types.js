@@ -1364,6 +1364,8 @@ export {};
 //     （改名在写之前：写失败时固定名字那份暂时没有，但它就在「上一份」里，下次成功备份照常补上。）
 //   · 被拒 / 文件夹没了 / 写失败 → 提示原因（destErrorText，不带 key / 密码）并【退回普通下载】（带日期的名字），算备份成功（更新 backupState）。
 //   · 成功：提示「已存到 <文件夹名>/<文件名>（大小）」，照旧更新 smalltalk.backupState、smalltalk.backupPrefs（完整备份才记选择，规则不变）。
+//   · 没连文件夹时那一行也有「从文件夹恢复」（2026-12-11）：showDirectoryPicker({mode: 'read'}) 临时选一个文件夹，【不保存句柄、不开镜像、不写任何东西】，
+//     接着走下面同一个列表和恢复流程（ui/backup-dest.js pickDirForRestore → restoreFromDir(句柄)）。测试钩子 pickRead（没有就用 pick）。
 //   · 从备份文件夹恢复：要读权限（没有就问）→ 列出名字以 smalltalk-备份 开头的 .json / .json.gz / .zip（带日期的下载文件、上一份都算；recognizeBackupName），
 //     新的在前，每行名字、修改时间、大小 → 选一个 → getFile() 得到的 File 交给 importBackupFile（现有恢复流程一步不改）。只读标签页按钮是灰的（恢复照旧不行），备份照常可以。
 //
@@ -1428,6 +1430,25 @@ export {};
 //   读坏的文件跳过并写进摘要；摘要里提醒接口的 key 要重新填。散文件读不出一份像样的备份时退回子文件夹里的每日整包。
 // 本机状态（当前选择，不进备份、不进镜像自身）：小库 'smalltalk-backupdest' 的键 'mirror' = {device, on?, sub?, lastOkAt?, lastBundleAt?, dirty?}（data-inventory.js STORE_KEYS.mirrorState）。
 //   断开 / 换文件夹 = 只留 device；「清空所有数据」= 整条删。
+// 加密的接口和 key（2026-12-11，【只有网页版】；本地版的 key 在服务端、页面拿不到，这一块不显示不写）：
+//   · 镜像开着时状态那块多一行：没设 →「接口和 key 没有备份」+「设置密码」；设了 →「接口和 key 已加密备份」+「改密码」「不再备份 key」。
+//     密码框是页内弹框（两个 type="password"，至少 8 位、两遍一样）。
+//   · 设密码：密码 + 随机 16 字节盐 → PBKDF2-SHA-256 600000 次（和完整备份同参数）→ AES-GCM 256 的 CryptoKey，extractable: false、usages 只有 encrypt。
+//     注意这【不等于】拿到它只能加密：AES-GCM 有 encrypt 权限又能自选 IV 就能还原密钥流，拿到这条记录的同源代码（本页面、直通模式的卡）能解开它写过的所有文件版本
+//     （含网盘历史版本）；这些代码本来就读得到当前明文 key，多暴露的只是旧版本里已删掉的 key。拿不到密码，也解不开完整备份导出的加密文件（盐不同）。
+//     本机只存 {key, salt, iterations}（小库 'smalltalk-backupdest' 的键 'mirrorkeys'，data-inventory.js STORE_KEYS.mirrorKeys），【不存密码】。
+//     读回来不是这样一把钥匙（backup-crypto.js backupKeyProblem）就当没设。
+//   · 文件：设备子文件夹根上固定名字的「接口和key（加密）.json」（mirror.js KEYS_NAME，保留路径：不进清单、对账不碰、恢复扫散文件时跳过）。
+//     内容 = EncryptedBackupFile（同「备份文件」那一节，version 1 / 2，backup-crypto.js encryptBackupWithKey：每次新的随机 IV，kdf.salt = 推导钥匙时的那个盐），
+//     解出来是一份普通备份对象 {format: 'smalltalk-backup', version: 1, exportedAt, cards: [], endpoints?（带 apiKey）, imgSearch?（带 apiKey）, selection?}
+//     （mirror.js keysBackupObject）。所以现成的 decryptBackup(文件, 密码) 就能解开；拿到别处走「从备份恢复」也行（只恢复接口）。
+//   · 什么时候写：镜像每轮（runNow，在散文件、每日整包之后）比一次——要加密的内容用一把本次页面会话随机生成、不可导出的 HMAC 钥匙算摘要，只存在内存；
+//     和上次写的不同、或文件不在了才写；设 / 改密码时清空摘要并马上跑一轮。刷新后第一轮总会重写一次。写之前过 exportSelfCheck（加密容器、头部搜不到 key）。
+//     写失败按镜像的失败处理（退避 / 暂停），不影响别的文件。每日整包和别的镜像文件照旧不含 key。
+//   · 「不再备份 key」：删本机钥匙 + 直接删掉文件夹里的那个文件（不挪进「已删除」）；删不掉就提示文件还在。断开 / 换文件夹时钥匙留着；「清空所有数据」时删钥匙（文件夹不动）。
+//   · 恢复：从镜像恢复（restoreFromMirror，含没连文件夹时临时选的文件夹）时子文件夹里有这个文件 → importBackupFile 主体恢复完后问一次密码（「跳过」= 不带 key）；
+//     密码对了，用解出来的 endpoints / imgSearch / selection 代替主体里不带 key 的那份，走现成的 importEndpoints / importImgSearchFromBackup / applyBackupSelection。
+//     密码错留在框里重输（WRONG_PASSWORD）。
 // 提醒备份：镜像开着且 7 天内成功写过 → 不出「已经 N 天没备份了」。
 // 测试钩子：globalThis.__smalltalkTestMirror = {quietMs?, maxMs?, dayMs?, now?: () => number, failWrite?: string}；ui/mirror.js mirrorDebug() 给出状态和写过的文件。
 //

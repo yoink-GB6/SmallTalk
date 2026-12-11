@@ -282,7 +282,7 @@ export function cleanBackupImgSearch(raw, { allowKeys = false } = {}) {
 
 const FROM_BACKUP = '（来自备份）';
 /** 判重：同一个地址模板 + 同一个 key 放法 + 同一个请求头 + 同一个位置 = 同一条（名字、开关、key、「擅长什么」不看） */
-const sameShape = (a, b) => a.url === b.url && a.keyIn === b.keyIn && (a.headerName ?? '') === (b.headerName ?? '') && (a.keyPrefix ?? '') === (b.keyPrefix ?? '') && a.path === b.path;
+export const sameShape = (a, b) => a.url === b.url && a.keyIn === b.keyIn && (a.headerName ?? '') === (b.headerName ?? '') && (a.keyPrefix ?? '') === (b.keyPrefix ?? '') && a.path === b.path;
 
 /**
  * 恢复：备份里的各条怎么并进本机（纯函数）。和模型接口一样是「内容，并集」：

@@ -19,7 +19,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { DIST, PAGE_FILES, PAGE_DIRS, assertInsideDist, copyWhitelist, countFiles } from './pack-common.mjs';
+import { ROOT, DIST, PAGE_FILES, PAGE_DIRS, assertInsideDist, copyWhitelist, countFiles } from './pack-common.mjs';
 import { writeSw } from './sw-build.mjs';
 
 // 输出目录：默认 dist/web；--out 可以换（相对当前目录解析）。下面第 1 步会先断言它在 dist/ 里再清空
@@ -39,6 +39,10 @@ copyWhitelist(OUT, {
   dirs: PAGE_DIRS,
   filter: (rel) => !rel.toLowerCase().endsWith('.md') || rel === 'vendor/README.md',
 });
+
+// 通行密钥（WebAuthn + PRF）探测用的试验页：自包含、不读写应用数据，只在网页版里发布（压缩包版不带）。
+// 放在 sw.js 清单生成之前复制，所以它也会进离线缓存清单（不改离线缓存脚本本身）。
+fs.copyFileSync(path.join(ROOT, 'passkey-probe.html'), path.join(OUT, 'passkey-probe.html'));
 
 // 第 3 步：_headers（Cloudflare Pages 的格式：一行路径，下面缩进的若干行"头: 值"）。
 // 为什么要它：前端卡跑在 sandbox iframe 里（没有 allow-same-origin），origin 是 null。Font Awesome 的 @font-face

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>通行密钥 PRF 探测（试验页）</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --fg:#222; --dim:#666; --line:#ccc; --btn:#e8eefc; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#16181d; --fg:#e6e6e6; --dim:#9aa; --line:#3a3d44; --btn:#27324d; } }
+  body { margin:0; padding:14px; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui,sans-serif; max-width:720px; margin-inline:auto; }
+  h1 { font-size:18px; margin:0 0 8px; }
+  h2 { font-size:15px; margin:18px 0 6px; }
+  .dim { color:var(--dim); font-size:13px; }
+  pre { white-space:pre-wrap; word-break:break-all; border:1px solid var(--line); border-radius:6px; padding:8px; margin:6px 0; font:13px/1.45 ui-monospace,monospace; }
+  input[type=text] { width:100%; box-sizing:border-box; padding:10px; font-size:16px; border:1px solid var(--line); border-radius:6px; background:transparent; color:inherit; }
+  button { display:block; width:100%; min-height:46px; margin:8px 0; font-size:16px; border:1px solid var(--line); border-radius:8px; background:var(--btn); color:inherit; }
+  textarea { width:100%; box-sizing:border-box; height:220px; font:13px/1.45 ui-monospace,monospace; background:transparent; color:inherit; border:1px solid var(--line); border-radius:6px; padding:8px; }
+  label { display:block; margin:8px 0; }
+</style>
+</head>
+<body>
+<h1>通行密钥 PRF 探测（试验页）</h1>
+<p class="dim">这是试验页，不会读写 Juttu 的任何数据，也不会显示原始密钥。它只在本页自己的 localStorage 里存两个键（juttu.probe.cred、juttu.probe.fp）。</p>
+
+<h2>环境</h2>
+<pre id="env">检测中……</pre>
+
+<h2>RP ID</h2>
+<input type="text" id="rpid" autocapitalize="off" autocorrect="off" spellcheck="false">
+<p class="dim">默认是当前主机名。填主域名（比如 yoink-gb6.online）可以测两个子域名能不能共用一把通行密钥。</p>
+<label><input type="checkbox" id="platform"> 只用本机（platform）认证器</label>
+
+<button id="b1">1. 创建通行密钥</button>
+<button id="b2">2. 验证并取密钥</button>
+<button id="b3">3. 在隔离小页面里试一次</button>
+
+<h2>结果汇总</h2>
+<textarea id="log" readonly></textarea>
+<button id="copy">复制</button>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const K_CRED = 'juttu.probe.cred', K_FP = 'juttu.probe.fp';
+  // 固定盐：同一把通行密钥每次应得到同一个 PRF 结果
+  const SALT = new Uint8Array([74,117,116,116,117,45,112,114,111,98,101,45,115,97,108,116,45,118,49,45,48,48,48,48,48,48,48,48,48,48,48,49]);
+
+  const logEl = $('log');
+  function log(s) {
+    const t = new Date().toTimeString().slice(0, 8);
+    logEl.value += (logEl.value ? '\n' : '') + '[' + t + '] ' + s;
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  function errText(e) { return (e && e.name || 'Error') + ': ' + (e && e.message || String(e)); }
+  function b64u(buf) {
+    const b = new Uint8Array(buf); let s = '';
+    for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function unb64u(s) {
+    s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
+    const bin = atob(s), b = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+    return b;
+  }
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { log('localStorage 写入失败：' + errText(e)); return false; } }
+  function rnd(n) { const b = new Uint8Array(n); crypto.getRandomValues(b); return b; }
+  function rpId() { return $('rpid').value.trim() || location.hostname; }
+  function jsonSafe(o) {
+    try { return JSON.stringify(o, (k, v) => v instanceof ArrayBuffer ? '[ArrayBuffer ' + v.byteLength + ']' : v); } catch (e) { return String(o); }
+  }
+
+  $('rpid').value = location.hostname;
+
+  // ---- 环境 ----
+  (async function env() {
+    const lines = [];
+    try {
+      lines.push('origin: ' + location.origin);
+      lines.push('isSecureContext: ' + window.isSecureContext);
+      const has = typeof window.PublicKeyCredential !== 'undefined';
+      lines.push('PublicKeyCredential: ' + (has ? '有' : '没有'));
+      if (has) {
+        try {
+          lines.push('isUserVerifyingPlatformAuthenticatorAvailable: ' +
+            (PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable
+              ? await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() : '(方法不存在)'));
+        } catch (e) { lines.push('isUVPAA 出错：' + errText(e)); }
+        try {
+          if (PublicKeyCredential.getClientCapabilities) {
+            const caps = await PublicKeyCredential.getClientCapabilities();
+            const keys = Object.keys(caps || {});
+            const rel = keys.filter((k) => /prf|passkey|hybrid|conditional|userVerifying|largeBlob|related/i.test(k));
+            lines.push('getClientCapabilities（相关项）：');
+            (rel.length ? rel : keys).forEach((k) => lines.push('  ' + k + ': ' + caps[k]));
+          } else lines.push('getClientCapabilities: (方法不存在)');
+        } catch (e) { lines.push('getClientCapabilities 出错：' + errText(e)); }
+      }
+      lines.push('userAgent: ' + navigator.userAgent);
+    } catch (e) { lines.push('环境检测出错：' + errText(e)); }
+    $('env').textContent = lines.join('\n');
+    log('环境\n' + lines.join('\n'));
+  })();
+
+  // ---- 1 创建 ----
+  $('b1').onclick = async function () {
+    log('--- 创建通行密钥 --- RP ID = ' + rpId());
+    try {
+      if (!navigator.credentials || !window.PublicKeyCredential) throw new Error('这个浏览器没有 WebAuthn');
+      const sel = { residentKey: 'preferred', userVerification: 'required' };
+      if ($('platform').checked) sel.authenticatorAttachment = 'platform';
+      const cred = await navigator.credentials.create({ publicKey: {
+        rp: { id: rpId(), name: 'Juttu 探测' },
+        user: { id: rnd(16), name: 'juttu-probe', displayName: 'juttu-probe' },
+        challenge: rnd(32),
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: sel,
+        timeout: 60000,
+        extensions: { prf: {} },
+      } });
+      const ext = cred.getClientExtensionResults ? cred.getClientExtensionResults() : {};
+      log('创建成功');
+      log('prf 扩展结果：' + jsonSafe(ext.prf) + '（enabled=' + (ext.prf && ext.prf.enabled) + '）');
+      log('authenticatorAttachment: ' + cred.authenticatorAttachment);
+      try { log('transports: ' + (cred.response.getTransports ? jsonSafe(cred.response.getTransports()) : '(方法不存在)')); }
+      catch (e) { log('getTransports 出错：' + errText(e)); }
+      const id = b64u(cred.rawId);
+      if (lsSet(K_CRED, id)) log('credential id 已存：' + id.slice(0, 12) + '…（共 ' + id.length + ' 字符）');
+      try { localStorage.removeItem(K_FP); } catch (e) {}
+      log('（新建了通行密钥，已清掉上次的指纹记录）');
+    } catch (e) { log('创建失败 ' + errText(e)); }
+  };
+
+  // ---- 2 验证并取密钥 ----
+  $('b2').onclick = async function () {
+    log('--- 验证并取密钥 --- RP ID = ' + rpId());
+    try {
+      if (!navigator.credentials || !window.PublicKeyCredential) throw new Error('这个浏览器没有 WebAuthn');
+      const id = lsGet(K_CRED);
+      const pk = {
+        rpId: rpId(), challenge: rnd(32), userVerification: 'required', timeout: 60000,
+        extensions: { prf: { eval: { first: SALT } } },
+      };
+      if (id) pk.allowCredentials = [{ type: 'public-key', id: unb64u(id) }];
+      else log('（没有存过 credential id，走可发现凭据）');
+      const cred = await navigator.credentials.get({ publicKey: pk });
+      const ext = cred.getClientExtensionResults ? cred.getClientExtensionResults() : {};
+      log('验证成功；authenticatorAttachment: ' + cred.authenticatorAttachment);
+      const first = ext.prf && ext.prf.results && ext.prf.results.first;
+      if (!first) { log('这个浏览器 / 认证器没有给出 PRF 结果。prf 扩展返回：' + jsonSafe(ext.prf)); return; }
+      const h = new Uint8Array(await crypto.subtle.digest('SHA-256', first));
+      const fp = Array.from(h.slice(0, 4)).map((x) => x.toString(16).padStart(2, '0')).join('');
+      const prev = lsGet(K_FP);
+      log('PRF 结果长度 ' + first.byteLength + ' 字节；SHA-256 前 8 位：' + fp + '；' +
+        (prev === null ? '第一次' : prev === fp ? '和上次一致' : '和上次不一致（上次 ' + prev + '）'));
+      lsSet(K_FP, fp);
+    } catch (e) { log('验证失败 ' + errText(e)); }
+  };
+
+  // ---- 3 隔离 iframe ----
+  window.addEventListener('message', function (ev) {
+    const d = ev.data;
+    if (!d || d.juttuProbe !== 1) return;
+    log('隔离页返回：' + (d.ok ? '成功（意外）' : '失败 ') + (d.text || ''));
+  });
+  $('b3').onclick = function () {
+    log('--- 隔离小页面（sandbox="allow-scripts"）---');
+    try {
+      const old = document.getElementById('sbx'); if (old) old.remove();
+      const f = document.createElement('iframe');
+      f.id = 'sbx'; f.style.display = 'none'; f.setAttribute('sandbox', 'allow-scripts');
+      const rp = JSON.stringify(rpId());
+      f.srcdoc = '<script>(async function(){function send(o){o.juttuProbe=1;parent.postMessage(o,"*");}' +
+        'try{if(!navigator.credentials)throw new Error("没有 navigator.credentials");' +
+        'const c=await navigator.credentials.get({publicKey:{rpId:' + rp + ',challenge:crypto.getRandomValues(new Uint8Array(32)),userVerification:"required",timeout:20000}});' +
+        'send({ok:true,text:"拿到了凭据 "+c.type});}' +
+        'catch(e){send({ok:false,text:(e&&e.name)+": "+(e&&e.message)});}})();<\/script>';
+      document.body.appendChild(f);
+    } catch (e) { log('建隔离页失败 ' + errText(e)); }
+  };
+
+  // ---- 复制 ----
+  $('copy').onclick = async function () {
+    try { await navigator.clipboard.writeText(logEl.value); log('已复制'); }
+    catch (e) { logEl.select(); try { document.execCommand('copy'); log('已复制（备用方式）'); } catch (e2) { log('复制失败，请手动选中文本框内容：' + errText(e2)); } }
+  };
+})();
+</script>
+</body>
+</html>

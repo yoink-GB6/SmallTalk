@@ -16,6 +16,7 @@
 //
 // 测试钩子（浏览器测试驱动不了系统的选文件夹对话框）：页面里设 globalThis.__smalltalkTestDest = {
 //   pick?: () => Promise<FileSystemDirectoryHandle>   代替 showDirectoryPicker（测试里给 OPFS 下的一个子目录：它是真的目录句柄）
+//   pickRead?: () => Promise<FileSystemDirectoryHandle> 没连文件夹时「从文件夹恢复」用的（只读、不保存）；没有就用 pick
 //   permission?: 'granted' | 'denied'                  代替 query / requestPermission 的结果
 //   failWrite?: string                                 写文件时抛这个名字的 DOMException（在「上一份」改名之后、写新文件之前）
 // }。正常使用时没有这个变量。
@@ -257,11 +258,34 @@ export function askShare(file) {
 
 // ───────────────────────────── 「备份」页里的「备份文件夹」一节 ─────────────────────────────
 
-/** 「从备份文件夹恢复」：列出认得出的备份文件，选一个交给现有的恢复流程（importBackupFile 吃 File） */
-async function restoreFromDir() {
+/**
+ * 没连备份文件夹时的「从文件夹恢复」（2026-12-11）：换了浏览器 / 网址（空存储）想从网盘文件夹取回数据，不用先答应往里写。
+ * 只要读权限（mode: 'read'）；选到的句柄【不保存、不开镜像、不往里写任何东西】，用完就丢，接着走和已连文件夹时同一个 restoreFromDir。
+ * 测试钩子：__smalltalkTestDest.pickRead（没有就用 pick）。
+ */
+async function pickDirForRestore() {
     const why = restoreBlocked();
     if (why) return void toast(why, 'error');
-    const dir = await getDir();
+    const t = testHook();
+    let handle = null;
+    try {
+        const p = t?.pickRead ?? t?.pick;
+        handle = p ? await p() : await globalThis.showDirectoryPicker({ id: 'smalltalk-backup', mode: 'read' });
+    } catch (e) {
+        if (e?.name !== 'AbortError') toast(`没能选择文件夹：${destErrorText(e)}`, 'error');
+        return;
+    }
+    if (handle) await restoreFromDir(handle);
+}
+
+/**
+ * 「从备份文件夹恢复」：列出认得出的备份文件和镜像子文件夹，选一个交给现有的恢复流程（importBackupFile 吃 File；镜像走 restoreFromMirror）。
+ * @param {FileSystemDirectoryHandle} [given]  从哪个文件夹读：不给 = 连着的备份文件夹；给 = 没连时临时选的那个（pickDirForRestore，只读、不保存）
+ */
+async function restoreFromDir(given) {
+    const why = restoreBlocked();
+    if (why) return void toast(why, 'error');
+    const dir = given ?? await getDir();
     if (!dir) return;
     let files, mirrors = [];
     try { files = await listDirBackups(dir); } catch (e) { return void toast(`读不了备份文件夹「${dir.name}」：${destErrorText(e)}`, 'error'); }
@@ -325,6 +349,9 @@ async function fillSection(box) {
         box.replaceChildren(backupRow('bkd-row',
             h('div', null, '自动散装备份所有',
                 h('div', { class: 'dim bkx-row-sub', 'data-fk': 'bkd-desc' }, '选一个文件夹（比如网盘 App 同步的文件夹），数据改了就自动按类别写成一个个文件；一键备份和完整备份也存进去')),
+            // 没连也能直接从文件夹恢复（2026-12-11）：只读、不保存这个文件夹、不开自动备份
+            h('button', { class: 'btn', 'data-fk': 'bkd-restore-pick', disabled: ro, title: ro ? (readOnlyText() ?? '这个标签页是只读的，不能恢复') : '选一个文件夹，从里面的备份或镜像恢复（只读，不会往里写，也不会开自动备份）',
+                onclick: () => pickDirForRestore() }, '从文件夹恢复'),
             h('button', { class: 'btn', 'data-fk': 'bkd-pick', onclick: () => pickAndMirror(redraw) }, '选择备份文件夹')));
         return;
     }

@@ -85,6 +85,7 @@ import { loadPrefs, savePrefs, noteBackupDone, dataFingerprint } from './backup-
 // 备份的去处（2026-12-02，types.js「备份的去处：固定文件夹、系统分享」）：备份文件夹、「发送到…」。只管放到哪，备份内容一点不变
 import { dirAvailable, getDir, dirPermission, writeToDir, destSection, shareAvailable, canShareFile, askShare } from './backup-dest.js';   // 循环依赖：只在函数体里调用
 import { undatedName, mimeOf, sizeText } from '../backup-dest.js';
+import { mergeKeysBackup } from '../mirror.js';   // 镜像里加密的接口和 key 恢复时并进主体（纯函数）
 import { storageUsageSection } from './storage-usage.js';   // 循环依赖：只在函数体里调用
 
 let exporting = false;
@@ -131,7 +132,7 @@ function askDialog({ label, fk, lead, body = [], buttons, getValue }) {
  *   alt（可选，2026-12-02）：{text, fk, run} 一个次要按钮，点了【不经 validate】直接跑 alt.run（同样的忙碌 / 出错 / 成功处理）
  * 关闭时清空所有输入框（密码不留在 DOM 里）。取消返回 null。
  */
-function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, busyText, focusEl, alt }) {
+function workDialog({ label, fk, body, okText, okFk, cancelFk, cancelText = '取消', validate, run, busyText, focusEl, alt }) {
     // 外壳（Esc / 点遮罩 / 后退 = 取消，忙时都不响应、遮罩带 aria-busy）是公共的 ui/dialog.js openShell
     const shell = openShell({ fk, title: label, panelClass: 'bkx-panel' });
     const { overlay } = shell;
@@ -142,7 +143,7 @@ function workDialog({ label, fk, body, okText, okFk, cancelFk, validate, run, bu
         const busyEl = h('p', { class: 'bkx-busy', 'data-fk': `${fk}-busy`, 'aria-live': 'polite', hidden: true }, busyText);
         const showErr = t => { errEl.textContent = t || ''; errEl.hidden = !t; };
         const okBtn = h('button', { type: 'button', class: 'primary', 'data-fk': okFk }, okText);
-        const cancelBtn = h('button', { type: 'button', 'data-fk': cancelFk }, '取消');
+        const cancelBtn = h('button', { type: 'button', 'data-fk': cancelFk }, cancelText);
         const altBtn = alt ? h('button', { type: 'button', 'data-fk': alt.fk }, alt.text) : null;
         shell.panel.append(
             h('div', { class: 'bk-body imp-body' }, ...body, errEl, busyEl),
@@ -774,12 +775,12 @@ export async function withRestoreOverlay(text, fn) {
  * 密码框（加密的备份）。解密在对话框里做（显示「正在解密…」）；密码不对留在框里重试。
  * 返回解出来的明文 JSON 文本；取消返回 null。
  */
-function askPassword(file, fileName) {
+function askPassword(file, fileName, { label = '这个备份是加密的', lead = `「${fileName}」是加密的备份，请输入导出时设的密码。`, okText = '解密并恢复', cancelText = '取消' } = {}) {
     const { inputs: [pw], toggle } = passwordInputs([{ fk: 'bkx-pass', label: '密码', autocomplete: 'off' }]);
     return workDialog({
-        label: '这个备份是加密的', fk: 'bkx-pass-dialog', okText: '解密并恢复', okFk: 'bkx-pass-ok', cancelFk: 'bkx-pass-cancel',
+        label, fk: 'bkx-pass-dialog', okText, okFk: 'bkx-pass-ok', cancelFk: 'bkx-pass-cancel', cancelText,
         body: [
-            h('p', { class: 'imp-lead' }, `「${fileName}」是加密的备份，请输入导出时设的密码。`),
+            h('p', { class: 'imp-lead' }, lead),
             file.hasKeys ? h('p', { class: 'dim imp-note' }, '文件头上标着：这个备份里带着 API key。') : null,
             h('div', { class: 'bkx-pwrow' }, h('label', null, h('span', null, '密码'), pw), toggle),
         ],
@@ -798,11 +799,15 @@ function askPassword(file, fileName) {
 /**
  * 选中了一个备份文件。
  * o（2026-12-08，镜像文件夹，ui/mirror.js restoreFromMirror）：media = 现成的 {zip, marker}（虚拟 zip：音乐和书来自镜像的散文件），
- * 普通那份成功之后照 zip 形态的路子并进来；notes = 追加进结果摘要的几句话（比如「key 要重新填」）。普通用法不传，行为不变。
+ * 普通那份成功之后照 zip 形态的路子并进来；notes = 追加进结果摘要的几句话。普通用法不传，行为不变。
+ * keysFile（2026-12-11，镜像里的「接口和key（加密）.json」，ui/mirror.js）：一个加密备份容器（里面只有接口 / 图片搜索接口 / selection）。
+ *   主体恢复成功之后问一次密码（可以「跳过」）；密码对了，用它解出来的接口（带 key）、图片搜索接口（带 key）、selection 代替主体备份里不带 key 的那份，
+ *   接着走下面现成的 importEndpoints / importImgSearchFromBackup / applyBackupSelection（同地址补 key、不覆盖本机已有 key 等规则一条不变）。
+ *   跳过 / 没有 keysFile → 和以前一样；keyNotes（「key 要重新填」之类）只在没解开时进摘要。
  * @param {File} file
- * @param {{media?: {zip: Object, marker: Object}|null, notes?: string[]}} [o]
+ * @param {{media?: {zip: Object, marker: Object}|null, notes?: string[], keyNotes?: string[], keysFile?: Object|null}} [o]
  */
-export async function importBackupFile(file, { media: givenMedia = null, notes: extraNotes = [] } = {}) {
+export async function importBackupFile(file, { media: givenMedia = null, notes: extraNotes = [], keyNotes = [], keysFile = null } = {}) {
     if (importing) return;
     const why = importBlocked();
     if (why) return void toast(why, 'error');
@@ -874,6 +879,29 @@ export async function importBackupFile(file, { media: givenMedia = null, notes: 
             return;
         }
         const { plan, switchTo } = result;
+        // 镜像里加密的接口和 key（2026-12-11）：主体已经恢复好了，这时才问密码（跳过 = 和以前一样不带 key）。
+        // 解出来的明文只在 askPassword 返回值 → parseBackup 的局部变量里；带 key 的接口放进 backup.endpoints 后走下面同一条路，用完照旧 delete
+        let keysBack = false;
+        if (keysFile) {
+            let kp = null;
+            try {
+                kp = await askPassword(keysFile, '接口和key（加密）.json', {
+                    label: '恢复接口和 key', lead: '自动备份里有加密的接口和 key。输入当初设的密码，接口和 key 会一起恢复；跳过 = 只恢复上面那些，key 之后自己填。',
+                    okText: '解密并恢复', cancelText: '跳过' });
+            } catch (e) { plan.summary.notes.push(`接口和 key 没有恢复（${e instanceof BackupCryptoError ? e.message : '解密出错'}）`); kp = null; }
+            if (kp !== null) {
+                const pk = parseBackup(kp, { fromEncrypted: true });
+                kp = null;
+                if (pk.ok) {
+                    // 合并而不是整份替换（mirror.js mergeKeysBackup）：主体里的接口都留着，只把加密文件里的 key 按地址配上去、主体没有的地址追加
+                    const m = mergeKeysBackup(backup, pk.backup);
+                    if (m.endpoints.length) backup.endpoints = m.endpoints;
+                    if (m.imgSearch.length) backup.imgSearch = m.imgSearch;
+                    if (m.selection) backup.selection = m.selection;
+                    keysBack = true;
+                } else plan.summary.notes.push(`接口和 key 没有恢复（${pk.error}）`);
+            }
+        }
         // 接口：和卡 / 存档的写入互不相干，放在它们成功之后；失败只影响接口这一项。
         // 聊天 / 记忆 / 手机用的模型只在本机那一处还空着、备份里记了 selection 时才指到（新建的或同地址的）接口上（applyBackupSelection）
         const ep = backup.endpoints ? await importEndpoints(backup.endpoints) : null;
@@ -888,7 +916,7 @@ export async function importBackupFile(file, { media: givenMedia = null, notes: 
         // 正在用的接口 + 模型（2026-12-03，backup-selection.js）：接口合并完之后，只给本机还空着的那几处按地址补上
         const { filled: selFilled, waiting: selWaiting } = backup.selection ? await applyBackupSelection(backup.selection) : { filled: [], waiting: [] };
         delete backup.selection;
-        plan.summary.notes.push(...parsed.notes, ...extraNotes);
+        plan.summary.notes.push(...parsed.notes, ...extraNotes, ...(keysBack ? ['接口和 key 从自动备份的加密文件里恢复了'] : keyNotes));
         if (fresh) plan.summary.notes.push(selFilled.includes('chat')
             ? '当前用的预设、人设没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；聊天用的接口和模型已按备份选好'
             : '当前用的预设、人设、接口和模型没有从备份里带过来：预设用的是恢复进来的第一个（没有就是内置默认），人设是列表里第一个；'
