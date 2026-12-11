@@ -3061,6 +3061,10 @@ export {};
 //   from?        说话人（卡 id）。单聊不写；群聊的 assistant 气泡写。
 //   received?    number（领取 / 确认时间，毫秒，有限正数）。只在转账气泡或外卖气泡上认（其它消息上读到就丢）。没领 = 不写。随会话进备份。
 //   pic?         string（http(s) 网址，cleanStickerUrl 清洗）。只在外卖气泡上认：卡片画出来时搜到的配图网址，只写一次（phone-store.js setTakeoutPic）、不进提示、加载失败不重搜。
+//   picNone?     true（2026-12-12）。只在外卖气泡上、而且没有 pic 时认：这条外卖的配图「搜过了、没有」（搜到 0 张或网络错误都算），之后只显示默认图标、不再发任何搜图请求
+//                （用户定的「就搜那一次」；同 [图片:…] 没搜到时 webimg 只留关键词）。setTakeoutPic(id, msgId, null) 写；已有 pic / picNone 的不再改。默认不写；随会话进备份；不进提示。
+//                每条外卖一辈子只搜一次：用户的单在下单那一刻，角色的单和没有这两个字段的旧消息在第一次画出来时（chat-room.js takeoutPicOnce）；只读 / 停止保存 / 正在恢复、
+//                卡删了的会话、webImage 规则关着 = 不搜不写（之后能写 / 打开规则了，没搜过的那条还能搜那一次）。
 //   unseen?      string[]（消息 id）。只在 assistant 气泡上认：这批回复的请求发出去之后、写回之前，用户新写进会话的消息 id（请求里没有它们）。
 //                「这条用户消息是否已被回过」（发图「模型只看一次」、发网址「只附一次」）统一走 phone-queue.js freshUserMessages；有没看到的消息时最后一条 system 加 lateMessagesNote。
 //   notice?      {kind: 'join'|'removed'|'apply'|'left', cards: 卡 id[]}。只在 role 'system' 的消息上认（群通知条，见 I）。

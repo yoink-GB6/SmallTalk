@@ -2334,7 +2334,11 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 #tab-memory .mem-table-body { padding: 0 10px; }
 #tab-memory .mem-table + .mem-table { border-top: var(--border-width) solid var(--line); }
 #tab-memory .mem-table { padding: 8px 0; }
-#tab-memory .mem-table-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+#tab-memory .mem-table-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
+#tab-memory .mem-table-head > strong::before { content: '▸'; display: inline-block; width: 1.1em; color: var(--dim); }   /* 折叠 / 展开的小三角 */
+#tab-memory .mem-table-head[aria-expanded="true"] > strong::before { content: '▾'; }
+#tab-memory .mem-table-rows { margin-top: 4px; }
+#tab-memory .mem-table-rows[hidden] { display: none; }
 #tab-memory .mem-table-row { padding: 6px 0; cursor: pointer; border-top: var(--border-width) dashed var(--line); }
 #tab-memory .mem-table-row:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
 #tab-memory .mem-table-cell { line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }

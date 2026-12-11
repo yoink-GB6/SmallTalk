@@ -125,10 +125,21 @@ export function scriptStubMain(BOOT, LIB) {
      * 同一个地址被两个脚本 import 时（浏览器只加载一次），算第一个脚本的
      */
     var REMOTE2ID = Object.create(null);
+    /**
+     * 地址的规范写法（2026-12-12，对着一张真卡查出来的）：卡里 import 的地址常带中文路径（…/某某-动态世界书管理/index.js），
+     * 浏览器加载时按 URL 规范把它百分号编码（%E8%B8%8F…），错误栈 / error 事件里的也是编码后的样子；原样拿卡里写的字去比永远对不上，
+     * getScriptId 就认不出是哪个脚本。两边都过一遍 new URL().href（编码、去掉默认端口、补斜杠……和浏览器一致）再比
+     */
+    function canonUrl(u) {
+        u = String(u || '');
+        try { return new URL(u).href; } catch (e) { return u; }
+    }
     function sidFromUrl(u) {
         u = String(u || '');
         if (URL2ID[u] !== undefined) return URL2ID[u];
         if (REMOTE2ID[u] !== undefined) return REMOTE2ID[u];
+        var c = canonUrl(u);
+        if (REMOTE2ID[c] !== undefined) return REMOTE2ID[c];
         return null;
     }
     function sidFromStack(stack) {
@@ -433,14 +444,63 @@ export function scriptStubMain(BOOT, LIB) {
         ORDER.forEach(function (id) { if (hit === null && SCRIPTS[id].code.indexOf(m[1]) >= 0) hit = id; });
         return hit;
     }
+    /**
+     * 模块加载失败时说清楚断在哪（2026-12-12）。浏览器给模块脚本元素的 error 事件不带原因，所以对【这个脚本自己写的】远程 import 地址
+     * 逐个再取一次：
+     *   - 回了 404 / 别的错误码 → 「对方那边没有这个文件」/「返回 HTTP n」（卡里的地址过期了，在酒馆里一样加载不了）；
+     *   - 回了 200 但 content-type 不是 JavaScript → 浏览器不按模块执行；
+     *   - 普通（跨域）请求失败、no-cors 请求能到 → 对方没有允许跨域；两种都失败 → 连不上（网络不通 / 被拦）；8 秒没回应 → 超时；
+     *   - 都取得到 → 断在更下一层（那个模块自己又 import 的东西）或者代码本身有错。
+     * 只在加载失败时探、每个脚本一次（error 事件只来一次）、最多 5 个地址；沙箱是 opaque origin，不带 cookie / 凭据（credentials: 'omit'）。
+     * 没有远程 import（比如写了相对路径）→ null，调用方用原来的笼统说法
+     */
+    function diagnoseImports(urls) {
+        var list = (urls || []).slice(0, 5);
+        if (!list.length || typeof fetch !== 'function') return Promise.resolve(null);
+        function withTimeout(p, ms) {
+            return new Promise(function (resolve, reject) {
+                var t = setTimeout(function () { reject({ smalltalkTimeout: true }); }, ms);
+                p.then(function (v) { clearTimeout(t); resolve(v); }, function (e) { clearTimeout(t); reject(e); });
+            });
+        }
+        function one(u) {
+            var short = u.length > 160 ? u.slice(0, 160) + '…' : u;
+            try { short = decodeURI(short); } catch (e) { /* 留编码的 */ }
+            return withTimeout(fetch(u, { credentials: 'omit', redirect: 'follow' }), 8000).then(function (r) {
+                if (r.status === 404 || r.status === 410) return '地址 ' + short + ' 返回 ' + r.status + '（对方那边没有这个文件，多半是作者改了名或删了；在酒馆里也一样加载不了）';
+                if (!r.ok) return '地址 ' + short + ' 返回 HTTP ' + r.status;
+                var ct = String(r.headers.get('content-type') || '');
+                if (ct && !/javascript|ecmascript/i.test(ct)) return '地址 ' + short + ' 取到了，但对方说它不是 JavaScript（content-type: ' + ct.slice(0, 60) + '），浏览器不按模块执行';
+                return null;
+            }, function (e) {
+                if (e && e.smalltalkTimeout) return '地址 ' + short + ' 等了 8 秒没有回应（超时）';
+                return withTimeout(fetch(u, { mode: 'no-cors', credentials: 'omit' }), 8000).then(function () {
+                    return '地址 ' + short + ' 连得上，但对方没有允许跨域（没给 Access-Control-Allow-Origin），浏览器不让沙箱用这个模块';
+                }, function () {
+                    return '地址 ' + short + ' 连不上（网络不通、被拦截，或者域名写错了）';
+                });
+            });
+        }
+        return Promise.all(list.map(one)).then(function (rs) {
+            var bad = rs.filter(function (x) { return x; });
+            if (bad.length) return bad.join('；');
+            return '它直接 import 的地址都取得到，断在更下一层（那些模块自己又 import 的东西拿不到）或者模块代码本身有错';
+        }, function () { return null; });
+    }
     W.addEventListener('error', function (e) {
         var t = e.target;
         if (t && t !== W && t.tagName) {
             var sid0 = t.getAttribute && t.getAttribute('data-script-id');
             if (sid0 !== null && sid0 !== undefined && SCRIPTS[sid0]) {
-                var why = '加载失败：多半是它 import 的外部模块拿不到（网络不通、地址不对，或对方没有允许跨域）';
-                log(sid0, 'error', why);
-                setStatus(sid0, 'error', why);
+                var sid1 = sid0;
+                var why = '加载失败：它 import 的外部模块没能加载';
+                setStatus(sid1, 'error', why);
+                // 浏览器不告诉模块是怎么失败的（脚本元素的 error 事件没有原因），自己去它声明的地址探一下再写日志（diagnoseImports）
+                diagnoseImports(SCRIPTS[sid1].remote || []).then(function (detail) {
+                    var full = why + (detail ? '：' + detail : '（网络不通、地址不对，或对方没有允许跨域）');
+                    log(sid1, 'error', full);
+                    setStatus(sid1, 'error', full);
+                });
             } else {
                 log(caller(), 'error', '资源加载失败：<' + t.tagName.toLowerCase() + '> ' + (t.src || t.href || ''));
             }
@@ -1332,7 +1392,13 @@ export function scriptStubMain(BOOT, LIB) {
                 status: 'loading', api: null, skip: s.skip === true, note: typeof s.note === 'string' ? s.note.slice(0, 200) : '' };
             ORDER.push(id);
             // 这个脚本 import 的远程地址 → 它（见 sidFromStack）；已经登记过的地址不改（算第一个脚本的）
-            (Array.isArray(s.remote) ? s.remote : []).forEach(function (u) { if (typeof u === 'string' && REMOTE2ID[u] === undefined) REMOTE2ID[u] = id; });
+            SCRIPTS[id].remote = [];
+            (Array.isArray(s.remote) ? s.remote : []).forEach(function (u) {
+                if (typeof u !== 'string') return;
+                var c = canonUrl(u);
+                if (SCRIPTS[id].remote.indexOf(c) < 0) SCRIPTS[id].remote.push(c);
+                if (REMOTE2ID[c] === undefined) REMOTE2ID[c] = id;
+            });
         });
         var left = ORDER.length;
         var settle = settleScripts;

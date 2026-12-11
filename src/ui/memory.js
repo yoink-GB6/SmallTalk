@@ -706,6 +706,9 @@ export function renderMemoryTab() {
 // 后面隐藏着的回复以后取消隐藏，它们的改动排在这次手改之后执行——按行 id 记，落不到别的行上，最坏是那几条找不到行被跳过。
 // 还没有回复、或回复全都隐藏着时没地方挂，不让改。
 
+/** 「记忆」页里展开着的记忆表格（表 id）；默认都折叠 */
+const openTables = new Set();
+
 /**
  * @param {string|null} lockedTitle  只读 / 停止保存时的提示（null = 可改）
  * @param {() => void} changed       存盘 + 刷新拼装预览 + 重画本页
@@ -763,12 +766,23 @@ function tablesSection(lockedTitle, changed) {
             title: lockedTitle ?? '点一下编辑（全部清空再保存 = 删掉这一行）', onclick: () => editRow(t, r),
             onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); editRow(t, r); } } },
             ...(t.columns.some(c => r.v[c.id]) ? t.columns.filter(c => r.v[c.id]).map(c => h('div', { class: 'mem-table-cell', 'data-col': c.id }, r.v[c.id])) : [h('div', { class: 'dim' }, '（空行）')])));
-        out.push(h('div', { class: 'mem-table', 'data-table': t.id },
-            h('div', { class: 'mem-table-head' },
-                h('strong', null, t.name),
-                // 「＋」在小标题这一行的最右；不显示行数（2026-12-11 用户定）
-                h('button', { class: 'btn', 'data-fk': 'mem-table-add', disabled: !editable, title: lockedTitle ?? '新增一行', onclick: () => editRow(t, null) }, '＋')),
-            ...(rows.length ? blocks : [h('div', { class: 'dim' }, '（空）')])));
+        // 每张表默认折叠，点标题行展开 / 收起（2026-12-12 用户定）。展开着的记在 openTables 里（本页面这次打开期间有效）：
+        // 「记忆」页经常整页重画，不记的话刚点开的表一重画就又合上了。只翻这一张表的 hidden，不重画整页
+        const open = openTables.has(t.id);
+        const body = h('div', { class: 'mem-table-rows', 'data-fk': 'mem-table-rows', hidden: !open }, ...(rows.length ? blocks : [h('div', { class: 'dim' }, '（空）')]));
+        const toggle = () => {
+            const now = !openTables.has(t.id);
+            if (now) openTables.add(t.id); else openTables.delete(t.id);
+            body.hidden = !now;
+            head.setAttribute('aria-expanded', String(now));
+        };
+        const head = h('div', { class: 'mem-table-head', 'data-fk': 'mem-table-head', role: 'button', tabindex: '0', 'aria-expanded': String(open), title: '点一下展开 / 收起',
+            onclick: toggle, onkeydown: e => { if (e.target === head && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(); } } },
+            h('strong', null, t.name),
+            // 「＋」在小标题这一行的最右；不显示行数（2026-12-11 用户定）。点它不算点标题行；新增时把这张表展开，存完能看到新行
+            h('button', { class: 'btn', 'data-fk': 'mem-table-add', disabled: !editable, title: lockedTitle ?? '新增一行',
+                onclick: e => { e.stopPropagation(); openTables.add(t.id); editRow(t, null); } }, '＋'));
+        out.push(h('div', { class: 'mem-table', 'data-table': t.id }, head, body));
     }
     return h('div', { class: 'mem-tables', 'data-fk': 'mem-tables' }, ...out);
 }

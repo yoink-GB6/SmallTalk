@@ -41,7 +41,7 @@ import { onDoubleTap } from '../../double-tap.js';   // 双击对方头像 = 拍
 import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预设」面板里的编辑器（和 Me 里同一个）
 import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail, linkedMemoryFor } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
-import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
+import { cleanStickerUrl, favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
 import { askChoice } from '../../dialog.js';   // 转账 / 外卖详情：只有一个「关闭」的页内弹框（叶子模块）
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
@@ -1295,11 +1295,9 @@ async function doTakeout() {
         try { after = await sendUserText(id, token); }
         catch (e) { toast(e?.message ?? String(e), 'error'); return; }
         toBottom();
-        // 配图（2026-12-12）：发出去这一刻就去搜、搜到就记进这条消息的 pic（和卡片画出来时搜是同一份缓存：同一个关键词只搜一次，不多发搜图请求）。
-        // 以前只靠「卡片画出来时」搜和记——用户下完单马上离开 / 收起手机、或那次重画被别的重画顶掉时，图只显示没记下，之后每次打开都重搜、可能换一张
+        // 配图（2026-12-12）：发出去这一刻就搜【这一次】，结果（搜到 = pic / 没搜到 = picNone）记在这条消息上，之后不再搜（takeoutPicOnce；卡片画出来时调它也是同一个任务，不多发搜图请求）
         const mine = [...(after?.messages ?? [])].reverse().find(x => x.role === 'user' && x.content === token);
-        const tk = parseTakeout(token);
-        if (mine && tk && ruleOn(phoneMem.record, 'webImage')) takeoutPicFor(tk.items).then(hit => { if (hit) rememberTakeoutPic(id, mine.id, hit); });
+        if (mine) takeoutPicOnce(id, mine);
         sendingId = null;
         startReply(id);
     } finally { sending = false; sendingId = null; pumpQueue(); }
@@ -1308,9 +1306,12 @@ async function doTakeout() {
 /**
  * 外卖卡片的图：物品字符串里的东西【挨个】试（2026-12-09 起；以前只试第一样，用户的多样订单常因此没图），每样用洗干净的名字（phone-takeout.js takeoutSearchNames），走【角色搜图那条路】（web-image.js searchWebImage，必应 → 维基，用户加的图片搜索接口也算）。
  * 2026-12-05 起搜到的【图片网址】会记在这条消息的 pic 上（phone-store.js setTakeoutPic，一条消息只写一次）：以后画卡片有 pic 就直接用、不再搜；
- * pic 加载失败 = 默认图标（不重搜、不清字段）。没搜到的不写，下次进会话可以再搜一次。
- * 同一个关键词在页面这一次打开期间只搜一次（结果记在内存里，包括「没搜到」——整个会话每来一个新气泡都会重画，不能每画一次搜一次）；缓存满了只丢最旧的。
- * 「让对方可以发网上的图片」（聊天预设 webImage）关着 = 不搜（已有的 pic 照常显示）。永远不抛错：失败 = null。
+ * pic 加载失败 = 默认图标（不重搜、不清字段）。
+ * 2026-12-12 起（用户定的「就搜那一次」）：每条外卖消息一辈子只搜一次——用户的单在下单那一刻（doTakeout），角色的单 / 以前的旧消息在第一次画出来时；
+ * 没搜到（含网络错误，searchWebImage 一律给 null）也记下 picNone: true，之后只显示默认图标、不再发任何搜图请求（同 [图片:…] 没搜到时 webimg 只留关键词）。
+ * 只读标签页 / 停止保存 / 正在恢复（phoneWriteBlocked）、卡删了的会话（locked）= 不搜也不写（结果记不下来，搜了下次还得再搜）。
+ * 同一个关键词在页面这一次打开期间只搜一次（结果记在内存里，包括「没搜到」——不同的单里同一样东西不重复搜）；缓存满了只丢最旧的。
+ * 「让对方可以发网上的图片」（聊天预设 webImage）关着 = 不搜、不记（已有的 pic 照常显示；以后打开开关，没搜过的单还能搜那一次）。永远不抛错：失败 = null。
  */
 const takeoutPics = new Map();   // 关键词 → Promise<{thumb, src?}|null>
 const takeoutPicDone = new Map();   // 关键词 → 已经有结果了的 {thumb, src?}|null（重画时同步用，免得默认图标闪一下）
@@ -1321,7 +1322,25 @@ function takeoutPic(q) {
     }
     return takeoutPics.get(q);
 }
-const takeoutPicWrote = new Set();   // 这次打开页面已经尝试过把 pic 写进去的消息 id（重画很多次，同一条只写一次；存储那边也会核对 m.pic）
+const takeoutPicJobs = new Map();   // 消息 id → Promise<{thumb, src?}|null>：这次打开页面里这条消息的那一次「搜 + 记」（重画很多次，同一条只做一次）
+/**
+ * 一条外卖消息的「那一次」搜图：已经有 pic / picNone = 什么都不做（null）；这次页面已经在做 = 同一个任务；
+ * 否则（能写、会话没锁、webImage 开着）搜一次，结果写进消息：搜到 = pic，没搜到 / 出错 = picNone（setTakeoutPic(…, null)）。写不成就算了，不重试。
+ * @returns {Promise<{thumb: string, src?: string}|null>}
+ */
+function takeoutPicOnce(sessionId, m) {
+    const tk = parseTakeout(m?.content);
+    if (!sessionId || !tk || m.pic || m.picNone) return Promise.resolve(null);
+    if (takeoutPicJobs.has(m.id)) return takeoutPicJobs.get(m.id);
+    if (phoneWriteBlocked() || (sid === sessionId && locked) || !ruleOn(phoneMem.record, 'webImage')) return Promise.resolve(null);
+    const job = takeoutPicFor(tk.items).then(hit => {
+        const url = hit ? cleanStickerUrl(hit.thumb) : undefined;
+        setTakeoutPic(sessionId, m.id, url ?? null);   // 地址不合格（存不下）也当没搜到记下：一样「就那一次」
+        return url ? hit : null;
+    });
+    takeoutPicJobs.set(m.id, job);
+    return job;
+}
 /** 物品挨个试（takeoutSearchNames 的顺序，前面「没搜到」的不再搜：takeoutPic 按关键词记着），第一张搜到的；都没有 = null。不抛错 */
 async function takeoutPicFor(items) {
     for (const q of takeoutSearchNames(items)) {
@@ -1329,12 +1348,6 @@ async function takeoutPicFor(items) {
         if (hit) return hit;
     }
     return null;
-}
-/** 把搜到的图记在这条外卖消息上（一条只写一次；phone-store.js setTakeoutPic 自己也核对已有 pic，写不了悄悄算了） */
-function rememberTakeoutPic(sessionId, msgId, hit) {
-    if (!sessionId || !hit?.thumb || takeoutPicWrote.has(msgId)) return;
-    takeoutPicWrote.add(msgId);
-    setTakeoutPic(sessionId, msgId, hit.thumb);
 }
 function takeoutImg(hit) {
     const img = h('img', { class: 'ph-takeout-img', alt: '', draggable: false, 'data-fk': 'bub-takeout-img' });
@@ -1369,22 +1382,15 @@ function takeoutCard(tk, m) {
     if (m.pic) {
         // 以前搜到过：直接用存下来的网址，不再搜。不知道它当时来自哪个来源，所以不加 crossorigin（<img> 只是显示，照样不带 referrer）
         pic.replaceChildren(takeoutImg({ thumb: m.pic, src: 'custom' }));
-    } else if (ruleOn(phoneMem.record, 'webImage')) {   // 「让对方可以发网上的图片」关着就不搜（2026-12-05 起是全局的 PhoneRecord.rules）
-        const sidAtDraw = sid;
-        const found = hit => {
-            pic.replaceChildren(takeoutImg(hit));
-            rememberTakeoutPic(sidAtDraw, m.id, hit);   // 记下来；写不了（只读 / 会话没了）就算了
-        };
-        // 2026-12-09：物品挨个试、搜到就停（takeoutSearchNames：洗干净的名字，最多 TAKEOUT_PIC_TRIES 样）。
-        // 先同步看一遍缓存：按顺序碰到「已搜到」就直接用；碰到还没搜过的就停下、异步从这一样接着试（前面「没搜到」的不再搜）
-        const names = takeoutSearchNames(tk.items);
-        let k = 0;
-        for (; k < names.length; k++) {
-            const done = takeoutPicDone.get(names[k]);
-            if (done) { found(done); break; }
+    } else if (!m.picNone && ruleOn(phoneMem.record, 'webImage')) {   // 搜过了没有（picNone）= 默认图标、不再搜；「让对方可以发网上的图片」关着也不搜
+        // 先同步看一遍关键词缓存（这次页面里别的单刚搜到过同一样东西）：有就马上画，免得默认图标闪一下；不发请求
+        for (const q of takeoutSearchNames(tk.items)) {
+            const done = takeoutPicDone.get(q);
+            if (done) { pic.replaceChildren(takeoutImg(done)); break; }
             if (done === undefined) break;
         }
-        if (k < names.length && !takeoutPicDone.get(names[k])) takeoutPicFor(tk.items).then(hit => { if (hit) found(hit); });   // 搜到就停；全都没搜到 = 一直是默认图标
+        // 这条消息的「那一次」（2026-12-12）：没做过就做（搜 + 记 pic / picNone），做过 / 正在做就等同一个结果；只读 / 锁着 = 不搜
+        takeoutPicOnce(sid, m).then(hit => { if (hit && pic.isConnected) pic.replaceChildren(takeoutImg(hit)); });
     }
     let downAt = 0;
     const card = h('div', { class: `ph-takeout${state === 'received' ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-takeout', 'data-state': state, 'data-items': tk.items, ...(tk.text ? { 'data-amount': tk.text } : {}),

@@ -871,19 +871,22 @@ export async function receiveTakeout(id, i) {
  * 把搜到的外卖配图地址记在这条外卖气泡上（2026-12-05，chat-room.js takeoutPic）：以后画卡片直接用，不再搜。
  * 一条消息只写一次（已有 pic 就不动）；会话不在 / 卡不在 / 只读 / 消息不在 / 不是外卖 / 地址不合格 = 悄悄不写，永远不抛错。返回 true = 这次真的写了。
  * 只改 pic 一个字段，不碰 received 等；pic 不进发给模型的提示。
+ * url === null（2026-12-12）= 搜过了、没搜到（含网络错误）：记 picNone: true，之后不再搜（用户定的「就搜那一次」，同 [图片:…] 没搜到时 webimg 只留关键词）。
+ * 已有 pic 或 picNone 的都不动（先记下的那次结果为准）。
  */
 export async function setTakeoutPic(id, msgId, url) {
-    const pic = cleanStickerUrl(url);
-    if (!pic || phoneWriteBlocked()) return false;
+    const none = url === null;
+    const pic = none ? undefined : cleanStickerUrl(url);
+    if ((!none && !pic) || phoneWriteBlocked()) return false;
     let done = false;
     try {
         await requireUnlocked(id);
         await updateSession(id, s => {
             const k = s.messages.findIndex(m => m.id === msgId);
             const m = s.messages[k];
-            if (!m || m.pic || !parseTakeout(m.content)) return s;
+            if (!m || m.pic || m.picNone || !parseTakeout(m.content)) return s;
             done = true;
-            return { ...s, messages: s.messages.map((x, j) => (j === k ? { ...x, pic } : x)) };
+            return { ...s, messages: s.messages.map((x, j) => (j === k ? { ...x, ...(none ? { picNone: true } : { pic }) } : x)) };
         });
     } catch { return false; }
     return done;
