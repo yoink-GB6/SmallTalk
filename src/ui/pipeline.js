@@ -11,18 +11,22 @@ import { displayMap } from '../highlight.js';
 import { splitReasoning, splitThinkOn } from '../reasoning.js';
 import { isGuideCard, guidePageCount } from '../guide-card.js';
 import { guideNavScripts, guidePageScript } from '../guide-nav.js';
-import { $, debounce } from './dom.js';
+import { $ } from './dom.js';
 import { state, ui, card, preset, persist } from './state.js';
 import { foldChat } from './memory.js';
 import { foldSendFloors, memoryChunkTexts, placeMemory } from '../memory-fold.js';
 import { tablesOf, tablesForChat } from '../memory-table.js';
-import { makeTemplateEnv, evaluateTemplate, evaluateCondition, prepareWorldEntries, stripChatTemplates, latestMessageVars, newBudget } from '../prompt-template.js';
+import { makeTemplateEnv, evaluateTemplate, evaluateCondition, prepareWorldEntries, stripChatTemplates, latestMessageVars, newBudget, createVarSession, flushVarSession } from '../prompt-template.js';
+import { setMessageVars } from '../script-sync.js';
+import { varOps } from '../vars-ops.js';
 import { templatePass } from '../template-pass.js';
 import { cardCharacterVars } from '../scripts.js';
 import { renderInspector } from './shell.js';
 import { recordSent } from './sent-log.js';
 import { modelCtxOf } from './model-picker.js';   // 只在函数体里调用
 import { renderChatInfo } from './chat.js';   // 循环依赖（chat.js 也导入本文件）：只在函数体里调用，安全
+import { wiEntriesNote } from './worldbook-host.js';   // 世界书事件的日志（循环依赖：只在函数体里调用）
+import { stripStatusPlaceholder } from '../mvu.js';
 
 // ───────────────────────────── 拼装的入口 ─────────────────────────────
 
@@ -101,9 +105,11 @@ export const placementOf = msg => (msg.role === 'user' ? 1 : 2);
 /**
  * 一次生成的完整流水线。
  * @param {import('./types.js').ChatMessage[]} chat
- * @param {{commit: boolean}} opts  commit=false 时用变量的副本，预览不会让 {{incvar}} 之类反复生效
+ * @param {{commit: boolean, wiEntries?: Object[]|null}} opts  commit=false 时用变量的副本，预览不会让 {{incvar}} 之类反复生效。
+ *   wiEntries（2026-12）：这一次扫描用的世界书条目（卡脚本在 WORLDINFO_ENTRIES_LOADED 里改过的副本，chat.js 真发送前等来的，见 ui/worldbook-host.js）；
+ *   不给 = allEntries()（预览、只读页、没有脚本沙箱时都是这样）。函数本身仍是同步的
  */
-export function computePrompt(chat, { commit }) {
+export function computePrompt(chat, { commit, wiEntries = null }) {
     const variables = commit ? state.variables : structuredClone(state.variables);
     const ctx = macroContext(chat, variables);
     const sub = text => substitute(text, ctx);
@@ -136,20 +142,26 @@ export function computePrompt(chat, { commit }) {
     //     @@preprocessing 条目先算好模板再拿去扫描（所以算出来的文字能触发别的条目的关键词）、@@activate / @@dont_activate、开头的 @@ 行去掉。
     //     不用这些写法的卡：prepareWorldEntries 原样返回同一个数组，下面和以前逐字节一样
     const tplBudget = newBudget();
-    const tplEnv = () => makeTemplateEnv({ chat, variables, user: ctx.user, char: ctx.char });
+    // 写变量会话（prompt-template.js「写变量」一节）：模板里 setvar 一家写的都先记在这里、只改副本；真发送（commit）时最后才落到存储上
+    const tplSession = createVarSession({ commit });
+    // getwi / getchr / getprp 能读的：只有当前卡、这次生效的世界书、当前预设（读不到 key、接口、别的卡 / 存档、手机数据）
+    const tplReaders = { entries: () => wiBase, card: () => card(), presetPrompts: () => (Array.isArray(preset().prompts) ? preset().prompts : []), substitute: sub };
+    const tplEnv = () => makeTemplateEnv({ chat, variables, user: ctx.user, char: ctx.char, session: tplSession, readers: tplReaders });
     let preEnv = null;
     // 模板这一层出任何意外的错都不能让拼装失败：退到「只去掉模板块、不算」（prepareWorldEntries 不给 hooks），再不行就用原条目（最后那一遍还会去掉模板块）
     let wiPrep;
+    const wiBase = Array.isArray(wiEntries) ? wiEntries : allEntries();   // 卡脚本改过的副本（见函数说明），没有就是原条目
     try {
-        wiPrep = prepareWorldEntries(allEntries(), {
+        wiPrep = prepareWorldEntries(wiBase, {
             substitute: sub,
             evaluate: text => { const r = evaluateTemplate(text, preEnv ??= tplEnv(), { budget: tplBudget }); return { text: r.text, failures: r.failures }; },
             condition: expr => evaluateCondition(expr, preEnv ??= tplEnv(), { budget: tplBudget }),
         });
     } catch (e) {
         console.error('提示词模板（世界书预处理）出错，改为只去掉模板块', e);
-        try { wiPrep = prepareWorldEntries(allEntries()); } catch { wiPrep = { entries: allEntries(), removed: [], ifUnknown: [], preprocessed: [], unsupported: [] }; }
+        try { wiPrep = prepareWorldEntries(wiBase); } catch { wiPrep = { entries: wiBase, removed: [], ifUnknown: [], preprocessed: [], unsupported: [], special: [] }; }
     }
+    const wiNote = wiEntriesNote(Array.isArray(wiEntries), commit);   // 「拼装」日志里说一句世界书条目是不是被卡脚本改过 / 预览没等脚本（ui/worldbook-host.js）
     const worldInfo = scanWorldInfo({ entries: wiPrep.entries, chat: scanChat, settings: effectiveWiSettings(state.wi), substitute: sub });
 
     // 2. 发送侧正则：每一楼进 prompt 之前先过一遍 promptOnly 脚本（带楼层深度）
@@ -234,9 +246,17 @@ export function computePrompt(chat, { commit }) {
             character: () => persist.cardVars?.character ?? cardCharacterVars(card().raw),
         },
         mark: preKeys.size ? s => s.kind === 'worldinfo' && preKeys.has(`${s.book ?? ''}\u0000${s.id}`) : undefined,
+        special: wiPrep.special, substitute: sub,
     });
     if (tp.changed) messages.splice(0, messages.length, ...tp.messages);
     log.push(...templateLog(wiPrep, chatTplStripped), ...tp.log);
+    // 模板写的变量：只有真发送才落到存储上（state.variables、这次聊天里的楼层对象），和这次发送的其它改动同一次 save()；预览的会话直接扔掉
+    if (commit) {
+        try { log.push(...flushVarSession(tplSession, { variables, chat, setMessageVars, sanitize: v => varOps.sanitize(v) })); } catch (e) {
+            log.push({ level: 'warn', message: `提示词模板：写变量落盘时出错（${e.message}），这次的变量改动没有存` });
+        }
+    }
+    if (wiNote) log.push(wiNote);
     if (tableText) log.push({ level: 'info', message: messages.some(m => m.sources?.some(s => s.id === 'memory-table'))
         ? `外置记忆：记忆表格 ${tableText.length} 字，单独一条插在最后一条消息之前（深度 1）`
         : '外置记忆：记忆表格超出上下文上限，这次没发' });
@@ -247,9 +267,11 @@ export function computePrompt(chat, { commit }) {
     } else if (fold.rows.length) {
         log.push({ level: 'info', message: `外置记忆：第 0–${fold.cut - 1} 楼不再发送原文，改为 ${fold.rows.length} 行摘要，插在聊天记录之前` });
     }
-    // 隐藏楼层的小结（「拼装」页的日志里看得到；聊天区顶上另有一句，见 chat.js renderChatInfo）
+    // 隐藏楼层的小结（只在「拼装」页的日志里；聊天区顶上那句 2026-12-11 删了，见 chat.js renderChatInfo）
     const hidden = hiddenSummary(chat);
-    if (hidden.count) log.push({ level: 'info', message: `有 ${hidden.count} 楼已隐藏（${hidden.text}），不发给模型，也不算楼层深度、不参与世界书扫描` });
+    // 隐藏的回复，它的摘要和填进记忆表格的内容也不发（memory-fold.js 文件头「隐藏楼层」；foldCut 和 tablesOf 里已经滤掉了，这里只是说一声）
+    if (hidden.count) log.push({ level: 'info', message: `有 ${hidden.count} 楼已隐藏（${hidden.text}），不发给模型，也不算楼层深度、不参与世界书扫描`
+        + (state.memory?.enabled ? '；隐藏的回复的记忆（摘要、记忆表格里它填的内容）也不发' : '') });
 
     if (commit) recordSent(messages);   // 真发送才记，「拼装」页拿它和之后的预览对比（纯展示）
     return { messages, log, worldInfo, regexHits, variables, fold, budget: budget ?? null, limitInfo, hidden };
@@ -259,9 +281,12 @@ export function computePrompt(chat, { commit }) {
 function templateLog(prep, chatStripped) {
     const out = [];
     const names = list => list.slice(0, 6).map(e => `「${e.comment || `条目 ${e.uid}`}」`).join('、') + (list.length > 6 ? ` 等 ${list.length} 条` : '');
-    const special = prep.removed.filter(r => r.why === 'special').map(r => r.entry);
+    // 生成侧的特殊条目（[GENERATE:…] / @@generate_*）由最后那一遍注入（template-pass.js 会单独说）；这里只说没做的和没生效的
+    const special = prep.removed.filter(r => r.why === 'special' && !r.gen).map(r => r.entry);
+    const genOff = prep.removed.filter(r => r.why === 'special' && r.gen && !r.used).map(r => r.entry);
     const ifFalse = prep.removed.filter(r => r.why === 'if').map(r => r.entry);
-    if (special.length) out.push({ level: 'warn', message: `提示词模板：${names(special)} 是扩展的「特殊条目」（[GENERATE:…] / [RENDER:…] / @INJECT / [InitialVariables]，或带 @@generate_* / @@render_* / @@only_preload / @@initial_variables），扩展不把它们当普通世界书发；这些功能还没做，这次没发` });
+    if (special.length) out.push({ level: 'warn', message: `提示词模板：${names(special)} 是扩展的「特殊条目」（[RENDER:…] / @INJECT / [InitialVariables]，或带 @@render_* / @@only_preload / @@initial_variables），扩展不把它们当普通世界书发；这些功能还没做，这次没发` });
+    if (genOff.length) out.push({ level: 'info', message: `提示词模板：${names(genOff)} 是生成侧的特殊条目，但条目开着——扩展默认「特殊条目关着才生效」（或加 @@always_enabled），所以这次没用` });
     if (ifFalse.length) out.push({ level: 'info', message: `提示词模板：${names(ifFalse)} 的 @@if 条件不成立，没进世界书扫描` });
     if (prep.ifUnknown.length) out.push({ level: 'warn', message: `提示词模板：${names(prep.ifUnknown)} 的 @@if 条件没能算，照扩展的规矩当作成立（照常参与扫描）` });
     if (prep.preprocessed.length) {
@@ -274,7 +299,42 @@ function templateLog(prep, chatStripped) {
     return out;
 }
 
-export const refreshPreview = debounce(() => {
+// ───────────────────────────── 预览（「拼装」页那份）什么时候拼 ─────────────────────────────
+// 2026-12-11 产品负责人定的：以前每次输入框一变（停 150 ms）就完整重拼一遍提示词，长存档里打字很卡。现在：
+//   · 「拼装」页看得见（右侧面板开着、当前页是「拼装」）：任何变化都等停顿 PREVIEW_WAIT 毫秒再拼；打开那一刻（预览过期了的话）马上拼一次。
+//   · 「拼装」页看不见：打字（app.js 的输入框监听传 {typing: true}）一律不拼。别的变化（换预设、改世界书、记忆压缩完……）只在还有人要看结果时拼：
+//       - 「世界书」页看得见（它用预览的扫描结果标「这次激活了」）；
+//       - 有上下文上限（聊天区顶上那句「最早的 N 楼超出上限没发」靠预览的 budget）。
+//     都不要：不拼，ui.preview 清掉（聊天区顶上的提示按「没有预览」画，不留过期的数；变量显示退回 state.variables）。
+//   · 【省掉的只有「重拼提示词」这一步，「重画右侧当前页签」照旧】（2026-12-12 修的回归：换卡后「正则」/ 脚本区还显示上一张卡）：
+//     以前 refreshPreview 每次都会走到 renderInspector；很多调用方（换卡、换存档、导入、改预设 / 世界书 / 正则、记忆压缩完……）
+//     其实就是靠它让右侧面板重画。所以除了打字，任何 refreshPreview 都在停 RENDER_WAIT（150 ms，和改动前一样）后重画当前页签和聊天区顶上的提示；
+//     要不要先拼一遍提示词按上面的规则。打字只改输入框，除了「拼装」页没有哪一页显示它，所以打字时不重画别的页签。
+//   · 真发送（chat.js generateReply）永远现拼，不经过这里。
+let previewStale = true;
+let previewTimer = null;
+let previewTimerKind = null;   // 'compute'：拼完再重画；'render'：只重画
+let previewWatch = null;
+const PREVIEW_WAIT = 300;
+const RENDER_WAIT = 150;
+const NARROW_PANEL = '(max-width: 900px)';   // 同 drawer.js 的断点
+
+/** 右侧面板的某一页现在看得见吗（窄屏看抽屉开没开、宽屏看面板收没收） */
+export function panelTabVisible(tab) {
+    if (typeof document === 'undefined') return false;
+    if (document.querySelector('#tabs button.active')?.dataset.tab !== tab) return false;
+    const body = document.body;
+    return matchMedia(NARROW_PANEL).matches ? body.classList.contains('drawer-open') : !body.classList.contains('panel-collapsed');
+}
+
+/** 聊天区顶上的「超出上限没发」提示要不要预览：有生效的上下文上限才要 */
+function budgetNoteWanted() {
+    try { return resolveContextLimit(state.contextLimit, preset(), modelCtxOf(state.chatModel)).limit !== null; } catch { return true; }
+}
+
+function runPreview() {
+    previewTimer = null;
+    previewTimerKind = null;
     if (ui.busy) return;
     const pending = $('#send_textarea').value.trim();
     const chat = pending
@@ -288,9 +348,60 @@ export const refreshPreview = debounce(() => {
         console.error(e);
         ui.preview = { error: e };
     }
+    previewStale = false;
     renderInspector();
     renderChatInfo();   // 聊天区顶上「有几楼超出上限没发」的提示跟着预览走
-}, 150);
+}
+
+function schedulePreview(ms) {
+    clearTimeout(previewTimer);
+    previewTimerKind = 'compute';
+    previewTimer = setTimeout(runPreview, ms);
+}
+
+/** 不拼提示词、只重画右侧当前页签（和聊天区顶上的提示）：没人要预览时的状态变化走这里 */
+function runRenderOnly() {
+    previewTimer = null;
+    previewTimerKind = null;
+    if (ui.busy) return;   // 同 runPreview：生成中不重画（收尾时 renderAll 会补）
+    if (!ui.previewIsSent && ui.preview) ui.preview = null;   // 预览过期了又没人要：清掉，不留过期的数
+    renderInspector();
+    renderChatInfo();
+}
+
+function scheduleRender(ms) {
+    clearTimeout(previewTimer);
+    previewTimerKind = 'render';
+    previewTimer = setTimeout(runRenderOnly, ms);
+}
+
+/** 盯着页签和面板的开合：预览过期时一打开「拼装」/「世界书」页就补拼一次（等着的只是「只重画」时也换成拼） */
+function watchPanels() {
+    if (previewWatch || typeof MutationObserver === 'undefined' || !document.querySelector('#tabs')) return;
+    previewWatch = new MutationObserver(() => {
+        if (previewStale && previewTimerKind !== 'compute' && (panelTabVisible('prompt') || panelTabVisible('world'))) schedulePreview(0);
+    });
+    previewWatch.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    previewWatch.observe(document.querySelector('#tabs'), { attributes: true, attributeFilter: ['class'], subtree: true });
+}
+
+/**
+ * 有东西变了、预览可能过期：按上面的规则决定拼不拼。
+ * @param {{typing?: boolean}} [opts]  typing：只是输入框里的字变了
+ */
+export function refreshPreview(opts) {
+    const typing = opts?.typing === true;
+    watchPanels();
+    previewStale = true;
+    if (panelTabVisible('prompt')) { schedulePreview(PREVIEW_WAIT); return; }
+    if (typing) return;
+    // 状态变了：和改动前一样停 150 ms 后重画当前页签；还有人要预览（世界书页开着 / 有上下文上限）就先拼一遍再画，否则只画
+    if (panelTabVisible('world') || budgetNoteWanted()) schedulePreview(RENDER_WAIT);
+    else scheduleRender(RENDER_WAIT);
+}
+
+/** 测试 / 性能面板用：预览现在是不是过期的（还没按最新的状态拼） */
+export const previewIsStale = () => previewStale;
 
 /** 「永久改写」类正则：markdownOnly / promptOnly 都没勾的脚本，直接改存储的原文 */
 export function permanentRegex(text, role, isEdit = false) {
@@ -354,9 +465,11 @@ export function displaySplit(msg, { streaming = false } = {}) {
 
 /** 发送 / 世界书扫描用：去掉开头的思考（同酒馆 add_to_prompts: false）。没闭合的（生成停在想到一半）照发原文，见 types.js「回复开头的思考」 */
 export function promptContent(msg) {
-    if (!splitsThink(msg)) return msg.content;
+    // MVU 的状态栏占位 '\n<StatusPlaceHolderImpl/>' 也在这里去掉（2026-12 从 chat.js 挪来：MVU 在 CHAT_COMPLETION_SETTINGS_READY 上删，只认带换行的那种）：
+    // 发送、「拼装」预览、记忆压缩的输入、世界书扫描都不再看到它。正文里没有占位符时原样返回同一个字符串
+    if (!splitsThink(msg)) return stripStatusPlaceholder(msg.content);
     const r = splitReasoning(msg.content);
-    return r.found && !r.open ? r.content : msg.content;
+    return stripStatusPlaceholder(r.found && !r.open ? r.content : msg.content);
 }
 
 /** 正文（思考拆掉后）的显示文字：跑显示正则。不拆时和以前逐字相同 */

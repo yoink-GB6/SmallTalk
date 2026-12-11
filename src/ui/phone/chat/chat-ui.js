@@ -10,7 +10,7 @@
 import { h } from '../../dom.js';
 import { state, persist } from '../../state.js';
 import { listCards } from '../../archive.js';
-import { displayAvatar } from '../../card-thumbs.js';   // 循环依赖：只在函数体里调用
+import { displayAvatar, onThumbReady } from '../../card-thumbs.js';   // 循环依赖：只在函数体里调用
 import { icon } from '../icons.js';
 import { pushLayer } from '../../nav-history.js';   // 后退键：小菜单算一层（弹框由 app.js 统一登记）
 import { avatarImage, phoneMem, getImage } from '../phone-store.js';
@@ -80,6 +80,8 @@ export async function cardInfo({ fresh = false } = {}) {
     if (persist.cardId && map.has(persist.cardId) && state.card) { const c0 = map.get(persist.cardId); map.set(persist.cardId, { name: state.card.name ?? c0.name, avatar: displayAvatar(c0, state.avatar || ''), sig: c0.sig }); }   // 列表用小头像；刚换还没存的才用内存里的原图
     return map;
 }
+// 小头像是后台补的：补好一张就更新缓存里那张卡的头像（正在显示的列表下次重画时换上；补好之前画的是名字首字）
+onThumbReady((id, url) => { const e = cardsCache?.get(id); if (e) e.avatar = url; });
 /** 同步版：拿上一次读到的（还没读过 = 空表）。重画列表这种高频的地方用它，不每次读存储 */
 export const cardInfoCached = () => cardsCache ?? new Map();
 

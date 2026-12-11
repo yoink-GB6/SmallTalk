@@ -77,6 +77,7 @@ import { defineLayerGroup, pushLayer } from '../nav-history.js';  // 后退键�
 import { readOnlyText, persist } from '../state.js';   // 只读标记（addReadOnlyMark）；state.js 不导入本模块，只在函数体里调用
 import { takeOverButton, canTakeOver } from '../writer-takeover.js';   // 只读说明里的「在这里用」（它只导入 dom.js）
 import { initDesk } from './desk.js';         // 桌面图标自由摆放 + 连片装饰（desk.js 不导入本模块）
+import { takeReloadLanding } from '../page-guard.js';   // 「应用全局美化」撤不干净后的自动刷新：这次启动不停在锁屏（page-guard.js 末尾；只在函数体里调用）
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
 const REDUCED = '(prefers-reduced-motion: reduce)';
@@ -479,6 +480,9 @@ export function openPhoneAtBoot() {
     const lift = () => document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）
     let opened = false;
     try {
+        // 离开开着「应用全局美化」的卡后自动刷新的那次加载（page-guard.js takeReloadLanding）：用户刚才在 RP 里选好了存档，不停在锁屏、直接是那个存档。
+        // 保险箱锁屏（vaultHold）照旧：那是安全要求，不绕；解锁后（保险箱把手机放到桌面）再收起手机，落到存档上
+        if (!vaultHold && root && takeReloadLanding()) { if (open) closePhone(); return; }
         if (!root || (testNoBoot() && !vaultHold) || open) return;   // 保险箱锁屏不管测试开关：一定要停在锁屏上等密码
         // 启动这一下手机直接「在那里」：关掉 .ph-frame 的打开动画（ph-in 从 opacity 0 淡入，遮盖一撤那一两帧手机壳是透明的，RP 页就透出来了）；
         // 之后用户手动开合手机的动画照旧（遮盖撤掉后把标记去掉）

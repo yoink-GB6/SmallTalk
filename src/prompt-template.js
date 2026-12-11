@@ -81,6 +81,15 @@ export const LIMITS = {
     regionMs: 50,         // 一块最多算多少毫秒
     textMs: 100,          // 一段文字（一条消息 / 一个条目）最多算多少毫秒
     passMs: 200,          // 一次拼装里所有模板加起来最多算多少毫秒
+    writes: 200,          // 一次拼装里最多写几次变量（setvar 一家）
+    globalWrites: 50,     // 其中全局变量（影响所有卡）最多几次
+    valueBytes: 1000000,  // 写进变量的一个值，JSON 最多多少字
+    valueNodes: 100000,   // 一个值（或 patchVariables 一次造出来的东西）最多多少个对象 / 数组节点
+    sessionVolume: 4000000, // 一次拼装里记下的写操作的总「体积」（值的大小 + index 要解析的字符串长度），重放 / 落盘的开销跟它走
+    replayMs: 50,         // 每造一个 env 重放写操作最多多少毫秒
+    flushMs: 100,         // 真发送时落盘最多多少毫秒
+    nest: 6,              // getwi / getchr / getprp / evalTemplate 取到的内容再套模板，最多嵌套几层
+    nestedCalls: 100,     // 一次拼装里这几个函数最多调几次
 };
 const CHARS_PER_STEP = 4096;   // 字符串方法：每处理这么多字算一步
 
@@ -1878,15 +1887,17 @@ export function evaluateTemplate(text, env, opts = {}) {
     if (!text.includes('<%')) return { text, evaluated: false, pieces: null, failures: [], regions: 0 };
     const budget = opts.budget ?? newBudget();
     const t0 = now();
+    // 嵌套调用（getwi 取到的内容再套模板）：沿用外层那一块的截止时间，毫秒账也只记在最外层
+    if (opts.nest) return evaluateInner(text, env, budget, Math.min(opts.deadline ?? Infinity, t0 + LIMITS.textMs), opts);
     try {
         const remain = (budget.maxMs ?? Infinity) - (budget.ms ?? 0);
-        return evaluateInner(text, env, budget, t0 + Math.min(LIMITS.textMs, remain));
+        return evaluateInner(text, env, budget, Math.min(opts.deadline ?? Infinity, t0 + Math.min(LIMITS.textMs, remain)), opts);
     } finally {
         budget.ms = (budget.ms ?? 0) + (now() - t0);
     }
 }
 
-function evaluateInner(text, env, budget, textDeadline) {
+function evaluateInner(text, env, budget, textDeadline, opts) {
     const { items, tags } = regionsOf(text);
     if (tags > LIMITS.tags) {
         // 标签太多：整段按「去掉模板」处理（只留块外文字），不执行任何代码
@@ -1895,6 +1906,8 @@ function evaluateInner(text, env, budget, textDeadline) {
         return { text: r.text, evaluated: true, pieces, failures: [{ pos: text.indexOf('<%'), kind: 'limit', reason: `这段文字里的模板标签太多（${tags} 个，超过 ${LIMITS.tags}），整段的模板都去掉了` }], regions: r.removed };
     }
     const I = new Interp(env.globals, budget);
+    I.nest = opts.nest ?? 0;
+    I.stack = opts.stack ?? [];
     const top = new Scope(null, true);
     const pieces = [];
     const failures = [];
@@ -1964,11 +1977,9 @@ export function stripChatTemplates(text) {
 // ═════════════════════════════ 名字：扩展给模板的函数和值 ═════════════════════════════
 
 /** 扩展里有、这一批不做的名字（遇到 = 这块没算成，原因里点名）。写变量的、读世界书 / 卡 / 预设并再套模板的、碰页面的…… */
+// （2026-12-11 第二批起 setvar 一家、getwi / getchr / getprp / evalTemplate 已经支持，从这里拿掉了）
 export const KNOWN_UNSUPPORTED = new Set([
-    'setvar', 'setLocalVar', 'setGlobalVar', 'setMessageVar', 'incvar', 'incLocalVar', 'incGlobalVar', 'incMessageVar',
-    'decvar', 'decLocalVar', 'decGlobalVar', 'decMessageVar', 'delvar', 'delLocalVar', 'delGlobalVar', 'delMessageVar',
-    'insvar', 'insertLocalVar', 'insertGlobalVar', 'insertMessageVar', 'patchVariables', 'applyVarYamlAnnotate', 'setVariableSchema',
-    'getwi', 'getWorldInfo', 'getchr', 'getchar', 'getChara', 'getprp', 'getpreset', 'getPresetPrompt', 'define', 'execute', 'evalTemplate',
+    'applyVarYamlAnnotate', 'setVariableSchema', 'define', 'execute',
     'getqr', 'getQuickReply', 'activewi', 'activateWorldInfo', 'activateWorldInfoByKeywords', 'getEnabledLoreBooks', 'getEnabledWorldInfoEntries',
     'getWorldInfoData', 'getWorldInfoActivatedData', 'selectActivatedEntries', 'getChatMessage', 'getChatMessages', 'matchChatMessages',
     'activateRegex', 'injectPrompt', 'getPromptsInjected', 'hasPromptsInjected', 'jsonPatch', 'parseJSON', 'getCharaData', 'getCharData',
@@ -2179,19 +2190,334 @@ const clone = v => {
     }
 };
 
+// ═════════════════════════════ 写变量：数据路径、会话、落盘 ═════════════════════════════
+//
+// 写变量的函数（setvar 一家，照扩展 variables.ts setVariable 的行为）在一次拼装里怎么落地：
+//   · 模板读写的永远是【副本】：一次拼装开一个「写变量会话」（createVarSession），每次写记成一条操作（op）；
+//     每造一个 env（世界书预处理那一次、最后那一遍各一个）都从存储重新拷一份，再按顺序把会话里已有的操作重放上去——
+//     所以同一次拼装里前面写的后面读得到（扩展是同一份缓存 / 同一份存储），中间酒馆自己的 {{setvar}} 宏写的也看得到。
+//   · 预览、只读页、字数统计这些不是真发送的拼装：会话用完就扔，存储一个字都不动。
+//   · 真发送（commit）：拼装结束时 flushVarSession 把操作按顺序应用到真的存储上（存档变量 / 全局变量 / 楼层变量），
+//     每张表应用完过一遍 vars-ops.js sanitize（危险键丢掉、限大小）再换上去；和这次发送的其它改动同一次 save() 落盘。
+//   · 写进去的值先变成纯数据（toData）：解释器自己的对象（函数、名字空间）、危险键、循环引用、太深太大都拒绝（这一块没算成）。
+//   · 上限：一次拼装最多 LIMITS.writes 次写、其中全局变量最多 LIMITS.globalWrites 次；每次写的值 JSON 最多 LIMITS.valueBytes 字。
+//   · 开销也有上限（独立复核后补的）：所有拷贝（copyData）、index 选项的 JSON 解析 / 序列化都按处理量计步、受墙钟约束；
+//     会话记一个「体积」（值的大小 + index 要整串解析的那个字符串的长度），超过 LIMITS.sessionVolume 后面的写不再记；
+//     每个 env 重放（LIMITS.replayMs）和落盘（LIMITS.flushMs）也各有计量器，超了重放从那一条起截断会话（进拼装日志）、落盘那张表不写。
+//     同一个变量连着的 index 写合成一条操作，重放 / 落盘时只解析、序列化一次；解释器里同一个变量连着写时也复用上一次解析好的对象。
+//   · 和扩展一样的地方（核对过，照做、不改）：
+//       - 同一次生成重试（手动模式没贴回复、发送失败、重新生成）时模板会再执行一遍，incvar 之类会再加一次——扩展每次生成都会跑一遍模板并写变量（失败的那次也写），是一样的；
+//       - 最后一楼的底子是 {...前一份有变量的楼, ...本楼}（浅合并），同扩展 clonePreviousMessage。
+//   · 和扩展不一样的地方（有意的 / 被迫的）：扩展只在一楼「第一次」被读时合并一次（记一个 variables_initialized 标记、存进聊天文件），
+//     之后本楼删掉的键不会再被前一楼带回来；我们不存这个标记，每次都重新合并——所以「本楼用 delvar 删掉了、前一楼还有」的根键，
+//     在同一楼重新生成时会被前一楼的值带回来。要完全一样得给楼层加一个持久字段，这一批没做。
+
+const isIndexKey = k => INDEX_RE.test(k);
+
+/** 路径字符串 / 数组 → 键列表（lodash 规则）。段数不超过数据嵌套上限（不然写出来的东西存不进去，还会让拷贝递归很深） */
+function pathKeys(obj, key, I) {
+    if (Array.isArray(key) && key.length > LIMITS.dataDepth) throw new TplLimit('变量路径太长');
+    if (Array.isArray(key)) return key.map(x => toKey(prim(x, I), I));
+    const p = toKey(prim(key, I), I);
+    if (p.length > PATH_MAX) throw new TplLimit('变量路径太长');
+    const keys = lodashKeys(obj, p);
+    if (keys.length > LIMITS.dataDepth) throw new TplLimit('变量路径太长');
+    return keys;
+}
+
+// ── 计量：数据的拷贝、JSON 的解析 / 序列化都按处理量计（字 + 节点），并受墙钟约束 ──
+// 解释器里用 I.charge（折成步数、看表）；解释器外面（env 重放、落盘）用 makeMeter 给的计量器。
+
+/** 解释器外面用的计量器：处理量累计到 maxUnits 或者过了 ms 毫秒就停 */
+function makeMeter(maxUnits, ms, what) {
+    const deadline = now() + ms;
+    let used = 0;
+    let n = 0;
+    return units => {
+        used += units;
+        if (used > maxUnits) throw new TplLimit(`${what}的总量超过上限`);
+        if ((++n & 63) === 0 && now() > deadline) throw new TplLimit(`${what}用时超过上限`);
+    };
+}
+
+/** 解释器的 charge 包一层：攒够一步（4096）才真的记一次，免得每个节点都看一次表 */
+function batchCharge(I) {
+    let acc = 0;
+    return units => { acc += units; if (acc >= CHARS_PER_STEP) { I.charge(acc); acc = 0; } };
+}
+
+const NODE_COST = 16;   // 拷一个对象 / 数组节点算多少「字」
+
+/**
+ * 纯数据的深拷贝（只有存储里的值和 toData 出来的值会走到这里）：按节点计量，节点数和字数受 cap 约束（超了 TplLimit），嵌套受 dataDepth 约束。
+ * cap 在一次操作里共用（patchVariables 的每一条 copy 都从同一个 cap 里扣），所以「拷一份再拷一份」翻倍不了几次就停。
+ */
+function copyData(v, charge, cap = { nodes: LIMITS.valueNodes, bytes: LIMITS.valueBytes }, depth = 0) {
+    if (v === null || typeof v !== 'object') {
+        if (typeof v === 'string' && (cap.bytes -= v.length) < 0) throw new TplLimit('数据太大');
+        return v;
+    }
+    if (depth > LIMITS.dataDepth) throw new TplLimit('数据嵌套太深');
+    if (--cap.nodes < 0) throw new TplLimit('数据太大（节点太多）');
+    charge(NODE_COST);
+    if (Array.isArray(v)) {
+        const out = new Array(v.length);
+        for (let k = 0; k < v.length; k++) out[k] = copyData(v[k], charge, cap, depth + 1);
+        return out;
+    }
+    const out = {};
+    for (const k of Object.keys(v)) {
+        if (UNSAFE.has(k)) continue;
+        cap.bytes -= k.length;
+        Object.defineProperty(out, k, { value: copyData(v[k], charge, cap, depth + 1), writable: true, enumerable: true, configurable: true });
+    }
+    return out;
+}
+
+/** 解析 JSON 字符串（index 选项用）：按长度计量 */
+function parseJsonMetered(raw, charge) {
+    const s = String(raw || '{}');
+    if (s.length > LIMITS.string) throw new TplLimit('字符串太长');
+    charge(s.length * 2);
+    return JSON.parse(s);
+}
+/** 量一份数据的规模（不拷贝）：节点数、字数受 cap 约束，按节点计量 */
+function measureData(v, charge, cap, depth = 0) {
+    if (v === null || typeof v !== 'object') {
+        if (typeof v === 'string' && (cap.bytes -= v.length) < 0) throw new TplLimit('数据太大');
+        return;
+    }
+    if (depth > LIMITS.dataDepth) throw new TplLimit('数据嵌套太深');
+    if (--cap.nodes < 0) throw new TplLimit('数据太大（节点太多）');
+    charge(NODE_COST);
+    if (Array.isArray(v)) { for (let k = 0; k < v.length; k++) measureData(v[k], charge, cap, depth + 1); return; }
+    for (const k of Object.keys(v)) { cap.bytes -= k.length; measureData(v[k], charge, cap, depth + 1); }
+}
+
+/**
+ * 序列化（index 选项用）：按长度计量。传进来的一定是「解析出来的 + copyData 拷进去的」树（没有共享的子结构），
+ * 所以不会出现 [a,a] 套娃那种原生序列化翻倍的情况；结果再过一遍字符串长度上限
+ */
+function stringifyMetered(data, charge) {
+    const s = JSON.stringify(data);
+    charge(s.length);
+    return checkStr(s);
+}
+
+function putData(obj, k, v) {
+    if (BAD_KEYS.has(k)) throw unsup(`不允许写「${k}」`, k);
+    if (Array.isArray(obj)) {
+        if (!isIndexKey(k)) throw unsup('数组只能按下标写');
+        const n = Number(k);
+        if (n > obj.length + 1000 || n >= LIMITS.array) throw new TplLimit('数组下标太大');
+        obj[n] = v;
+        return;
+    }
+    Object.defineProperty(obj, k, { value: v, writable: true, enumerable: true, configurable: true });
+}
+
+/** lodash _.set 的子集：中间缺的（或不是对象 / 数组的）按下一段是不是下标建 [] 或 {} */
+function setDataPath(root, keys, value) {
+    if (!isData(root)) throw new TplRuntime('只能往对象里写变量');
+    if (!keys.length) return;
+    let cur = root;
+    for (let i = 0; i < keys.length - 1; i++) {
+        const k = keys[i];
+        let next = Object.hasOwn(cur, k) ? cur[k] : undefined;
+        if (!isData(next)) { next = isIndexKey(keys[i + 1]) ? [] : {}; putData(cur, k, next); }
+        cur = next;
+    }
+    putData(cur, keys[keys.length - 1], value);
+}
+
+/** lodash _.unset 的子集 */
+function unsetDataPath(root, keys) {
+    let cur = root;
+    for (let i = 0; i < keys.length - 1; i++) {
+        if (!isData(cur) || !Object.hasOwn(cur, keys[i])) return;
+        cur = cur[keys[i]];
+    }
+    const last = keys[keys.length - 1];
+    if (isData(cur) && Object.hasOwn(cur, last) && !UNSAFE.has(last)) delete cur[last];
+}
+
+function getDataPath(root, keys) {
+    let cur = root;
+    for (const k of keys) {
+        if (!isData(cur) || UNSAFE.has(k) || !Object.hasOwn(cur, k)) return undefined;
+        cur = cur[k];
+    }
+    return cur;
+}
+
+/**
+ * 模板里的值 → 能存的纯数据（深拷贝）：只收原始值、普通对象、数组；函数 / 名字空间、危险键、循环引用、太深一律拒绝。按节点计步。
+ */
+function toData(v, I, depth = 0, seen = new Set()) {
+    if (v === undefined || v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v;
+    if (isCallable(v) || v instanceof Namespace) throw unsup('不能把函数存进变量');
+    if (!isData(v)) throw unsup('这种值不能存进变量');
+    if (depth > LIMITS.dataDepth) throw new TplLimit('要存的数据嵌套太深');
+    if (seen.has(v)) throw new TplRuntime('要存的数据里有循环引用');
+    seen.add(v);
+    let out;
+    if (Array.isArray(v)) {
+        out = [];
+        for (let k = 0; k < v.length; k++) { I.step(); out.push(toData(v[k], I, depth + 1, seen)); }
+    } else {
+        out = {};
+        for (const k of dataKeys(v, I)) { I.step(); checkKey(k); putData(out, k, toData(dataProp(v, k), I, depth + 1, seen)); }
+    }
+    seen.delete(v);
+    return out;
+}
+
+/**
+ * 一次拼装的「写变量会话」（见上面的说明）。commit：这次是不是真发送。
+ * volume：已记下的操作的「体积」（值的大小 + index 选项要解析 / 序列化的那个字符串的长度），重放和落盘的开销都和它成正比，
+ * 超过 LIMITS.sessionVolume 后面的写不再记（那一块没算成）。notes：重放时出的事，template-pass.js 写进拼装日志。
+ */
+export function createVarSession({ commit = false } = {}) {
+    return { commit: commit === true, ops: [], writes: 0, globalWrites: 0, volume: 0, notes: [] };
+}
+
+/**
+ * 一条写操作应用到一张表上（env 的副本、或落盘时真的存储）。charge：计量（见上面）。
+ * op = {scope, msg?, keys(null = 整张表), value?, del?}，或者 index 选项的 {scope, msg?, keys, batch: [[项, 值, 删?], …]}——
+ * 同一个变量连着的几次 index 写合成一条（解析一次、改完、序列化一次）。
+ */
+function applyOp(store, op, charge) {
+    if (op.batch) {
+        // index 选项：那个变量存的是 JSON 字符串，解开、改这几项、再存回字符串（同扩展；扩展是每次写都整串解析 / 序列化一遍）
+        const data = parseJsonMetered(op.keys ? getDataPath(store, op.keys) : store, charge);
+        if (!isData(data)) throw new TplRuntime('index 选项要求这个变量存的是 JSON 对象或数组');
+        for (const [k, v, del] of op.batch) { if (del) unsetDataPath(data, [k]); else setDataPath(data, [k], copyData(v, charge)); }
+        if (op.keys) setDataPath(store, op.keys, stringifyMetered(data, charge));
+        return;
+    }
+    if (!op.keys) {
+        if (!op.del && isPlainObj(op.value)) for (const k of Object.keys(op.value)) putData(store, k, copyData(op.value[k], charge));
+        return;
+    }
+    if (op.del) unsetDataPath(store, op.keys); else setDataPath(store, op.keys, copyData(op.value, charge));
+}
+
+const opCount = op => (op.batch ? op.batch.length : 1);
+
+/** 楼层的「当前候选」号 */
+const currentSwipe = msg => readSwipes(msg)?.id ?? 0;
+
+/**
+ * 真发送时把会话里的写操作落到存储上（见上面的说明）。不是 commit 的会话什么都不做。
+ * @param {{commit: boolean, ops: object[]}} session
+ * @param {{variables: {local: object, global: object}, chat: object[], setMessageVars: (msg: object, value: object) => void, sanitize: (v: any) => {ok: boolean, value?: any, error?: string}}} target
+ *   variables：state.variables（真的那份）；chat：这次拼装的聊天记录（真的楼层对象）；setMessageVars / sanitize：script-sync.js / vars-ops.js 的
+ * @returns {{level: string, message: string}[]}  拼装日志
+ */
+export function flushVarSession(session, target) {
+    const log = [];
+    if (!session?.commit || !session.ops.length) return log;
+    const { variables, chat, setMessageVars, sanitize } = target;
+    const n = { local: 0, global: 0, message: 0 };
+    // 落盘也在预算里：总处理量不超过会话体积上限的 2 倍、用时不超过 LIMITS.flushMs；超了这张表不写（整张表要么全写、要么不写）
+    const charge = makeMeter(LIMITS.sessionVolume * 2 + 1000000, LIMITS.flushMs, '写变量落盘');
+    for (const scope of ['local', 'global']) {
+        const ops = session.ops.filter(o => o.scope === scope);
+        if (!ops.length) continue;
+        try {
+            const next = clone(variables[scope] ?? {}) ?? {};
+            for (const op of ops) applyOp(next, op, charge);
+            const r = sanitize(next);
+            if (r.ok) { variables[scope] = r.value; n[scope] += ops.reduce((s, o) => s + opCount(o), 0); } else log.push({ level: 'warn', message: `提示词模板：${scope === 'local' ? '存档' : '全局'}变量没有写入（${r.error}）` });
+        } catch (e) { log.push({ level: 'warn', message: `提示词模板：${scope === 'local' ? '存档' : '全局'}变量没有写入（${e.message}）` }); }
+    }
+    const byMsg = new Map();
+    for (const op of session.ops) if (op.scope === 'message') (byMsg.get(op.msg) ?? byMsg.set(op.msg, []).get(op.msg)).push(op);
+    for (const [idx, ops] of byMsg) {
+        const msg = chat[idx];
+        if (!msg) continue;
+        try {
+            const base = idx === chat.length - 1 ? generationMessageVars(chat) : (isPlainObj(rawMessageVars(msg)) ? rawMessageVars(msg) : {});
+            const next = clone(base) ?? {};
+            for (const op of ops) applyOp(next, op, charge);
+            const r = sanitize(next);
+            if (r.ok) { setMessageVars(msg, r.value); n.message += ops.reduce((s, o) => s + opCount(o), 0); } else log.push({ level: 'warn', message: `提示词模板：第 ${idx} 楼的楼层变量没有写入（${r.error}）` });
+        } catch (e) { log.push({ level: 'warn', message: `提示词模板：第 ${idx} 楼的楼层变量没有写入（${e.message}）` }); }
+    }
+    const parts = [n.local && `存档变量 ${n.local} 次`, n.global && `全局变量 ${n.global} 次`, n.message && `楼层变量 ${n.message} 次`].filter(Boolean);
+    if (parts.length) log.unshift({ level: 'info', message: `提示词模板：这次发送写了变量（${parts.join('、')}），已随这次发送一起存下` });
+    return log;
+}
+
+/** 扩展的 DEFAULT_CHAR_DEFINE 模板的输出格式（自己按行为拼，没搬那段模板） */
+function defaultCharText(d) {
+    if (!d.name) return '';
+    let s = `<${d.name}>\n`;
+    if (d.system_prompt) s += `System: ${d.system_prompt}\n`;
+    s += `name: ${d.name}\n`;
+    if (d.personality) s += `personality: ${d.personality}\n`;
+    if (d.description) s += `description: ${d.description}\n`;
+    if (d.message_example) s += `example:\n${d.message_example}\n`;
+    if (d.depth_prompt) s += `System: ${d.depth_prompt}\n`;
+    return `${s}</${d.name}>`;
+}
+
+/** 扩展 characters.ts getCharacterDefine 的字段（示例对话去掉开头的 <START>，第一个 <START> 换成代码块分隔） */
+function charDefine(c) {
+    let example = String(c.mesExample ?? '').trim();
+    if (example.startsWith('<START>')) example = example.slice(7).trim();
+    example = example.replace('<START>', '```\n```');
+    if (example.includes('```')) example += '\n```';
+    const data = c.raw?.data ?? {};
+    return {
+        name: String(c.name ?? ''), description: String(c.description ?? ''), personality: String(c.personality ?? ''), scenario: String(c.scenario ?? ''),
+        first_message: String(c.firstMes ?? ''), message_example: example, creator_notes: typeof data.creator_notes === 'string' ? data.creator_notes : '',
+        creatorcomment: '', system_prompt: String(c.systemPrompt ?? ''), post_history_instructions: String(c.postHistoryInstructions ?? ''),
+        alternate_greetings: Array.isArray(c.alternateGreetings) ? [...c.alternateGreetings] : [],
+        // 核对过（2026-12-12）：扩展读的是 char.data.depth_prompt，而酒馆把深度提示存在 data.extensions.depth_prompt.prompt（public/script.js ~L3425），
+        // data.depth_prompt 在酒馆里不存在——所以真扩展的 getchr 默认输出里从来没有「System: 深度提示」这一行。照真实行为：只认 data.depth_prompt（几乎总是没有）
+        depth_prompt: typeof data.depth_prompt === 'string' ? data.depth_prompt : undefined, creator: typeof data.creator === 'string' ? data.creator : '',
+    };
+}
+
 /**
  * 一次拼装（一个阶段）里模板能看到的名字。同一个 env 可以拿去算好几段文字：variables 这份副本是共用的
  * （扩展在一次生成里也只准备一次上下文；模板改了 variables 里的东西，后面的段看得到）。存储里的数据一律是副本，模板改不到。
- * @param {{chat?: import('./types.js').ChatMessage[], variables?: {local?: object, global?: object}, user?: string, char?: string}} src
- *   chat：这次拼装用的完整聊天记录（含隐藏楼层、含输入框里还没发的那句）；variables：存档变量 local（= 酒馆的聊天变量 chat_metadata.variables）和全局变量 global
- * @returns {{globals: Map<string, any>}}
+ * @param {{chat?: import('./types.js').ChatMessage[], variables?: {local?: object, global?: object}, user?: string, char?: string,
+ *          session?: object, readers?: {entries?: () => object[], card?: () => object|null, presetPrompts?: () => object[], substitute?: (t: string) => string}}} src
+ *   chat：这次拼装用的完整聊天记录（含隐藏楼层、含输入框里还没发的那句）；variables：存档变量 local（= 酒馆的聊天变量 chat_metadata.variables）和全局变量 global；
+ *   session：写变量会话（createVarSession；不给 = 自己开一个、用完就扔）；readers：getwi / getchr / getprp 读的东西（只给当前卡、当前存档、生效的书）
+ * @returns {{globals: Map<string, any>, session: object}}
  */
 export function makeTemplateEnv(src = {}) {
     const chat = Array.isArray(src.chat) ? src.chat : [];
-    const local = clone(src.variables?.local ?? {}) ?? {};
-    const global = clone(src.variables?.global ?? {}) ?? {};
-    // getvar 默认读的「缓存」：全局 → 初始变量（[InitialVariables]，我们没做，等于空）→ 聊天变量 → 消息变量，后面的同名键盖前面的（浅合并）
-    const cache = clone({ ...global, ...local, ...generationMessageVars(chat) });
+    const session = src.session ?? createVarSession();
+    const readers = src.readers ?? {};
+    const sub = typeof readers.substitute === 'function' ? readers.substitute : (t => t);
+    const last = chat.length - 1;
+    // 这个 env 的几张表（存储的副本）：存档变量、全局变量、初始变量（[InitialVariables]，没做，只收这次拼装里写的）、各楼的楼层变量
+    const S = { local: clone(src.variables?.local ?? {}) ?? {}, global: clone(src.variables?.global ?? {}) ?? {}, initial: {}, msgs: new Map() };
+    const msgBase = i => (i === last ? generationMessageVars(chat) : (isPlainObj(rawMessageVars(chat[i])) ? rawMessageVars(chat[i]) : {}));
+    const msgStore = i => { if (!S.msgs.has(i)) S.msgs.set(i, clone(msgBase(i)) ?? {}); return S.msgs.get(i); };
+    const storeOf = op => (op.scope === 'message' ? msgStore(op.msg) : S[op.scope]);
+    // 会话里已经写过的（同一次拼装里更早的那个 env 写的）按顺序重放。重放也在预算里（处理量 ≤ 会话体积上限的 2 倍、用时 ≤ replayMs）：
+    // 超了就从那一条起截断会话（后面的写既不重放、也不落盘），记一条进拼装日志——宁可少写，不让每次预览都卡
+    if (session.ops.length) {
+        const charge = makeMeter(LIMITS.sessionVolume * 2 + 1000000, LIMITS.replayMs, '重放写变量');
+        for (let k = 0; k < session.ops.length; k++) {
+            const op = session.ops[k];
+            try { applyOp(storeOf(op), op, charge); } catch (e) {
+                if (e instanceof TplLimit) {
+                    session.notes.push(`重放这次拼装里写的变量时超出上限（${e.message}），第 ${k + 1} 次起的 ${session.ops.length - k} 次写没有生效`);
+                    session.ops.length = k;
+                    break;
+                }
+                /* 别的错（比如 index 要的不是 JSON）：这一条跳过，同第一次写时 */
+            }
+        }
+    }
+    // getvar 默认读的「缓存」：全局 → 初始变量 → 聊天变量 → 消息变量，后面的同名键盖前面的（浅合并）
+    const cache = clone({ ...S.global, ...S.initial, ...S.local, ...(last >= 0 ? msgStore(last) : {}) });
     const user = String(src.user ?? '');
     const char = String(src.char ?? '');
 
@@ -2200,53 +2526,415 @@ export function makeTemplateEnv(src = {}) {
         const r = dataWalk(obj, key, I);
         return r.found && r.value !== undefined ? r.value : defaults;
     };
-    const opt = o => {
-        if (typeof o === 'string') return ['global', 'local', 'message', 'cache', 'initial'].includes(o) ? { scope: o } : {};
+    const has = (obj, key, I) => key !== null && key !== undefined && dataWalk(obj, key, I).found;
+    const readOpts = (o, fields) => {
+        if (typeof o === 'string') {
+            if (['global', 'local', 'message', 'cache', 'initial'].includes(o)) return { scope: o, inscope: o, outscope: o };
+            if (['nx', 'xx', 'n', 'nxs', 'xxs'].includes(o)) return { flags: o };
+            if (['old', 'new', 'fullcache'].includes(o)) return { results: o };
+            return {};
+        }
+        if (typeof o === 'boolean') return { dryRun: o };
         if (!isPlainObj(o)) return {};
         const r = {};
-        for (const k of ['scope', 'defaults', 'index', 'withMsg', 'noCache', 'clone']) if (Object.hasOwn(o, k)) r[k] = dataProp(o, k);
+        for (const k of fields) if (Object.hasOwn(o, k)) r[k] = dataProp(o, k);
         return r;
     };
+    const GET_FIELDS = ['scope', 'defaults', 'index', 'withMsg', 'noCache', 'clone'];
+    const SET_FIELDS = ['scope', 'index', 'flags', 'results', 'withMsg', 'merge', 'dryRun', 'noCache'];
+    const INC_FIELDS = ['index', 'defaults', 'inscope', 'outscope', 'flags', 'results', 'withMsg', 'dryRun', 'noCache', 'min', 'max'];
+
+    /** 楼层变量的「看到的」那份：这个 env 里写过的副本，否则存储里的（当前候选） */
+    const msgView = i => (S.msgs.has(i) ? S.msgs.get(i) : rawMessageVars(chat[i]));
+    /**
+     * 扩展的 evalMessageFilter：{id, role, swipe_id} → 哪一楼哪个候选。getter = 读（要求那一楼有变量）。
+     * role 的判断照扩展原样（它的写法是几个条件「或」起来，'assistant' 实际上会匹配任何不是隐藏楼层的楼）
+     */
+    const pickMessage = (I, filter, getter) => {
+        const f = isPlainObj(filter) ? filter : {};
+        const has2 = i => { const v = msgView(i); return v !== null && v !== undefined; };
+        let idx = -1;
+        if (f.id !== undefined) { const n = Number(prim(f.id, I)); idx = n > -1 ? n : chat.length + n; } else if (f.role !== undefined) {
+            const role = toKey(prim(f.role, I), I);
+            for (let i = chat.length - 1; i >= 0; i--) {
+                I.step();
+                const m = chat[i];
+                const isSys = m?.hidden === true;
+                const isUser = m?.role === 'user';
+                const ok = isSys === (role === 'system') || isUser === (role === 'user') || (!isSys && !isUser && role === 'assistant') || role === 'any';
+                if (ok && (!getter || has2(i))) { idx = i; break; }
+            }
+        } else {
+            for (let i = chat.length - 1; i >= 0; i--) { I.step(); if (!getter || has2(i)) { idx = i; break; } }
+        }
+        if (!Number.isInteger(idx) || idx < 0 || idx >= chat.length) return null;
+        const cur = currentSwipe(chat[idx]);
+        let swipe = f.swipe_id !== undefined ? Number(prim(f.swipe_id, I)) : cur;
+        if (swipe < 0) swipe += readSwipes(chat[idx])?.swipes.length ?? 1;
+        return { idx, swipe, current: swipe === cur };
+    };
+    /** 非当前候选的楼层变量（只读） */
+    const swipeVars = (msg, swipe) => {
+        const c = msg?.variables !== undefined ? msg.variables : msg?.st?.variables;
+        const v = c !== null && typeof c === 'object' ? c[swipe] : undefined;
+        return v;
+    };
+
     // 照 variables.ts getVariable：scope 不给 = 缓存；'message' 不带 withMsg 也是缓存；不认识的 scope 字符串也落到缓存
     const getvar = (I, key, options, forced) => {
-        const o = { ...opt(options), ...(forced ? { scope: forced } : {}) };
-        if (o.withMsg !== undefined && o.withMsg !== null) throw unsup('getvar 的 withMsg 选项暂不支持', 'getvar withMsg');
-        const store = o.scope === 'global' ? global : o.scope === 'local' ? local : o.scope === 'initial' ? {} : cache;
+        const o = { ...readOpts(options, GET_FIELDS), ...(forced ? { scope: forced } : {}) };
+        let store;
+        if (o.scope === 'message' && o.withMsg !== undefined && o.withMsg !== null) {
+            const t = pickMessage(I, o.withMsg, true);
+            if (!t) return o.defaults;
+            store = t.current ? msgView(t.idx) : swipeVars(chat[t.idx], t.swipe);
+            if (store === null || store === undefined) return o.defaults;
+            if (store !== S.msgs.get(t.idx)) store = copyData(store, batchCharge(I), bigCap());   // 存储里的原值：给副本，模板改不到
+        } else store = o.scope === 'global' ? S.global : o.scope === 'local' ? S.local : o.scope === 'initial' ? S.initial : cache;
         let r;
         if (o.index !== undefined && o.index !== null) {
             const raw = get(store, key, '{}', I);
-            const s = checkStr(toStr(raw || '{}', I));
-            I.charge(s.length * 4);
-            const data = JSON.parse(s);
+            const data = parseJsonMetered(toStr(raw || '{}', I), batchCharge(I));
             const idx = Number(prim(o.index, I));
             r = get(data, Number.isNaN(idx) ? o.index : idx, o.defaults, I);
         } else r = get(store, key, o.defaults, I);
-        return o.clone && isData(r) ? clone(r) : r;
+        return o.clone && isData(r) ? copyData(r, batchCharge(I), bigCap()) : r;
     };
+
+    /** 给模板一份存储数据的副本时的规模上限（存储本身最多 5 MB，这里放宽到 4 倍值上限；照样计量） */
+    const bigCap = () => ({ nodes: LIMITS.valueNodes * 4, bytes: LIMITS.valueBytes * 8 });
+    /** index 选项：同一个变量连着写时，上一次序列化出来的字符串和解析好的对象（字符串没被别的写法换掉就不用再解析） */
+    const idxMemo = new Map();
+    const sameKeys = (a, b) => (a === null ? b === null : b !== null && a.length === b.length && a.every((k, i) => k === b[i]));
+
+    /**
+     * 记一条写操作：上限检查（次数、全局次数、值的大小、会话体积）、应用到这个 env 的表、进会话。
+     * index 选项的写（op.batch）和上一条是同一个变量的 index 写时合进上一条（重放 / 落盘时只解析、序列化一次）。
+     */
+    const record = (I, op, hint = null) => {
+        if (++session.writes > LIMITS.writes) throw new TplLimit(`一次拼装里写变量太多次（超过 ${LIMITS.writes}）`);
+        if (op.scope === 'global' && ++session.globalWrites > LIMITS.globalWrites) throw new TplLimit(`一次拼装里写全局变量太多次（超过 ${LIMITS.globalWrites}）`);
+        const value = op.batch ? op.batch[0][1] : op.value;
+        let size = 16;
+        if (value !== undefined) {
+            const json = jsonStr(value, I, '', '', 0, new Set());
+            if (json && json.length > LIMITS.valueBytes) throw new TplLimit(`要存的值太大（超过 ${LIMITS.valueBytes} 字）`);
+            size += json ? json.length : 0;
+        }
+        if (op.scope === 'cache') return;
+        const store = storeOf(op);
+        const prev = session.ops.at(-1);
+        const merge = !!op.batch && !!prev?.batch && prev.scope === op.scope && prev.msg === op.msg && sameKeys(prev.keys, op.keys);
+        // index 写要把那个变量的 JSON 字符串整个解析、序列化一遍：新开一条时把这串的长度算进体积
+        if (op.batch && !merge) size += 2 * String(getDataPath(store, op.keys) ?? '').length;
+        if (session.volume + size > LIMITS.sessionVolume) throw new TplLimit(`这次拼装里写变量的总量太大（超过 ${LIMITS.sessionVolume}）`);
+        // index 写的捷径：这张表里那个变量写之前和缓存里的是同一个字符串（通常如此）→ 写之后也一样，直接放缓存算好的那串，不再解析一遍
+        if (op.batch && hint && getDataPath(store, op.keys) === hint.before) setDataPath(store, op.keys, hint.after);
+        else applyOp(store, op, batchCharge(I));
+        session.volume += size;
+        if (merge) prev.batch.push(...op.batch); else session.ops.push(op);
+    };
+
+    const SCOPES = new Set(['global', 'local', 'message', 'initial', 'cache']);
+    const mergeValues = (oldValue, value, I) => {
+        if ((oldValue === undefined || Array.isArray(oldValue)) && Array.isArray(value)) {
+            checkLen((oldValue?.length ?? 0) + value.length);
+            I.charge(((oldValue?.length ?? 0) + value.length) * 8);
+            return [...(oldValue ?? []), ...value];
+        }
+        // _.mergeWith(cloneDeep(旧), 新, 数组整个替换)
+        const merge = (dst, src2, depth) => {
+            if (!isPlainObj(src2)) return src2;
+            const out = isPlainObj(dst) ? dst : {};
+            for (const k of dataKeys(src2, I)) {
+                I.step();
+                checkKey(k);
+                const sv = src2[k];
+                putData(out, k, Array.isArray(sv) ? sv : isPlainObj(sv) ? merge(out[k], sv, depth + 1) : sv);
+            }
+            return out;
+        };
+        return merge(copyData(oldValue ?? {}, batchCharge(I), bigCap()), value, 0);
+    };
+
+    // setvar：照 variables.ts setVariable（缓存总是跟着改；scope 不给 = 写进最后一楼的楼层变量）
+    const setvar = (I, key, rawValue, options, forced) => {
+        const o = { ...readOpts(options, SET_FIELDS), ...(forced ? { scope: forced } : {}) };
+        const scope = SCOPES.has(o.scope) ? o.scope : (o.scope === undefined ? 'message' : 'cache');
+        const value = toData(rawValue, I);
+        const keys = key === null || key === undefined ? null : pathKeys(cache, key, I);
+        let oldValue;
+        let newValue = value;
+        let target = null;
+        if (scope === 'message' && o.withMsg !== undefined && o.withMsg !== null) {
+            target = pickMessage(I, o.withMsg, false);
+            if (target && !target.current) throw unsup('setvar 只能写某一楼当前显示的候选', 'setvar withMsg swipe_id');
+        }
+        const msgIdx = target ? target.idx : last;
+        if (o.index !== undefined && o.index !== null) {
+            const ch = batchCharge(I);
+            const raw = get(cache, key, '{}', I);
+            const memoKey = keys ? keys.join(String.fromCharCode(0)) : '';
+            const memo = idxMemo.get(memoKey);
+            // 解析按长度计量；同一个变量连着写、中间没被别的写法换掉时用上一次解析好的对象（扩展是每次都整串解析）
+            const data = memo && memo.str === raw ? memo.data : parseJsonMetered(toStr(raw || '{}', I), ch);
+            const idx = Number.isNaN(Number(prim(o.index, I))) ? toKey(prim(o.index, I), I) : Number(prim(o.index, I));
+            const idxKey = String(idx);
+            if (o.flags === 'nx' && Object.hasOwn(data ?? {}, idxKey)) return undefined;
+            if (o.flags === 'xx' && !Object.hasOwn(data ?? {}, idxKey)) return undefined;
+            if (o.flags === 'nxs' && getvar(I, key, options) !== undefined) return undefined;
+            if (o.flags === 'xxs' && getvar(I, key, options) === undefined) return undefined;
+            if (o.results === 'old' || o.merge) oldValue = isData(data) ? data[idxKey] : undefined;
+            if (o.merge) newValue = mergeValues(oldValue, value, I);
+            if (!isData(data)) throw new TplRuntime('index 选项要求这个变量存的是 JSON 对象或数组');
+            if (newValue === undefined) unsetDataPath(data, [idxKey]); else setDataPath(data, [idxKey], copyData(newValue, ch));
+            const str = stringifyMetered(data, ch);
+            if (keys) { setDataPath(cache, keys, str); idxMemo.set(memoKey, { str, data }); }
+            if (scope !== 'cache' && keys && !(scope === 'message' && o.withMsg && !target)) {
+                record(I, { scope, msg: msgIdx, keys, batch: [[idxKey, newValue, newValue === undefined]] }, typeof raw === 'string' ? { before: raw, after: str } : null);
+            }
+        } else {
+            if (o.flags === 'nx' && has(cache, key, I)) return undefined;
+            if (o.flags === 'xx' && !has(cache, key, I)) return undefined;
+            if (o.flags === 'nxs' && getvar(I, key, options) !== undefined) return undefined;
+            if (o.flags === 'xxs' && getvar(I, key, options) === undefined) return undefined;
+            if (o.results === 'old' || o.merge) oldValue = keys ? get(cache, key, undefined, I) : cache;
+            if (o.merge) newValue = mergeValues(oldValue, value, I);
+            const ch = batchCharge(I);
+            if (keys) { if (newValue === undefined) unsetDataPath(cache, keys); else setDataPath(cache, keys, copyData(newValue, ch)); } else if (isPlainObj(newValue)) {
+                for (const k of Object.keys(newValue)) putData(cache, k, copyData(newValue[k], ch));
+            }
+            if (!(scope === 'message' && o.withMsg && !target)) record(I, { scope, msg: msgIdx, keys, value: newValue, del: newValue === undefined });
+        }
+        if (o.results === 'old') return oldValue;
+        if (o.results === 'fullcache') return cache;
+        return newValue;
+    };
+
+    // incvar / decvar：照 variables.ts increaseVariable（读 inscope、写 outscope，默认值 0，min / max 夹住）
+    const incvar = (I, key, value, options, outForced, sign) => {
+        const o = { ...readOpts(options, INC_FIELDS), ...(outForced ? { outscope: outForced } : {}) };
+        const delta = value === undefined ? 1 : value;
+        const step = sign < 0 ? -prim(delta, I) : delta;
+        const go = (o.flags === 'nx' && !has(cache, key, I)) || (o.flags === 'xx' && has(cache, key, I))
+            || (o.flags === 'nxs' && getvar(I, key, { index: o.index, withMsg: o.withMsg, scope: o.inscope }) === undefined)
+            || (o.flags === 'xxs' && getvar(I, key, { index: o.index, withMsg: o.withMsg, scope: o.inscope }) !== undefined)
+            || o.flags === 'n' || o.flags === undefined;
+        if (!go) return undefined;
+        let val = I.binop('+', getvar(I, key, { index: o.index, withMsg: o.withMsg, scope: o.inscope, defaults: o.defaults || 0 }), step);
+        if (o.min !== undefined && o.min !== null) val = Math.max(prim(val, I), prim(o.min, I));
+        if (o.max !== undefined && o.max !== null) val = Math.min(prim(val, I), prim(o.max, I));
+        return setvar(I, key, val, { index: o.index, results: o.results, withMsg: o.withMsg, dryRun: o.dryRun, scope: o.outscope, flags: 'n' });
+    };
+
+    // delvar：照 variables.ts removeVariable（不给 index = 删整个变量；给了 = 从数组 / 对象里删一项）
+    const delvar = (I, key, index, options, forced) => {
+        const o = { ...readOpts(options, SET_FIELDS), ...(forced ? { scope: forced } : {}) };
+        if (index === undefined || index === null) return setvar(I, key, undefined, o);
+        const cur = getvar(I, key, o);
+        if (Array.isArray(cur)) {
+            I.charge(cur.length * 8);
+            const at = cur.indexOf(index);
+            if (at === -1) return undefined;
+            const copy = cur.slice();
+            copy.splice(at, 1);
+            return setvar(I, key, copy, o);
+        }
+        if (isPlainObj(cur)) {
+            const copy = { ...cur };
+            const k = toKey(prim(index, I), I);
+            if (!UNSAFE.has(k)) delete copy[k];
+            return setvar(I, key, copy, o);
+        }
+        if (typeof cur === 'string' && typeof index === 'string' && cur.includes(index)) throw new TplRuntime('delvar：扩展里字符串变量删子串会报错（字符串没有 splice）');
+        return undefined;
+    };
+
+    // insvar：照 variables.ts insertVariable
+    const insvar = (I, key, value, index, options, forced) => {
+        const o = { ...readOpts(options, SET_FIELDS), ...(forced ? { scope: forced } : {}) };
+        const cur = getvar(I, key, o);
+        if (Array.isArray(cur)) {
+            const copy = cur.slice();
+            checkLen(copy.length + 1);
+            if (index === undefined || index === null) copy.push(value);
+            else { const n = Number(prim(index, I)); copy.splice(n < 0 ? copy.length + n : n, 0, value); }
+            return setvar(I, key, copy, o);
+        }
+        if (isPlainObj(cur) && index !== undefined && index !== null) {
+            const k = toKey(prim(index, I), I);
+            const exists = Object.hasOwn(cur, k);
+            if (typeof o.flags === 'string' && o.flags.includes('nx') && exists) return undefined;
+            if (typeof o.flags === 'string' && o.flags.includes('xx') && !exists) return undefined;
+            const copy = { ...cur };
+            putData(copy, k, value);
+            return setvar(I, key, copy, o);
+        }
+        if (typeof cur === 'string') {
+            if (index === undefined || index === null) return setvar(I, key, checkStr(cur + toStr(value, I)), o);
+            throw new TplRuntime('insvar：扩展里往字符串变量的某个位置插入会报错（字符串没有 splice）');
+        }
+        return undefined;
+    };
+
+    // patchVariables：照 json-patch.ts（RFC 6902 的 add / replace / remove / move / copy / test，外加 set / assign 当 replace；/a/- = 追加）
+    const patchVariables = (I, key, change, options) => {
+        const o = readOpts(options, SET_FIELDS);
+        const doc = getvar(I, key, o);
+        let patches = change;
+        if (typeof change === 'string') { I.charge(change.length * 4); patches = JSON.parse(checkStr(change)); }
+        if (!Array.isArray(patches)) throw new TplRuntime('patchVariables 要的是 JSON Patch 数组');
+        const pointer = p => {
+            const s = toKey(prim(p, I), I);
+            if (s === '') return [];
+            if (s[0] !== '/') throw new TplRuntime('JSON Pointer 必须以 / 开头');
+            I.charge(s.length);
+            const segs = s.slice(1).split('/');
+            if (segs.length > LIMITS.dataDepth) throw new TplLimit('JSON Pointer 太深');
+            return segs.map(x => x.replace(/~1/g, '/').replace(/~0/g, '~'));
+        };
+        // 这一次 patch 造出来的东西共用一份规模上限（节点数、字数）：原文拷一份、每条 add 的值、每条 copy 拷的那份都从里面扣，
+        // 所以「拷一份再拷进自己」翻倍几次就会撞上限（这一块没算成），不会把内存撑爆
+        const ch = batchCharge(I);
+        const cap = { nodes: LIMITS.valueNodes, bytes: LIMITS.valueBytes };
+        let out = toData(doc, I);
+        if (!isData(out)) out = {};
+        const original = out;
+        out = copyData(out, ch, cap);
+        for (const p of patches) {
+            I.step();
+            if (!isPlainObj(p)) continue;
+            const op = toKey(prim(p.op, I), I);
+            const path = pointer(p.path);
+            const val = toData(p.value, I);
+            if (op === 'set' || op === 'assign' || op === 'add' || op === 'replace') {
+                measureData(val, ch, cap);
+                if (path.at(-1) === '-') { const parent = path.length > 1 ? getDataPath(out, path.slice(0, -1)) : out; if (Array.isArray(parent)) { checkLen(parent.length + 1); parent.push(val); } } else if (path.length) setDataPath(out, path, val);
+            } else if (op === 'remove') { if (path.length) unsetDataPath(out, path); } else if (op === 'move' || op === 'copy') {
+                const from = pointer(p.from);
+                const v = getDataPath(out, from);
+                if (v === undefined) continue;
+                if (op === 'move') unsetDataPath(out, from);
+                if (path.length) setDataPath(out, path, op === 'copy' ? copyData(v, ch, cap) : v);
+            } else if (op === 'test') {
+                if (!eqData(getDataPath(out, path), val, I)) { out = original; break; }
+            }
+        }
+        return setvar(I, key, out, o);
+    };
+
     // findVariables(key?, 楼号 = 聊天长度)：楼号之前最近一个有变量（且 key 那条路径有值）的楼的变量；没有 = 初始变量（空）
     const findVariables = (I, key, mesId) => {
         const end = mesId === undefined ? chat.length : Number(prim(mesId, I));
         for (let i = Math.min(end, chat.length) - 1; i >= 0; i--) {
             I.step();
-            const v = rawMessageVars(chat[i]);
+            const v = msgView(i);
             if (v === null || v === undefined) continue;
             if (key !== undefined && key !== null) { const g = get(v, key, null, I); if (g === null || g === undefined) continue; }
-            return clone(v);
+            return copyData(v, batchCharge(I), bigCap());
         }
         return {};
     };
+
+    // ── 读世界书 / 卡 / 预设（照 ejs.ts boundedReadWorldinfo / boundedCharDef / boundedPresetPrompt / boundedEvalTemplate） ──
+    /** 取到的内容当模板再算一遍：带上 data 里的名字；嵌套深度、自己引用自己、总次数都有上限；里面有块没算成 = 整个调用失败（同扩展：报错往外抛） */
+    const nested = (I, text, extra, who, stackKey) => {
+        const nest = (I.nest ?? 0) + 1;
+        if (nest > LIMITS.nest) throw new TplLimit(`${who}：嵌套太深（超过 ${LIMITS.nest} 层）`);
+        const stack = I.stack ?? [];
+        if (stackKey && stack.includes(stackKey)) throw new TplLimit(`${who}：条目引用了自己（${stack.length} 层之前）`);
+        I.budget.nested = (I.budget.nested ?? 0) + 1;
+        if (I.budget.nested > LIMITS.nestedCalls) throw new TplLimit(`一次拼装里 getwi / getchr / getprp / evalTemplate 调用太多次（超过 ${LIMITS.nestedCalls}）`);
+        const g = new Map(globals);
+        for (const [k, v] of extra) if (!BAD_KEYS.has(k)) g.set(k, v);
+        const r = evaluateTemplate(text, { globals: g, session }, { budget: I.budget, deadline: I.deadline, nest, stack: stackKey ? [...stack, stackKey] : stack });
+        if (r.failures.length) throw new TplRuntime(`${who} 取到的内容里有 ${r.failures.length} 块模板没能算（${r.failures[0].reason}）`);
+        return r.text;
+    };
+    const dataPairs = d => (isPlainObj(d) ? Object.keys(d).map(k => [k, dataProp(d, k)]) : []);
+    const getwi = (I, a0, a1, a2) => {
+        let book = '';
+        let title;
+        let data;
+        if (a1 === undefined || isPlainObj(a1)) { title = a0; data = a1; } else { book = a0 === null || a0 === undefined ? '' : toKey(prim(a0, I), I); title = a1; data = a2; }
+        const entries = typeof readers.entries === 'function' ? readers.entries() : [];
+        const byTitle = e => {
+            if (typeof title === 'number') return e.uid === title;
+            const t = toKey(prim(title, I), I);
+            const c = String(e.comment ?? '');
+            I.charge(c.length);
+            return c === t || (t !== '' && c.includes(t));
+        };
+        // 先在指定的书（不指定 = 全部生效的书，卡自带的那本在前）里按标题 / uid 找
+        const pool = book ? entries.filter(e => e?.book === book) : entries;
+        const hit = pool.find(e => { I.step(); return byTitle(e); });
+        if (!hit) return '';
+        const body = sub(parseStDecorators(String(hit.content ?? '')).content);
+        const wi = { world: hit.book ?? '', comment: String(hit.comment ?? ''), uid: hit.uid, content: String(hit.content ?? ''), key: Array.isArray(hit.key) ? [...hit.key] : [] };
+        return nested(I, body, [...dataPairs(data), ['world_info', wi]], `getwi「${wi.comment || wi.uid}」`, `${hit.book ?? ''}\u0000${hit.uid}`);
+    };
+    const getchr = (I, name, template, data) => {
+        const c = typeof readers.card === 'function' ? readers.card() : null;
+        if (!c) return '';
+        const want = name === undefined || name === null || name === '' ? null : toKey(prim(name, I), I);
+        if (want !== null && want !== String(c.name ?? '')) return '';   // 只给当前这张卡
+        const d = charDefine(c);
+        if (template === undefined || template === null) return sub(defaultCharText(d));
+        return sub(nested(I, toKey(prim(template, I), I), [...dataPairs(data), ...Object.entries(d), ['chara_name', d.name]], 'getchr', null));
+    };
+    const getprp = (I, name, data) => {
+        const prompts = typeof readers.presetPrompts === 'function' ? readers.presetPrompts() : [];
+        const want = toKey(prim(name, I), I);
+        const p = prompts.find(x => { I.step(); const n = String(x?.name ?? ''); return n === want || (want !== '' && n.includes(want)); });
+        if (!p || !p.content) return '';
+        return sub(nested(I, String(p.content), [...dataPairs(data), ['prompt_name', want]], `getprp「${want}」`, `prompt\u0000${p.identifier ?? want}`));
+    };
+    const evalTpl = (I, content, data) => sub(nested(I, toKey(prim(content, I), I), dataPairs(data), 'evalTemplate', null));
+
     const lastIdx = pred => { for (let i = chat.length - 1; i >= 0; i--) if (pred(chat[i])) return i; return -1; };
     const lastUserId = lastIdx(m => m?.role === 'user');
     const lastCharId = lastIdx(m => m?.role !== 'user' && m?.hidden !== true);
 
+    const scoped = (name, f) => [name, fn(name, f)];
     const globals = new Map([
         ...BASE_GLOBALS,
         ['variables', cache],
-        ['getvar', fn('getvar', (args, I) => getvar(I, args[0], args[1]))],
-        ['getLocalVar', fn('getLocalVar', (args, I) => getvar(I, args[0], args[1], 'local'))],
-        ['getGlobalVar', fn('getGlobalVar', (args, I) => getvar(I, args[0], args[1], 'global'))],
-        ['getMessageVar', fn('getMessageVar', (args, I) => getvar(I, args[0], args[1], 'message'))],
-        ['findVariables', fn('findVariables', (args, I) => findVariables(I, args[0], args[1]))],
+        scoped('getvar', (args, I) => getvar(I, args[0], args[1])),
+        scoped('getLocalVar', (args, I) => getvar(I, args[0], args[1], 'local')),
+        scoped('getGlobalVar', (args, I) => getvar(I, args[0], args[1], 'global')),
+        scoped('getMessageVar', (args, I) => getvar(I, args[0], args[1], 'message')),
+        scoped('setvar', (args, I) => setvar(I, args[0], args[1], args[2])),
+        scoped('setLocalVar', (args, I) => setvar(I, args[0], args[1], args[2], 'local')),
+        scoped('setGlobalVar', (args, I) => setvar(I, args[0], args[1], args[2], 'global')),
+        scoped('setMessageVar', (args, I) => setvar(I, args[0], args[1], args[2], 'message')),
+        scoped('incvar', (args, I) => incvar(I, args[0], args[1], args[2], null, 1)),
+        scoped('incLocalVar', (args, I) => incvar(I, args[0], args[1], args[2], 'local', 1)),
+        scoped('incGlobalVar', (args, I) => incvar(I, args[0], args[1], args[2], 'global', 1)),
+        scoped('incMessageVar', (args, I) => incvar(I, args[0], args[1], args[2], 'message', 1)),
+        scoped('decvar', (args, I) => incvar(I, args[0], args[1], args[2], null, -1)),
+        scoped('decLocalVar', (args, I) => incvar(I, args[0], args[1], args[2], 'local', -1)),
+        scoped('decGlobalVar', (args, I) => incvar(I, args[0], args[1], args[2], 'global', -1)),
+        scoped('decMessageVar', (args, I) => incvar(I, args[0], args[1], args[2], 'message', -1)),
+        scoped('delvar', (args, I) => delvar(I, args[0], args[1], args[2])),
+        // 文档写的是 delLocalVar(key, index, options)；扩展代码里这几个别名其实把 options 当成了 index 传（像是笔误），这里照文档
+        scoped('delLocalVar', (args, I) => delvar(I, args[0], args[1], args[2], 'local')),
+        scoped('delGlobalVar', (args, I) => delvar(I, args[0], args[1], args[2], 'global')),
+        scoped('delMessageVar', (args, I) => delvar(I, args[0], args[1], args[2], 'message')),
+        scoped('insvar', (args, I) => insvar(I, args[0], args[1], args[2], args[3])),
+        scoped('insertLocalVar', (args, I) => insvar(I, args[0], args[1], args[2], args[3], 'local')),
+        scoped('insertGlobalVar', (args, I) => insvar(I, args[0], args[1], args[2], args[3], 'global')),
+        scoped('insertMessageVar', (args, I) => insvar(I, args[0], args[1], args[2], args[3], 'message')),
+        scoped('patchVariables', (args, I) => patchVariables(I, args[0], args[1], args[2])),
+        scoped('findVariables', (args, I) => findVariables(I, args[0], args[1])),
+        scoped('getwi', (args, I) => getwi(I, args[0], args[1], args[2])),
+        scoped('getWorldInfo', (args, I) => getwi(I, args[0], args[1], args[2])),
+        scoped('getchr', (args, I) => getchr(I, args[0], args[1], args[2])),
+        scoped('getchar', (args, I) => getchr(I, args[0], args[1], args[2])),
+        scoped('getChara', (args, I) => getchr(I, args[0], args[1], args[2])),
+        scoped('getprp', (args, I) => getprp(I, args[0], args[1])),
+        scoped('getpreset', (args, I) => getprp(I, args[0], args[1])),
+        scoped('getPresetPrompt', (args, I) => getprp(I, args[0], args[1])),
+        scoped('evalTemplate', (args, I) => evalTpl(I, args[0], args[1])),
         ['print', fn('print', (args, I) => { for (const a of args) I.emitValue(a); return undefined; })],
         ['userName', user], ['charName', char], ['assistantName', char],
         ['lastUserMessageId', lastUserId], ['lastUserMessage', lastUserId >= 0 ? String(chat[lastUserId].content ?? '') : ''],
@@ -2255,7 +2943,7 @@ export function makeTemplateEnv(src = {}) {
         ['runType', 'generate'], ['generateType', 'normal'], ['isDryRun', false],
         ['message_id', undefined], ['swipe_id', undefined], ['is_last', undefined], ['is_user', undefined], ['is_system', undefined], ['name', undefined],
     ]);
-    return { globals };
+    return { globals, session };
 }
 
 /**
@@ -2275,8 +2963,9 @@ export const PT_DECORATORS = new Set(['@@activate', '@@dont_activate', '@@messag
     '@@render_before', '@@render_after', '@@dont_preload', '@@initial_variables', '@@always_enabled', '@@only_preload', '@@preload',
     '@@iframe', '@@preprocessing', '@@if', '@@private']);
 /** 认得、但我们不支持的（这些条目的功能没实现） */
-export const UNSUPPORTED_DECORATORS = new Set(['@@message_formatting', '@@generate_before', '@@generate_after', '@@render_before', '@@render_after',
-    '@@dont_preload', '@@initial_variables', '@@always_enabled', '@@only_preload', '@@preload', '@@iframe']);
+// （@@generate_before / @@generate_after / @@always_enabled 第二批起支持了；剩下的都是渲染侧或「打开聊天时预加载」那一路）
+export const UNSUPPORTED_DECORATORS = new Set(['@@message_formatting', '@@render_before', '@@render_after',
+    '@@dont_preload', '@@initial_variables', '@@only_preload', '@@preload', '@@iframe']);
 
 /**
  * ST-Prompt-Template 的装饰器解析（worldinfo.ts parseDecorators）：开头连续的 @@ 行，每行「@@名字 参数」（第一个空格分开），
@@ -2333,6 +3022,21 @@ const SPECIAL_COMMENT = c => c.includes('[InitialVariables]') || c.includes('@IN
 const SPECIAL_DECOS = ['@@initial_variables', '@@only_preload', '@@generate_after', '@@generate_before', '@@render_after', '@@render_before'];
 
 /**
+ * 生成侧特殊条目的种类（扩展 handler.ts evaluateWIEntities 的筛法：标题以 [GENERATE:…] 开头，或带 @@generate_before / @@generate_after）。
+ * 带楼号的只认标题写法（@@generate_before 0 这种带参数的装饰器，扩展按名字比，等于不带楼号的那种）。不是生成侧 = null
+ * @returns {{kind: 'before'|'after', idx?: number}|null}
+ */
+function generateKindOf(comment, has) {
+    if (comment.startsWith('[GENERATE:BEFORE]')) return { kind: 'before' };
+    if (comment.startsWith('[GENERATE:AFTER]')) return { kind: 'after' };
+    const m = /^\[GENERATE:(\d+):(BEFORE|AFTER)\]/.exec(comment);
+    if (m) return { kind: m[2] === 'BEFORE' ? 'before' : 'after', idx: Number(m[1]) };
+    if (has('@@generate_before')) return { kind: 'before' };
+    if (has('@@generate_after')) return { kind: 'after' };
+    return null;
+}
+
+/**
  * 世界书条目在扫描之前的处理（扩展的 WORLDINFO_ENTRIES_LOADED 处理 + 酒馆自己的装饰器），返回给扫描用的条目列表。
  * 不需要动的条目原样（同一个对象）留在列表里；一个都不用动时返回的就是传进来的数组——不用模板的卡逐字节不变。
  *   1. 「特殊条目」（标题含 [GENERATE: / [RENDER: / [InitialVariables] / @INJECT，或带 @@generate_* / @@render_* / @@only_preload / @@initial_variables）：
@@ -2351,7 +3055,7 @@ const SPECIAL_DECOS = ['@@initial_variables', '@@only_preload', '@@generate_afte
 export function prepareWorldEntries(entries, hooks = {}) {
     const list = Array.isArray(entries) ? entries : [];
     const out = [];
-    const res = { entries: list, removed: [], ifUnknown: [], preprocessed: [], unsupported: [] };
+    const res = { entries: list, removed: [], ifUnknown: [], preprocessed: [], unsupported: [], special: [] };
     const evaluate = hooks.evaluate ?? (text => { const r = stripTemplate(text); return { text: r.text, failures: r.removed ? [{ kind: 'stripped', reason: '去掉了模板块' }] : [] }; });
     const sub = hooks.substitute ?? (t => t);
     let changed = false;
@@ -2363,7 +3067,18 @@ export function prepareWorldEntries(entries, hooks = {}) {
         const pt = parsePtDecorators(content);
         const has = n => pt.decorators.some(d => d.name === n);
         changed = true;
-        if (SPECIAL_COMMENT(comment) || SPECIAL_DECOS.some(has)) { res.removed.push({ entry: e, why: 'special' }); continue; }
+        if (SPECIAL_COMMENT(comment) || SPECIAL_DECOS.some(has)) {
+            // 生成侧的特殊条目（[GENERATE:BEFORE] / [GENERATE:AFTER] / [GENERATE:n:BEFORE] / [GENERATE:n:AFTER]、@@generate_before / @@generate_after）：
+            // 扩展默认设置下「特殊条目关着才生效」（invert_enabled 默认开），@@always_enabled 的不管开关。生效的交给最后那一遍注入（template-pass.js）
+            const gen = generateKindOf(comment, has);
+            const used = !!gen && (has('@@always_enabled') || e.disable === true);
+            if (used) {
+                const ifDeco2 = pt.decorators.find(d => d.name === '@@if');
+                res.special.push({ entry: { ...e, content: pt.content }, ...gen, ...(ifDeco2 ? { cond: ifDeco2.arg } : {}) });
+            }
+            res.removed.push({ entry: e, why: 'special', ...(gen ? { gen: gen.kind, used } : {}) });
+            continue;
+        }
         const unsupported = pt.decorators.map(d => d.name).filter(n => UNSUPPORTED_DECORATORS.has(n));
         if (unsupported.length) res.unsupported.push({ entry: e, names: [...new Set(unsupported)] });
         const ifDeco = pt.decorators.find(d => d.name === '@@if');

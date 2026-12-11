@@ -7,6 +7,8 @@
 //   thumb:<id>     小头像   {v, sig, url, failed?}：异步生成（要用 canvas），sig 对不上 cardlist 的 sig 就算过期、列表退回读原图。
 // sig = 头像字符串的指纹（长度 + 32 位哈希）：头像变了 sig 就变，小头像自动作废，不用在每个「改头像」的入口各处理一遍。
 
+import { guideVersionOf } from './guide-card.js';
+
 export const LIST_PREFIX = 'cardlist:';
 export const THUMB_PREFIX = 'thumb:';
 export const CARD_PREFIX = 'card:';
@@ -18,37 +20,41 @@ export const THUMB_SIZE = 128;
 /** 头像字符串不超过这个长度就不缩了（原图本来就小，直接当小头像用） */
 export const SMALL_AVATAR_CHARS = 24000;
 
-let lastStr = null, lastSig = '';
 /**
- * 头像的指纹。空头像 = ''。同一个字符串连续问不重算（保存一张卡时每次都问）。
- * 不是安全用途，只要"换了图就大概率不一样"：长度 + FNV-1a 32 位哈希。
+ * 头像的指纹。空头像 = ''。【不扫全串】：长度 + 开头 / 结尾各 64 个字符 + 中间均匀取 256 个字符的 FNV-1a 32 位哈希。
+ * 为什么不全扫：头像是 1–2 MB 的 data URL，全扫一遍在手机 4 倍降速下约 27 ms，30 张卡就是近 1 秒（实测）；
+ * 换了图却长度、首尾、256 个抽样点全一样的概率可以忽略，而指纹只是派生数据（小头像）的有效期标记，撞了最坏是多显示一张旧小图，下次写卡记录就对上了。
  * @param {unknown} avatar
  * @returns {string}
  */
 export function avatarSig(avatar) {
     if (typeof avatar !== 'string' || !avatar) return '';
-    if (avatar === lastStr) return lastSig;
+    const n = avatar.length;
     let h = 0x811c9dc5;
-    for (let i = 0; i < avatar.length; i++) { h ^= avatar.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-    lastStr = avatar;
-    lastSig = `${avatar.length}.${(h >>> 0).toString(36)}`;
-    return lastSig;
+    const eat = i => { h ^= avatar.charCodeAt(i); h = Math.imul(h, 0x01000193); };
+    for (let i = 0; i < Math.min(64, n); i++) eat(i);
+    for (let i = Math.max(64, n - 64); i < n; i++) eat(i);
+    if (n > 192) { const step = (n - 128) / 256; for (let k = 0; k < 256; k++) eat(64 + Math.floor(k * step)); }
+    return `${n}.${(h >>> 0).toString(36)}`;
 }
 
 /**
  * 卡记录 → 卡目录项。只留画列表要的几样（名字、时间、头像指纹），不含头像本身。
  * @param {any} rec  CardRecord
- * @returns {{v: 1, id: string, name: string, createdAt: any, usedAt: any, sig: string}}
+ * v 2：加了 guide（说明书卡的版本号，不是说明书卡就没有这个字段）——启动时找说明书卡不用再把每张卡整条读一遍（ui/guide-card.js guideCards）。
+ * @returns {{v: 2, id: string, name: string, createdAt: any, usedAt: any, sig: string, guide?: number}}
  */
 export function cardListEntry(rec) {
+    const guide = guideVersionOf(rec?.card?.raw);
     return {
-        v: 1, id: String(rec?.id ?? ''), name: rec?.card?.name ?? '?',
+        v: 2, id: String(rec?.id ?? ''), name: rec?.card?.name ?? '?',
         createdAt: rec?.createdAt, usedAt: rec?.usedAt ?? rec?.createdAt, sig: avatarSig(rec?.avatar),
+        ...(guide > 0 ? { guide } : {}),
     };
 }
 
 /** 读回来的目录项能不能用（坏数据 / 旧形状 = 不能，退回读卡记录） */
-export const validListEntry = e => !!e && typeof e === 'object' && e.v === 1 && typeof e.id === 'string' && typeof e.sig === 'string';
+export const validListEntry = e => !!e && typeof e === 'object' && e.v === 2 && typeof e.id === 'string' && typeof e.sig === 'string';
 
 /** 读回来的小头像和目录项对得上吗（过期 / 坏数据 = 不能用） */
 export const thumbMatches = (t, sig) => !!t && typeof t === 'object' && t.v === 1 && t.sig === sig && typeof t.url === 'string';

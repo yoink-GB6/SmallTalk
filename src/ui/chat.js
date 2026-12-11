@@ -6,12 +6,12 @@ import { generate, samplerParamsFromPreset } from '../llm.js';
 import { $, h, toast } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, card, save, preset, persist, STOPPED_TEXT, highlightsAfterEdit, highlightsAfterDelete, highlightsAfterTruncate, clearChatHighlights } from './state.js';
-import { macroContext, permanentRegex, displayText, displaySplit, computePrompt, displayDepth, hiddenSummary } from './pipeline.js';
+import { macroContext, permanentRegex, displayText, displaySplit, computePrompt, displayDepth } from './pipeline.js';
 import { icon, iconSvg } from './phone/icons.js';   // 线条图标集（叶子模块）：每一楼的操作按钮用
 import { paintReasoning } from './reasoning-block.js';   // 楼层里「思考」的折叠块（叶子模块）
 import { decorateGuideButtons } from './guide-nav.js';   // 说明书卡的带路 / 翻页按钮（循环依赖经 phone.js：只在函数体里调用）
 import { ensureMemories, renderMemoryIfActive } from './memory.js';
-import { invalidateTurnAt, markTurnEdited, turnReplyIndex, isHidden, setHidden, invalidateBeforeTruncate } from '../memory-fold.js';
+import { invalidateTurnAt, markTurnEdited, turnReplyIndex, isHidden, setHidden, invalidateBeforeTruncate, turnPending } from '../memory-fold.js';
 import { restoreActive } from './backup.js';   // 循环依赖（backup.js 经 archive.js 间接导入本文件）：只在函数体里调用
 import { frameHostFor } from './frame-host.js';
 import { branchChat, greetingPager, noteGreetingFlip } from './archive.js';   // 循环依赖（archive.js 导入本文件）：只在函数体里调用
@@ -21,7 +21,7 @@ import { chatChanged } from './chat-search.js';
 import { repaintHighlights } from './highlight-ui.js';   // 循环依赖：只在函数体里调用
 import { emitTavernEvent, emitStreamToken, flushStreamToken } from './script-host.js';   // 循环依赖：只在函数体里调用
 import { mvuGreeting, mvuGenerationStarted, mvuMessageSent, mvuMessageReceived, mvuEdited, mvuSettling } from './mvu-sync.js';
-import { stripStatusPlaceholder } from '../mvu.js';   // MVU 变量（不发请求，只在本地算；只在函数体里调用）
+import { wiEntriesForSend, emitWorldInfoActivated } from './worldbook-host.js';   // 世界书事件（只在函数体里调用）   // MVU 变量（不发请求，只在本地算；只在函数体里调用）
 // 酒馆事件（第 3 期）：事件名、参数、顺序照酒馆 1.19.0 public/script.js（行号是那个版本的）；都经 emitTavernEvent 发给脚本沙箱和消息前端卡，
 // 先推副本再发，所以回调里同步读到的是新值。酒馆助手对 MESSAGE_* 等的第一个参数做 parseInt，我们发的本来就是整数。
 
@@ -78,6 +78,7 @@ export function renderChat() {
         ui.rendered.delete(box.children.length - 1);
         box.lastElementChild.remove();
     }
+    let allHidUpTo = true;   // 第 0 楼到当前这一楼是不是全都隐藏着（「隐藏以上所有」按钮的状态，见下面）
     state.chat.forEach((msg, i) => {
         let row = box.children[i];
         if (!row) {
@@ -110,7 +111,8 @@ export function renderChat() {
                         h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-branch', title: '分支：从这一楼分出一个新存档（这一楼及之前的内容复制过去）', 'aria-label': '分支', onclick: () => branchChat(i, epoch) }, icon('mes-branch')),
                         // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
                         h('button', { class: 'ghost mes_ico_btn mes_hide_btn', type: 'button', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }, icon('mes-unhide')),
-                        h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-hide-upto', title: '隐藏以上所有：隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）', 'aria-label': '隐藏以上所有', onclick: () => hideUpTo(i, epoch) }, icon('mes-hide-upto')),
+                        // 「隐藏以上所有」是个开关：图标、title、aria-label 在下面按状态更新（这一楼及以上全都隐藏着 = 带划线，点了取消隐藏以上所有）
+                        h('button', { class: 'ghost mes_ico_btn mes_upto_btn', type: 'button', 'data-fk': 'mes-hide-upto', onclick: () => hideUpTo(i, epoch) }, icon('mes-hide-upto')),
                         h('button', { class: 'ghost', type: 'button', 'data-fk': 'mes-del', title: '删除这一楼及之后（会先确认）', 'aria-label': '删除这一楼及之后', onclick: () => deleteFrom(i, epoch) }, '✕'),
                     ),
                 ),
@@ -136,6 +138,19 @@ export function renderChat() {
         const hideIco = $('.ph-ico', hideBtn);
         if (hideIco && hideIco.dataset.ico !== hideBtn.dataset.state) { hideIco.innerHTML = iconSvg(hid ? 'mes-hide' : 'mes-unhide'); hideIco.dataset.ico = hideBtn.dataset.state; }
         hideBtn.title = hid ? '取消隐藏：这一楼重新发给模型' : '隐藏这一楼：留在记录里，但不发给模型';
+        // 「隐藏以上所有」也按状态画（和单楼的眼睛同一个规矩：图标表示现在的状态）：第 0..i 楼全都隐藏着 → 带划线的那个，点了 = 取消隐藏以上所有。
+        // allHidUpTo 是这次 forEach 里从第 0 楼一路累积下来的（楼层按顺序画），不用每楼再从头数一遍
+        allHidUpTo = allHidUpTo && hid;
+        const uptoBtn = $('.mes_upto_btn', row);
+        const uptoState = allHidUpTo ? 'hidden' : 'shown';
+        if (uptoBtn.dataset.state !== uptoState) {
+            uptoBtn.dataset.state = uptoState;
+            const uptoIco = $('.ph-ico', uptoBtn);
+            if (uptoIco) { uptoIco.innerHTML = iconSvg(allHidUpTo ? 'mes-unhide-upto' : 'mes-hide-upto'); uptoIco.dataset.ico = uptoState; }
+            uptoBtn.setAttribute('aria-label', allHidUpTo ? '取消隐藏以上所有' : '隐藏以上所有');
+            uptoBtn.title = allHidUpTo ? '取消隐藏以上所有：这一楼及之前的全部楼层重新发给模型'
+                : '隐藏以上所有：隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）';
+        }
         $('.mes_name', row).textContent = msg.name;
         // 深度只数可见的楼（隐藏的楼不算深度，同酒馆，见 pipeline.js displayDepth）；隐藏的楼自己没有深度
         $('.mes_idx', row).textContent = hid ? `#${i}` : `#${i} · 深度 ${displayDepth(state.chat, i)}`;
@@ -186,16 +201,10 @@ export function renderChatInfo() {
         ? h('span', { class: 'budget-note', title: `超出上下文上限（${b.limit} token，估算），这次第 ${b.droppedFrom}–${b.droppedTo} 楼没发给模型；聊天记录本身没删。详情见右侧「拼装」页。` },
             b.keptCount ? ` · 最早的 ${b.droppedCount} 楼超出上限没发` : ' · 超出上限：这次一楼都没发')
         : null;
-    // 隐藏楼层的小结直接看聊天记录（不跟预览走：隐藏是用户自己点的，点完立刻要看到）
-    const hs = hiddenSummary(state.chat);
-    const epoch = persist.epoch;
-    const hiddenNote = hs.count
-        ? h('span', { class: 'hidden-note', 'data-fk': 'hidden-note', 'data-count': hs.count, title: `已隐藏：${hs.text}。隐藏的楼留在记录里、能看能改，但不会发给模型，也不算楼层深度、不参与世界书扫描。` },
-            ` · 有 ${hs.count} 楼已隐藏，不会发给模型 `,
-            h('button', { class: 'ghost hidden-unhide-all', 'data-fk': 'unhide-all', type: 'button', title: '把所有隐藏的楼都取消隐藏', onclick: () => unhideAll(epoch) }, '全部取消隐藏'))
-        : null;
+    // 隐藏楼层不在这里说（2026-12-11 用户定：以前这里有「· 有 N 楼已隐藏，不会发给模型［全部取消隐藏］」，整句连按钮删掉）。
+    // 隐藏的楼自己变淡、带「已隐藏」字样就够了；取消隐藏靠各楼的眼睛按钮和「隐藏以上所有」的开关。拼装页的日志里照旧有一句小结（pipeline.js）
     // 楼数不在这里了（挪到「存档」页每个存档那一行）；这一条只在有提示要说时才出现，平时整条隐藏，聊天区顶上就没有多余的一行
-    const parts = [...(note ? [note] : []), ...(hiddenNote ? [hiddenNote] : [])];
+    const parts = note ? [note] : [];
     el.hidden = !parts.length;
     el.replaceChildren(...parts);
 }
@@ -206,11 +215,13 @@ export function renderChatInfo() {
 //     导入导出时和 is_system 互转（chatfile.js 文件头）。
 //   - 入口：每楼的眼睛按钮（.mes_hide / .mes_unhide，chats.js initChatUtilities）、/hide /unhide [楼层号或 a-b 范围]
 //     （slash-commands.js hideMessageCallback，不带参数 = 最后一楼）。任何一楼都能隐藏，包括第 0 楼开场白。
-//     我们没有斜杠命令输入框，所以把最常用的「整段隐藏很早的剧情」做成每楼的「隐藏至此」（= /hide 0-N）和顶上的「全部取消隐藏」。
+//     我们没有斜杠命令输入框，所以把最常用的「整段隐藏很早的剧情」做成每楼的「隐藏以上所有」（= /hide 0-N；以上全隐藏着时再点 = /unhide 0-N）。
+//     （以前聊天区顶上还有「全部取消隐藏」，2026-12-11 跟那句提示一起删了。）
 //   - 显示：酒馆给 .mes 加 is_system="true"，出现幽灵图标，头像变灰（style.css .mes[is_system="true"] .avatar）；内容照常显示。
 //     我们整楼变淡 + 「已隐藏」字样（style.css 末尾「隐藏楼层」一块）。
 //   - 不发给模型、不算深度、不进世界书扫描：见 pipeline.js computePrompt 第 0 步。
-//   - 外置记忆：隐藏不碰记忆（memory-fold.js 文件头「隐藏楼层」）：setHidden 只改标记，摘要和合并段一个字都不动。
+//   - 外置记忆（memory-fold.js 文件头「隐藏楼层」，2026-12-11）：隐藏的回复，它的摘要和记忆表格改动也不发；但只在输出时过滤——
+//     setHidden 只改标记，摘要、合并段、表格改动一个字都不动，取消隐藏就原样回来，不重压。
 // 拦截：和编辑 / 删除一样，正在生成、正在切换存档（旧存档的按钮）时不生效；另外恢复备份中、已停止保存、只读标签页时拒绝并说明。
 // （编辑 / 删除在只读标签页里目前是「改了但不保存」，没有拒绝；隐藏照任务要求拒绝。）
 
@@ -239,7 +250,7 @@ export function chatWriteBlocked(epoch = persist.epoch, action = '改聊天记�
     return null;
 }
 
-/** 真正改数据：setHidden（memory-fold.js）只改标记；然后存盘、重画 */
+/** 真正改数据：setHidden（memory-fold.js）只改标记；然后存盘、重画（「记忆」页跟着重画：隐藏的回复那一行标「摘要不发」）。成功不弹提示 */
 function applyHidden(indexes, hide) {
     const { changed } = setHidden(state.chat, indexes, hide);
     if (!changed.length) return 0;
@@ -247,8 +258,10 @@ function applyHidden(indexes, hide) {
     save();
     renderAll();
     renderMemoryIfActive();
-    // 隐藏不触发任何压缩请求。取消隐藏时，以前「整轮隐藏、还没压过」的轮变回待压缩，按正常流程排进队列（已有摘要的什么都不发）
-    if (!hide) setTimeout(ensureMemories, 0);
+    // 隐藏不触发任何压缩请求。取消隐藏时，以前「整轮隐藏、还没压过」的轮变回待压缩，按正常流程排进队列（已有摘要的什么都不发）。
+    // 只在真的有待压缩的轮时才踢队列：取消隐藏可能让一组回复凑够了「每 x 条」，但合并不因为点了取消隐藏就马上发，
+    // 等下一次本来就会跑队列的时机（memory-fold.js 文件头「什么时候合并」）。有待压缩的轮时队列压完会顺带看合并，那是正常节奏
+    if (!hide && state.chat.some((_, k) => turnPending(state.chat, k))) setTimeout(ensureMemories, 0);
     return changed.length;
 }
 
@@ -260,13 +273,20 @@ export function toggleHidden(i, epoch = persist.epoch) {
     applyHidden([i], !isHidden(state.chat[i]));
 }
 
-/** 「隐藏至此」：第 0..i 楼里还没隐藏的全部隐藏（= 酒馆 /hide 0-i）。不止一楼时先确认，说清楚几楼 */
+/**
+ * 「隐藏以上所有」是个开关（按钮的图标跟着状态变，见 renderChat）：
+ *   - 第 0..i 楼里还有没隐藏的：把它们全部隐藏（= 酒馆 /hide 0-i）。不止一楼时先确认，说清楚几楼。
+ *   - 第 0..i 楼已经全都隐藏着：取消隐藏这些楼（= 酒馆 /unhide 0-i）。确认的规矩和隐藏一样：不止一楼时先确认。
+ * 成功时不弹提示（2026-12-11 用户定：楼层自己变淡 / 变回来、按钮换图标就够了）；被拒绝（只读、生成中……）照旧报错。
+ */
 export async function hideUpTo(i, epoch = persist.epoch) {
     const why = hideBlocked(epoch);
     if (why !== null) { if (why) toast(why, 'error'); return; }
-    const notHidden = () => { const t = []; for (let k = 0; k <= i && k < state.chat.length; k++) if (!isHidden(state.chat[k])) t.push(k); return t; };
+    const upto = () => { const t = []; for (let k = 0; k <= i && k < state.chat.length; k++) t.push(k); return t; };
+    if (upto().length && upto().every(k => isHidden(state.chat[k]))) return unhideUpTo(i, epoch);
+    const notHidden = () => upto().filter(k => !isHidden(state.chat[k]));
     let todo = notHidden();
-    if (!todo.length) return void toast(`第 0–${i} 楼已经都隐藏了`);
+    if (!todo.length) return;
     if (todo.length > 1) {
         if (!await confirmBox(`隐藏第 0–${i} 楼？其中还没隐藏的有 ${todo.length} 楼。\n隐藏的楼留在记录里、能看能改，只是不再发给模型；随时可以取消隐藏。`, { title: '隐藏楼层' })) return;
         // 确认框开着的时候可能切了存档 / 开始生成 / 变只读：重新判断；要隐藏的楼也按现在的聊天重新数（确认的是「第 0–i 楼」这个范围）
@@ -278,16 +298,13 @@ export async function hideUpTo(i, epoch = persist.epoch) {
     applyHidden(todo, true);
 }
 
-/** 聊天区顶上的「全部取消隐藏」。不止一楼时先确认 */
-export async function unhideAll(epoch = persist.epoch) {
-    const why = hideBlocked(epoch);
-    if (why !== null) { if (why) toast(why, 'error'); return; }
-    const hiddenNow = () => { const t = []; for (let k = 0; k < state.chat.length; k++) if (isHidden(state.chat[k])) t.push(k); return t; };
+/** 「隐藏以上所有」在第 0..i 楼全都隐藏着时点：取消隐藏这些楼。不止一楼时先确认；确认后按现在的状态重新判断、重新数 */
+async function unhideUpTo(i, epoch) {
+    const hiddenNow = () => { const t = []; for (let k = 0; k <= i && k < state.chat.length; k++) if (isHidden(state.chat[k])) t.push(k); return t; };
     let todo = hiddenNow();
     if (!todo.length) return;
     if (todo.length > 1) {
-        if (!await confirmBox(`取消隐藏全部 ${todo.length} 楼？它们会重新发给模型。`, { title: '取消隐藏' })) return;
-        // 同上：确认后按现在的状态重新判断、重新数
+        if (!await confirmBox(`取消隐藏第 0–${i} 楼？共 ${todo.length} 楼，它们会重新发给模型。`, { title: '取消隐藏' })) return;
         const w = hideBlocked(epoch);
         if (w !== null) { if (w) toast(w, 'error'); return; }
         todo = hiddenNow();
@@ -502,11 +519,56 @@ export async function send() {
         renderChat();
         emitTavernEvent('user_message_rendered', state.chat.length - 1);
         // MVU：沙箱里带监听器的那一遍还在算这条用户消息的话，拼提示词之前最多等 1.5 秒（酒馆会 await 事件处理）；
-        // 等的时候占着 busy（不画「停止」），免得连点发送。不用 MVU 的存档 mvuSettling 是 null，一点不等
+        // 等的时候就已经是「生成中」的样子（holdForPrep：发送键换成停止），这时点停止 = 这次不发了。不用 MVU 的存档 mvuSettling 是 null，一点不等
         const settling = mvuSettling(1500);
-        if (settling) { ui.busy = true; try { await settling; } finally { ui.busy = false; } }
+        if (settling) {
+            const r = await holdForPrep(settling);
+            if (r.stopped) { releaseHeld({ stopped: true }); return; }
+            await generateReply({ started: true, held: true });
+            return;
+        }
     }
     await generateReply({ started: true });
+}
+
+/**
+ * 发送前要等的那几段（MVU 算用户楼、WORLDINFO_ENTRIES_LOADED 的监听器，各最多 1.5 秒；2026-12-12 产品负责人定）：
+ * 一开始等就进入和「正在生成」完全一样的界面状态（setBusy(true)：发送键换成停止），并准备好 ui.abort——停止键（app.js）点的就是它。
+ * 以前这段只占 ui.busy、发送键不变，看起来像点了没反应。没有要等的（普通卡）根本不会走到这里，和以前逐帧一样。
+ * 已经在等（send 等完 MVU 再进 generateReply 等世界书）时沿用同一个 ui.abort，不重复 setBusy。
+ * @param {Promise<any>} p
+ * @returns {Promise<{stopped: boolean, value?: any}>}  stopped = 等的时候点了停止（或写入权被顶走，state.js loseWriteAccess 也是 abort 它）
+ */
+async function holdForPrep(p) {
+    if (!ui.abort) { setBusy(true); ui.abort = new AbortController(); }
+    const signal = ui.abort.signal;
+    if (signal.aborted) return { stopped: true };
+    let onAbort;
+    const stopped = new Promise(r => { onAbort = () => r(STOPPED); signal.addEventListener('abort', onAbort, { once: true }); });
+    let value;
+    try { value = await Promise.race([Promise.resolve(p).catch(e => { console.error(e); return null; }), stopped]); }
+    finally { signal.removeEventListener('abort', onAbort); }
+    return value === STOPPED || signal.aborted ? { stopped: true } : { stopped: false, value };
+}
+const STOPPED = Symbol('stopped');
+
+/**
+ * 等的那段之后不往下生成了：界面回到空闲。
+ *   stopped（用户点了停止）：和「生成刚开始、一个字没收到就点停止」的结果一样——用户楼留着、没有回复楼（swipe 时这一楼原样画回），
+ *     事件 GENERATION_ENDED(chat.length) + GENERATION_STOPPED，和开头发过的 GENERATION_STARTED 成对；不发模型请求、不花额度。
+ *     这时还没拼提示词，setvar 之类的写入也没发生（这次本来就不算发送）。MVU 用户楼那一遍算完落了盘的照样留着。
+ *   ended（还是这个存档、只是最后一楼变了）：只补 GENERATION_ENDED。
+ *   都不给（换了存档）：不发事件（GENERATION_STARTED 是发给上一个存档的），只复原界面。
+ */
+function releaseHeld({ stopped = false, ended = false } = {}) {
+    ui.abort = null;
+    setBusy(false);
+    if (ended) { emitTavernEvent('generation_ended', state.chat.length); renderAll(); return; }   // 和以前这条路一样（swipe 那一楼没动过，不用存）
+    if (!stopped) return;
+    save();   // 用户刚发的那一楼（以及草稿建档）本来在拼完提示词后才存，这里补上——和生成刚开始就停止时一样落盘
+    renderAll();
+    emitTavernEvent('generation_ended', state.chat.length);
+    emitTavernEvent('generation_stopped');
 }
 
 /** GENERATION_STARTED(type, options, dry_run)。酒馆的 options 里还有 signal（不能跨窗口传），这里只给那几个都是 undefined 的键 */
@@ -550,8 +612,9 @@ export function showGenError(message) {
  *   失败或中断且一个字都没收到：什么都不加，界面画回原来的候选（酒馆 endSwipe 把越界的 swipe_id 夹回去，~10052）。
  *   中断时已经收到一部分：和普通生成一样留下这部分（酒馆停止流式时也是把已收到的存成新候选）。
  */
-export async function generateReply({ swipe = false, type = null, started = false } = {}) {
-    if (ui.busy || ui.switching) return;
+export async function generateReply({ swipe = false, type = null, started = false, held = false } = {}) {
+    // held：send 已经在 holdForPrep 里进了「生成中」的样子（ui.busy 是它占的），不算「正忙」
+    if ((ui.busy && !held) || ui.switching) { if (held) releaseHeld(); return; }
     const target = swipe ? state.chat.at(-1) : null;
     if (swipe && !canSwipe(state.chat.length - 1)) return;
     if (swipe && isHidden(target)) return;   // 隐藏的回复不生成新候选（见 swipe()）
@@ -562,18 +625,37 @@ export async function generateReply({ swipe = false, type = null, started = fals
     if (swipe) emitTavernEvent('message_swiped', state.chat.length - 1);
     if (!started) emitGenerationStarted(genType);
     $('#gen-error').hidden = true;
+    // 世界书事件 WORLDINFO_ENTRIES_LOADED（2026-12，ui/worldbook-host.js wiEntriesForSend）：卡的脚本沙箱在跑时，扫描之前把条目列表交给它、
+    // 等监听器原地改完（最多 1.5 秒；没起来 / 超时 / 出错 = 用原列表），用改过的列表扫描这一次（不落盘）。没有脚本沙箱时返回 null，一点不等。
+    // 等的时候已经是「生成中」的样子（holdForPrep），点停止 = 这次不发；等完再核对一遍还是不是这个存档、这一楼
+    let wiEntries = null;
+    const wiPending = wiEntriesForSend();
+    if (wiPending) {
+        const epoch0 = persist.epoch;
+        const r = await holdForPrep(wiPending);
+        held = true;
+        // 等的这一会儿里换了存档 / 最后一楼变了：这次不生成，界面复原（releaseHeld）。
+        // 还是这个存档（只是最后一楼变了）：补一个 GENERATION_ENDED，和开头发过的 GENERATION_STARTED 成对，再重画一次。
+        // 换了存档：不补——GENERATION_STARTED 是发给上一个存档的，脚本这时已经收到了 CHAT_CHANGED，再发结束事件反而会被当成新存档里的生成
+        if (ui.switching || persist.epoch !== epoch0) { releaseHeld(); return; }
+        if (r.stopped) { releaseHeld({ stopped: true }); return; }
+        if (swipe && state.chat.at(-1) !== target) { releaseHeld({ ended: true }); return; }
+        wiEntries = r.value?.entries ?? null;
+    }
     const context = swipe ? state.chat.slice(0, -1) : state.chat;
     let prompt;
     try {
-        prompt = computePrompt(context, { commit: true });   // 这次是真的发送，setvar 等写入正式变量
+        prompt = computePrompt(context, { commit: true, wiEntries });   // 这次是真的发送，setvar 等写入正式变量
     } catch (e) {
         console.error(e);
         toast(`拼装失败：${e.message}`, 'error');
+        if (held) releaseHeld();   // 等过（已是「生成中」的样子）：复原；事件照以前这条路，不补
         renderAll();
         return;
     }
     ui.preview = prompt;
     ui.previewIsSent = true;
+    emitWorldInfoActivated(prompt.worldInfo);   // 酒馆 getWorldInfoPrompt：不是试算（真发送）且有条目激活时发 WORLD_INFO_ACTIVATED(激活的条目)
     noticeBudget(prompt);
     save();
     renderAll();
@@ -583,6 +665,7 @@ export async function generateReply({ swipe = false, type = null, started = fals
         // 手动模式下的「重新生成」：贴回来的回复作为这一楼的【新候选】加进去，旧回复不删（app.js 的 #manual-ok 读这个标记）。
         // 普通发送时是 null：贴回来的回复新开一楼
         ui.manualTarget = target;
+        if (held) releaseHeld();   // 手动模式本来不进「生成中」；等过的话在这里复原（事件照以前，不补）
         $('#manual-panel').hidden = false;
         $('#manual-reply').focus();
         return;
@@ -605,9 +688,8 @@ export async function generateReply({ swipe = false, type = null, started = fals
     const block = $('.mes_block', row);
     if (target) { unmountMessage(body); body.innerHTML = '…'; paintReasoning(block, { reasoning: '' }); }   // 旧候选里可能有前端卡 iframe，先释放；酒馆这时也先显示「...」；旧候选的思考块拿掉
     try {
-        // MVU 的状态栏占位 '\n<StatusPlaceHolderImpl/>' 不发给模型（MVU 在 CHAT_COMPLETION_SETTINGS_READY 上删；只认带换行的那种，照抄）。
-        // 「拼装」页的预览和字数里还看得到它（拼装在 pipeline.js / assemble.js，那边接手时可以挪过去）
-        const wire = prompt.messages.map(({ role, content, name }) => { content = stripStatusPlaceholder(content); return name ? { role, content, name } : { role, content }; });
+        // MVU 的状态栏占位 '\n<StatusPlaceHolderImpl/>'：2026-12 起在拼装里（pipeline.js promptContent）就去掉了，「拼装」预览和记忆压缩的输入里也没有它
+        const wire = prompt.messages.map(({ role, content, name }) => (name ? { role, content, name } : { role, content }));
         const full = await generate(wire, {
             signal: ui.abort.signal,
             // 聊天模型 = 右侧面板「预设」页顶部选的「接口 + 模型」。接口被删了也照发：服务端会报错并指向「接口」页，不会悄悄换别的接口

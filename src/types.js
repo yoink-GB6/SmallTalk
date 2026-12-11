@@ -38,13 +38,15 @@ export {};
  * @property {MemoryTableOp[]} [memoryTable]  「记忆表格」（2026-12-11，memory.table 开着时）：这一轮压缩时压缩模型顺便交回的表格改动，和 memory 同一次写、
  *   挂在同一条回复上。没有改动 / 开关关着时不写这个键。换候选 / 重新生成 / 删楼让这一轮作废时跟摘要一起删（memory-fold.js dropMemory、chatfile.js selectSwipe / appendSwipe）；
  *   「原文改过」不动它；合并段（再压缩）不动它；开关关着时的压缩、不发请求的短回复不碰它。
- * @property {MemoryTableOp[]} [memoryTableEdit]  用户在「记忆」页手改表格的改动，追加在当时最后一条回复上，排在本楼 memoryTable 之后执行。
+ * @property {MemoryTableOp[]} [memoryTableEdit]  用户在「记忆」页手改表格的改动，追加在当时最后一条没隐藏的回复上，排在本楼 memoryTable 之后执行。
  *   换候选 / 重新生成不清（是用户自己的内容）；这一楼被删时跟着没。
  *   两者都跟着 .jsonl 的 extra.smalltalk、整体备份往返，参与 chatSig 判重（和 memory 一样是存档内容），分支时跟着消息深拷贝；脚本和前端卡读不到。
- *   当前表格不另存：从第 0 楼起把每楼的 memoryTable、memoryTableEdit 依次执行（src/memory-table.js tablesOf）。表 / 列的定义只在 memory-table.js TABLES。
+ *   当前表格不另存：从第 0 楼起把每楼的 memoryTable、memoryTableEdit 依次执行（src/memory-table.js tablesOf；隐藏着的楼跳过）。表 / 列的定义只在 memory-table.js TABLES。
  * @property {true} [hidden]  隐藏楼层（酒馆的「隐藏消息」，jsonl 里是 is_system: true）：留在记录里、照常显示（变淡）、能编辑能搜，
  *                              但【原文不发给模型】，也不参与楼层深度、世界书扫描、上下文上限。只在隐藏时写 true，平时不写这个字段。
- *                              【不碰外置记忆】（2026-11-23）：隐藏 / 取消隐藏不作废摘要、不拆合并段、不触发压缩；已有的摘要照旧发。
+ *                              外置记忆（2026-12-11 改的规矩）：隐藏的是回复时，挂在它上面的摘要、表格改动（memoryTable / memoryTableEdit）也不发；
+ *                              合并段要成员回复全隐藏才不发。只在输出时过滤（memory-fold.js memoryWithheld / segmentWithheld）：隐藏 / 取消隐藏
+ *                              不作废摘要、不拆合并段、不删表格改动、不触发压缩，取消隐藏就原样回来。
  *                              整轮（回复和它的输入）都隐藏、还没压过的轮隐藏期间不压。
  *                              和旁白（role 'system'）是两回事：旁白照常发送（作为 system 消息），旁白也可以被隐藏。
  *                              逐项规则和酒馆出处见 src/memory-fold.js 的「隐藏楼层」小节、src/ui/pipeline.js computePrompt。
@@ -189,11 +191,20 @@ export {};
  *   setTrusted(on)                          对当前卡打开 / 关掉（打开 = 按现在启用的脚本记指纹），然后 restartScripts()
  *   forgetTrust(cardId)                     删记录（不重建：删卡时卡已经不在了）
  *   scriptSandboxInfo().trusted              现在跑着的是不是直通模式
+ *   scriptSandboxInfo().lastRestore / lastCheck / watching / reloadPending   最近一次拆直通的撤销计数 {nodes, classes, attrs, props, moved, sheets, hard[]}、
+ *                                           残留检查（含 hard，空 = 干净）、直通运行期间的观察器开着没有、是不是正等着自动刷新（测试 / 调试用）
  *
  * 直通模式的运行方式：同源、无 sandbox 的隐藏 iframe（挂在 <body> 下，1×1 透明），桩（script-stub.js）和沙箱同一份、协议同一套，
  * 只换传输：宿主挂在 iframe 元素上的桥 frameElement.__smalltalkBridge = {receive(msg), pull(), toStub}，不走 postMessage。
  * 脚本的 $ / jQuery 是在 iframe 里另装的一份、绑着主页面 window / document 的 jQuery（照酒馆助手：$ 指向酒馆页面）。
- * 拆的时候：移除 iframe（浏览器同步发 pagehide）→ 停掉颜色联动 → page-guard.js restorePage 把脚本加在 <html>/<head>/<body> 上和几个给脚本的空位里的东西清掉。
+ * 拆的时候（2026-12-12 起「拆干净」，规则全在 ui/page-guard.js 文件头）：移除 iframe（浏览器同步发 pagehide；之后它的回调——连挂在主页面上的定时器、
+ * 监听、观察器——都不再被调用）→ 停掉颜色联动 → restorePage 按建之前拍的快照撤销（关键节点放回原位、新加的节点 / 样式表 / iframe 删掉、
+ * html / body / 关键节点的 class / 属性 / 行内样式恢复、<head> 原有节点恢复、adoptedStyleSheets、on* 属性）→ 主题 / 顶栏跟色重新应用、楼层整体重画 →
+ * checkPage 查残留。撤不掉的（插过 <script>、全局函数 / 原型被换、html/head/body 被换、关键节点被挂 shadow root、网址路径被改、<link> 样式表规则被改）
+ * 或查出残留（顶栏 / 聊天区 / 输入区看不见、来路不明的大块遮挡）→ 自动刷新一次，落在目标存档上：
+ *   sessionStorage['smalltalk.trustedReload'] = {at, card, chat, draft, greeting, why[], landed?}（一次性；刷新后手机不停在锁屏、保险箱锁屏照旧；
+ *   目标是草稿就再开一次那张卡的新对话；同一目标 60 秒内不再自动刷新）。刷新前 flushNow，写不下去就不刷。
+ * 离开的路都经过 teardown：换卡 / 开另一张卡的新对话、关开关、指纹变了自动关、删卡、同名卡「更新」、恢复备份开始时。同一张卡换存档 / 进草稿不拆。
  *
  * 颜色联动（ui/theme-link.js，2026-11-27）：直通期间脚本改了 --SmartTheme* / --mainFontFamily / --mainFontSize，聊天一侧（#top-bar、#sheld）的我们的变量跟着变，
  * 内联写在这两个容器上，右侧面板不跟；拆的时候撤销。接口：startThemeLink() / stopThemeLink() / themeLinkInfo() → {active, styled, changed: 酒馆变量名[], applied}
@@ -831,6 +842,7 @@ export {};
  * @property {WorldEntry[]} entries
  * @property {false} [enabled]      false = 关掉，对谁都不生效。【缺省 = 启用】：只有关掉时才写；读档时 false 以外的值（true / 字符串 / 数字……）一律当作启用
  * @property {'cards'} [scope]      'cards' = 只对 cards 里的卡生效。【缺省 = 'all'，对所有聊天生效】：只有 'cards' 时才写；别的值一律当作 'all'
+ * @property {string} [byScript]   （2026-12）这本书是这张卡（CardRecord.id）的脚本经世界书接口新建的；只有这种书脚本能整本删（ui/worldbook-host.js）。用户自己建 / 导入的书不写
  * @property {string[]} [cards]     绑定的卡（CardRecord.id）。scope 为 'cards' 时一定有（可以是 [] = 没有绑定任何卡 = 对谁都不生效）；
  *                                  scope 为 'all' 时只有非空才留着（记住以前绑过的卡，切回「只对指定的卡」不用重绑）。
  *                                  读档时不是数组当作 []，里面不是字符串 / 空串的丢掉，重复的只留一个
@@ -1701,6 +1713,9 @@ export {};
  *
  * 资源地址：页面代码里除了 server 后端的 /api/... 都是相对地址（站点可能挂在子路径下）。
  *   前端卡 iframe 的库（render.js FRAME_LIBS 的 path）在生成 srcdoc 时按宿主页面的 document.baseURI 算成绝对地址。
+ *   2026-12-12 起：只带卡代码用到的库（frame-libs.js LIB_RULES；逃生开关 localStorage smalltalk.frameLibsAll='1' 恢复四个常用库总是带）；
+ *   主页面按同一个地址 fetch 库文本（会话内每个库一次，离线缓存可答），内联进 srcdoc；没取到才写成上面的绝对地址外链。
+ *   Font Awesome 用到的字重的 woff2 以 data URI 内联进 CSS（frame-libs.js FA_FONTS）。这些 vendor 地址打包时必须原样保留、进离线缓存清单。
  */
 
 // ───────────────────────────── （第一版，已被上面取代）模型接口（provider） ─────────────────────────────
@@ -3059,8 +3074,14 @@ export {};
 //     分钟可省 = 30，写了必须是 1–600 的整数，否则整行当普通文字；备注 ≤ 30 字。最后可以再加一段「到付」：解析结果多一个 cod: true（货到付款，由收的人付钱；没写就没有这个键）。
 //     送达时刻 = 气泡 at + 分钟（【现算，不存】）；到点后才能确认收到（复用 received；receiveTakeout 里核对到点）；角色确认用隐藏标记 [收到外卖]：只对这次请求看到了的、我发的、已到点的、最早一单，
 //     同一次 appendReply 写入里标记（withTakeoutReceipt）。发给模型：原样一行，已确认的后面加「（已收到）」；不写「配送中 / 已送达」这类随时间变的状态（会破提示缓存）。
-//     规则文字 TAKEOUT_RULE（rules.takeout）；图用 web-image.js searchWebImage 在卡片画出来时现搜（webImage 关着不搜，搜不到用默认图标）。用户下单表单 takeout-form：每行物品 / 单价 / 个数、合计程序算、
+//     规则文字 TAKEOUT_RULE（rules.takeout）；图用 web-image.js searchWebImage 在卡片画出来时现搜（webImage 关着不搜，搜不到用默认图标）。用户下单表单 takeout-form：
+//     2026-12-12 起物品是一个表格（data-fk takeout-table，表头「购买物品 / 单价 / 个数」只一次，行 takeout-row，最多 TAKEOUT_ROWS_MAX 行）：最后一行回车 = 加一行、
+//     别的行回车 = 下一行同一栏、空行（名字和单价都空）不算、空行的物品格里退格 = 删行；没有「＋」、表单里不显示合计（合计程序按分算，只在发出去的卡片上显示）；个数空 = 1。
 //     「闪送」（5–9 分钟随机）/「常规」（20–30 分钟随机）两个单选，下单时随机取分钟；底部「到付」。
+//     用户下的单（2026-12-12）：发出去那一刻（chat-room.js doTakeout）就按同一套搜图（takeoutPicFor，和卡片画出来时共用按关键词的缓存，不多发搜图请求）并记进 pic，
+//     不再只靠「卡片画出来时」记（以前用户下完单马上离开 / 那次重画被顶掉时可能只显示没记下）。
+//   详情（2026-12-12）：点转账 / 外卖卡片 = 页内弹框（dialog.js askChoice，chat-transfer-detail / chat-takeout-detail，一个「关闭」chat-detail-close，后退键关）；
+//     能领取 / 确认收到的那一下仍是领取 / 确认（不开详情）。转账：金额、谁给谁、备注全文、支付方式（亲属卡）、状态、时间；外卖：店名（狐偷吃外卖）、每一项、合计、备注、下单 / 收货人、状态、时间。
 //     配图（2026-12-09）：物品挨个试、搜到就停（phone-takeout.js takeoutSearchNames：每样洗掉数量 / 单价 / 单位 / 符号，去重，最多 TAKEOUT_PIC_TRIES = 4 样）；同一关键词页面这次打开期间只搜一次，搜到的记进 pic。
 //   「+」面板（chat-room.js MORE_ITEMS，一项一条）：输入框左边只有一个「+」，展开后格子 表情 / 图片 / 转账 / 外卖；面板不进后退层栈。
 //
@@ -3070,10 +3091,14 @@ export {};
 //     角色回复里【单独一行】[绑定亲属卡] → 记上（已绑着不改时间），[解绑亲属卡] → 去掉；和气泡同一次 appendReply 写（kin 参数），只有标记没有气泡也写。
 //     只在私聊、平时的请求和重新生成里执行；自动请求、接话请求不执行；群聊里这两行照样去掉不显示、不记（splitReply 只在私聊给 kin）。
 //   PhoneMessage.payBy?     string（卡主的卡 id）。只在用户发的转账气泡上认：这笔转账用了谁的亲属卡（转账弹框「支付方式」下拉选的）。
-//     卡片上多一小行「X的亲属卡支付」（X 优先用备注名）；发给模型的历史里这条后面加「（用X的亲属卡支付）」（X = 卡名；卡主就是这个私聊的角色 = 「你」；读不到 = 不写名字），别的消息逐字节不变。
+//     卡片上多一小行「X的亲属卡支付」（X 优先用备注名），点开卡片的详情里写「由 X 的亲属卡支付」——【只给用户自己的界面】。
+//     2026-12-12 起（用户定的「亲属卡支付对两头都是遮住的」）：payBy【不进任何发给模型的内容】——收款方（私聊 / 群里所有成员）看到的就是一笔普通的用户转账，
+//       不出现「亲属卡」、不出现 X（以前历史里加的「（用X的亲属卡支付）」已删，已有会话的历史文字因此变短一截，提示缓存断一次）。
 //     恢复备份时 payBy 不跟着卡 id 换算（phone-backup.js 没动）：对不上时显示 / 提示里只写「亲属卡支付」。
-//   PhoneMessage.kinpay?    true。只在 role 'system' 上认：卡主私聊里的扣款通知（content = 「您的亲属卡已扣款 52.00 元（转给 阿强）」，收款方用卡名 / 群名）。
-//     界面上是居中的灰字条（同普通 system 行）；发给模型的历史里是一行「[亲属卡通知] …」（同群通知的做法，相邻的 system 行合成一条）；目录的「最后一条」不算它。
+//   PhoneMessage.kinpay?    true。只在 role 'system' 上认：卡主私聊里的扣款通知（content = 「您的亲属卡已扣款 52.00 元」，2026-12-12 起只有金额：卡主不知道付给了谁、备注是什么）。
+//     2026-12-12 以前写进去的 content 带「（转给 阿强）」：【不迁移】，显示和发送时一律按 phone-transfer.js kinPayNoticeShown 现算（只留金额）。
+//     界面上是居中的灰字条（data-fk bub-kinpay:<i>）；发给模型的历史里是一行「[亲属卡通知] 您的亲属卡已扣款 52.00 元」（kinPayPromptLine，同群通知的做法，相邻的 system 行合成一条）；
+//     平时的请求和自动请求走同一个 buildPhonePrompt，这一行逐字节相同。目录的「最后一条」不算它。
 //   用亲属卡转账（chat-room.js doTransfer）：当前会话照常发转账（带 payBy）→ appendKinNotice 往卡主私聊写通知 → startReply(当前) → startReply(卡主)（排进发送队列）。
 //     用户定的口径：等于用户同时发了两条消息，【不算自动请求】——不计每日次数、不受自动消息开关管、隐藏标记照常执行。卡主 = 当前会话时通知也写在这里、只发一次请求。
 //     卡主那次请求：会话最后一条是扣款通知时最后一条 system 加 kinPayNote（没有别的新消息时允许只回 [不发]，phoneReply 返回 skipped、不算出错）。绑着时最后一条 system 另加 KIN_BOUND_NOTE。
@@ -3083,7 +3108,7 @@ export {};
 //   PhoneSession.rpChat?    string（这张卡的一个 RP 存档 id）。只在私聊上认非空字符串（≤ 200 字），群 / 坏了 = 没关联；默认不写。随会话进整体备份。
 //     入口：会话菜单「关联存档」（room-link → chat-link-dialog）、「添加朋友」页（friend-link）；列表从存档目录 'index:<cardId>' 读名字（phone-store.js rpChatChoices），不读整份存档。
 //     关联后：每次请求（平时 + 自动）的【最后一条 system】里、预设的后置条目之后、时间那句之前带一段 RP 记忆（buildPhonePrompt args.rpMemory = linkedMemoryNote）：
-//       那个存档已有的摘要（每轮回复的 memory、已换上的合并段 memoryMerged.text，按时间顺序；「-」不算），从最新往前凑、超过 LINK_MEMORY_MAX（3000 字）丢最老的。
+//       那个存档已有的摘要（每轮回复的 memory、已换上的合并段 memoryMerged.text，按时间顺序；「-」不算；隐藏着的回复的摘要不算、成员全隐藏的合并段不算——和 RP 那边同一个规矩，memory-fold.js memoryWithheld / segmentWithheld），从最新往前凑、超过 LINK_MEMORY_MAX（3000 字）丢最老的。
 //       不发任何额外请求、不新做摘要；没有摘要 = 不带（选择那里一行小字说明）。第一条 system 和历史逐字节不变（提示缓存）。
 //     读存档（phone-gen.js linkedMemoryFor，只在发请求 / 打开拼装 / 在选择里点选时读，只读）：当前开着的存档用 state.chat，别的 store.get(chatKey) 读上次落盘的。
 //       记的存档不在了（记录读出来是空的）= 当作没关联，phonePromptFor 顺手 setSessionOptions({rpChat: null}) 清掉；读存储出错不清。
@@ -3095,7 +3120,13 @@ export {};
 //     显示：居中的小灰条（.ph-bub-sys.ph-bub-notice.ph-bub-pat，data-fk bub-pat:<i>），文字按现在的名字现拼（patText：「你拍了拍 小雨的脑袋」/「小雨 拍了拍你的肩膀」）。
 //     发给模型：历史里一行「[拍一拍通知] 阿明拍了拍你的脑袋」（patPromptLine；同群通知，当 system 行、相邻的合成一条、算进保留气泡数）；没有拍一拍时历史逐字节不变。目录的「最后一条」算它。
 //     恢复备份：from / to 里的卡 id 跟着换算。
-//   用户拍：聊天室里双击对方头像（群里双击成员头像，只认还在群里的；data-fk chat-pat-av）→ phone-store.js patFriend 写一条，【不发请求】。私聊带角色的后缀，群里不带。
+//   用户拍：聊天室里双击对方头像（群里双击成员头像，只认还在群里的；data-fk chat-pat-av）→ phone-store.js patFriend 写一条。私聊带角色的后缀，群里不带。
+//     2026-12-12 起（用户定的：拍一拍像发了一条消息，对方会收到、可以回应；以前「不发请求」是怕双击误触花额度）：写完后 chat-room.js schedulePatSend
+//     停手 PAT_SEND_DELAY（1.5 秒）再 startReply——【算亲手发的】（不是自动请求：不计每日次数、不受自动消息开关管、隐藏标记照常执行、没有总超时），
+//     忙就进 replyQueue（和连续发的消息合成一项）；连拍几下只发一次；这期间用户点了发送 / 重试 / 排着的那次发出 = 不另发（那次看得到通知条）；
+//     清空 / 删会话 / 恢复备份时攒着的作废；到点时只读 / 模型没配好 = 不发（通知条留着）。私聊群聊一样。
+//     那次请求：会话最后一条是「用户拍别人」的通知时，最后一条 system 加 PhonePromptArgs.patNote（phone-pat.js patReplyNote；群里点名被拍的成员），
+//     没有别的新消息时允许只回 [不发]（phonePromptFor 返回 patSkip → phoneReply 返回 skipped、不算出错，同 kinSkip）。第一条 system 和历史不动。
 //   角色拍：回复里单独一行 [拍一拍] → 一条 {from: 卡id, to: 'me', suffix: 我的后缀}，写在这批新气泡的最前面（只有标记 = 接在末尾）；群里由说这一行的成员拍。
 //     [拍一拍后缀:…] → PhoneSession.patSuffix?（string ≤ 20 字，只在私聊；'' = 清掉）。两个标记都只在平时的请求和重新生成里执行，自动请求 / 接话请求不执行；
 //     重新生成时被换掉的那批前面已经有同一个人拍过的，不再拍（alreadyPatted）。
@@ -3344,19 +3375,23 @@ export {};
 // ───────────────────────────── 卡头像缩略图（2026-12；纯逻辑 src/card-thumb.js，读 / 补 src/ui/card-thumbs.js，写入挂钩 store.js） ─────────────────────────────
 // 为什么：CardRecord.avatar 是整张原图（导入 PNG 卡时就是原文件，常 1–2 MB）。Meetup、导入选卡、写卡「对比」选卡、手机 Chat 的会话 / 好友 / 群成员 / 朋友圈 / 通知条
 // 都只要「名字 + 32px 头像」，却要整条读所有卡记录再解码原图（30 张大头像 4 倍降速首开 19 秒）。所以另存两份【派生数据】，列表只读它们：
-//   'cardlist:<cardId>'  卡目录项 {v: 1, id, name, createdAt, usedAt, sig}：sig = 头像指纹（avatarSig：长度 + FNV-1a 32 位；没头像 = ''）。
+//   'cardlist:<cardId>'  卡目录项 {v: 2, id, name, createdAt, usedAt, sig, guide?}：sig = 头像指纹（avatarSig：长度 + 首尾各 64 字符 + 中间 256 个抽样点的 FNV-1a，【不扫全串】，没头像 = ''）；
+//                        guide = 说明书卡的版本号（不是说明书卡就没有这个字段；启动找说明书卡只读它，不再把每张卡整条读一遍，ui/guide-card.js guideCards）。v 1 的旧目录项当没有，读卡记录重建。
 //                        store.js 在写 / 删 'card:<id>' 的【同一个事务】里顺手写 / 删（derivedCardOps），所以永远和卡记录一致，不用在十几个写卡的入口各处理。
 //   'thumb:<cardId>'     小头像 {v: 1, sig, url, failed?}：url = 128px 以内的正方形（居中裁，和列表里 object-fit: cover 一致）webp data URL（不支持 webp 编码时 png；
 //                        原图字符串 ≤ 24000 字符时就是原图本身）。sig 和目录项的 sig 不同 = 过期（头像换了），列表退回用原图并重新生成；failed = 生成不出来（图坏了），
-//                        记下来不再试、列表照旧用原图。生成在空闲时一张一张做（scheduleThumbs），写入走 store.transact 并在事务里重核头像指纹。
-// 谁用：archive.js listCards() 返回 [{id, name, avatar, sig, createdAt, usedAt, chatCount}]，avatar 是小头像（还没有时是原图，没头像 ''）；需要清晰原图的地方
+//                        记下来不再试、列表一直画占位。生成在空闲时一张一张做（scheduleThumbs）：解码 + 缩小在主线程之外（createImageBitmap + OffscreenCanvas，不支持才退回 Image + canvas），
+//                        用户在滚动 / 点按时先等；写入走 store.transact 并在事务里重核头像指纹。
+// 谁用：archive.js listCards() 返回 [{id, name, avatar, sig, createdAt, usedAt, chatCount, guide?}]，avatar 是小头像（还没有小头像 / 没头像 = ''：列表画名字首字的占位，**不塞原图**——30 张 1 MB 原图光设 src + 解码就近 1 秒）；
+//   读过的目录项 / 小头像放在内存里（card-thumbs.js entryMem / thumbMem），再画不碰存储；卡记录一写（store.js setOnCardsWritten）对应内存项作废。补好一张小头像通知 onThumbReady(id, url)：
+//   Meetup 只换那一个 <img>（不整页重画），手机的卡信息缓存更新。老数据补目录项时整条卡记录【最多读一遍】（读出来建目录项，原图暂存给补小头像用；当前卡直接用内存里的）；需要清晰原图的地方
 //   （看大图、写卡页头像预览、导出卡、说明书卡比对）自己读卡记录。当前卡的头像在内存里（state.avatar）：displayAvatar(entry, state.avatar) 指纹一致就用小头像，
-//   刚换还没落盘的才用内存里的原图。
+//   刚换还没落盘的才用内存里的原图（指纹是抽样的，不扫全串）。
 // 谁让它作废：不需要谁。改头像的入口（导入卡 / 同名更新、写卡页换头像、恢复备份、酒馆 zip 导入、说明书卡换新、卡头像编辑）都只是写 card:<id>，
 //   写的时候目录项里的 sig 跟着变，旧小头像自动对不上。手机里的头像（PhoneProfile.avatar / PhoneSession.chatAvatar，phoneimg:）本来就缩到 ≤ 512px，不在这里。
 // 归类：派生数据（data-inventory.js STORE_KEYS.cardList / cardThumb）——不进整体备份、不进镜像（store.js 的派生写入不通知监听方，mirror 也不认这两种键）、
 //   不进酒馆导出；恢复备份 = 写卡记录 = 目录项自动生成，小头像随后台补；删卡（批量里的 del 'card:<id>'）一起删两者；备份提醒的数据指纹不看它们；
-//   存储占用算进「角色卡」。老用户第一次打开：目录项缺 → listCards 读卡记录并补写（和原来一样慢一次），小头像在空闲时补，补之前用原图顶着。
+//   存储占用算进「角色卡」。老用户第一次打开：目录项缺 → listCards 读一遍卡记录建目录项并补写，小头像在空闲时补，补之前列表画占位。
 // 只读标签页：照常读；生成的小头像记在内存里，写入被闸门拒绝后不再试写。
 
 // ───────────────────────────── MVU 变量（2026-12；纯逻辑 src/mvu.js + src/mvu-formats.js，接线 src/ui/mvu-sync.js；调查 docs/mvu-compat-notes.md） ─────────────────────────────
@@ -3409,6 +3444,32 @@ export {};
 //     「这张卡用 MVU」只看卡自己的书和脚本（mvu-detect.js cardUsesMvu），全局书不算；greetingInit 在副本上算、没算成不动原来的；
 //     脚本 setChatMessages 改正文触发的重算同一楼 2 秒内最多 3 次；requestMvu 超时回 {ok:false, timeout:true}（mvu-sync 记下没补上的楼，下一遍一起算）。
 
+// ───────────────────────────── 卡脚本的世界书接口和世界书事件（2026-12；src/worldbook-format.js 纯函数，src/ui/worldbook-host.js 宿主，script-stub.js「世界书」） ─────────────────────────────
+// 【没有新的存储字段】，写的就是现成的卡的 worldEntries 和全局记录里的 books（ExtraBook）。WorldEntry 上可能多出几个扫描器不用、原样往返的字段：
+//   vectorized / sticky / cooldown / delay / group / groupOverride / groupWeight / useGroupScoring / automationId / extra（extra 只收能 JSON 化的普通对象，≤ 50 KB）。
+// 沙箱里的函数（名字、签名照酒馆助手）：getWorldbookNames / getGlobalWorldbookNames / getCharWorldbookNames / getChatWorldbookName（同步，读副本 M.ctx.worldbooks）、
+//   getWorldbook / createWorldbook / createOrReplaceWorldbook / deleteWorldbook / replaceWorldbook / updateWorldbookWith / createWorldbookEntries / deleteWorldbookEntries /
+//   rebindCharWorldbooks / rebindGlobalWorldbooks / rebindChatWorldbook / getOrCreateChatWorldbook，旧接口 getLorebooks / getCharLorebooks / getCurrentCharPrimaryLorebook /
+//   getChatLorebook / setChatLorebook / getOrCreateChatLorebook / setCurrentCharLorebooks / createLorebook / deleteLorebook / getLorebookSettings / setLorebookSettings /
+//   getLorebookEntries / replaceLorebookEntries / updateLorebookEntriesWith / setLorebookEntries / createLorebookEntries / deleteLorebookEntries。
+//   RPC：wbGet(书名, 'new'|'old') / wbReplace(书名, 条目, 格式) / wbCreate(书名, 条目, 格式, 'create'|'replace') / wbDelete / wbRebindChar / wbRebindGlobal / wbChat / wbSettings / wbSetSettings。
+//   前端卡 iframe 里没有这些（白名单里没有）。
+// 【写入范围，有意和酒馆不同】只写当前卡自带的书、【只】绑定到当前卡（scope 'cards' 且 cards 恰好就是 [当前卡]）的额外书；
+//   「所有聊天」的书、只绑别的卡的书、同时绑了别的卡的书只读（能读）。
+//   新建的书 = 额外书，只绑当前卡，带 ExtraBook.byScript = 当前卡 id；每张卡的脚本最多建 20 本、合计 16 MB。
+//   整本删只删带 byScript（这张卡的脚本自己建的）的书；用户自建 / 导入的书只能删里面的条目——这张卡的脚本第一次删某本用户书里的条目、或一次删掉一半以上时，
+//   除了脚本日志还弹一条提示（一张卡一本书一次会话一次）。改绑定只能在当前卡已绑的书之间解绑、primary 只能是卡自带那本或 null；
+//   全局绑定、扫描设置、聊天绑定一律拒绝（我们没有聊天绑定的书）。拒绝 = Promise reject + 脚本日志里写原因。所有写入都先校验完再改，失败零改动。
+// 写回 = 按 uid 三方合并（worldbook-format.js mergeScriptEdits）：沙箱把脚本读到时的原样一起发回来（base），宿主以存储里现在的条目为底，
+//   只落下「脚本相对 base 改过的字段 / 增删的条目」；不删旧键、不收窄类型（我们不认识的 characterFilter / triggers / displayIndex / extensions……都保住），
+//   读到写回之间用户改的字段不被冲掉、用户删的条目不复活、用户后加的条目留着；「世界书」页里有输入框拿着焦点时这次写回不删条目（记日志）。
+//   不变式：读 → 原样写回，存储里的条目和导出的世界书文件逐字节不变（新旧两套接口）。
+// 保护：闸门关着 / 只读 / 停止保存 / 恢复中 / 正在切换 / 换了卡 → 不写；每张卡 10 秒最多 20 次写；一本最多 2000 条、一条正文最多 20 万字、整本 JSON 最多 4 MB、
+//   关键词每组最多 200 个；危险键丢掉。条目按 uid 原地换内容（数组原地 splice）然后 save()，「世界书」页开着时重画推迟到焦点离开（用户正在改的字段以用户为准）。
+// 强制激活按「卡 + 存档」记，换了就清，只改那一次扫描用的副本。沙箱在 WORLDINFO_ENTRIES_LOADED 的监听器从无到有 / 从有到无时报 wbListen，没人听时真发送不请求沙箱。
+// 事件：WORLDINFO_ENTRIES_LOADED（真发送前，等沙箱监听器最多 1.5 秒，computePrompt 的 opts.wiEntries；预览不等）、WORLD_INFO_ACTIVATED（真发送后）、
+//   WORLDINFO_UPDATED（脚本写了书之后）、WORLDINFO_FORCE_ACTIVATE（脚本 / 前端卡 eventEmit → 下一次真发送的扫描里强制激活）。见 ui/worldbook-host.js「世界书事件」。
+
 // ───────────────────────────── 提示词模板和酒馆助手的变量宏（2026-12；纯逻辑 src/prompt-template.js + src/template-pass.js + macros.js substituteMacroLike + src/yaml-dump.js，接线 ui/pipeline.js） ─────────────────────────────
 // 重型卡在世界书 / 预设 / 角色描述里写 ST-Prompt-Template 扩展的 EJS（<% if (getvar('stat_data.好感度') > 50) { %>…<% } %>）和酒馆助手的 {{get_/format_…_variable::路径}}。
 // 【没有新的存储字段】：只读现成的数据（存档变量 local、全局变量 global、楼层变量 ChatMessage.variables、角色卡变量 cardvars），只改「这一次发出去的文字」。
@@ -3444,5 +3505,19 @@ export {};
 // 日志（AssembleLogEntry，「拼装」页的拼装日志）：算了几条 info；每条消息「第 N 条消息（哪一段）里有 k 块模板没能算，已整块去掉」warn；特殊条目 / @@if / 预处理 / 不支持的装饰器 / 聊天正文过滤各一句。
 // 酒馆助手的变量宏 substituteMacroLike(text, vars)：vars = {message, chat, character, preset, global}，每项是表或返回表的函数；message = latestMessageVars(chat)
 //   （最后一个当前候选的楼层变量是对象的楼）、chat = 存档变量 local、global = 全局变量、character = cardvars 的 character（没写过 = 卡文件里带的）、preset = {}（我们没有预设变量）。
-// 不支持、这一批不做的（遇到 = 那块没算成）：setvar 一类写变量的函数（会让一次拼装改存储）、getwi / getchr / getprp 一类（读世界书 / 卡 / 预设再套模板）、activewi / injectPrompt 一类、
-//   [GENERATE:…] / [RENDER:…] / @INJECT / [InitialVariables] 等特殊条目、消息渲染时的模板。接缝：prompt-template.js KNOWN_UNSUPPORTED、UNSUPPORTED_DECORATORS。
+// （第一批时不支持的 setvar 一家、getwi / getchr / getprp、[GENERATE:…]，第二批起支持了，见下）
+// 第二批（2026-12-11）：
+//   写变量 setvar / incvar / decvar / delvar / insvar（各带 Local / Global / Message 别名；delvar 的别名照文档是 (key, index, options)）、patchVariables、getvar 的 withMsg。
+//   【写变量会话】createVarSession({commit}) → 一次拼装一个；makeTemplateEnv({…, session}) 每造一个 env 都从存储拷副本、把会话里的操作按顺序重放（同一次拼装里先写后读）。
+//   操作 VarOp = {scope: 'local'|'global'|'message'|'initial', msg?: 楼号, keys: string[]|null（null = 整张表）, idx?: string（index 选项）, value?: 纯数据, del?: true}；
+//   'cache' 范围的写只改这个 env 的缓存、不记操作；'initial' 只在这次拼装里有效、不落盘。
+//   落盘 flushVarSession(session, {variables, chat, setMessageVars, sanitize})：只有 commit 的会话才做；local / global 应用完换掉 state.variables 的那张表，
+//   楼层变量写到 chat[楼号] 的当前候选（最后一楼的基底 = generationMessageVars，即扩展「把前一份拷进最后一楼」之后的样子），都先过 vars-ops.js sanitize。
+//   pipeline.js computePrompt 在 templatePass 之后调用；预览的会话直接扔掉。上限：LIMITS.writes / globalWrites / valueBytes。
+//   读：getwi / getWorldInfo、getchr / getchar / getChara、getprp / getpreset / getPresetPrompt、evalTemplate（readers = {entries, card, presetPrompts, substitute}，
+//   只给当前卡、这次生效的书、当前预设）；取到的内容再套模板时嵌套最多 LIMITS.nest 层、一次拼装最多 LIMITS.nestedCalls 次、条目引用自己（含绕一圈）= 失败。
+//   生成侧特殊条目：prepareWorldEntries 的结果多一项 special = [{entry, kind: 'before'|'after', idx?, cond?}]（关着才生效，或 @@always_enabled）；
+//   templatePass 的 opts 多 special / substitute，把它们算好接进消息（[GENERATE:BEFORE] 第一条最前、[GENERATE:n:…] 第 n 条前后、[GENERATE:AFTER] 最后一条末尾）。
+// 仍不支持（遇到 = 那块没算成 / 条目拿走不发）：define、execute、activewi 一类、injectPrompt 一类、getqr、渲染侧的 [RENDER:…] / @@render_* / @@iframe / @@message_formatting、
+//   @INJECT（扩展默认关）、[InitialVariables] / @@initial_variables、@@preload / @@only_preload / @@dont_preload、消息渲染时的模板。接缝：KNOWN_UNSUPPORTED、UNSUPPORTED_DECORATORS。
+// 预览（「拼装」页那份，pipeline.js refreshPreview）：拼装页看得见时停顿 300 ms 再拼、打开时补拼；看不见时打字不拼，别的变化只在「世界书」页开着或有上下文上限时拼；不拼时照样在 150 ms 后重画右侧当前页签（只省拼装、不省重画）。

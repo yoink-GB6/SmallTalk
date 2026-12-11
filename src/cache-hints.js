@@ -122,9 +122,30 @@ const RULES = [
     // 酒馆助手的变量宏、提示词模板（template-pass.js：在最终提示词上算，算出来的文字跟着变量走）
     { name: 'getVariableMacro', show: '{{get_…_variable::…}} / {{format_…_variable::…}}', re: /{{(?:get|format)_(?:message|chat|character|preset|global)_variable(?:_quoted)?::[^}]*}}/gi, level: 'var',
       advice: '酒馆助手的变量宏：读的变量（MVU 卡常是每轮都变的楼层变量）一变，这里的文字就变。放在越靠后越好，比如挪到作者注释或聊天记录之后的条目里。' },
-    { name: 'template', show: '<% … %>（提示词模板）', re: /<%(?!%)[\s\S]*?%>/g, level: 'var',
+    // 模板里写变量（setvar 一家，第二批起真的会写）：每次发送都改一次变量，读它的地方就每次都不同。
+    // 这两条不用正则数（大量 <% 没有 %> 时正则是平方级），用 templateBlocks 线性地切出每一块再看
+    { name: 'templateWrite', show: '<% setvar / incvar … %>（模板里写变量）', count: t => templateBlocks(t).filter(b => WRITE_FN_RE.test(b)).length, level: 'always',
+      advice: '模板每次真发送都会写一次变量（预览不写）。读这个变量的地方（尤其是放在系统提示开头的）会每轮都变，后面的内容吃不到缓存；能挪就挪到靠后的位置。' },
+    { name: 'template', show: '<% … %>（提示词模板）', count: t => templateBlocks(t).length, level: 'var',
       advice: '提示词模板按当前变量算出文字，变量（尤其是每轮都变的楼层变量）一变结果就变。放在系统提示开头会让后面的内容全部吃不到缓存；能挪就挪到靠后的位置。' },
 ];
+
+const WRITE_FN_RE = /\b(?:setvar|incvar|decvar|delvar|insvar|patchVariables|(?:set|inc|dec|del|insert)(?:Local|Global|Message)Var)\s*\(/;
+/** 文字里每一个 <% … %>（不含 <%%）的内容，线性扫描 */
+function templateBlocks(text) {
+    const out = [];
+    let from = 0;
+    for (;;) {
+        const i = text.indexOf('<%', from);
+        if (i < 0) break;
+        if (text[i + 2] === '%') { from = i + 3; continue; }
+        const j = text.indexOf('%>', i + 2);
+        if (j < 0) break;
+        out.push(text.slice(i + 2, j));
+        from = j + 2;
+    }
+    return out;
+}
 
 /**
  * 一段文本里有哪些「会变」的宏：[{name, show, level, advice, count}]（同一种宏合并计数）
@@ -136,7 +157,7 @@ export function findUnstableMacros(text, opts = {}) {
     if (!text || (!String(text).includes('{{') && !String(text).includes('<%'))) return out;
     for (const r of RULES) {
         if (opts.stableRandom && r.stableRandom) continue;
-        const n = (String(text).match(new RegExp(r.re.source, 'gi')) ?? []).length;
+        const n = r.count ? r.count(String(text)) : (String(text).match(new RegExp(r.re.source, 'gi')) ?? []).length;
         if (n) out.push({ name: r.name, show: r.show, level: r.level, advice: r.advice, count: n });
     }
     return out;

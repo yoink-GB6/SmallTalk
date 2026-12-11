@@ -13,7 +13,7 @@
 //   做得到就保留逐段出处（每段的字数换成算完的）；做不到（比如一个 if 跨了两段，把中间的换行也包进去了）就把整条消息并成一个出处，
 //   和 assemble.js 里宏替换跨段时的 collapse 一样。被模板 / 变量宏改过的段在出处的 label 后面加「（模板）」、带上 template: true。
 
-import { evaluateTemplate, newBudget, stripTemplate, stripChatTemplates } from './prompt-template.js';
+import { evaluateTemplate, evaluateCondition, newBudget, stripTemplate, stripChatTemplates } from './prompt-template.js';
 import { substituteMacroLike } from './macros.js';
 
 export const TEMPLATE_MARK = '（模板）';
@@ -96,9 +96,10 @@ const markSrc = s => (s.template ? s : { ...s, label: `${s.label}${TEMPLATE_MARK
 
 /**
  * @param {import('./types.js').AssembledMessage[]} messages
- * @param {{env: () => {globals: Map}, macroVars: object, budget?: object, mark?: (src: object) => boolean}} opts
+ * @param {{env: () => {globals: Map}, macroVars: object, budget?: object, mark?: (src: object) => boolean,
+ *          special?: {entry: object, kind: 'before'|'after', idx?: number, cond?: string}[], substitute?: (t: string) => string}} opts
  *   env：用到模板时才造（不用模板的卡不花这份拷贝）；macroVars：substituteMacroLike 的变量表；
- *   mark：另外要标「（模板）」的段（世界书预处理过的条目）
+ *   mark：另外要标「（模板）」的段（世界书预处理过的条目）；special：生成侧的特殊条目（prepareWorldEntries 给的）；substitute：酒馆自己的宏（特殊条目用）
  * @returns {{messages: import('./types.js').AssembledMessage[], log: {level: string, message: string}[], changed: boolean,
  *            failures: {message: number, where: string, kind: string, reason: string, what?: string}[], evaluated: number}}
  */
@@ -140,11 +141,59 @@ function passInner(messages, opts) {
     let env = null;
     const envOf = () => (env ??= opts.env());
     const budget = opts.budget ?? newBudget();
+
+    // ── 生成侧的特殊条目（prompt-template.js prepareWorldEntries 的 special；扩展 handler.ts processGenerateAfter）──
+    //   [GENERATE:BEFORE] / @@generate_before：整段算完的文字接在第一条消息最前面（扩展在 GENERATION_AFTER_COMMANDS 时先算，所以这里最先算）；
+    //   [GENERATE:n:BEFORE] / [GENERATE:n:AFTER]：接在第 n 条消息（从 0 数，预填充不算）前 / 后；
+    //   [GENERATE:AFTER] / @@generate_after：接在最后一条消息末尾。
+    //   哪些条目生效：常驻的（🔵）一定生效；带关键词的（🟢）在「前」里不生效，在「后」里看关键词是否出现在那条消息 / 前面攒下的全部文字里。
+    //   条目内容先过酒馆自己的宏，再算模板；@@if 条件假的跳过。条目之间直接连起来，不加换行（同扩展）。
+    const special = Array.isArray(opts.special) ? opts.special : [];
+    const sub = typeof opts.substitute === 'function' ? opts.substitute : (t => t);
+    const where = e => `世界书「${e.comment || `条目 ${e.uid}`}」`;
+    const keyHit = (e, buffer) => {
+        if (e.constant) return true;
+        if (!buffer) return false;
+        const hay = buffer.toLowerCase();
+        return (Array.isArray(e.key) ? e.key : []).some(k => typeof k === 'string' && k.trim() && hay.includes(k.trim().toLowerCase()));
+    };
+    const runSpecial = (list, buffer, mi) => {
+        let text = '';
+        const items = list.filter(s => keyHit(s.entry, buffer)).sort((a, b) => (Number(a.entry.order) || 0) - (Number(b.entry.order) || 0));
+        for (const s of items) {
+            try {
+                if (s.cond !== undefined && evaluateCondition(s.cond, envOf(), { budget }) === false) continue;
+                const r = evaluateTemplate(sub(String(s.entry.content ?? '')), envOf(), { budget });
+                for (const f of r.failures) failures.push({ message: mi, where: where(s.entry), kind: f.kind, reason: f.reason, ...(f.what ? { what: f.what } : {}) });
+                text += r.text;
+                usedSpecial.add(s.entry);
+            } catch (e) {
+                failures.push({ message: mi, where: where(s.entry), kind: 'error', reason: `意外的错：${e?.message ?? e}` });
+            }
+        }
+        return text;
+    };
+    const usedSpecial = new Set();
+    const lastReal = (() => { for (let k = messages.length - 1; k >= 0; k--) if (!(messages[k].sources ?? []).every(s => s.kind === 'prefill') || !(messages[k].sources ?? []).length) return k; return -1; })();
+    const genBefore = special.length ? runSpecial(special.filter(s => s.kind === 'before' && s.idx === undefined), '', 0) : '';
+    let collected = genBefore;
+    /** 往一条消息前后接文字：出处并成一个、标「（模板）」 */
+    const around = (m, pre, post) => {
+        if (!pre && !post) return m;
+        const content = pre + m.content + post;
+        const srcs = Array.isArray(m.sources) && m.sources.length ? m.sources : [{ kind: 'utility', id: '?', label: '?' }];
+        return { ...m, content, sources: collapseSources(srcs, content).map(markSrc) };
+    };
+
     messages.forEach((m, mi) => {
         const sources = Array.isArray(m.sources) ? m.sources : [];
         if (typeof m.content !== 'string' || (sources.length && sources.every(s => s.kind === 'prefill'))) { out.push(m); return; }
         try {
-            const r = passMessage(m, mi, sources);
+            const pre = special.length ? runSpecial(special.filter(s => s.kind === 'before' && s.idx === mi), collected, mi) : '';
+            let r = passMessage(m, mi, sources);
+            const post = special.length ? runSpecial(special.filter(s => s.kind === 'after' && s.idx === mi), r.content, mi) : '';
+            r = around(r, pre, post);
+            collected += r.content;
             if (r === m) { out.push(m); return; }
             changed = true;
             out.push(r);
@@ -195,6 +244,14 @@ function passInner(messages, opts) {
         else srcs = srcs.map(markSrc);
         return { ...m, content, sources: srcs };
     }
+    // 生成侧：整体的「前」接在第一条、整体的「后」接在最后一条（预填充之前那条）
+    if (special.length && out.length) {
+        const genAfter = runSpecial(special.filter(s => s.kind === 'after' && s.idx === undefined), collected, Math.max(0, lastReal));
+        if (genBefore && typeof out[0].content === 'string') { out[0] = around(out[0], genBefore, ''); changed = true; }
+        if (genAfter && lastReal >= 0 && typeof out[lastReal].content === 'string') { out[lastReal] = around(out[lastReal], '', genAfter); changed = true; }
+    }
+    // 用户以前关掉的 [GENERATE:…] 条目，现在照扩展「特殊条目关着才生效」会开始发出去：用 warn 点名，让人在「拼装」页一眼看到是哪几条在发
+    if (usedSpecial.size) log.push({ level: 'warn', message: `提示词模板：特殊条目（关着也生效）：${[...usedSpecial].map(where).join('、')}——扩展的 [GENERATE:…] / @@generate_* 条目默认「关着才生效」，这几条这次已算好接进消息里发出去了；不想发就把条目打开（或删掉）` });
     // 世界书预处理过的条目：内容在扫描前就算好了，这一遍里可能没有变化，也要标出来
     if (opts.mark) {
         for (let k = 0; k < out.length; k++) {
@@ -212,6 +269,8 @@ function passInner(messages, opts) {
         const why = [...new Set(fs.map(f => f.reason))].slice(0, 3).join('；');
         log.push({ level: 'warn', message: `提示词模板：第 ${mi} 条消息（${where}）里有 ${fs.length} 块模板没能算，已整块去掉、没发给模型。原因：${why}` });
     }
+    // 写变量会话里重放时出的事（prompt-template.js makeTemplateEnv：超出重放预算时截断）
+    for (const note of [...new Set(env?.session?.notes ?? [])]) log.push({ level: 'warn', message: `提示词模板：${note}` });
     for (const e of macroErrors.slice(0, 10)) log.push({ level: 'warn', message: `酒馆助手变量宏：第 ${e.message} 条消息（${e.where}）里的 ${e.reason}` });
     if (macroErrors.length > 10) log.push({ level: 'warn', message: `酒馆助手变量宏：另外还有 ${macroErrors.length - 10} 个没换成` });
     return { messages: changed ? out : messages, log, changed, failures, evaluated };

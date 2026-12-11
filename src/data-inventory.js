@@ -71,7 +71,9 @@ export const GLOBAL_FIELDS = {
     },
     books: {
         what: '额外导入的世界书 [{name, entries, enabled?: false, scope?: \'cards\', cards?: 卡id[]}]（不是角色卡内嵌的那本）。'
-            + '后三个是开关 / 生效范围 / 绑定的卡，默认（启用、所有聊天）时不写（types.js ExtraBook、books.js）',
+            + '后三个是开关 / 生效范围 / 绑定的卡，默认（启用、所有聊天）时不写（types.js ExtraBook、books.js）。'
+            + '2026-12 另有可选的 byScript: 卡id（这本书是那张卡的脚本经世界书接口新建的；只有这种书脚本能整本删，见 ui/worldbook-host.js）——用户自己建 / 导入的书不写；'
+            + '恢复备份时不换算（换了设备卡 id 对不上 = 脚本不能整本删它，只会更保守）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: '「世界书」页：每本书的「导出」（酒馆世界书 JSON，不带开关和绑定）；导入走拖文件 / 「存档」页的导入…（启用、所有聊天）；手机 Settings「和酒馆整体互通」：从酒馆整体备份 zip 导入（合并；开关和绑定按酒馆里的全局选中 / 卡绑定定） / 导出成酒馆目录结构的 zip（worlds/）',
         how: 'unionBooks：去掉 name、enabled / scope / cards、条目上的 book 之后内容相同的跳过（不管叫什么、开没开、绑给了谁），保留本机那本和它的开关、范围；'
             + '但备份里那本「只对指定的卡」绑定的卡换算成本机的卡 id 后并进本机那本的 cards（本机那本也是「只对指定的卡」时；摘要里的 booksRebound）。'
@@ -537,7 +539,7 @@ export const STORE_KEYS = {
             + '写入遵守手机写闸门（ideas-cache.js：只读标签页 / 正在恢复备份时不写）。不放 global 的原因：global 每次保存整份重写、又整份进备份，缓存体积大、又不该进备份。内容是别人写的公开文字，只当纯文字渲染',
     },
     cardList: {
-        key: 'cardlist:<cardId>', what: '卡目录项（2026-12，types.js「卡头像缩略图」）：{v, id, name, createdAt, usedAt, sig}，列表（Meetup、导入选卡、手机 Chat）不读整条卡记录就能画',
+        key: 'cardlist:<cardId>', what: '卡目录项（2026-12，types.js「卡头像缩略图」）：{v: 2, id, name, createdAt, usedAt, sig, guide?}（guide = 说明书卡版本，启动找说明书卡只读它），列表（Meetup、导入选卡、手机 Chat）不读整条卡记录就能画',
         kind: 'pointer', backup: 'no', restore: 'none', fresh: 'none', export: null,
         how: '派生数据：store.js 在写 / 删 card:<id> 的同一个事务里顺手写 / 删，永远对得上卡记录；缺了（老用户第一次打开）读卡记录时补写。'
             + '不进备份、不进镜像、不进酒馆导出，恢复备份时随恢复进来的卡记录自动生成；「清空所有数据」时跟着删。不算「数据变了」（备份提醒的指纹不看它）',
@@ -545,8 +547,8 @@ export const STORE_KEYS = {
     cardThumb: {
         key: 'thumb:<cardId>', what: '卡的列表用小头像（2026-12，types.js「卡头像缩略图」）：{v, sig, url, failed?}，url 是 128px 以内的 webp / png data URL',
         kind: 'pointer', backup: 'no', restore: 'none', fresh: 'none', export: null,
-        how: '派生数据：空闲时后台从卡头像生成（ui/card-thumbs.js），sig（头像指纹）和目录项对不上就算过期、列表退回用原图并重新生成，所以换头像的所有入口都不用单独处理；'
-            + '生成失败记 failed、不再试、列表照旧用原图。不进备份 / 镜像 / 酒馆导出；删卡时一起删；「清空所有数据」时跟着删；不算「数据变了」',
+        how: '派生数据：空闲时后台从卡头像生成（ui/card-thumbs.js），sig（头像指纹）和目录项对不上就算过期、列表先画占位（名字首字）并重新生成，所以换头像的所有入口都不用单独处理；'
+            + '生成失败记 failed、不再试、列表一直画占位。不进备份 / 镜像 / 酒馆导出；删卡时一起删；「清空所有数据」时跟着删；不算「数据变了」',
     },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',
@@ -571,6 +573,10 @@ export const LOCAL_STORAGE_PREFS = {
     'smalltalk.stealOnBoot': {
         what: '【主要在 sessionStorage；2026-12-03 起 localStorage 里也放一份当退路（20 秒内有效）】一次性标记 {at, why}：点了「更新」或「在这里用」之后，下一次加载页面时拿不到写入锁就 steal（sessionStorage 那份一分钟内有效；启动时读到两份都立刻删掉）。不进备份',
         where: 'src/ui/writer-takeover.js；pwa-ui.js startUpdate 和「在这里用」打标记，archive.js initArchive 读', default: '没有（不 steal）',
+    },
+    'smalltalk.trustedReload': {
+        what: '【sessionStorage】「应用全局美化」拆掉后没收干净、自动刷新页面时的一次性记录 {at, card, chat, draft, greeting, why, landed?}：刷新后据此不停在锁屏、草稿目标再开一次新对话；同一目标 60 秒内不再自动刷新（防打转）。不进备份',
+        where: 'src/ui/page-guard.js（读写）；script-host.js scheduleTrustedReload 写，phone.js openPhoneAtBoot、script-host.js landAfterReload 读', default: '没有',
     },
     'smalltalk.panelCollapsed': {
         what: '宽屏下右侧面板是否收起（"1" = 收起；默认不存）',
@@ -626,6 +632,11 @@ export const LOCAL_STORAGE_PREFS = {
         what: '前端卡 iframe 晚建的逃生开关（2026-12-11 性能修复第二批）："1" = 恢复以前的「画楼层时所有前端卡 iframe 立刻全部建好」。'
             + '默认不存（= 只建最后一楼、眼前和上下各约一屏多的，滚到附近才建、建了不回收）。万一某张卡依赖旧行为时用；界面上没有入口。行为开关，不进备份，恢复备份时不动',
         where: 'src/render.js EAGER_FRAMES_KEY / eagerFramesOn', default: '晚建',
+    },
+    'smalltalk.frameLibsAll': {
+        what: '前端卡 iframe 的库按需加载的逃生开关（2026-12-12 性能修复）："1" = 恢复以前的「每个前端卡都带 Font Awesome、jQuery、Tailwind、Vue」。'
+            + '默认不存（= 看卡代码用到哪个才带哪个，规则在 frame-libs.js LIB_RULES）。卡动态拼类名 / 动态用库、规则没认出来时用；界面上没有入口。行为开关，不进备份，恢复备份时不动',
+        where: 'src/frame-libs.js FRAME_LIBS_ALL_KEY / frameLibsAllOn', default: '按需',
     },
     'smalltalk.noBubblePace': {
         what: '手机聊天里回复气泡「逐条冒出来」的开关："1" = 不排队、一批直接全出（默认不存；浏览器测试里默认设上）。界面偏好，不进备份',

@@ -42,9 +42,10 @@ import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预
 import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail, linkedMemoryFor } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
+import { askChoice } from '../../dialog.js';   // 转账 / 外卖详情：只有一个「关闭」的页内弹框（叶子模块）
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
-import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX, cleanKinCard, kinPayNoticeText } from '../../../phone-transfer.js';
+import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX, cleanKinCard, kinPayNoticeText, kinPayNoticeShown } from '../../../phone-transfer.js';
 import { parseTakeout, takeoutToken, takeoutDueAt, pickTakeoutMinutes, buildTakeoutOrder, takeoutSearchNames, TAKEOUT_ITEMS_MAX, TAKEOUT_NOTE_MAX, TAKEOUT_ROWS_MAX, TAKEOUT_QTY_MAX } from '../../../phone-takeout.js';
 import { searchWebImage } from '../web-image.js';
 import { normalizeNotice, noticeText } from '../../../phone-group.js';
@@ -181,7 +182,7 @@ export function buildRoom(c) {
     addEventListener('smalltalk:writer-lost', () => { replyQueue.clear(); if (sid) paintCompose(); });
     // 手机的数据变了：只管和这个会话有关的
     onPhoneChange(({ what, id }) => {
-        if (what === 'reload') replyQueue.clear();   // 恢复备份后重读：排着的全部作废（会话可能都换了），不补发
+        if (what === 'reload') { replyQueue.clear(); for (const k of [...patTimers.keys()]) cancelPatSend(k); }   // 恢复备份后重读：排着的（含拍一拍攒着的）全部作废（会话可能都换了），不补发
         if (!sid) return;
         if (what === 'session' && id === sid) {
             render(); readIfShowing();
@@ -453,8 +454,22 @@ const avatarGap = () => h('span', { class: 'ph-chat-av ph-chat-av-gap', 'aria-hi
 
 /**
  * 拍一拍（2026-12-09，phone-pat.js）：对方的头像双击 = 拍了拍 TA（群里 = 那个成员）。用 src/ui/double-tap.js（触屏两次抬手 + 电脑的 dblclick）。
- * 界面上不提示有这个功能（彩蛋）；只写一条通知条，不发请求。卡删了（只能看）的会话、不在群里的前成员不绑
+ * 界面上不提示有这个功能（彩蛋）。卡删了（只能看）的会话、不在群里的前成员不绑。
+ * 2026-12-12 起（用户定的）：写完通知条，像发了一条消息一样让对方回一次（startReply，亲手发的、不是自动请求；忙就排队、和连续发的消息合成一项）。
+ * 连拍几下只发一次：每拍一下把「发」往后推 PAT_SEND_DELAY（patTimers，按会话），停手之后才发；这期间用户点了发送 / 重试（那次请求本来就看得到拍一拍）= 不再另发。
  */
+const PAT_SEND_DELAY = 1500;
+const patTimers = new Map();   // 会话 id → 定时器
+function cancelPatSend(id) { const t = patTimers.get(id); if (t) { clearTimeout(t); patTimers.delete(id); } }
+function schedulePatSend(id) {
+    cancelPatSend(id);
+    patTimers.set(id, setTimeout(() => {
+        patTimers.delete(id);
+        // 到点时再看一遍：只读 / 停止保存 / 正在恢复、模型没配好 = 不发（通知条留着，下次请求照样看得到）；卡删了由 phoneReply / pumpQueue 自己挡
+        if (phoneWriteBlocked() || modelBlock()) { if (sid === id) paintCompose(); return; }
+        startReply(id);
+    }, PAT_SEND_DELAY));
+}
 function patTarget(av, cardId) {
     if (locked || !cardId) return av;
     av.dataset.fk = 'chat-pat-av';
@@ -474,7 +489,8 @@ async function doPat(cardId) {
     const why = phoneWriteBlocked();
     if (why) { toast(why); return; }
     try { await patFriend(id, cardId); if (sid === id) render({ bottom: true }); }   // 新的通知条在最底下：滚过去
-    catch (e) { toast(e?.message ?? String(e), 'error'); }
+    catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+    schedulePatSend(id);
 }
 
 function bubbleRow(m, i, s, mine, pos) {
@@ -486,6 +502,8 @@ function bubbleRow(m, i, s, mine, pos) {
         const pt = normalizePat(m.pat);
         if (pt) return h('div', { class: 'ph-bub-sys ph-bub-notice ph-bub-pat', 'data-i': i, 'data-fk': `bub-pat:${i}` },
             patText(pt, id => (groupOn ? speakerName(s, id) : nameNow(s))));
+        // 亲属卡扣款通知（kinpay）：按存下的 content 现算、只显示金额（2026-12-12 以前的通知 content 带收款人，现算时去掉；不改存储）
+        if (m.kinpay === true) return h('div', { class: 'ph-bub-sys', 'data-i': i, 'data-fk': `bub-kinpay:${i}` }, kinPayNoticeShown(m.content));
         return h('div', { class: 'ph-bub-sys', 'data-i': i }, m.content);
     }
     const me = m.role === 'user';
@@ -735,6 +753,8 @@ export async function startReply(id, { regenerate = false, auto = false, member 
     // 成员变动后的接话不排（它的条件 memberChangeBlocked 已经把「忙 / 有排队」挡掉了）。重新生成 / 带替换的重试也排（带 regenerate 和当时的最后一批，见 enqueueReply）；
     // 本会话自己正在回复时的重新生成不排（↻ 本来不出、重试不可点）。
     // queued = pumpQueue 发的那一次：已经轮到它了，不再看队列；expect = 排队的重新生成点下去那一刻的最后一批（phoneReply 的 expectReplace，对不上就不发）
+    // 拍一拍攒着还没发的（schedulePatSend）：这次（或它排进去的那一项）本来就看得到通知条，不再另发
+    if (!member && !regenerate) cancelPatSend(id);
     if (!queued && !member && (isPhoneBusy() || phoneQueued())) {
         if (regenerate && isPhoneBusy() && phoneGen.sessionId === id) return;
         enqueueReply(id, { auto, regenerate });
@@ -1048,11 +1068,10 @@ async function doTransfer() {
         // 用亲属卡付的（2026-12-09）：往卡主的私聊里写扣款通知，再照平时的发送排队给卡主发一次请求（用户定的：等于用户同时发了两条消息，
         // 不算自动请求——不计每日次数、不受自动消息开关管、隐藏标记照常执行）。卡主就是当前会话 = 通知也落在这里、只发一次请求（下面的 startReply(id)）。
         // 通知写不进去（卡主的会话没了 / 卡删了）：转账照样发出去了，只是不通知、不给卡主发请求
+        // 2026-12-12：通知里只有金额——卡主只知道亲属卡支出了多少，不知道付给了谁、备注是什么（phone-transfer.js「亲属卡支付对两头都是遮住的」）
         let ownerSid = null;
         if (form.kin) {
-            const recv = await cardInfo().catch(() => new Map());
-            const toName = cur ? (isGroupChat(cur) ? chatName(cur, recv) : recv.get(cur.cards[0])?.name ?? '') : '';   // 发给模型的字：用卡名 / 群名，不用备注名（备注不进提示）
-            try { await appendKinNotice(form.kin.sid, kinPayNoticeText(parseTransfer(token).text, toName)); ownerSid = form.kin.sid; }
+            try { await appendKinNotice(form.kin.sid, kinPayNoticeText(parseTransfer(token).text)); ownerSid = form.kin.sid; }
             catch (e) { console.warn('[亲属卡] 扣款通知没写进去：', e?.message ?? e); }
         }
         sendingId = null;
@@ -1098,23 +1117,80 @@ function transferCard(tr, mine, received, msgId, payBy = null) {
     const note = received ? (mine ? '已被领取' : '已收款') : (tr.note || (mine ? '转账给对方' : '转账给你'));
     let downAt = 0;
     const card = h('div', { class: `ph-transfer${received ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-transfer', 'data-amount': tr.text, 'data-state': received ? 'received' : 'open',
-        ...(canTake ? { role: 'button', 'aria-label': `领取转账 ¥${tr.text}` } : {}) },
+        role: 'button', 'aria-label': canTake ? `领取转账 ¥${tr.text}` : `查看转账详情 ¥${tr.text}` },
         h('div', { class: 'ph-transfer-top' }, received ? svgNode(CHECK_SVG) : svgNode(TRANSFER_SVG),
             h('div', { class: 'ph-transfer-txt' }, h('b', { class: 'ph-transfer-amt' }, `¥${tr.text}`), h('span', { class: 'ph-transfer-note' }, note),
                 // 用亲属卡付的（2026-12-09，PhoneMessage.payBy）：多一小行「X的亲属卡支付」
                 payBy ? h('span', { class: 'ph-transfer-note ph-transfer-kin', 'data-fk': 'bub-transfer-kin' }, (kinOwnerLabel(payBy) ? `${kinOwnerLabel(payBy)}的` : '') + '亲属卡支付') : null)),
         h('div', { class: 'ph-transfer-foot' }, '转账'));
-    if (canTake) {
-        // 只认短按 click：触屏长按（开菜单）松手后浏览器也会补一个 click，按下超过 450ms 的忽略；右键走 contextmenu 不产生 click
-        card.addEventListener('pointerdown', () => { downAt = Date.now(); });
-        card.addEventListener('click', async () => {
-            if (downAt && Date.now() - downAt > 450) return;
-            const i = sessionNow()?.messages.findIndex(x => x.id === msgId) ?? -1;
-            if (i < 0) return;
-            try { await receiveTransfer(sid, i); } catch (e) { toast(e?.message ?? String(e), 'error'); }
-        });
-    }
+    // 只认短按 click：触屏长按（开菜单）松手后浏览器也会补一个 click，按下超过 450ms 的忽略；右键走 contextmenu 不产生 click
+    card.addEventListener('pointerdown', () => { downAt = Date.now(); });
+    card.addEventListener('click', async () => {
+        if (downAt && Date.now() - downAt > 450) return;
+        const i = sessionNow()?.messages.findIndex(x => x.id === msgId) ?? -1;
+        if (i < 0) return;
+        // 对方发的、还没领的：点一下 = 领取（原来的行为，不开详情）；别的时候点卡片 = 看详情（2026-12-12，备注长了卡片上看不全）
+        if (canTake) { try { await receiveTransfer(sid, i); } catch (e) { toast(e?.message ?? String(e), 'error'); } return; }
+        openTransferDetail(sessionNow().messages[i]);
+    });
     return card;
+}
+
+// ───────────────────────────── 转账 / 外卖详情（2026-12-12） ─────────────────────────────
+// 点卡片（不是在领取 / 确认收到的那一下）→ 页内弹框把完整内容写出来，一个「关闭」（Esc / 点外面 / 后退键也关：dialog.js 的约定，app.js 的后退键认 .bk-overlay）。
+// 这是用户自己看的界面：亲属卡付的写明「由 X 的亲属卡支付」（发给模型的内容里没有这些，见 phone-transfer.js「亲属卡支付对两头都是遮住的」）。
+
+/** 详情里的时间：「今天 14:05」「12月3日 09:30」 */
+const fullTime = at => (Number.isFinite(at) ? `${dayLabel(at, new Date())} ${clockText(at)}` : '');
+/** 一行「名目：内容」（内容可以很长，照原样换行显示） */
+const detailRow = (k, v, fk) => (v ? h('div', { class: 'ph-detail-row', ...(fk ? { 'data-fk': fk } : {}) }, h('span', { class: 'ph-detail-k' }, k), h('span', { class: 'ph-detail-v' }, v)) : null);
+/** 这条消息是谁发给谁的：[付的人, 收的人]（私聊：我 ↔ 对方的显示名；群：我 → 群名，成员 → 我） */
+function partiesOf(m) {
+    const s = sessionNow();
+    const me = payerName(s);
+    const other = groupOn ? speakerName(s, m.from) : nameNow(s);
+    if (m.role === 'user') return [me, groupOn ? nameNow(s) : other];
+    return [other, me];
+}
+function openDetail(fk, title, rows) {
+    askChoice({ fk, title, panelClass: 'ph-chat-dlg ph-detail-dlg', body: [h('div', { class: 'ph-detail' }, ...rows)],
+        buttons: [{ text: '关闭', value: null, fk: 'chat-detail-close' }] });
+}
+function openTransferDetail(m) {
+    const tr = parseTransfer(m?.content);
+    if (!tr) return;
+    const mine = m.role === 'user';
+    const got = cleanReceived(m.received);
+    const [from, to] = partiesOf(m);
+    const kin = mine && m.payBy ? `由${kinOwnerLabel(m.payBy) ? ` ${kinOwnerLabel(m.payBy)} ` : ''}的亲属卡支付` : '';
+    openDetail('chat-transfer-detail', '转账详情', [
+        detailRow('金额', `¥${tr.text}`, 'detail-amount'),
+        detailRow('付款', `${from} → ${to}`, 'detail-parties'),
+        detailRow('备注', tr.note, 'detail-note'),
+        detailRow('支付方式', kin, 'detail-kin'),
+        detailRow('状态', got ? (mine ? '对方已收款' : '已收款') : (mine ? '对方还没收款' : '还没收款'), 'detail-state'),
+        detailRow('转账时间', fullTime(m.at), 'detail-time'),
+        got ? detailRow('收款时间', fullTime(got), 'detail-got') : null,
+    ]);
+}
+function openTakeoutDetail(m) {
+    const tk = parseTakeout(m?.content);
+    if (!tk) return;
+    const mine = m.role === 'user';
+    const state = takeoutState(tk, m);
+    const [from, to] = partiesOf(m);
+    const items = tk.items.split('、').map(s => s.trim()).filter(Boolean);
+    openDetail('chat-takeout-detail', '外卖详情', [
+        detailRow('店名', '狐偷吃外卖', 'detail-shop'),
+        h('div', { class: 'ph-detail-row', 'data-fk': 'detail-items' }, h('span', { class: 'ph-detail-k' }, '物品'),
+            h('span', { class: 'ph-detail-v' }, ...items.map(x => h('span', { class: 'ph-detail-item' }, x)))),
+        detailRow('合计', tk.text ? `¥${tk.text}${tk.cod ? '（到付）' : ''}` : (tk.cod ? '到付' : ''), 'detail-amount'),
+        detailRow('备注', tk.note, 'detail-note'),
+        detailRow('下单', from, 'detail-from'),
+        detailRow('收货人', to, 'detail-to'),
+        detailRow('状态', state === 'received' ? (mine ? '对方已收到' : '已收到') : state === 'delivered' ? '已送达' : `配送中，预计 ${clockText(takeoutDueAt(m.content, m.at))} 送达`, 'detail-state'),
+        detailRow('下单时间', fullTime(m.at), 'detail-time'),
+    ]);
 }
 
 // ───────────────────────────── 外卖 ─────────────────────────────
@@ -1123,31 +1199,52 @@ function transferCard(tr, mine, received, msgId, payBy = null) {
 const TAKEOUT_SVG = iconSvg('chat-takeout');
 
 /**
- * 外卖表单（页内弹框，「欢迎下单狐偷吃外卖」）：物品行（购买物品 / 单价 / 个数，最多 8 行，第一行右边 + 加一行、后加的行右边 − 删掉）、合计（程序按分算，只读）、
+ * 外卖表单（页内弹框，「欢迎下单狐偷吃外卖」）：一个物品表格（表头「购买物品 / 单价 / 个数」只出现一次，最多 TAKEOUT_ROWS_MAX 行）、
  * 多久送达（两个单选：闪送 ＜10 分钟 / 常规 20–30 分钟，默认常规；下单时程序在范围里随机一个整数分钟）、备注、最下面一排「到付」（可切换）+ 取消 + 下单。校验不过不关、在表单里就地写原因。
+ * 表格怎么用（2026-12-12 用户定的，像填表）：
+ *   - 最后一行里按回车 = 加一行、光标到新行的「购买物品」（这一行还空着就不加）；别的行里按回车 = 跳到下一行同一栏；
+ *   - 空行不算（名字和单价都空 = 没有这一行，buildTakeoutOrder 本来就跳过）；在空行的「购买物品」里按退格 = 删掉这一行、光标回上一行（只剩一行时不删）；
+ *   - 没有「＋」按钮，表单里也不显示合计（合计只在发出去的外卖卡片上显示；下单时程序照旧按分算）。
  * 返回 {items, amount, minutes, note, cod}（amount = 合计）；取消 = null。
  */
 function askTakeout() {
     const { overlay, panel, close, result } = openDialog('takeout-form', '欢迎下单狐偷吃外卖');
     panel.firstChild.prepend(svgNode(TAKEOUT_SVG));   // 标题旁的狐狸耳朵
-    const inp = (fk, attrs) => h('input', { class: 'ph-chat-dlg-input', 'data-fk': fk, ...attrs });
-    const rowsBox = h('div', { class: 'ph-tk-rows' });
+    const inp = (fk, attrs) => h('input', { class: 'ph-chat-dlg-input', 'data-fk': fk, enterkeyhint: 'next', ...attrs });   // enterkeyhint：手机键盘上的回车键显示成「下一项」
+    const tbody = h('tbody');
+    const table = h('table', { class: 'ph-tk-table', 'data-fk': 'takeout-table' },
+        h('thead', null, h('tr', null, h('th', { scope: 'col' }, '购买物品'), h('th', { scope: 'col' }, '单价'), h('th', { scope: 'col' }, '个数'))), tbody);
     const rows = [];   // [{row, name, price, qty}]
     const err = h('p', { class: 'ph-tk-err', role: 'alert', 'data-fk': 'takeout-err', hidden: true });
-    const total = h('b', { 'data-fk': 'takeout-total' }, '0.00');
-    const addBtn = h('button', { type: 'button', class: 'ph-tk-round', 'data-fk': 'takeout-add', 'aria-label': '再加一样物品', title: '再加一样', onclick: () => { if (rows.length < TAKEOUT_ROWS_MAX) { addRow(); sync(); rows[rows.length - 1].name.focus(); } } }, '+');
-    const field = (cap, input) => h('label', { class: 'ph-tk-f' }, h('span', null, cap), input);
+    const isEmpty = r => !r.name.value.trim() && !r.price.value.trim();
+    const removeRow = r => { rows.splice(rows.indexOf(r), 1); r.row.remove(); sync(); };
     const addRow = () => {
-        const first = rows.length === 0;
         const r = {
-            name: inp('takeout-item', { type: 'text', 'aria-label': '购买物品', placeholder: '比如 奶茶' }),
+            name: inp('takeout-item', { type: 'text', 'aria-label': '购买物品', placeholder: rows.length ? '' : '比如 奶茶' }),
             price: inp('takeout-price', { type: 'number', inputmode: 'decimal', min: '0.01', step: '0.01', 'aria-label': '单价', placeholder: '0.00' }),
-            qty: inp('takeout-qty', { type: 'number', inputmode: 'numeric', min: '1', max: String(TAKEOUT_QTY_MAX), step: '1', value: '1', 'aria-label': '个数' }),
+            // 个数空着 = 1（parseTakeoutQtyInput），不预先填 1：这样「整行清空 = 没有这一行」看得出来
+            qty: inp('takeout-qty', { type: 'number', inputmode: 'numeric', min: '1', max: String(TAKEOUT_QTY_MAX), step: '1', placeholder: '1', 'aria-label': '个数' }),
         };
-        const del = first ? addBtn : h('button', { type: 'button', class: 'ph-tk-round', 'data-fk': 'takeout-del', 'aria-label': '删掉这一行', title: '删掉这一行', onclick: () => { rows.splice(rows.indexOf(r), 1); r.row.remove(); sync(); } }, '−');
-        r.row = h('div', { class: 'ph-tk-row', 'data-fk': 'takeout-row' }, field('购买物品：', r.name), field('单价：', r.price), field('个数：', r.qty), h('span', { class: 'ph-tk-act' }, del));
-        rows.push(r); rowsBox.append(r.row);
-        for (const i of [r.name, r.price, r.qty]) i.addEventListener('input', sync);
+        r.row = h('tr', { class: 'ph-tk-row', 'data-fk': 'takeout-row' }, h('td', null, r.name), h('td', null, r.price), h('td', null, r.qty));
+        rows.push(r); tbody.append(r.row);
+        for (const [col, i] of [r.name, r.price, r.qty].entries()) {
+            i.addEventListener('input', sync);
+            i.addEventListener('keydown', e => {
+                if (e.isComposing || e.keyCode === 229) return;   // 输入法还在选字：回车 / 退格是给输入法的
+                const k = rows.indexOf(r);
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (k < rows.length - 1) { [rows[k + 1].name, rows[k + 1].price, rows[k + 1].qty][col].focus(); return; }
+                    if (isEmpty(r) || rows.length >= TAKEOUT_ROWS_MAX) return;   // 最后一行还空着 / 到上限：不加
+                    addRow(); rows[rows.length - 1].name.focus();
+                } else if (e.key === 'Backspace' && col === 0 && rows.length > 1 && isEmpty(r) && !r.qty.value.trim()) {
+                    e.preventDefault();
+                    const prev = rows[k - 1] ?? rows[k + 1];
+                    removeRow(r);
+                    prev.name.focus();
+                }
+            });
+        }
     };
     // 多久送达：两个原生单选（<label> 里包 <input type=radio>，data-fk 在 label 上，点 label 就选中；样子吃各主题对单选框的现成规则）；默认「常规」
     let speed = 'normal';
@@ -1161,7 +1258,7 @@ function askTakeout() {
         h('input', { type: 'checkbox', onchange: e => { cod = e.target.checked; } }), '到付');
     const cancel = h('button', { type: 'button', 'data-fk': 'takeout-cancel', onclick: () => close(null) }, '取消');
     const order = () => buildTakeoutOrder(rows.map(r => ({ name: r.name.value, price: r.price.value, qty: r.qty.value })));
-    const sync = () => { total.textContent = order().total.toFixed(2); err.hidden = true; };   // 合计实时算；一改输入就把上次的提示收掉
+    const sync = () => { err.hidden = true; };   // 一改输入就把上次的提示收掉（合计不在表单里显示了）
     const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'takeout-ok', onclick: () => {
         const o = order();
         if (o.error) { err.textContent = o.error; err.hidden = false; return; }
@@ -1169,8 +1266,7 @@ function askTakeout() {
     } }, '下单');
     addRow();
     panel.append(h('div', { class: 'bk-body imp-body', 'data-fk': 'takeout-body' },
-        rowsBox,
-        h('div', { class: 'ph-tk-line ph-tk-sum' }, '合计：¥', total),
+        table,
         h('div', { class: 'ph-tk-line ph-tk-speeds', role: 'radiogroup', 'aria-label': '多久送达' }, '多久送达：', ...speedBtns),
         h('label', { class: 'ph-tk-line ph-tk-grow' }, '备注：', note),
         err),
@@ -1194,9 +1290,16 @@ async function doTakeout() {
     sending = true;
     sendingId = id;
     try {
-        try { await sendUserText(id, takeoutToken(form.items, form.amount, form.minutes, form.note, form.cod)); }
+        const token = takeoutToken(form.items, form.amount, form.minutes, form.note, form.cod);
+        let after;
+        try { after = await sendUserText(id, token); }
         catch (e) { toast(e?.message ?? String(e), 'error'); return; }
         toBottom();
+        // 配图（2026-12-12）：发出去这一刻就去搜、搜到就记进这条消息的 pic（和卡片画出来时搜是同一份缓存：同一个关键词只搜一次，不多发搜图请求）。
+        // 以前只靠「卡片画出来时」搜和记——用户下完单马上离开 / 收起手机、或那次重画被别的重画顶掉时，图只显示没记下，之后每次打开都重搜、可能换一张
+        const mine = [...(after?.messages ?? [])].reverse().find(x => x.role === 'user' && x.content === token);
+        const tk = parseTakeout(token);
+        if (mine && tk && ruleOn(phoneMem.record, 'webImage')) takeoutPicFor(tk.items).then(hit => { if (hit) rememberTakeoutPic(id, mine.id, hit); });
         sendingId = null;
         startReply(id);
     } finally { sending = false; sendingId = null; pumpQueue(); }
@@ -1219,6 +1322,20 @@ function takeoutPic(q) {
     return takeoutPics.get(q);
 }
 const takeoutPicWrote = new Set();   // 这次打开页面已经尝试过把 pic 写进去的消息 id（重画很多次，同一条只写一次；存储那边也会核对 m.pic）
+/** 物品挨个试（takeoutSearchNames 的顺序，前面「没搜到」的不再搜：takeoutPic 按关键词记着），第一张搜到的；都没有 = null。不抛错 */
+async function takeoutPicFor(items) {
+    for (const q of takeoutSearchNames(items)) {
+        const hit = await takeoutPic(q);
+        if (hit) return hit;
+    }
+    return null;
+}
+/** 把搜到的图记在这条外卖消息上（一条只写一次；phone-store.js setTakeoutPic 自己也核对已有 pic，写不了悄悄算了） */
+function rememberTakeoutPic(sessionId, msgId, hit) {
+    if (!sessionId || !hit?.thumb || takeoutPicWrote.has(msgId)) return;
+    takeoutPicWrote.add(msgId);
+    setTakeoutPic(sessionId, msgId, hit.thumb);
+}
 function takeoutImg(hit) {
     const img = h('img', { class: 'ph-takeout-img', alt: '', draggable: false, 'data-fk': 'bub-takeout-img' });
     img.referrerPolicy = 'no-referrer';
@@ -1256,7 +1373,7 @@ function takeoutCard(tk, m) {
         const sidAtDraw = sid;
         const found = hit => {
             pic.replaceChildren(takeoutImg(hit));
-            if (sidAtDraw && !takeoutPicWrote.has(m.id)) { takeoutPicWrote.add(m.id); setTakeoutPic(sidAtDraw, m.id, hit.thumb); }   // 记下来；写不了（只读 / 会话没了）就算了
+            rememberTakeoutPic(sidAtDraw, m.id, hit);   // 记下来；写不了（只读 / 会话没了）就算了
         };
         // 2026-12-09：物品挨个试、搜到就停（takeoutSearchNames：洗干净的名字，最多 TAKEOUT_PIC_TRIES 样）。
         // 先同步看一遍缓存：按顺序碰到「已搜到」就直接用；碰到还没搜过的就停下、异步从这一样接着试（前面「没搜到」的不再搜）
@@ -1267,34 +1384,26 @@ function takeoutCard(tk, m) {
             if (done) { found(done); break; }
             if (done === undefined) break;
         }
-        if (k < names.length && !takeoutPicDone.get(names[k])) {
-            (async () => {
-                for (let j = k; j < names.length; j++) {
-                    const hit = await takeoutPic(names[j]);
-                    if (hit) { found(hit); return; }   // 搜到就停；全都没搜到 = 一直是默认图标
-                }
-            })();
-        }
+        if (k < names.length && !takeoutPicDone.get(names[k])) takeoutPicFor(tk.items).then(hit => { if (hit) found(hit); });   // 搜到就停；全都没搜到 = 一直是默认图标
     }
     let downAt = 0;
     const card = h('div', { class: `ph-takeout${state === 'received' ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-takeout', 'data-state': state, 'data-items': tk.items, ...(tk.text ? { 'data-amount': tk.text } : {}),
-        ...(canTake ? { role: 'button', 'aria-label': `确认收到外卖：${tk.items}` } : {}) },
+        role: 'button', 'aria-label': canTake ? `确认收到外卖：${tk.items}` : `查看外卖详情：${tk.items}` },
         h('div', { class: 'ph-takeout-top' }, pic,
             h('div', { class: 'ph-takeout-txt' },
                 h('b', { class: 'ph-takeout-items', 'data-fk': 'bub-takeout-items' }, tk.items),
                 (tk.text || tk.cod) ? h('span', { class: 'ph-takeout-amt' }, tk.text ? `¥${tk.text}` : null, tk.cod ? h('em', { class: 'ph-takeout-cod', 'data-fk': 'bub-takeout-cod' }, '到付') : null) : null,
                 tk.note ? h('span', { class: 'ph-takeout-note' }, tk.note) : null)),
         h('div', { class: 'ph-takeout-foot', 'data-fk': 'bub-takeout-status' }, status));
-    if (canTake) {
-        // 只认短按 click（同转账卡片）
-        card.addEventListener('pointerdown', () => { downAt = Date.now(); });
-        card.addEventListener('click', async () => {
-            if (downAt && Date.now() - downAt > 450) return;
-            const i = sessionNow()?.messages.findIndex(x => x.id === m.id) ?? -1;
-            if (i < 0) return;
-            try { await receiveTakeout(sid, i); } catch (e) { toast(e?.message ?? String(e), 'error'); }
-        });
-    }
+    // 只认短按 click（同转账卡片）。能确认收到时点一下 = 确认（原来的行为）；别的时候点卡片 = 看详情（2026-12-12）
+    card.addEventListener('pointerdown', () => { downAt = Date.now(); });
+    card.addEventListener('click', async () => {
+        if (downAt && Date.now() - downAt > 450) return;
+        const i = sessionNow()?.messages.findIndex(x => x.id === m.id) ?? -1;
+        if (i < 0) return;
+        if (canTake) { try { await receiveTakeout(sid, i); } catch (e) { toast(e?.message ?? String(e), 'error'); } return; }
+        openTakeoutDetail(sessionNow().messages[i]);
+    });
     return card;
 }
 
@@ -1507,7 +1616,8 @@ function roomMenu(btn) {
                 if (!await askConfirm({ title: grp ? '清空这个群的聊天记录？' : '清空和 TA 的聊天记录？', text: grp ? '所有消息和收藏都会删掉；群、成员、群设定留着。' : '所有消息和收藏都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
                 cancelWaitOnline();
                 if (replyQueue.take(id)) render();   // 排着的回复一起作废（清空了还发 = 白花一次）
-                cancelPhoneReply(id);                // 正在回的也作废：收到的部分不写进清空后的会话
+                cancelPatSend(id);                   // 拍一拍攒着没发的同样作废
+                cancelPhoneReply(id);               // 正在回的也作废：收到的部分不写进清空后的会话
                 run(() => clearSessionMessages(id));
             } },
         { label: grp ? '删除群聊' : '删除好友', fk: 'room-delete', danger: true, disabled: !!why, why,
@@ -1522,6 +1632,7 @@ function roomMenu(btn) {
                     text: grp ? '群里的聊天记录和收藏都会删掉（成员各自的好友和私聊不动）。' : `聊天记录和收藏都会删掉（角色卡本身不动，之后还能再加回来）。${extra}`, ok: '删除' })) return;
                 cancelWaitOnline();
                 replyQueue.take(id);
+                cancelPatSend(id);
                 cancelPhoneReply(id);                // 正在回的也作废（不写、不冒失败提示）
                 const ok = await run(async () => { await deleteSession(id); return true; });
                 if (ok && sid === id) { roomLeft(); ctx.leaveRoom(); }

@@ -1420,7 +1420,7 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
     linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 1px) / 9px 2px repeat-x,
     linear-gradient(var(--mv-film) 0 0) top / 100% 4px no-repeat,
     linear-gradient(var(--mv-film) 0 0) bottom / 100% 4px no-repeat,
-    var(--bot-bg);
+    color-mix(in srgb, var(--bot-bg), var(--bg) 30%);   /* 底色和"我"的气泡同一个配法：掺三成页面底色，显得半透（2026-12-12 用户要的）；片边和齿孔不变 */
 }
 :root[data-theme="mivida"] .ph-bub-row.them .ph-bub:not(.ph-bub-sticker, .ph-bub-photobox) > .ph-bub-meta:not(.ph-bub-meta-sp) { bottom: calc(7px + 3px); }
 :root[data-theme="mivida"] .ph-bub-row.me .ph-bub:not(.ph-bub-sticker) {
@@ -2019,26 +2019,33 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 }
 .ph-takeout-cod { font-style: normal; font-size: 10px; line-height: 1; margin-left: 6px; padding: 2px 5px; border-radius: var(--radius-small); border: var(--border-width) solid currentColor; vertical-align: 1px; }
 
-/* 外卖下单表单（2026-12-03，chat-room.js askTakeout）：物品行 = 三格 + 右边一颗圆按钮（第一行 +、后加的行 −），格子上方是小字说明；
-   手机宽 360px 时 面板 ≈ 320px：物品名 1fr、单价 64px、个数 48px、按钮 28px，不会横向溢出。只用 --dim / --accent / --line / --panel-2 这些变量，五套主题不单写。 */
+/* 外卖下单表单（2026-12-03，chat-room.js askTakeout）。2026-12-12 起物品是【一个表格框】：表头「购买物品 / 单价 / 个数」只出现一次，每行三格，
+   格子里的输入框去掉自己的框、铺满整格（框线由表格画，看着像一张表）；没有「＋」、没有合计。回车加行 / 跳格见 askTakeout。
+   手机宽 360px 时 面板 ≈ 320px：物品名自适应、单价 72px、个数 58px，不会横向溢出；格子高 36px，触屏点得中。只用 --dim / --line 这些变量，五套主题不单写。 */
 .ph-chat-dlg .bk-head .ph-transfer-ico { width: 22px; height: 22px; margin-right: 2px; color: var(--accent); }
 .ph-chat-dlg .bk-head .ph-transfer-ico svg { width: 22px; height: 22px; }
-.ph-tk-rows { display: flex; flex-direction: column; gap: 6px; }
-.ph-tk-row { display: grid; grid-template-columns: minmax(0, 1fr) 58px 52px 28px; gap: 6px; align-items: end; }
-.ph-tk-f { display: flex; flex-direction: column; min-width: 0; font-size: 11px; color: var(--dim); }
-.ph-tk-f .ph-chat-dlg-input { margin-top: 2px; min-width: 0; font-size: 14px; }
-.ph-tk-act { display: grid; place-items: center; height: 100%; align-self: end; padding-bottom: 2px; }
-#phone button.ph-tk-round, button.ph-tk-round { width: 28px; height: 28px; min-width: 0; padding: 0; border-radius: var(--radius-pill); display: grid; place-items: center; font-size: 18px; line-height: 1; flex: none; }
+.ph-tk-table { width: 100%; table-layout: fixed; border-collapse: collapse; border: var(--border-width, 1px) solid var(--line); }
+.ph-tk-table th { padding: 4px 6px; font-size: 11px; font-weight: normal; text-align: left; color: var(--dim); border: var(--border-width, 1px) solid var(--line); }
+.ph-tk-table th:nth-child(2) { width: 72px; }
+.ph-tk-table th:nth-child(3) { width: 58px; }
+.ph-tk-table td { padding: 0; border: var(--border-width, 1px) solid var(--line); }
+.ph-tk-table .ph-chat-dlg-input { display: block; width: 100%; min-width: 0; height: 36px; margin: 0; padding: 0 6px; font-size: 14px;
+  border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; }
+.ph-tk-table .ph-chat-dlg-input:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ph-tk-line { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 14px; }
 .ph-tk-line .ph-chat-dlg-input { width: 72px; margin: 0; }
 .ph-tk-grow .ph-chat-dlg-input { flex: 1; width: auto; min-width: 0; }
-.ph-tk-sum { justify-content: flex-start; }
-.ph-tk-sum b { color: #e8590c; font-size: 16px; }
-@media (prefers-color-scheme: dark) { .ph-tk-sum b { color: #ff9a57; } }   /* 和卡片上金额的深色值一样 */
-.ph-tk-row .ph-chat-dlg-input { padding-left: 6px; padding-right: 4px; }
-.ph-tk-row input[type="number"] { -moz-appearance: textfield; appearance: textfield; }   /* 去掉上下小箭头，窄格里两位数才不被挡 */
-.ph-tk-row input[type="number"]::-webkit-inner-spin-button, .ph-tk-row input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.ph-tk-table input[type="number"] { -moz-appearance: textfield; appearance: textfield; }   /* 去掉上下小箭头，窄格里两位数才不被挡 */
+.ph-tk-table input[type="number"]::-webkit-inner-spin-button, .ph-tk-table input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .ph-takeout-amt > .ph-takeout-cod:first-child { margin-left: 0; }
+/* 转账 / 外卖卡片点开的详情（2026-12-12，chat-room.js openTransferDetail / openTakeoutDetail）：页内弹框里一行一项「名目 内容」，内容照原样换行。
+   卡片现在任何时候都能点（能领取 / 确认时点 = 领取，别的时候 = 看详情），所以都给手指光标 */
+.ph-transfer, .ph-takeout { cursor: pointer; }
+.ph-detail { display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.ph-detail-row { display: flex; gap: 10px; align-items: baseline; }
+.ph-detail-k { flex: none; width: 4.5em; color: var(--dim); font-size: 13px; }
+.ph-detail-v { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ph-detail-item { display: block; }
 /* 多久送达（两个单选）和「到付」（勾选框）：原生的 <input type=radio|checkbox> 包在 <label> 里（chat-room.js askTakeout，data-fk 在 label 上），
    单选 / 勾选框本身的样子由各主题对 input 的现成规则决定，这里只管排列 */
 .ph-tk-speeds { flex-wrap: wrap; }

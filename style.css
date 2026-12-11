@@ -2289,8 +2289,6 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .mes_actions button { white-space: nowrap; }
 .mes_actions .mes_ico_btn { display: inline-flex; align-items: center; justify-content: center; padding: 3px 6px; }   /* 线条图标按钮：图标描边用 currentColor，跟文字色走 */
 .mes_actions .mes_ico_btn .ph-ico svg { width: 16px; height: 16px; }
-.hidden-note { color: var(--warn); }
-.hidden-note .hidden-unhide-all { padding: 0 6px; font-size: var(--font-size-sm); color: var(--warn); }
 #chat-info { min-width: 0; overflow-wrap: anywhere; }
 #tab-memory tr.mem-hidden-row { opacity: .6; }
 #tab-memory .badge[role="button"] { cursor: pointer; }   /* 每一轮的状态标识点一下切换「发原文 / 发摘要」（ui/memory.js rawToggle） */

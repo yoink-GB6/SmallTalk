@@ -106,7 +106,7 @@ addEventListener('unhandledrejection',function(e){
 <main id="layout">
   <section id="sheld">
     <!-- 聊天区顶上不再有工具栏（存档名、楼数、开场白、手动徽标都挪走了，见 tab-archive.js / 顶栏）。
-         #chat-info 只在有话要说时出现：上下文上限丢了楼、有隐藏楼层（chat.js renderChatInfo）；平时 hidden -->
+         #chat-info 只在有话要说时出现：上下文上限丢了楼（chat.js renderChatInfo；隐藏楼层的提示 2026-12-11 删了）；平时 hidden -->
     <div id="chat-info" class="dim" hidden></div>
     <!-- 一张卡都没有、也还没聊过时的引导（src/ui/chat.js 的 renderChatEmpty 控制显示）。放在 #chat 外面：#chat 的子节点是按楼层下标一一对应的 -->
     <div id="chat-empty" class="empty" hidden>还没有角色卡。把角色卡（PNG / JSON）拖进这个页面，或者打开手机里的「<button id="chat-empty-archive" class="linkbtn" type="button">Meetup</button>」点「导入」。也可以直接在下面发消息，和 Assistant 聊。</div>

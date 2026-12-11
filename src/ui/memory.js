@@ -1,10 +1,10 @@
 // 外置记忆：把较早的楼层折叠成每轮一行的摘要（foldChat / summarizeTurn / ensureMemories）及「记忆」页。
 
 import { substitute } from '../macros.js';
-import { foldCut, memorySystem, MEMORY_SKIP, MEMORY_BATCH_DEFAULT, MEMORY_SUMMARY_LEN_DEFAULT, MEMORY_SUMMARY_LEN_MAX, summaryLenOf, turnInputs, isHidden,
+import { foldCut, memorySystem, MEMORY_SKIP, MEMORY_BATCH_DEFAULT, MEMORY_SUMMARY_LEN_DEFAULT, MEMORY_SUMMARY_LEN_MAX, summaryLenOf, turnInputs,
     turnFullyHidden, turnPending, mergeEveryOf, MERGE_EVERY_MIN, MERGE_EVERY_MAX, mergeLenOf, mergeSystem, mergeBody, mergedSegments, segmentStart, coveredByMerge,
     normalizeMerged, commitMerged, nextMergeGroup, mergeGroups, mergeFingerprint, applyMerge, dissolveMerged,
-    isMemoryStale, segmentStale, clearSegmentStale, isMemoryRaw } from '../memory-fold.js';
+    isMemoryStale, segmentStale, clearSegmentStale, isMemoryRaw, memoryWithheld, segmentWithheld, segmentHiddenCount } from '../memory-fold.js';
 import { createMemoryQueue, MEMORY_REQUEST_GAP_MS, MEMORY_MAX_FAILS } from '../memory-queue.js';
 import { TABLES, tablesOf, tableInstructions, tablesForCompressor, splitTableOutput, parseTableOps, fillUser, rowToLines, linesToRow } from '../memory-table.js';
 import { randomToken } from '../bytes.js';
@@ -127,7 +127,8 @@ async function summarizeTurnInfo(i) {
         if (!reply || (shown !== body && shown.length > body.length * 5)) return { line: MEMORY_SKIP, sent: false };
         return { line: reply, sent: false };
     }
-    // 这一轮的输入：紧挨在前面的那串用户输入。隐藏的也算（隐藏只管原文发不发，规则见 memory-fold.js 文件头「隐藏楼层」）
+    // 这一轮的输入：紧挨在前面的那串用户输入。隐藏的也算（取材照原文压；隐藏只决定发不发，规则见 memory-fold.js 文件头「隐藏楼层」）。
+    // 下面给压缩模型的「当前表格」走 tablesOf，隐藏着的楼的表格改动已经跳过（和发给聊天模型的同一个规矩）
     const inputs = turnInputs(state.chat, i).map(j => clean(state.chat[j]));
     const userName = state.persona.name || 'User';
     let body = (inputs.length ? `【${userName} 的输入】\n${inputs.join('\n')}\n\n` : '')
@@ -636,14 +637,21 @@ export function renderMemoryTab() {
                 else { redo(); setTimeout(() => redoFirst(state.chat[s.members[0]]), 0); }
                 changed();
             }) });
-        return h('tr', { class: s.pending ? '' : 'hit', 'data-fk': 'mem-merged-row' },
+        // 隐藏（memory-fold.js 文件头「隐藏楼层」）：成员全隐藏 = 这一段不发；只隐藏了一部分 = 段没法拆开，整段照发，标出其中几轮隐藏着。
+        // 整段不发：只让这一行变灰（mem-hidden-row，和逐轮的隐藏行同一个样子），不另加徽标（2026-12-11 用户定：变灰就够了），说明放在行的 title。
+        // 部分隐藏：这一行不变灰（整段照发），「其中 N 轮已隐藏」是唯一的提示。字数那一列按实际发的算：整段不发 → 0
+        const nHid = segmentHiddenCount(state.chat, s), allHid = segmentWithheld(state.chat, s);
+        const hidBadge = !nHid || allHid ? null
+            : h('span', { class: 'badge', 'data-fk': 'mem-seg-hidden', title: `其中 ${nHid} 轮已隐藏，但这一段是一整段文字、没法只去掉那几轮，所以仍会整段发给模型（全部隐藏才不发）` }, `其中 ${nHid} 轮已隐藏`);
+        return h('tr', { class: [s.pending || allHid ? '' : 'hit', allHid ? 'mem-hidden-row' : ''].filter(Boolean).join(' '), 'data-fk': 'mem-merged-row',
+            title: allHid ? '这一段的轮都隐藏着：整段不发给模型（段的文字留着，取消隐藏就回来）' : null },
             h('td', { class: 'dim mono' }, `${segmentStart(state.chat, s)}–${s.anchor}`),
             // 合并段里的轮不能单独切成发原文（段是一整段文字，没法只拿掉其中一轮；memory-fold.js 文件头「这一轮发原文」）：这个标识不可点
             h('td', null, h('span', { class: 'badge on', 'data-fk': 'mem-merged-badge', title: (s.pending ? '已合并，下一批原文换成摘要时一起换上（免得多打断一次缓存）' : `${s.members.length} 轮的摘要已合并成这一段`)
                 + '。合并进一段的轮不能单独切换成发原文；要发原文，先点右边的「↻」把这一段拆回逐轮' }, '已合并'),
-                segmentStale(state.chat, s) ? staleBadge('这一段里有一轮') : null),
+                segmentStale(state.chat, s) ? staleBadge('这一段里有一轮') : null, hidBadge),
             h('td', { style: 'width:100%' }, input),
-            h('td', { class: 'dim' }, `${orig}→${s.text.length}`),
+            h('td', { class: 'dim', title: allHid ? '整段不发：发出去的是 0 字' : null }, `${orig}→${allHid ? 0 : s.text.length}`),
             h('td', null, h('button', { class: 'ghost', 'data-fk': 'mem-merged-redo', title: locked ? lockedTitle : '重压：作废这一段，这几轮回到逐轮压缩', disabled: locked,
                 onclick: () => { const first = state.chat[s.members[0]]; redo(); changed(); redoFirst(first); } }, '↻')));
     };
@@ -657,9 +665,12 @@ export function renderMemoryTab() {
                 if (state.chat.indexOf(msg) < 0) return renderMemoryTab();
                 delete msg.memoryStale; if (v) { msg.memory = v; delete msg.memoryError; } else delete msg.memory; changed();
             }) });
-        // 隐藏的楼照常列出它的摘要（隐藏不碰记忆，摘要照发，见 memory-fold.js 文件头「隐藏楼层」），另加一个小小的「已隐藏」。
-        // 整轮隐藏、还没压过的：不压、不算待压缩，只显示「已隐藏」；隐藏的回复在切点之后不发原文，不显示「原文发送」
-        const hid = isHidden(msg), wholeHidden = turnFullyHidden(state.chat, i);
+        // 回复隐藏着（memory-fold.js memoryWithheld，文件头「隐藏楼层」，2026-12-11）：摘要照常列出、能改，但不发给模型——
+        // 这一行变灰（mem-hidden-row；有摘要的、没摘要的整轮隐藏行都一样），不另加徽标（2026-12-11 用户定：变灰就够了），说明放在行的 title。
+        // 隐藏的回复在切点之后也不发原文，不显示「原文发送」。字数那一列按实际发的算：摘要不发 → 0。
+        // 只隐藏了这一轮的用户输入、回复没隐藏：摘要照发，这一行不标（隐藏标记在聊天区那一楼上看得到）
+        const hid = memoryWithheld(msg), wholeHidden = turnFullyHidden(state.chat, i);
+        const hasSum = typeof msg.memory === 'string' && msg.memory !== '' && msg.memory !== MEMORY_SKIP;
         // 「这一轮发原文」（memory-fold.js 文件头）：标了的行状态标识是「原文（手动）」，压缩中 / 失败 / 待压缩 / 已折叠这些都让位给它
         // （标了就不压缩、不用摘要，那些状态这时没有意义；取消后原样回来）。别的状态标识点一下 = 标上，见 toggleRaw
         const raw = isMemoryRaw(msg);
@@ -669,11 +680,12 @@ export function renderMemoryTab() {
                 : !msg.memory ? (wholeHidden ? null : h('span', { class: 'badge' }, '待压缩'))
                     : i < cut ? h('span', { class: 'badge on' }, '已折叠') : hid ? null : h('span', { class: 'badge' }, '原文发送');
         if (status) rawToggle(status, msg, raw, i < cut);
-        return h('tr', { class: [i < cut && !raw ? 'hit' : '', hid ? 'mem-hidden-row' : ''].filter(Boolean).join(' '), ...(raw ? { 'data-raw': '1' } : {}) },
+        return h('tr', { class: [i < cut && !raw && !hid ? 'hit' : '', hid ? 'mem-hidden-row' : ''].filter(Boolean).join(' '), ...(raw ? { 'data-raw': '1' } : {}),
+            title: !hid ? null : hasSum ? '已隐藏：这一轮的回复隐藏着，摘要留着、能改，但不发给模型（取消隐藏就回来）' : '已隐藏：这一轮的回复隐藏着，不发给模型' },
             h('td', { class: 'dim mono' }, `#${i}`),
-            h('td', null, status, isMemoryStale(msg) ? staleBadge('这一轮') : null, hid ? h('span', { class: 'badge', 'data-fk': 'mem-hidden' }, '已隐藏') : null),
+            h('td', null, status, isMemoryStale(msg) ? staleBadge('这一轮') : null),
             h('td', { style: 'width:100%' }, input),   // 失败原因不在行里重复，见页顶 mem-fail-summary
-            h('td', { class: 'dim' }, `${msg.content.length}→${(msg.memory ?? '').length}`),
+            h('td', { class: 'dim', title: hid && hasSum ? '摘要不发：发出去的是 0 字' : null }, `${msg.content.length}→${hid ? 0 : (msg.memory ?? '').length}`),
             h('td', null, h('button', { class: 'ghost', title: locked ? lockedTitle : raw ? '这一轮设成了发原文，不压缩：先点状态标识改回发摘要，才能重压' : wholeHidden ? '整轮都隐藏着：不压缩，取消隐藏后才能重压' : '重新压缩这一轮', disabled: pending || wholeHidden || locked || raw,
                 // 一点就清「原文改过」：旧摘要这一刻就丢了（重压失败也只剩失败记录，没有摘要可「过时」）
                 onclick: () => { delete msg.memory; delete msg.memoryError; delete msg.memoryStale; changed(); redoFirst(msg); } }, '↻')),
@@ -687,9 +699,12 @@ export function renderMemoryTab() {
 
 // ───────────── 记忆表格（memory-table.js）：「记忆」页里的三张表 ─────────────
 // 显示的是整个聊天的改动执行出来的当前表格（tablesOf）。表、列全按 TABLES 通用地画，这里不写任何具体的表名 / 列名。
-// 手改（改一格、加一行、删一行）= 往当时最后一条回复的 memoryTableEdit 末尾追加一条改动，然后 save()。
+// 手改（改一格、加一行、删一行）= 往当时最后一条【没隐藏的】回复的 memoryTableEdit 末尾追加一条改动，然后 save()。
 // 为什么挂在最后一条回复上：改动按楼层顺序执行，挂在最后，才能保证它在所有已有改动之后执行、行号对得上用户看到的表；
-// 删掉这一楼时手改跟着没（和「删楼 = 回到那时候」一致）。还没有任何回复时没地方挂，不让改。
+// 删掉这一楼时手改跟着没（和「删楼 = 回到那时候」一致）。
+// 为什么跳过隐藏的：隐藏着的楼上的表格改动不算（memory-fold.js memoryWithheld、memory-table.js tablesOf），挂上去等于一保存就看不见了。
+// 后面隐藏着的回复以后取消隐藏，它们的改动排在这次手改之后执行——按行 id 记，落不到别的行上，最坏是那几条找不到行被跳过。
+// 还没有回复、或回复全都隐藏着时没地方挂，不让改。
 
 /**
  * @param {string|null} lockedTitle  只读 / 停止保存时的提示（null = 可改）
@@ -698,7 +713,9 @@ export function renderMemoryTab() {
 function tablesSection(lockedTitle, changed) {
     const user = state.persona.name || 'User';
     const tables = tablesOf(state.chat);
-    const lastReply = state.chat.findLastIndex(x => x?.role === 'assistant');
+    const hostOf = () => state.chat.findLastIndex(x => x?.role === 'assistant' && !memoryWithheld(x));   // 手改挂在哪一楼（见上）
+    const anyReply = state.chat.some(x => x?.role === 'assistant');
+    const lastReply = hostOf();
     const epoch = persist.epoch;
     const editable = !lockedTitle && lastReply >= 0;
     /** 追加一条手改。拦法和「记忆」页切换发原文一样（chatWriteBlocked：生成中、只读、恢复中、停止保存、旧画面都不改） */
@@ -706,7 +723,7 @@ function tablesSection(lockedTitle, changed) {
         const why = chatWriteBlocked(epoch, '改记忆表格');
         if (why === '') return;
         if (why) { toast(why, 'error'); return renderMemoryTab(); }
-        const k = state.chat.findLastIndex(x => x?.role === 'assistant');
+        const k = hostOf();
         if (k < 0) return renderMemoryTab();
         const msg = state.chat[k];
         msg.memoryTableEdit = [...(Array.isArray(msg.memoryTableEdit) ? msg.memoryTableEdit : []), op];
@@ -738,7 +755,7 @@ function tablesSection(lockedTitle, changed) {
         edit({ t: t.id, op: 'add', id: randomToken(), v: res.cells });   // 行 id 保存的这一刻定好、存下
     };
     const out = [];   // 标题就是框头那个勾选（renderMemoryTab 的 tableBox）
-    if (lastReply < 0) out.push(h('div', { class: 'dim', 'data-fk': 'mem-table-none' }, '还没有回复：等有了回复才能手改表格。'));
+    if (lastReply < 0) out.push(h('div', { class: 'dim', 'data-fk': 'mem-table-none' }, anyReply ? '回复都隐藏着：取消隐藏一条回复后才能手改表格。' : '还没有回复：等有了回复才能手改表格。'));
     for (const t of TABLES) {
         const rows = tables[t.id];
         // 每行一个小块：每格一行、不写列名、空格不占行；整块可点

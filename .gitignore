@@ -32,6 +32,8 @@
 
 # 打包脚本（生成离线缓存 sw.js 要用）
 !/scripts/
+# 网页版打包工具（esbuild）装出来的东西：只进 scripts/bundler/ 的 package.json 和 package-lock.json，不进 node_modules
+/scripts/bundler/node_modules/
 
 !/.gitignore
 !/.gitattributes

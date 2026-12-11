@@ -23,7 +23,7 @@ import {
 import { importFiles, importBlockedReason } from './importer.js';   // 循环依赖（importer 导入 archive）：只在函数体里调用
 import { importChatFiles } from './import-chats.js';   // 同上：只在函数体里调用
 import { openImportMenu } from './import-menu.js';
-import { displayAvatar } from './card-thumbs.js';
+import { displayAvatar, onThumbReady } from './card-thumbs.js';
 import { guideCardPresent, importGuideCard } from './guide-card.js';   // 循环依赖（guide-card.js → archive.js → 本文件）：只在函数体里调用
 import { sessionsUsingCard } from './phone/phone-store.js';   // 只在函数体里调用（和 archive.js 同样的循环依赖顾虑）
 import { scrollChatToEnd } from './chat.js';   // 循环依赖：只在函数体里调用
@@ -145,8 +145,13 @@ async function actEnter(fn) {
     }
 }
 
+let loadingNow = false;     // 正在重读存储（见 renderArchiveTab 的 force 去重）
 async function load() {
     const mine = ++loadSeq;
+    loadingNow = true;
+    try { await loadInner(mine); } finally { if (mine === loadSeq) loadingNow = false; }
+}
+async function loadInner(mine) {
     const cards = await listCards();
     const chats = new Map();
     await Promise.all(cards.filter(c => open.has(c.id) && c.id !== persist.cardId)
@@ -165,6 +170,9 @@ async function load() {
 
 /** @param {boolean} [force] 从别的页切进来时为 true：重新读一遍 */
 export function renderArchiveTab(force = false) {
+    // 打开 Meetup 时两条路各来一次 force（app.js onPhoneView 和 shell.js renderInspector）：读已经在跑就不再读第二遍、画第二遍
+    // （实测第二次打开起每张卡的目录读两次）。不带 force 的重画（invalidateArchiveTab：存储里真的变了）不受影响
+    if (force && loadingNow && !writerOwnsTab()) return;
     if (force) dirty = true;
     // 进存档的操作正在跑（actEnter）：切换途中的 renderAll（shell.js renderInspector 见 Meetup 开着就来画）也只标脏——成功了手机马上收起，画了也白画；
     // 失败时 actEnter 自己补画
@@ -428,8 +436,17 @@ async function batchDelete(cards) {
 function avatarOf(c) {
     // loading / decoding 写在 src 前面（h() 按顺序设属性，lazy 要在设 src 之前才管用）：.arch-avatar 是固定 32px，懒加载不改布局。
     // 头像多是整张 PNG 的 data URL：decoding=async 让解码不挡这一帧的绘制；data URL 的 loading=lazy 在各浏览器里是否真推迟解码需要真机确认
-    return c.avatar ? h('img', { class: 'arch-avatar', loading: 'lazy', decoding: 'async', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none' }, (c.name ?? '?').slice(0, 1));
+    // 列表用的是小头像（card-thumbs.js）；小头像还没补好时 c.avatar 是 ''，先画名字首字的占位，补好一张换一张（下面的 onThumbReady，只换这一个元素、不整页重画）
+    return c.avatar ? h('img', { class: 'arch-avatar', 'data-avatar-of': c.id, loading: 'lazy', decoding: 'async', src: c.avatar, alt: '' }) : h('span', { class: 'arch-avatar arch-avatar-none', 'data-avatar-of': c.id }, (c.name ?? '?').slice(0, 1));
 }
+
+onThumbReady((id, url) => {
+    const c = model?.cards?.find(x => x.id === id);
+    if (c) c.avatar = url;   // 之后的重画直接用小头像
+    for (const el of document.querySelectorAll('#tab-archive [data-avatar-of]')) {
+        if (el.dataset.avatarOf === id && el.tagName === 'SPAN') el.replaceWith(h('img', { class: 'arch-avatar', 'data-avatar-of': id, loading: 'lazy', decoding: 'async', src: url, alt: '' }));
+    }
+});
 
 function cardBlock(c, ro) {
     const isOpen = open.has(c.id);

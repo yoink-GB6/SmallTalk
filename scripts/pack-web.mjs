@@ -1,6 +1,11 @@
 // 打包脚本：把 SmallTalk 做成"纯静态网页"，可以原样上传到 Cloudflare Pages / GitHub Pages 这类静态托管。
 // 用法：node scripts/pack-web.mjs                 产物：dist/web/（一个目录，不压缩）
 //       node scripts/pack-web.mjs --out <目录>    产物放到别处（必须仍在 dist/ 里；浏览器测试用它打两个不同的包）
+//       node scripts/pack-web.mjs --no-bundle     退回 2026-12-12 之前的打法：src/ 原样复制、不合并不去注释（环境变量 SMALLTALK_NO_BUNDLE=1 同效，
+//                                                 出问题时 Cloudflare 后台加这个环境变量就能一行回退）
+//       node scripts/pack-web.mjs --sourcemap     另外生成 sourcemap，写到 <产物目录>-sourcemaps/（不在产物里、不发布、不进离线缓存；
+//                                                 SMALLTALK_SOURCEMAP=1 同效）。线上报错的行列号要对回源码时，在同一个提交上本地带它重打一次即可（产物是确定的）
+//       环境变量 SMALLTALK_BUNDLE=require         合并失败时直接报错退出（默认是打出醒目警告、退回不合并的打法，保证总能发布出一个能用的版本）
 // 这个脚本【只在本地生成目录】：不上传、不调用任何部署命令。发布是对外的动作，每次都要用户自己决定。
 //
 // 网页版和压缩包版是同一份页面代码。差别只在"谁去请求模型、key 放哪"：
@@ -8,11 +13,12 @@
 //   网页版：  没有 /api，页面自己请求上游接口，接口列表和 key 存在浏览器的 IndexedDB 里。
 // 页面启动时探一次 /api/health 自己判断是哪种（见 src/llm.js 文件头），所以这里不用改任何代码，只是挑文件。
 //
-// 打包就四步：
+// 打包就五步：
 //   1. 按白名单挑出页面需要的文件（和压缩包版共用 pack-common.mjs 里的白名单，只是不要本地服务那部分）；
 //   2. 写一个 _headers 文件（Cloudflare Pages 的响应头配置），让前端卡 iframe 能加载图标字体；
-//   3. 生成离线缓存脚本 sw.js（"添加到主屏幕"后断网也能打开；清单和版本号由产物内容算出，见 sw-build.mjs）；
-//   4. 检查一遍：产物里不能有服务端代码、测试、用户的卡和预设、说明文档。
+//   3. 合并 + 去注释 src/ 下的模块（scripts/bundle-web.mjs，用 esbuild；--no-bundle 时跳过，改成给原样的模块列 modulepreload）；
+//   4. 生成离线缓存脚本 sw.js（"添加到主屏幕"后断网也能打开；清单和版本号由产物内容算出，见 sw-build.mjs）；
+//   5. 检查一遍：产物里不能有服务端代码、测试、用户的卡和预设、说明文档。
 //
 // 关于 CSP（内容安全策略）：先【不加】。前端卡会从任意 CDN 加载脚本，而 srcdoc iframe 继承父页面的 CSP，
 // 贸然加一条会把很多卡弄坏。以后要加，得先想清楚怎么给卡单独放行。
@@ -21,11 +27,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, DIST, PAGE_FILES, PAGE_DIRS, assertInsideDist, copyWhitelist, countFiles } from './pack-common.mjs';
 import { writeSw } from './sw-build.mjs';
+import { loadEsbuild, bundleWeb, BUNDLE_DIR } from './bundle-web.mjs';
 
 // 输出目录：默认 dist/web；--out 可以换（相对当前目录解析）。下面第 1 步会先断言它在 dist/ 里再清空
 const outArg = process.argv.indexOf('--out');
 if (outArg !== -1 && !process.argv[outArg + 1]) throw new Error('--out 后面要跟一个目录');
 const OUT = outArg === -1 ? path.join(DIST, 'web') : path.resolve(process.argv[outArg + 1]);
+const NO_BUNDLE = process.argv.includes('--no-bundle') || process.env.SMALLTALK_NO_BUNDLE === '1';
+const REQUIRE_BUNDLE = process.env.SMALLTALK_BUNDLE === 'require';
+const SOURCEMAP_DIR = (process.argv.includes('--sourcemap') || process.env.SMALLTALK_SOURCEMAP === '1') ? OUT + '-sourcemaps' : null;
+if (SOURCEMAP_DIR) assertInsideDist(SOURCEMAP_DIR);
 
 // 第 1 步：清空并重建 dist/web（先断言它确实在 dist/ 里，再删）
 fs.mkdirSync(DIST, { recursive: true });
@@ -62,7 +73,47 @@ const headers = [
 ].join('\n');
 fs.writeFileSync(path.join(OUT, '_headers'), headers, 'utf8');
 
-// 第 3 步之二：给产物的 index.html 加 <link rel="modulepreload">（2026-12-11，docs/perf-notes-20261211.md 第 5 节 ⑨）。
+// 第 3 步：合并 + 去注释（scripts/bundle-web.mjs 文件头有全部理由和产物的样子）。
+// 失败时（esbuild 装不上、某项核对没过）：默认打出醒目警告，把 src/ 重新原样复制一遍，走下面的旧打法——宁可慢，也要发布出一个能用的版本；
+// SMALLTALK_BUNDLE=require 时直接失败（测试用它保证真的合并了）。
+let mode = NO_BUNDLE ? 'legacy' : 'bundle';
+if (mode === 'bundle') {
+  try {
+    const r = await bundleWeb({ out: OUT, esbuild: loadEsbuild(), sourcemapDir: SOURCEMAP_DIR });
+    const idxPath = path.join(OUT, 'index.html');
+    const html = fs.readFileSync(idxPath, 'utf8');
+    const nl = html.includes('\r\n') ? '\r\n' : '\n';
+    const TAG = '<script type="module" src="src/app.js"></script>';
+    if (html.split(TAG).length !== 2) throw new Error(`index.html 里要正好有一处 ${TAG}`);
+    if (!html.includes('</head>')) throw new Error('index.html 里没有 </head>');
+    // 入口改指向合并后的文件；启动路径上的几个文件列进 modulepreload（理由同下面旧打法那段：网慢时别让浏览器一层层发现依赖）
+    const links = [`<!-- 由 scripts/pack-web.mjs 生成：合并后启动时要加载的 ${r.preload.length} 个文件（入口 + 分块），让浏览器一开始就并行去取 -->`,
+      '<meta name="juttu-build" content="bundle">',
+      ...r.preload.map((rel) => `<link rel="modulepreload" href="${rel}">`)].join(nl);
+    fs.writeFileSync(idxPath, html.replace(TAG, `<script type="module" src="${r.entry}"></script>`).replace('</head>', links + nl + '</head>'), 'utf8');
+  } catch (e) {
+    if (REQUIRE_BUNDLE) throw e;
+    const bar = '!'.repeat(78);
+    console.error(`\n${bar}\n!! 合并 + 去注释失败，退回不合并的打法（产物能用，只是打开慢一些）。原因：\n!! ${String(e?.stack || e).split('\n').join('\n!! ')}\n${bar}\n`);
+    fs.rmSync(path.join(OUT, 'src'), { recursive: true, force: true });
+    copyWhitelist(OUT, { files: [], dirs: ['src'], filter: (rel) => !rel.toLowerCase().endsWith('.md') });
+    const idxPath = path.join(OUT, 'index.html');
+    fs.copyFileSync(path.join(ROOT, 'index.html'), idxPath);
+    mode = 'legacy';
+  }
+}
+if (mode === 'bundle') {
+  // 合并产物的文件名都带内容哈希、内容永远不变：没有离线缓存的浏览器（Via 这类 WebView、第一次打开）可以放心长期缓存。
+  // 入口 index.html、门面、sw.js 不在这条规则里（名字固定，照平台默认每次回来确认）。sw.js 安装时用 cache: 'reload'，不受这个头影响
+  fs.appendFileSync(path.join(OUT, '_headers'), [
+    '# 合并产物（scripts/bundle-web.mjs）：文件名带内容哈希，内容变了名字就变',
+    `/${BUNDLE_DIR}/*`,
+    '  Cache-Control: public, max-age=31536000, immutable',
+    '',
+  ].join('\n'), 'utf8');
+}
+
+// 第 3 步之二（只在不合并的旧打法里）：给产物的 index.html 加 <link rel="modulepreload">（2026-12-11，docs/perf-notes-20261211.md 第 5 节 ⑨）。
 // 为什么：页面有两百多个 ES 模块、静态 import 最深 7 层。没命中离线缓存时（第一次打开、刚发新版、清过缓存、Via 这类没有 Service Worker 的 WebView）
 // 浏览器只能取到一层、解析完才知道下一层要什么，网慢时就是 7 个来回叠起来（模拟 4G 冷启动约 9 秒，3G 约 30 秒）。
 // 在 <head> 里把整张依赖图一次列出来，浏览器一开始就并行去取，瀑布压成一层。命中离线缓存时这些请求也由 sw.js 回答，几乎没有代价。
@@ -90,7 +141,7 @@ function moduleGraph(entries) {
   }
   return seen;
 }
-{
+if (mode === 'legacy') {
   const entry = 'src/app.js';
   const appSrc = fs.readFileSync(path.join(ROOT, entry), 'utf8');
   const dyn = [...appSrc.matchAll(/\bimport\(\s*(['"])(\.[^'"\n]+)\1\s*\)/g)].map(m => path.posix.normalize(path.posix.join('src', m[2])));
@@ -103,6 +154,7 @@ function moduleGraph(entries) {
   const nl = html.includes('\r\n') ? '\r\n' : '\n';
   if (!html.includes('</head>')) throw new Error('modulepreload：index.html 里没有 </head>');
   const links = [`<!-- 由 scripts/pack-web.mjs 生成：页面会加载的全部 ES 模块（${mods.length} 个），让浏览器一开始就并行去取（理由见 pack-web.mjs） -->`,
+    '<meta name="juttu-build" content="legacy">',
     ...mods.map(rel => `<link rel="modulepreload" href="${rel}">`)].join(nl);
   fs.writeFileSync(idxPath, html.replace('</head>', links + nl + '</head>'), 'utf8');
   console.log(`modulepreload：${mods.length} 个模块`);
@@ -134,7 +186,8 @@ for (const f of ['presets/guide-card.json', 'presets/guide-card-avatar.jpg']) {
 }
 
 // 第 5 步：汇报
-console.log(`已生成：${OUT}`);
+console.log(`已生成：${OUT}（${mode === 'bundle' ? '合并 + 去注释' : '不合并：src/ 原样复制'}）`);
+if (SOURCEMAP_DIR && mode === 'bundle') console.log(`sourcemap：${SOURCEMAP_DIR}（不在产物里）`);
 console.log(`包含文件数：${countFiles(OUT)}`);
 console.log(`离线缓存：版本 ${sw.version}，清单 ${sw.files.length} 个文件`);
 console.log('这只是本地目录，没有上传到任何地方。');

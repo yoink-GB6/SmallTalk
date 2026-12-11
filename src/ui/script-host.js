@@ -49,7 +49,12 @@
 //       pull()：桩同步读之前调，宿主当场 flushScripts——同步读读到的就是「现在」。
 //   - 建之前拍主页面快照（page-guard.js），在 <head> 挂 Font Awesome（脚本画在主页面上的图标要用）。
 //   - 颜色联动（ui/theme-link.js，2026-11-27）：脚本改了 --SmartTheme* 等酒馆变量，聊天这一侧（#top-bar、#sheld）的我们的变量跟着变，右侧面板不跟。
-//   - 拆：移除 iframe（浏览器同步发 pagehide，脚本在里面收拾自己）→ 停掉颜色联动、撤销写过的变量 → restorePage 兜底清掉剩下的 → 摘掉 Font Awesome。
+//   - 拆（2026-12-12 起「拆干净」，规则在 page-guard.js 文件头）：移除 iframe（浏览器同步发 pagehide，脚本在里面收拾自己；之后它的回调——
+//     包括挂在主页面上的定时器、监听、观察器——都不会再被调用，实测）→ 停掉颜色联动、撤销写过的变量 → 摘掉 Font Awesome →
+//     restorePage 按快照撤销（关键节点放回原位、新加的节点 / 样式表删掉、属性和行内样式恢复）→ repairAfterTrusted 把我们自己的状态再应用一遍
+//     （主题、顶栏跟色、楼层整体重画）→ checkPage 查残留。撤不掉的、查出残留的 → scheduleTrustedReload 自动刷新一次、
+//     落在目标存档上（同一目标 60 秒内只刷一次）。同一张卡换存档不拆不重建（见上面「生命周期」），这些都不发生。
+//     普通卡（沙箱）不拍快照、不建观察器，没有任何额外开销。
 //   - 没有悬浮区（脚本直接画在主页面上），不裁剪、不量布局；「隐藏悬浮界面」对它没有作用。
 //   - 只读标签页 / 已停止保存 / 恢复中照旧不建（wanted() 先判这些）。
 //
@@ -57,7 +62,14 @@
 
 import { SCRIPT_SANDBOX, FRAME_LIBS, emitFrameEvent } from '../render.js';
 import { TRUST_KEY, parseTrustList, serializeTrustList, withTrust, scriptFingerprint } from '../script-trust.js';
-import { snapshotPage, restorePage } from './page-guard.js';
+import { snapshotPage, startPageWatch, restorePage, checkPage, takeReloadLanding, reloadAllowed, markReload, reloadPage } from './page-guard.js';
+import { THEME_STORAGE_KEY, themeOrDefault } from '../themes.js';
+import { applyTheme, pickThemeDecos } from './theme.js';            // 循环依赖：只在函数体里调用
+import { syncTopbarTint } from './topbar-tint.js';                 // 同上
+import { renderChat, scrollChatToEnd } from './chat.js';            // 同上
+import { unmountMessage } from '../render.js';
+import { flushNow } from './state.js';
+import { newChat } from './archive.js';                             // 同上
 import { startThemeLink, stopThemeLink, themeLinkInfo } from './theme-link.js';   // 不依赖兄弟 ui 模块，但照规矩只在函数体里调用
 import { h, toast } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
@@ -71,6 +83,7 @@ import { state, ui, persist, card, cardVarsReady, save, setCardVarsField } from 
 import { STORAGE_LIMIT } from '../cardvars.js';
 import { callHost, frameHost, readScope, queueFrameVars, flushFrameVars } from './frame-host.js';   // 循环依赖：只在函数体里调用
 import { mvuCardWanted } from './mvu-sync.js';                    // 同上
+import { worldbookNamesNow, noteForceActivate } from './worldbook-host.js';   // 同上
 import { mvuScriptKind, remoteImports, isMvuUrl } from '../mvu-detect.js';
 import { restoreActive } from './backup.js';                        // 同上
 import { paintScriptStatus, ownScriptTree, renderScriptsTab } from './tab-scripts.js';   // 同上
@@ -183,6 +196,8 @@ function wanted() {
             const text = '这张卡的脚本变了，已关闭「应用全局美化」，脚本回到沙箱里运行（要用的话请检查过后重新打开）';
             try { toast(text, 'error'); } catch { /* ignore */ }
             try { frameHost.log({ scriptId: null, scriptName: '脚本沙箱', cardId: persist.cardId, level: 'warn', text }); } catch { /* ignore */ }
+            // 「脚本」区的开关跟着变成关的：它只在右侧面板重画时才重画，而这一轮面板是在删记录之前画的（renderAll 先画面板、最后才 reconcile）
+            queueMicrotask(() => { try { renderScriptsTab(); } catch { /* 页签没开 */ } });
         }
     }
     return { list, trusted };
@@ -192,8 +207,11 @@ const signature = (list, trusted) => JSON.stringify([trusted === true, list.map(
 
 // ───────────────────────────── 建 / 拆 ─────────────────────────────
 
-/** 拆的次数和最近一次兜底清理的结果（测试 / 调试用，scriptSandboxInfo 里给出） */
+/** 最近一次直通模式拆掉时的撤销结果、残留检查结果（测试 / 调试用，scriptSandboxInfo 里给出） */
 let lastRestore = null;
+let lastCheck = null;
+/** 拆直通时正在把我们自己的状态重新应用一遍（repairAfterTrusted）：这期间 renderChat 等不许再触发建 / 拆 */
+let repairing = false;
 
 function teardown() {
     if (!rec) return;
@@ -208,13 +226,101 @@ function teardown() {
     // 不另外补发 pagehide（补发会让脚本的清理跑两遍）
     r.iframe.remove();
     if (r.trusted) {
-        // 颜色联动先停（撤掉写在 #top-bar / #sheld 上的我们的变量），再兜底清理：清理时 <html> 上的变化不用再触发一轮重算
+        // 颜色联动先停（撤掉写在 #top-bar / #sheld 上的我们的变量），再撤销：撤销时 <html> 上的变化不用再触发一轮重算。
+        // Font Awesome 是我们自己挂的（h() 建的，撤销时不会删），自己摘
         try { stopThemeLink(); } catch (e) { console.error('颜色联动撤销出错', e); }
-        try { lastRestore = restorePage(r.snap); } catch (e) { console.error('直通模式的兜底清理出错', e); }
         r.faLink?.remove();
+        let res;
+        try { res = restorePage(r.snap); } catch (e) { console.error('直通模式的撤销出错', e); res = { hard: [`撤销出错：${e?.message ?? e}`] }; }
+        lastRestore = res;
+        repairAfterTrusted();
+        let probs = [];
+        try { probs = checkPage(r.snap); } catch (e) { probs = [`残留检查出错：${e?.message ?? e}`]; }
+        lastCheck = [...(res.hard ?? []), ...probs];
+        if (lastCheck.length) scheduleTrustedReload(lastCheck, r.snap?.href ?? location.href);
     }
     pendingOpen = null;
     paintButtons();
+}
+
+/**
+ * 直通模式撤销之后，把我们自己的状态重新应用一遍（同步做完：紧接着可能就要给下一张直通卡拍快照，得拍到修好的页面）：
+ *   主题和装饰图（脚本可能动过 <html data-theme>，那是「我们自己会改的」属性、撤销时不碰）→ 按存着的主题重设；
+ *   楼层整体重画（脚本可能往楼层里加过 class / 节点 / 行内样式。换了存档也要：切换期间 reconcileScripts 等切完才来，新存档的楼层在那之前
+ *   已经画出来了，脚本的观察器 / 定时器有几十毫秒能碰到它们，实测）。有楼正在编辑时不重画（编辑框会丢）；正在生成时不重画（流式输出写在旧的楼层节点上）；
+ *   恢复备份期间不重画（恢复完自己会整页重画）。这三种情况下楼层里脚本加的东西留到下一次重画；
+ *   顶栏跟色重算。
+ */
+function repairAfterTrusted() {
+    repairing = true;
+    try {
+        try { applyTheme(themeOrDefault(localStorage.getItem(THEME_STORAGE_KEY))); pickThemeDecos(); } catch (e) { console.error(e); }
+        const box = document.getElementById('chat');
+        if (box && !restoreActive() && !ui.busy && !box.querySelector('.mes.editing')) {
+            const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+            const top = box.scrollTop;
+            try {
+                for (const el of box.querySelectorAll('.mes_text')) unmountMessage(el);
+                box.replaceChildren();
+                ui.rendered.clear();
+                renderChat();
+                if (atEnd) scrollChatToEnd(); else box.scrollTop = top;
+            } catch (e) { console.error('直通模式撤销后重画楼层出错', e); }
+        }
+        try { syncTopbarTint(); } catch (e) { console.error(e); }
+    } finally { repairing = false; }
+}
+
+/**
+ * 撤不掉 / 查出残留：自动刷新一次页面，落在目标存档上（规则见 page-guard.js 末尾「自动刷新的落点和防打转」）。
+ * 等手上的事做完再刷：正在切换 / 生成 / 恢复备份 / 保存暂停时每 200ms 再看一次（最多等 10 分钟）。刷新前 flushNow，写不下去就不刷（宁可留着残留也不丢数据）。
+ * 同一个目标 60 秒内刷过了就不再刷，只记一条日志。不弹提示（刷新本身就是提示；日志里有原因）
+ */
+let reloadPending = false;
+function scheduleTrustedReload(probs, href) {
+    const why = probs.slice(0, 3).join('；');
+    const log = (level, text) => { try { frameHost.log({ scriptId: null, scriptName: '脚本沙箱', cardId: persist.cardId, level, text }); } catch { /* ignore */ } };
+    console.warn('「应用全局美化」拆掉后没收干净：', probs);
+    if (reloadPending) return;
+    reloadPending = true;
+    const started = Date.now();
+    const tick = async () => {
+        if (ui.switching || ui.busy || restoreActive() || persist.paused) {
+            if (Date.now() - started < 600000) { setTimeout(tick, 200); return; }
+            reloadPending = false;
+            return;
+        }
+        const target = { card: persist.cardId ?? null, chat: persist.draft ? null : (persist.chatId ?? null), draft: !!persist.draft,
+            greeting: persist.chatMeta?.greeting?.index ?? 0 };
+        if (!reloadAllowed(target)) {
+            reloadPending = false;
+            log('warn', `「应用全局美化」留下的改动没能完全撤掉（${why}）；刚才已经自动刷新过一次，这次不再刷新，可以手动刷新页面`);
+            return;
+        }
+        let ok = false;
+        try { ok = await flushNow(); } catch (e) { console.error(e); }
+        if (!ok) {
+            reloadPending = false;
+            log('error', `「应用全局美化」留下的改动没能完全撤掉（${why}），本该自动刷新页面，但当前内容没能保存，所以没有刷新`);
+            return;
+        }
+        markReload(target, probs);
+        reloadPage(href);
+    };
+    setTimeout(tick, 0);
+}
+
+/**
+ * 自动刷新之后的落点（page-guard.js takeReloadLanding）：存档靠存储里的「当前卡 / 当前存档」带回来；目标是草稿（新对话还没发过消息）的，
+ * 草稿不在存储里，这里给那张卡再开一次新对话（同一个开场白）。保险箱锁着时等闸门开了再做。只做一次
+ */
+let landingDone = false;
+function landAfterReload() {
+    if (landingDone || !gateOpen() || !persist.cardId) return;
+    landingDone = true;
+    const L = takeReloadLanding();
+    if (!L?.draft || L.card !== persist.cardId || persist.draft || persist.readOnly) return;
+    setTimeout(() => { try { void newChat(L.greeting, L.card); } catch (e) { console.error(e); } }, 0);
 }
 
 /** 主页面现在的深浅（沙箱文档的 color-scheme 必须和它一致，不然浏览器会给 iframe 画一块不透明的底色，见下面「悬浮区」） */
@@ -230,6 +336,7 @@ function build(list, trusted = false) {
     const frameId = randomToken();
     // 直通：快照要在我们自己往页面上加东西（iframe、Font Awesome）之前拍——那两样拆的时候我们自己摘
     const snap = trusted ? snapshotPage() : null;
+    if (snap) startPageWatch(snap);   // 记下运行期间插过 <script>、设过 on* 属性（拆的时候 restorePage 收尾、断开）
     const iframe = document.createElement('iframe');
     if (!trusted) iframe.setAttribute('sandbox', SCRIPT_SANDBOX);
     iframe.setAttribute('referrerpolicy', 'no-referrer');
@@ -391,6 +498,8 @@ export function stopScripts() {
  * @param {{force?: boolean}} [o]  force：不管变没变都重建（「重新运行」、reloadIframe）
  */
 export function reconcileScripts({ force = false } = {}) {
+    if (repairing) return;   // 拆直通后的重画（repairAfterTrusted）里：外面那次建 / 拆还没做完，别插进来
+    landAfterReload();
     if (ui.switching) {
         // 切换的中间态：等切完（这期间旧沙箱发来的调用都会被拒绝）
         clearTimeout(retryTimer);
@@ -424,6 +533,7 @@ export function noteChatOpened({ created = false, deleted = null } = {}) {
 
 /** 「脚本」页改了脚本（开关、代码、名字、增删）：启用的脚本或它们的代码变了才重建 */
 export function restartScripts() {
+    if (repairing) return;
     enabledCache = { cardObj: null, scriptsRef: undefined, list: [] };
     const w = wanted();
     if (typeof w === 'string') { teardown(); runState = w; paintTab(); return; }
@@ -435,7 +545,9 @@ export function restartScripts() {
 // ───────────────────────────── 副本 ─────────────────────────────
 
 /** 现在的上下文（脚本同步读的那些「不是聊天、不是变量」的东西）。不含任何接口 / 模型 / key 相关的东西 */
-const ctxNow = () => ({ name1: state.persona?.name ?? 'User', name2: card().name, chatId: persist.chatId ?? null, chatName: persist.chatMeta?.name ?? '' });
+// worldbooks（2026-12）：书名信息，沙箱里同步的 getWorldbookNames / getCharWorldbookNames 等读它（ui/worldbook-host.js worldbookNamesNow；只有名字，没有条目）
+const ctxNow = () => ({ name1: state.persona?.name ?? 'User', name2: card().name, chatId: persist.chatId ?? null, chatName: persist.chatMeta?.name ?? '', worldbooks: wbNames() });
+function wbNames() { try { return worldbookNamesNow(); } catch (e) { console.error(e); return { names: [], global: [], primary: null, additional: [] }; } }
 
 /** 要推的变量作用域：[推送用的键, 作用域] */
 function varScopes(r) {
@@ -780,17 +892,18 @@ const mvuWaiting = [];   // {cardId, payload, resolve, deadline, timer}
  * @param {number} [timeoutMs]
  * @returns {Promise<{ok: boolean, results?: any[], error?: string, timeout?: boolean} | null>}  null = 没有第二遍可做；{timeout: true} = 发出去了、没等到
  */
-export function requestMvu(payload, timeoutMs = 15000) {
+export function requestMvu(payload, timeoutMs = 15000, { any = false } = {}) {
+    // any：不要求这张卡用 MVU（世界书事件 WORLDINFO_ENTRIES_LOADED 也走这条通道，ui/worldbook-host.js wiEntriesForSend）
     return new Promise(resolve => {
         // 保险箱锁着 / 只读 / 停止保存 / 恢复中：卡的脚本不跑（同 wanted() 的前几条），这一遍不做
         if (!gateOpen() || !state.card || !persist.cardId || persist.readOnly || persist.stopped || persist.paused || restoreActive()) return resolve(null);
         const deadline = Date.now() + timeoutMs;
         const r = rec;
         if (r && r.cardId === persist.cardId && r.cardObj === state.card) {
-            if (!r.mvu) return resolve(null);
+            if (!r.mvu && !any) return resolve(null);
             if (r.booted) return sendMvu(r, payload, resolve, deadline);
         } else if (!enabledNow().length) return resolve(null);   // 这张卡没有启用的脚本，不会有沙箱
-        const w = { cardId: persist.cardId, payload, resolve, deadline, timer: 0 };
+        const w = { cardId: persist.cardId, payload, resolve, deadline, timer: 0, any };
         w.timer = setTimeout(() => { const at = mvuWaiting.indexOf(w); if (at >= 0) mvuWaiting.splice(at, 1); resolve(null); }, timeoutMs);
         mvuWaiting.push(w);
     });
@@ -808,7 +921,7 @@ function drainMvuWaiting() {
     const r = rec;
     for (const w of mvuWaiting.splice(0)) {
         clearTimeout(w.timer);
-        if (!r || r.cardId !== w.cardId || !r.mvu || Date.now() >= w.deadline) { w.resolve(null); continue; }
+        if (!r || r.cardId !== w.cardId || (!r.mvu && !w.any) || Date.now() >= w.deadline) { w.resolve(null); continue; }
         sendMvu(r, w.payload, w.resolve, w.deadline);
     }
 }
@@ -851,6 +964,7 @@ async function handleCall(r, d) {
         // 转给消息里的前端卡（沙箱里的脚本自己已经在本地分发过了）
         const [name, ...rest] = d.args;
         if (typeof name === 'string') { try { emitFrameEvent(name, rest); } catch { /* 前端卡收不到就算了 */ } }
+        if (name === 'worldinfo_force_activate') { try { noteForceActivate(rest[0]); } catch (e) { console.error(e); } }   // 酒馆 world-info.js 自己监听这个事件：下一次扫描强制激活
         return reply(true, undefined);
     }
     if (d.method === 'storageWrite') {
@@ -914,7 +1028,8 @@ export function scriptStatus(id) {
 /** 测试 / 调试用：现在有没有沙箱、属于哪张卡、装了哪些脚本 */
 export function scriptSandboxInfo() {
     return { live: !!rec, cardId: rec?.cardId ?? null, ids: rec ? [...rec.ids] : [], booted: !!rec?.booted, runState,
-        trusted: !!rec?.trusted, lastRestore: lastRestore ? { ...lastRestore } : null, themeLink: themeLinkInfo(),
+        trusted: !!rec?.trusted, lastRestore: lastRestore ? { ...lastRestore } : null, lastCheck: lastCheck ? [...lastCheck] : null, reloadPending,
+        watching: !!rec?.snap?.mo, themeLink: themeLinkInfo(),
         frames: document.querySelectorAll('iframe.script-sandbox').length, rects: rec ? rec.rects.map(x => [...x]) : [], dragOpen: !!rec?.dragOpen };
 }
 

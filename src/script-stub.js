@@ -538,12 +538,28 @@ export function scriptStubMain(BOOT, LIB) {
             // 酒馆的 eventSource 对 APP_READY 是「发过之后再注册的也立刻调一次」（autoFireAfterEmit）
             if (name === 'app_ready' && appReadyFired) { if (entry.once) off(name, fn); try { fn(); } catch (err) { log(sid, 'error', '事件 app_ready 的监听器出错：' + toText(err)); } }
         }
+        if (name === 'worldinfo_entries_loaded') wiListenCheck();
         return { stop: function () { off(name, fn); } };
     }
     function off(name, fn) {
         var list = listeners.get(String(name));
         if (!list) return;
         listeners.set(String(name), list.filter(function (l) { return l.fn !== fn; }));
+        if (String(name) === 'worldinfo_entries_loaded') wiListenCheck();
+    }
+    // 世界书（2026-12 复核）：WORLDINFO_ENTRIES_LOADED 的监听器从无到有 / 从有到无时告诉宿主（wbListen），没人听时宿主真发送前就不请求沙箱。
+    // 合并到一个微任务里报；脚本都加载完时（maybeStart）也报一次，让宿主知道「这个沙箱没人听」
+    var wiListenSent = null, wiListenQueued = false;
+    function wiListenCheck(force) {
+        if (wiListenQueued) return;
+        wiListenQueued = true;
+        queueMicrotask(function () {
+            wiListenQueued = false;
+            var on = (listeners.get('worldinfo_entries_loaded') || []).length > 0;
+            if (!force && on === wiListenSent) return;
+            wiListenSent = on;
+            try { rpc('wbListen', [on], null).then(null, function () {}); } catch (e) { /* ignore */ }
+        });
     }
     function fire(name, args) {
         var list = listeners.get(String(name));
@@ -758,12 +774,13 @@ export function scriptStubMain(BOOT, LIB) {
         api.eventMakeLast = function (n, fn) { off(n, fn); return on(sidOf(), n, fn); };
         api.eventOnButton = function (n, fn) { return api.eventOn(api.getButtonEvent(n), fn); };
         api.eventRemoveListener = function (n, fn) { off(n, fn); };
-        api.eventClearEvent = function (n) { listeners.delete(String(n)); };
+        api.eventClearEvent = function (n) { listeners.delete(String(n)); if (String(n) === 'worldinfo_entries_loaded') wiListenCheck(); };
         api.eventClearListener = function (fn) { Array.from(listeners.keys()).forEach(function (n) { off(n, fn); }); };
         // 只清这个脚本自己注册的（酒馆助手里每个脚本一个 iframe，eventClearAll 清的也只是自己的）
         api.eventClearAll = function () {
             var s = sidOf();
             listeners.forEach(function (list, n) { listeners.set(n, list.filter(function (l) { return l.sid !== s; })); });
+            wiListenCheck();
         };
         api.eventEmit = function (name) {
             var args = Array.prototype.slice.call(arguments, 1);
@@ -1034,6 +1051,141 @@ export function scriptStubMain(BOOT, LIB) {
     }
     impl.toastr = { info: toast('info'), success: toast('success'), warning: toast('warning'), error: toast('error'), clear: function () {}, remove: function () {}, options: {} };
 
+    // ───────── 世界书（2026-12；宿主 ui/worldbook-host.js，格式对应 src/worldbook-format.js，契约 types.js「卡脚本的世界书接口」）─────────
+    // 名字和签名照酒馆助手公开的类型定义（@types/function/worldbook.d.ts、lorebook.d.ts、lorebook_entry.d.ts）。
+    // 同步的（getWorldbookNames、getCharWorldbookNames、getLorebookSettings……）读副本里的书名（M.ctx.worldbooks）；读写条目走 RPC（Promise，酒馆助手里也是）。
+    // 带函数参数的（updateWorldbookWith、deleteWorldbookEntries……）函数过不了 postMessage：在这里拆成「读 → 调函数 → 整本写回 → 再读」，同酒馆助手的做法。
+    // 写入只在这张卡自带的书和绑定到这张卡的书里允许（宿主判断，拒绝时 Promise reject、脚本日志里有原因）。
+    var WBN = function () {
+        fresh();
+        var w = M.ctx && M.ctx.worldbooks;
+        return w && typeof w === 'object' ? w : { names: [], global: [], primary: null, additional: [], settings: {} };
+    };
+    var notCurrentChar = function (who, fn) { if (who !== undefined && who !== null && who !== 'current' && who !== M.ctx.name2) throw new Error(fn + '：Juttu 只能查当前角色卡的世界书'); };
+    var wbRpc = function (method, args) { return rpc(method, args, caller()); };
+    // 写回时带上「脚本读到时的原样」（2026-12 复核）：宿主按 uid 三方合并（worldbook-format.js mergeScriptEdits），只落下脚本相对读到时改过的字段 /
+    // 增删的条目，其余以存储里现在的为准（读到写回之间用户在「世界书」页改的不会被冲掉，我们不认识的字段也不会丢）。
+    // 直接调 getWorldbook / getLorebookEntries 读到的，记在 WB_READ 里（按格式 + 书名，一份拷贝），之后 replaceWorldbook 写这本书时带上；写过就清掉
+    // （之后没再读就写 = 宿主拿现在的条目当原样）
+    var WB_READ = Object.create(null);
+    var wbKey = function (f, n) { return f + '\u0000' + String(n); };
+    var wbGet = function (name, f, s) { return rpc('wbGet', [name, f], s).then(function (d) { WB_READ[wbKey(f, name)] = clone(d); return d; }); };
+    var wbPut = function (name, next, f, s, base) {
+        var b = base !== undefined ? base : WB_READ[wbKey(f, name)];
+        delete WB_READ[wbKey(f, name)];
+        return rpc('wbReplace', [name, next, f, b === undefined ? null : b], s);
+    };
+    /** 读 → 调函数（函数可以原地改它拿到的数组，所以原样先拷一份）→ 写回 → 再读 */
+    var wbUpdate = function (name, f, s, fn) {
+        var base;
+        return rpc('wbGet', [name, f], s).then(function (d) { base = clone(d); return fn(d); })
+            .then(function (next) { return wbPut(name, next, f, s, base); })
+            .then(function () { return wbGet(name, f, s); });
+    };
+    impl.getWorldbookNames = function () { return clone(WBN().names || []); };
+    impl.getGlobalWorldbookNames = function () { return clone(WBN().global || []); };
+    impl.getCharWorldbookNames = function (who) { notCurrentChar(who, 'getCharWorldbookNames'); var w = WBN(); return { primary: w.primary == null ? null : w.primary, additional: clone(w.additional || []) }; };
+    impl.getChatWorldbookName = function () { return null; };   // Juttu 没有聊天绑定的世界书
+    impl.rebindGlobalWorldbooks = function (names) { return wbRpc('wbRebindGlobal', [names]); };
+    impl.rebindCharWorldbooks = function (who, binding) { return wbRpc('wbRebindChar', [who, binding]); };
+    impl.rebindChatWorldbook = function () { return wbRpc('wbChat', ['rebindChatWorldbook']); };
+    impl.getOrCreateChatWorldbook = function () { return wbRpc('wbChat', ['getOrCreateChatWorldbook']); };
+    impl.getWorldbook = function (name) { return wbGet(name, 'new', caller()); };
+    impl.createWorldbook = function (name, entries) { return wbRpc('wbCreate', [name, entries || [], 'new', 'create']); };
+    impl.createOrReplaceWorldbook = function (name, entries) { return wbRpc('wbCreate', [name, entries || [], 'new', 'replace']); };
+    impl.deleteWorldbook = function (name) { return wbRpc('wbDelete', [name]); };
+    impl.replaceWorldbook = function (name, entries) { return wbPut(name, entries, 'new', caller()).then(function () {}); };
+    impl.updateWorldbookWith = function (name, updater) { return wbUpdate(name, 'new', caller(), function (data) { return updater(data); }); };
+    impl.createWorldbookEntries = function (name, newEntries) {
+        var start = 0, before = null;
+        return wbUpdate(name, 'new', caller(), function (data) {
+            start = data.length;
+            before = {}; data.forEach(function (e) { before[e.uid] = 1; });
+            return data.concat(Array.isArray(newEntries) ? newEntries : []);
+        }).then(function (wb) { return { worldbook: wb, new_entries: wb.filter(function (e) { return !before[e.uid]; }) }; });
+    };
+    impl.deleteWorldbookEntries = function (name, predicate) {
+        var deleted = [];
+        return wbUpdate(name, 'new', caller(), function (data) {
+            var keep = [];
+            data.forEach(function (e) { if (predicate(e)) deleted.push(e); else keep.push(e); });
+            return keep;
+        }).then(function (wb) { return { worldbook: wb, deleted_entries: deleted }; });
+    };
+    // 旧的 lorebook 接口（酒馆助手标了 @deprecated，但很多卡还在用）
+    impl.getLorebooks = function () { return clone(WBN().names || []); };
+    impl.getCharLorebooks = function (o) { notCurrentChar(o && o.name, 'getCharLorebooks'); var w = WBN(); return { primary: w.primary == null ? null : w.primary, additional: clone(w.additional || []) }; };
+    impl.getCurrentCharPrimaryLorebook = function () { var p = WBN().primary; return p == null ? null : p; };
+    impl.getChatLorebook = function () { return null; };
+    impl.setChatLorebook = function () { return wbRpc('wbChat', ['setChatLorebook']); };
+    impl.getOrCreateChatLorebook = function () { return wbRpc('wbChat', ['getOrCreateChatLorebook']); };
+    impl.setCurrentCharLorebooks = function (lb) { return wbRpc('wbRebindChar', ['current', lb]); };
+    impl.createLorebook = function (name) { return wbRpc('wbCreate', [name, [], 'old', 'create']); };
+    impl.deleteLorebook = function (name) { return wbRpc('wbDelete', [name]); };
+    impl.getLorebookSettings = function () { return clone(WBN().settings || {}); };
+    impl.setLorebookSettings = function () { wbRpc('wbSetSettings', []).then(null, function () {}); };   // 酒馆助手里是同步的、返回 void；宿主拒绝并记日志
+    impl.getLorebookEntries = function (name, o) {
+        var filter = o && o.filter && o.filter !== 'none' && typeof o.filter === 'object' ? o.filter : null;
+        return wbGet(name, 'old', caller()).then(function (list) {
+            if (!filter) return list;
+            // 酒馆助手的 filter：数组字段要包含给的每一项、字符串字段要包含给的子串、别的要相等
+            return list.filter(function (e) {
+                return Object.keys(filter).every(function (f) {
+                    var v = e[f], want = filter[f];
+                    if (Array.isArray(v)) return [].concat(want).every(function (x) { return v.indexOf(x) >= 0; });
+                    if (typeof v === 'string') return v.indexOf(String(want)) >= 0;
+                    return v === want;
+                });
+            });
+        });
+    };
+    impl.replaceLorebookEntries = function (name, entries) { return wbPut(name, entries, 'old', caller()).then(function () {}); };
+    impl.updateLorebookEntriesWith = function (name, updater) { return wbUpdate(name, 'old', caller(), function (d) { return updater(d); }); };
+    impl.setLorebookEntries = function (name, entries) {
+        return impl.updateLorebookEntriesWith(name, function (data) {
+            (Array.isArray(entries) ? entries : []).forEach(function (p) {
+                var t = p && data.find(function (e) { return e.uid === p.uid; });
+                if (t) Object.keys(p).forEach(function (k) { if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype' && p[k] !== undefined) t[k] = p[k]; });
+            });
+            return data;
+        });
+    };
+    impl.createLorebookEntries = function (name, entries) {
+        var newUids = [];
+        return impl.updateLorebookEntriesWith(name, function (data) {
+            var used = {}; data.forEach(function (e) { used[e.uid] = 1; });
+            var next = 0;
+            var add = (Array.isArray(entries) ? entries : []).map(function (p) {
+                while (used[next]) next++;
+                used[next] = 1; newUids.push(next);
+                return Object.assign({}, p, { uid: next });
+            });
+            return data.concat(add);
+        }).then(function (list) { return { entries: list, new_uids: newUids }; });
+    };
+    impl.deleteLorebookEntries = function (name, uids) {
+        var drop = {}, hit = false;
+        (Array.isArray(uids) ? uids : []).forEach(function (u) { drop[u] = 1; });
+        return impl.updateLorebookEntriesWith(name, function (data) {
+            return data.filter(function (e) { if (drop[e.uid]) { hit = true; return false; } return true; });
+        }).then(function (list) { return { entries: list, delete_occurred: hit }; });
+    };
+    /**
+     * WORLDINFO_ENTRIES_LOADED（宿主 ui/worldbook-host.js wiEntriesForSend 在真发送、世界书扫描之前请求）：
+     * 参数照酒馆 getSortedEntries：{globalLore, characterLore, chatLore, personaLore}，每项是条目数组（酒馆世界书文件的字段 + world = 书名）。
+     * 依次 await 每个监听器（它们原地改数组 / 条目），然后把改过的四个数组交回去；宿主拿它扫描这一次（不落盘）。
+     */
+    function wiLoaded(d) {
+        scriptsSettled.then(function () {
+            var arg = d.lists && typeof d.lists === 'object' ? d.lists : {};
+            ['globalLore', 'characterLore', 'chatLore', 'personaLore'].forEach(function (k) { if (!Array.isArray(arg[k])) arg[k] = []; });
+            var n = (listeners.get('worldinfo_entries_loaded') || []).length;
+            return fireAwait('worldinfo_entries_loaded', [arg]).then(function () { post({ kind: 'mvuDone', id: d.id, ok: true, results: [arg, n] }); });
+        }).then(null, function (err) {
+            try { post({ kind: 'mvuDone', id: d.id, ok: false, error: toText(err) }); } catch (e) { /* ignore */ }
+        });
+    }
+
     var TavernHelper = new Proxy(impl, {
         get: function (t, p) {
             if (p in t) return t[p];
@@ -1067,6 +1219,8 @@ export function scriptStubMain(BOOT, LIB) {
         return H;
     }
     function mvuRun(d) {
+        // 这条通道不只给 MVU 用（2026-12）：op 'wiLoaded' = 宿主真发送之前请沙箱发 WORLDINFO_ENTRIES_LOADED（见下面「世界书」），和有没有 MVU 无关
+        if (d.op === 'wiLoaded') { wiLoaded(d); return; }
         if (!MVU) { try { post({ kind: 'mvuDone', id: d.id, ok: false, error: '这个沙箱没有 MVU' }); } catch (e) { /* ignore */ } return; }
         scriptsSettled.then(function () {
             // 监听器常在 await waitGlobalInitialized('Mvu') 之后才注册：脚本都加载完之后再让一个宏任务，给它们的 await 链走完
@@ -1182,8 +1336,9 @@ export function scriptStubMain(BOOT, LIB) {
         });
         var left = ORDER.length;
         var settle = settleScripts;
-        var doneOne = function () { left--; if (left === 0) { appReadyFired = true; fire('app_ready', []); settle(); } };
-        if (!left) { settle(); return; }
+        // 都加载完时报一次「有没有人听 WORLDINFO_ENTRIES_LOADED」（监听器常在 await 之后才注册：晚一个宏任务再报；之后有变化时 on / off 会再报）
+        var doneOne = function () { left--; if (left === 0) { appReadyFired = true; fire('app_ready', []); settle(); setTimeout(function () { wiListenCheck(true); }, 300); } };
+        if (!left) { settle(); wiListenCheck(true); return; }
         ORDER.forEach(function (id) {
             var s = SCRIPTS[id];
             // MVU 本体（宿主认出来、整个不跑的，script-host.js bootScript）：不加载，状态点显示「运行中：MVU：内置实现」
@@ -1254,10 +1409,8 @@ export const SCRIPT_UNIMPLEMENTED = Object.freeze({
         'generate', 'generateRaw', 'stopAllGeneration', 'stopGenerationById', 'getScriptTrees', 'replaceScriptTrees', 'updateScriptTreesWith',
         'formatAsTavernRegexedString', 'getTavernRegexes', 'isCharacterTavernRegexesEnabled', 'getCharacterIds', 'getCurrentCharacterId', 'getCharacter',
         'getPersonaNames', 'getPersonaIds', 'getCurrentPersonaId', 'getPersona', 'getPersonaAvatarPath'].map(n => [n, LATER])),
-    ...Object.fromEntries(['getLorebooks', 'getCharLorebooks', 'getChatLorebook', 'getLorebookEntries', 'setLorebookEntries', 'createLorebookEntries',
-        'deleteLorebookEntries', 'getLorebookSettings', 'setLorebookSettings', 'getWorldbookNames', 'getGlobalWorldbookNames', 'getCharWorldbookNames',
-        'getChatWorldbookName', 'getOrCreateChatWorldbook', 'getWorldbook', 'createWorldbook', 'createOrReplaceWorldbook', 'deleteWorldbook', 'replaceWorldbook',
-        'updateWorldbookWith', 'createWorldbookEntries', 'deleteWorldbookEntries', 'rebindGlobalWorldbooks', 'rebindCharWorldbooks', 'rebindChatWorldbook',
+    // 世界书 / lorebook 那一组 2026-12 起实现了（见 scriptStubMain「世界书」），不在这里
+    ...Object.fromEntries([
         'getPreset', 'getPresetNames', 'getLoadedPresetName', 'loadPreset', 'createPreset', 'createOrReplacePreset', 'deletePreset', 'renamePreset',
         'replacePreset', 'updatePresetWith', 'setPreset', 'injectPrompts', 'uninjectPrompts', 'registerMacroLike', 'unregisterMacroLike',
         'replaceTavernRegexes', 'updateTavernRegexesWith', 'createCharacter', 'createOrReplaceCharacter', 'replaceCharacter', 'updateCharacterWith',
@@ -1271,7 +1424,9 @@ export const SCRIPT_UNIMPLEMENTED = Object.freeze({
 
 /** 脚本能 RPC 到宿主的方法（白名单）。变量的读、聊天的读都在沙箱里同步做，不在这里 */
 export const SCRIPT_BRIDGED = Object.freeze(['setChatMessages', 'setChatMessage', 'createChatMessages', 'deleteChatMessages',
-    'replaceVariables', 'insertOrAssignVariables', 'insertVariables', 'deleteVariable', 'triggerSlash', 'substitudeMacros', 'eventEmit', 'toastr', 'reloadIframe', 'replaceScriptButtons', 'openUrl', 'storageWrite']);
+    'replaceVariables', 'insertOrAssignVariables', 'insertVariables', 'deleteVariable', 'triggerSlash', 'substitudeMacros', 'eventEmit', 'toastr', 'reloadIframe', 'replaceScriptButtons', 'openUrl', 'storageWrite',
+    // 世界书（2026-12，ui/worldbook-host.js）：沙箱里的 getWorldbook / updateWorldbookWith / 旧的 lorebook 接口……都拆成这几个
+    'wbGet', 'wbReplace', 'wbCreate', 'wbDelete', 'wbRebindChar', 'wbRebindGlobal', 'wbChat', 'wbSettings', 'wbSetSettings', 'wbListen']);
 
 /** 酒馆 1.19.0 public/scripts/events.js 的 event_types 全集（只是名字 → 值；脚本里 tavern_events.X 要拿到对的字符串）。Juttu 真的会发哪些见 ui/script-host.js emitTavernEvent 的调用方 */
 export const TAVERN_EVENTS = Object.freeze({

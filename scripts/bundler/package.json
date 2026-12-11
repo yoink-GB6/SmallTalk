@@ -1,0 +1,8 @@
+{
+  "name": "smalltalk-web-bundler",
+  "private": true,
+  "description": "只给 scripts/pack-web.mjs 打网页版用的打包工具（开发依赖）。运行时零依赖不变：产物仍是纯静态文件。版本钉死，package-lock.json 带完整性校验；pack-web.mjs 缺它时自己 npm ci 装到这里的 node_modules/。",
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

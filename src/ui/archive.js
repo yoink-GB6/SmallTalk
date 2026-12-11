@@ -9,7 +9,7 @@
 //      旧楼层上的按钮、旧 iframe 的调用碰不到新存档。
 
 import { store, claimWriter, revokeWrites, setOnWritesRevoked } from '../store.js';
-import { listCardEntries, setOnThumbsReady, scheduleThumbs } from './card-thumbs.js';
+import { listCardEntries, setCardRecProvider, scheduleThumbs } from './card-thumbs.js';
 import { takeStealMark, canTakeOver, takeOverButton } from './writer-takeover.js';   // 只导入 dom.js，没有循环
 import {
     migrateV1, fingerprint, normalizeCard, cardKey, chatKey, chatPrefix, indexKey, buildIndex, isPristineGlobal,
@@ -392,8 +392,7 @@ async function resolveLeftover(meta, old) {
  */
 export async function initArchive() {
     try { await bootArchive(); } finally { personaNotice.on = true; }
-    // 列表用的小头像（card-thumbs.js）：老数据没有，空闲时一张一张补；补完让 Meetup 重画（它只在显示着时才真重画）
-    setOnThumbsReady(() => invalidateArchiveTab());
+    // 列表用的小头像（card-thumbs.js）：老数据没有，空闲时一张一张补；补好一张由 tab-archive 只换那一个头像，不整页重画
     scheduleThumbs();
 }
 
@@ -549,7 +548,7 @@ function adoptLegacyHidden() {
     const { changed } = setHidden(state.chat, floors, true);
     if (!changed.length) return;
     save();
-    toast(`这个存档有 ${changed.length} 楼在酒馆里是隐藏的，现在已按隐藏处理（不会发给模型）。可以在聊天区顶上点「全部取消隐藏」。`, 'ok');
+    toast(`这个存档有 ${changed.length} 楼在酒馆里是隐藏的，现在已按隐藏处理（不会发给模型）。要取消隐藏，点那一楼的眼睛按钮或「隐藏以上所有」。`, 'ok');
 }
 
 /** 切换完成后整页重画 */
@@ -601,6 +600,8 @@ export const switchCard = cardId => op(async () => {
 
 /** 同一张卡里的另一个存档（卡记录就用内存里的） */
 const currentCardRec = () => ({ ...persist.cardMeta, id: persist.cardId, card: state.card, avatar: state.avatar });
+// 列表的卡目录（card-thumbs.js）遇到当前卡直接用内存里的，不再把它的整条记录读一遍；没有当前卡时不提供（id 来自存储里的键，所以存储里一定有这张卡）
+setCardRecProvider(id => (persist.cardId && id === persist.cardId && state.card ? currentCardRec() : null));
 
 export const switchChat = chatId => op(async () => {
     if (chatId === persist.chatId) return;

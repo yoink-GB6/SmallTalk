@@ -19,6 +19,7 @@
 // UI 模块之间有循环依赖（archive.js → tab-archive.js → 本文件 → archive.js）：本文件顶层语句不调用兄弟 ui 模块的函数，只在函数体里用。
 
 import { store } from '../store.js';
+import { guideVersions } from './card-thumbs.js';
 import { cardKey } from '../migrate.js';
 import { parseCard } from '../card.js';
 import { guideVersionOf, isGuideCardRaw, GUIDE_CARD_URL, GUIDE_AVATAR_URL } from '../guide-card.js';
@@ -47,10 +48,10 @@ const bootBlocked = () => persist.readOnly || persist.writerLost || persist.stop
  * 现在所有带标识的卡：{list: [{id, version}], plain: Set<键>, guides: Map<键, {id, version}>}。只读不写。
  * 当前卡看内存里的（可能还没落盘），它在存储里的那条记录不读；其余读存储里的卡记录。
  *
- * 【读多少】（2026-12-11 性能修复，docs/perf-notes-20261211.md 第 5 节 ⑦）：卡记录里带着整张头像的 data URL（常常几 MB），
- * 整条读出来要在主线程上反序列化，卡多时一次扫描就是几十上百 MB、一两秒。存储里没有只放卡名 / 标识的目录可读（不加新键），所以：
- *   - prev（上一次扫描的结果）给了就是「复查」：上次已经读过、确定不是说明书卡的键（plain）不再读，上次的说明书卡（guides）只看键还在不在，
- *     只有上次没见过的键（这期间新加的卡）才真的读——initGuideCard 读文件前后两次判断，第二次因此几乎不读东西；
+ * 【读多少】（2026-12-11 起、2026-12-12 改）：卡记录里带着整张头像的 data URL（常常几 MB），整条读出来要在主线程上反序列化。
+ * 现在版本号记在卡目录项里（cardlist:<id> 的 guide 字段，和卡记录同一个事务写，card-thumb.js），这里只读目录项（小）；
+ * 只有目录项缺的老数据才读那一张卡记录（读一遍就建好目录项、不再读）。真要换新内容时 replaceCardContent 才读那一张整条记录。
+ *   - prev（上一次扫描的结果）这个参数还留着（initGuideCard 读文件前后各判断一次），现在两次都是读目录项，不再有区别；
  *   - firstOnly：只要知道「有没有」（「导入说明书」菜单项），找到第一张就停。
  * 读存储出错就抛（调用方当作「这次什么都不做」）。
  * @param {{prev?: {plain: Set<string>, guides: Map<string, {id: string, version: number}>}, firstOnly?: boolean}} [opts]
@@ -63,17 +64,15 @@ async function guideCards({ prev = null, firstOnly = false } = {}) {
         list.push({ id: curId, version: guideVersionOf(state.card.raw) });
         if (firstOnly) return { list, plain, guides };
     }
-    for (const k of await store.keys('card:')) {
-        if (k === curKey) continue;   // 当前卡：上面已经按内存里的算过（存储里的可能是旧的），不必再读那条大记录
-        if (prev?.plain.has(k)) { plain.add(k); continue; }
-        let g = prev?.guides.get(k);
-        if (!g) {
-            const rec = await store.get(k);
-            if (!rec || rec.id === curId) continue;
-            const v = guideVersionOf(rec.card?.raw);
-            if (!(v > 0)) { plain.add(k); continue; }
-            g = { id: rec.id, version: v };
-        }
+    const keys = (await store.keys('card:')).filter(k => k !== curKey);   // 当前卡：上面已经按内存里的算过（存储里的可能是旧的）
+    // 版本号从卡目录项里读（card-thumbs.js guideVersions，目录项缺的老数据读那一张卡记录建，整条记录最多读一遍并留给补小头像用），不再每张卡整条读
+    const versions = await guideVersions(keys.map(k => k.slice('card:'.length)));
+    for (const k of keys) {
+        const id = k.slice('card:'.length);
+        if (!versions.has(id) || id === curId) continue;   // 这期间被删了 / 就是当前卡
+        const v = versions.get(id);
+        if (!(v > 0)) { plain.add(k); continue; }
+        const g = { id, version: v };
         guides.set(k, g);
         list.push(g);
         if (firstOnly) break;

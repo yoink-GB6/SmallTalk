@@ -51,7 +51,8 @@ function bind() {
 
     $('#send_form').addEventListener('submit', e => { e.preventDefault(); send(); });
     // 回车一律是换行（和手机 Chat 的输入框一致），发送只靠「发送」按钮（#send_form 的 submit）
-    $('#send_textarea').addEventListener('input', () => { fitInput(); ui.previewIsSent = false; refreshPreview(); });
+    // 打字：「拼装」页没开时不重拼预览（pipeline.js refreshPreview 文件里那段规则），开着时停顿 300 ms 再拼
+    $('#send_textarea').addEventListener('input', () => { fitInput(); ui.previewIsSent = false; refreshPreview({ typing: true }); });
     window.addEventListener('resize', fitInput);   // 窗口变窄变宽后折行变了，高度要重算
     fitInput();
     $('#stop').addEventListener('click', () => ui.abort?.abort());

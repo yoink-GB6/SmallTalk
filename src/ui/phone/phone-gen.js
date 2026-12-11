@@ -49,6 +49,7 @@ import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt, fixedRules } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
 import { cleanKinCard, kinPayNote } from '../../phone-transfer.js';
+import { normalizePat, patReplyNote } from '../../phone-pat.js';
 import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
 import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName, normalizeNotice, noticeText, memberChangeNote, formerMembers } from '../../phone-group.js';
 import { phoneTimeText } from '../../phone-auto.js';
@@ -390,27 +391,27 @@ export async function phonePromptFor(session, { auto = null } = {}) {
         try { const np = (await import('./music/player.js')).nowPlaying(); if (np) args.nowPlaying = np; } catch { /* 当没在听 */ }
     }
     // 亲属卡（2026-12-09，phone-transfer.js）：
-    //   payNames：历史里用亲属卡付的转账（payBy）后面写「（用X的亲属卡支付）」，X = 卡名（备注名不进提示）；卡主就是这个私聊的角色 = 「你」；卡读不到 = 不写名字
+    //   （payBy 2026-12-12 起不进任何提示：收款方不知道是谁的卡，见 phone-transfer.js「亲属卡支付对两头都是遮住的」）
     //   kinBound：私聊、角色把亲属卡绑给了用户、转账规则开着 → 最后一条 system 提一句（状态会变，不放第一条 system）
     //   kinNote：私聊、会话最后一条是扣款通知（用户刚用这个角色的卡付了钱，排队给它发的这一次）→ 最后一条 system 里说明，并允许只回 [不发]（kinSkip）
-    let kinSkip = false;
+    let kinSkip = false, patSkip = false;
     {
-        const payIds = [...new Set(session.messages.map(m => m.payBy).filter(Boolean))];
-        if (payIds.length) {
-            const names = new Map();
-            for (const pid of payIds) {
-                if (!isGroup && pid === cardId) { names.set(pid, '你'); continue; }
-                const c = await readCard(pid).catch(() => null);
-                if (c?.name) names.set(pid, c.name);
-            }
-            args.payNames = names;
-        }
         if (!isGroup && on('transfer') && cleanKinCard(session.kinCard)) args.kinBound = true;
         const last = session.messages[session.messages.length - 1];
         if (!isGroup && !auto && last?.role === 'system' && last.kinpay === true) {
             const withUser = freshMsgs.length > 0;
             args.kinNote = kinPayNote(withUser);
             kinSkip = !withUser;
+        }
+        // 拍一拍（2026-12-12，用户定的：拍一拍像发了一条消息，对方会收到、可以回应）：会话最后一条是用户拍了拍谁的通知（亲手发的这一次，不是自动请求）
+        // → 最后一条 system 里说明一句（patReplyNote），没有别的新消息时允许只回 [不发]（patSkip，同扣款通知那次）。第一条 system 和历史不动（提示缓存）
+        if (!auto && last?.role === 'system') {
+            const pt = normalizePat(last.pat);
+            if (pt && pt.from === 'me') {
+                const withUser = freshMsgs.length > 0;
+                args.patNote = patReplyNote({ group: isGroup, withUser, target: isGroup ? (gp.group.labels.get(pt.to) || '') : '' });
+                if (!withUser) patSkip = true;
+            }
         }
     }
     // 关联的 RP 存档（2026-12-09，phone-link.js）：平时 / 自动请求都带，放在最后一条 system（buildPhonePrompt args.rpMemory）。
@@ -436,7 +437,7 @@ export async function phonePromptFor(session, { auto = null } = {}) {
             if (images.size) args.images = images;
         }
     }
-    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null, rules, presetId: pr.id, kinSkip };
+    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null, rules, presetId: pr.id, kinSkip, patSkip };
 }
 
 /**
@@ -568,7 +569,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         // 一个气泡都没有：什么都不写——重新生成时旧的一批也不删
         if (!bubbles.length && skipLines && auto && !error) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         // 亲属卡扣款通知那一次（2026-12-09，ctx.kinSkip）：用户亲手触发、但角色可以选择不回——只回了 [不发] = 什么都不写、不算出错（界面不出「回复是空的」）
-        if (!bubbles.length && skipLines && ctx.kinSkip && !error && !split.kin && !split.pats) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
+        // 拍一拍那一次（2026-12-12，ctx.patSkip）同理：被拍的人可以不理
+        if (!bubbles.length && skipLines && (ctx.kinSkip || ctx.patSkip) && !error && !split.kin && !split.pats) return { ok: true, added: 0, replaced: 0, aborted, skipped: true, notes };
         // [收款]（2026-12-03，phone-transfer.js）：平时的请求里（含重新生成：它不像成员变动那样不可逆，和换头像标记同一条线）执行；自动请求 / 接话请求不执行
         const receipt = !auto && presetRuleOn(preset, 'transfer') && split.receipts > 0;
         // [收到外卖]（2026-12-03，phone-takeout.js）：同 [收款]，各管各的；只对已到送达时间的生效（写入时在 phone-store.js 判断）

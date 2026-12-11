@@ -19,7 +19,7 @@
 
 import { frameStubMain, BRIDGED_API, LOCAL_API, UNIMPLEMENTED_API } from './frame-stub.js';
 import { randomToken } from './bytes.js';
-import { LIB_WHEN } from './mvu-detect.js';   // 按需加的 z / YAML / klona（纯模块）
+import { LIB_RULES, frameLibNames, frameLibsAllOn, inlineLibTag, loadFrameLibs } from './frame-libs.js';   // 前端卡用到哪些库（规则都在那里）、内联
 import { gateOpen, onGateOpen } from './vault-state.js';   // 保险箱的闸门（纯模块，不 import 任何东西）
 
 // 闸门打开时（保险箱封存了）补建被挡住的前端卡：不在 #chat 里的（root 为 null）直接建；在 #chat 里的重新交给观察器——
@@ -518,18 +518,20 @@ export function replaceVhInContent(content) {
  * 所以 Font Awesome 图标能正常显示。其它任何请求（/api/*、页面源码、别的库）对 Origin: null 仍然 403。见 server.mjs 的 isVendorFont。
  * 网页版没有 server.mjs：靠托管平台的响应头（scripts/pack-web.mjs 生成的 _headers）给 vendor/ 下的文件加同样的头。
  */
+// 2026-12-12：前端卡不再总是带上前四个库——when 换成 frame-libs.js LIB_RULES 的规则（看代码用没用到，宁多勿漏），
+// 逃生开关 localStorage smalltalk.frameLibsAll = '1' 恢复「四个总是加」。脚本沙箱（script-stub.js）照旧按名字总是加它那几个，不看这里的 when
 export const FRAME_LIBS = Object.freeze([
-    { name: 'fontawesome', when: 'always', kind: 'css', path: 'vendor/font-awesome/6.7.2/css/all.min.css' },
-    { name: 'jquery', when: 'always', kind: 'js', path: 'vendor/jquery/3.7.1/jquery.min.js' },
-    { name: 'tailwind', when: 'always', kind: 'js', path: 'vendor/tailwindcss-browser/4.1.12/index.global.js' },
-    { name: 'vue', when: 'always', kind: 'js', path: 'vendor/vue/3.5.13/vue.global.prod.min.js' },
-    { name: 'lodash', when: /(^|[^\w$.])_\s*[.(]/, kind: 'js', path: 'vendor/lodash/4.17.21/lodash.min.js' },
+    { name: 'fontawesome', when: LIB_RULES.fontawesome, kind: 'css', path: 'vendor/font-awesome/6.7.2/css/all.min.css' },
+    { name: 'jquery', when: LIB_RULES.jquery, kind: 'js', path: 'vendor/jquery/3.7.1/jquery.min.js' },
+    { name: 'tailwind', when: LIB_RULES.tailwind, kind: 'js', path: 'vendor/tailwindcss-browser/4.1.12/index.global.js' },
+    { name: 'vue', when: LIB_RULES.vue, kind: 'js', path: 'vendor/vue/3.5.13/vue.global.prod.min.js' },
+    { name: 'lodash', when: LIB_RULES.lodash, kind: 'js', path: 'vendor/lodash/4.17.21/lodash.min.js' },
     // 2026-12（MVU 第二批）：酒馆助手给 iframe 的 z（zod 4）、YAML，以及 MVU 生态脚本常默认有的 klona。只在代码里看起来用到时才加（mvu-detect.js LIB_WHEN）。
     // zod / yaml 是 jsDelivr 的 +esm 单文件改成的经典脚本（结尾的 export 换成挂全局，见 vendor/README.md）；klona 是官方 UMD，它挂的是
     // {klona: 函数}，unwrap 把全局换成函数本身（脚本写的是 klona(x)）
-    { name: 'zod', when: LIB_WHEN.zod, kind: 'js', path: 'vendor/zod/4.6.7/zod.global.js' },
-    { name: 'yaml', when: LIB_WHEN.yaml, kind: 'js', path: 'vendor/yaml/2.9.1/yaml.global.js' },
-    { name: 'klona', when: LIB_WHEN.klona, kind: 'js', path: 'vendor/klona/2.0.6/klona.min.js', unwrap: 'klona' },
+    { name: 'zod', when: LIB_RULES.zod, kind: 'js', path: 'vendor/zod/4.6.7/zod.global.js' },
+    { name: 'yaml', when: LIB_RULES.yaml, kind: 'js', path: 'vendor/yaml/2.9.1/yaml.global.js' },
+    { name: 'klona', when: LIB_RULES.klona, kind: 'js', path: 'vendor/klona/2.0.6/klona.min.js', unwrap: 'klona' },
 ]);
 
 /** 默认的 assetBase：浏览器里是宿主页面的 base URL；Node 里（单元测试）没有页面，返回 '' = 保留相对地址 */
@@ -634,7 +636,7 @@ export function themeVarsStyle(win = globalThis.window) {
  * @param {{messageId: number, frameId: string, frameIndex?: number, context?: any, viewportHeight?: number, maxHeight?: number, assetBase?: string, themeStyle?: string}} opts
  *        assetBase：把 FRAME_LIBS 的相对地址算成绝对地址用的基准，默认是宿主页面的 document.baseURI（见 FRAME_LIBS 的注释）
  */
-export function buildSrcdoc(code, { messageId, frameId, frameIndex = 0, context = null, viewportHeight = 0, maxHeight = options.maxFrameHeight, assetBase = defaultAssetBase(), themeStyle = '', frameData = null }) {
+export function buildSrcdoc(code, { messageId, frameId, frameIndex = 0, context = null, viewportHeight = 0, maxHeight = options.maxFrameHeight, assetBase = defaultAssetBase(), themeStyle = '', frameData = null, libNames = null, libTexts = null }) {
     code = replaceVhInContent(String(code));
     const boot = {
         frameId: String(frameId),
@@ -650,7 +652,10 @@ export function buildSrcdoc(code, { messageId, frameId, frameIndex = 0, context 
         unimplemented: [...UNIMPLEMENTED_API],
     };
     const stub = `<script ${STUB_MARKER}>(${frameStubMain.toString()})(${embedJson(boot)});</script>`;
-    const libs = FRAME_LIBS.filter((l) => l.when === 'always' || l.when.test(code)).map((l) => frameLibTag(l, assetBase)).join('\n');
+    // 库：libNames 是调用方算好的（frameLibNames，和取文本用的同一份），没给就现算；libTexts 里有文本的内联，没有的退回外链
+    const names = libNames ?? frameLibNames(code, FRAME_LIBS, { all: frameLibsAllOn() });
+    const libs = FRAME_LIBS.filter((l) => names.includes(l.name))
+        .map((l) => (typeof libTexts?.[l.name] === 'string' ? inlineLibTag(l, libTexts[l.name]) : frameLibTag(l, assetBase))).join('\n');
     const head = `<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1.0">\n${themeStyle ? themeStyle + '\n' : ''}${RESET_STYLE}\n${stub}\n${libs}\n`;
 
     if (isFullDocument(code)) {
@@ -1102,13 +1107,17 @@ function buildFrame(placeholder, code, { messageId, host, frameIndex }) {
     // 先拿上下文快照和变量副本（host.call 可以是同步也可以是异步），再设置 srcdoc。监听器已经先装好，不会漏掉早到的消息。
     // getFrameData（2026-12）：这一刻的变量副本 + 这张卡用不用 MVU；宿主没实现 / 出错就是 null（iframe 里同步读到 {}、没有 Mvu）
     const ask = (name) => Promise.resolve().then(() => host.call(name, [], messageId)).catch(() => null);
-    Promise.all([ask('getContextSnapshot'), ask('getFrameData')])
-        .then(([context, frameData]) => {
+    // 库（2026-12-12）：同时去取这张卡用到的库的文本（会话内只取一次，frame-libs.js loadFrameLibs；最多等 3 秒），取到的内联进 srcdoc、
+    // iframe 自己不再发库请求（sandbox iframe 是 opaque origin，用不上缓存，以前每个 iframe 都真的重新下载）；没取到的退回外链
+    const libNames = frameLibNames(code, FRAME_LIBS, { all: frameLibsAllOn() });
+    const libsP = loadFrameLibs(libNames, { libs: FRAME_LIBS, base: defaultAssetBase(), code, onFail: (msg) => log('error', msg) }).catch(() => ({}));
+    Promise.all([ask('getContextSnapshot'), ask('getFrameData'), libsP])
+        .then(([context, frameData, libTexts]) => {
             if (rec.disposed) return;
             iframe.srcdoc = buildSrcdoc(code, {
                 messageId, frameId, frameIndex, context: context ?? null,
                 viewportHeight: win.innerHeight, maxHeight: options.maxFrameHeight,
-                themeStyle: themeVarsStyle(win), frameData: frameData ?? null,
+                themeStyle: themeVarsStyle(win), frameData: frameData ?? null, libNames, libTexts,
             });
         });
 

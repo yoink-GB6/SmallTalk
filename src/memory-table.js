@@ -14,7 +14,7 @@
 // ───── 存储：改动挂在回复上，表格现算（types.js ChatMessage.memoryTable / memoryTableEdit） ─────
 // 不另存一份整表。每条回复上可以有：
 //   memoryTable      这一轮压缩时，压缩模型交回的改动列表（和这一轮的摘要 memory 一起写；换候选 / 重新生成时跟摘要一起作废）
-//   memoryTableEdit  用户在「记忆」页手改表格时追加的改动（追加在当时的最后一条回复上；排在本楼 memoryTable 之后执行；换候选不清）
+//   memoryTableEdit  用户在「记忆」页手改表格时追加的改动（追加在当时最后一条没隐藏的回复上；排在本楼 memoryTable 之后执行；换候选不清）
 // 一条改动（types.js MemoryTableOp）：
 //   {t: 表 id, op: 'add', id: 行 id, v: {列 id: 文字}}   在表末尾加一行（v 里没写的列是空的）
 //   {t: 表 id, op: 'set', id: 行 id, v: {列 id: 文字}}   改那一行的几格（v 里写了的列才改；空串 = 清空那一格）
@@ -25,7 +25,7 @@
 //   后面的修改都只认它自己那一行；那一行不在了（比如加它的那一轮被换掉了），修改就跳过。
 //   行 id 由调用方给的 newId() 生成（默认 bytes.js randomToken：16 字节随机十六进制，整个聊天里不会撞；单元测试注入确定的）。
 //   给压缩模型看的表格、它交回的改动仍然用行号（对小模型友好）：parseTableOps 按「这一楼之前的表格」把行号换成行 id 再存。
-// 当前表格 = 从第 0 楼起把每楼的 memoryTable、memoryTableEdit 依次执行一遍（tablesOf）。
+// 当前表格 = 从第 0 楼起把每楼的 memoryTable、memoryTableEdit 依次执行一遍（tablesOf）；隐藏着的楼跳过（2026-12-11，见 tablesOf）。
 // 这样删楼、分支、备份恢复、导出 .jsonl 都不用另外处理：改动跟着消息走，删掉的楼它的改动也就不算了。
 // 执行时一律容错：不认识的表 / 列、找不到的行 id、重复的行 id（后来的忽略）、形状不对的改动直接跳过，绝不抛错（坏数据不能让页面打不开）。
 //
@@ -41,6 +41,7 @@
 // 解析（splitTableOutput / parseTableOps）：认不出的行跳过；整段没有或写坏 → 只留摘要、改动为空，不算失败。容错细节见 splitTableOutput。
 
 import { randomToken } from './bytes.js';
+import { memoryWithheld } from './memory-fold.js';   // 隐藏着的楼，它的表格改动这次不算（唯一的判断在那边）
 
 /** 每格默认最多多少字（列上没写 maxLen 时） */
 export const CELL_MAX_DEFAULT = 200;
@@ -178,6 +179,9 @@ function applyOne(tables, op, def) {
 /**
  * 当前表格：第 0 楼到第 upto - 1 楼的改动依次执行（每楼先 memoryTable、再 memoryTableEdit）。upto 不给 = 整个聊天。
  * 压缩第 i 楼时给的「当前表格」是 tablesOf(chat, i)（这一楼之前的）。
+ * 隐藏着的楼（memory-fold.js memoryWithheld，2026-12-11 的规矩）：它上面的两种改动都跳过——发给聊天模型的表格、压缩模型看到的表格、
+ * 「记忆」页显示的表格都从这里来，所以三处一致。被跳过的「新增」那一行，后面别的楼对它的修改 / 删除找不到行，按 applyOne 的「行不在就跳过」处理。
+ * 存储里的改动一个字不删：取消隐藏后重放，自然恢复。
  * @param {object[]} chat
  * @param {number} [upto]
  * @returns {Record<string, {id: string, v: Record<string,string>}[]>}
@@ -188,7 +192,7 @@ export function tablesOf(chat, upto, def = TABLES) {
     const end = Number.isInteger(upto) ? Math.min(Math.max(upto, 0), chat.length) : chat.length;
     for (let i = 0; i < end; i++) {
         const m = chat[i];
-        if (!isObj(m)) continue;
+        if (!isObj(m) || memoryWithheld(m)) continue;
         applyTableOps(tables, m.memoryTable, def);
         applyTableOps(tables, m.memoryTableEdit, def);
     }

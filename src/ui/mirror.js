@@ -952,14 +952,15 @@ export function mirrorBlock() {
             h('button', { class: 'btn', 'data-fk': 'mirror-on', disabled: ro, title: roTip, onclick: async () => { await enableMirror(); renderStatus(block); } }, '开启自动备份')),
         h('div', { 'data-fk': 'mirror-on-rest', hidden: true },
             h('div', { class: 'dim bkx-row-sub', 'data-fk': 'mirror-sub' }),
+            // 加密的接口和 key（2026-12-11，只有网页版；renderKeys 异步填）。放在状态行上面（2026-12-12 用户定）：
+            // 最后一行留给「自动备份：…」+「继续 / 现在对账一遍」，免得每次点「继续」时误点到紧挨着的「改密码」
+            h('div', { 'data-fk': 'mirror-keys', hidden: true }),
             h('div', { class: 'bkd-mirror-line' },
                 h('span', { class: 'bkd-mirror-status', 'data-fk': 'mirror-status', role: 'status', 'aria-live': 'polite' }),
                 h('button', { class: 'btn', 'data-fk': 'mirror-resume', hidden: true, onclick: async () => { await runNow({ full: true, ask: true }); } }, '继续'),
                 h('button', { class: 'btn', 'data-fk': 'mirror-reconcile', disabled: ro, title: roTip || '把所有数据和文件夹里的文件对一遍：缺的补上、变了的重写、删了的挪进「已删除」',
                     onclick: async () => { await runNow({ full: true, verify: true, ask: true }); } }, '现在对账一遍'),
-                h('button', { class: 'btn', 'data-fk': 'mirror-cancel', hidden: true, onclick: () => { cancelReq = true; } }, '取消')),
-            // 加密的接口和 key（2026-12-11，只有网页版；renderKeys 异步填）
-            h('div', { 'data-fk': 'mirror-keys', hidden: true })));
+                h('button', { class: 'btn', 'data-fk': 'mirror-cancel', hidden: true, onclick: () => { cancelReq = true; } }, '取消'))));
     renderKeys(block.querySelector('[data-fk="mirror-keys"]'));
     loadCfg().then(() => {
         if (cfg?.on && status.state === 'off') status = { ...status, state: 'pending' };

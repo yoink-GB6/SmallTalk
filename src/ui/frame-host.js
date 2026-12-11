@@ -39,6 +39,7 @@ import { restoreActive } from './backup.js';   // 循环依赖：只在函数体
 import { mvuWanted, mvuMacros, mvuEdited } from './mvu-sync.js';   // 同上
 import { updateVariables as mvuUpdate } from '../mvu.js';
 import { pushFrameVars, liveFrameCount } from '../render.js';
+import { makeWorldbookMethods, noteForceActivate } from './worldbook-host.js';   // 循环依赖：只在函数体里调用
 
 // ───────────────────────────── 前端卡的变量副本（2026-12，MVU 第二批） ─────────────────────────────
 // 酒馆助手里前端卡同步读变量（getVariables / getAllVariables / Mvu.getMvuData）。我们的前端卡在跨源沙箱里，同步读只能读本地副本：
@@ -493,7 +494,10 @@ const hostImpl = {
     },
     getCharAvatarPath: () => state.avatar || null,   // data URL，本身就是绝对地址
     // 前端卡之间的转发 render.js 已经做了；这里再转给脚本沙箱（脚本发的事件由 script-host.js 转给前端卡，不经过这里）
-    eventEmit: (ctx, name, ...args) => { if (ctx?.kind !== 'script' && typeof name === 'string') forwardFrameEvent(name, args); },
+    eventEmit: (ctx, name, ...args) => {
+        if (ctx?.kind !== 'script' && typeof name === 'string') forwardFrameEvent(name, args);
+        if (ctx?.kind !== 'script' && name === 'worldinfo_force_activate') noteForceActivate(args[0]);   // 下一次扫描强制激活（ui/worldbook-host.js）
+    },
     // 卡 / 脚本的提示条（2026-11-23 安全复核）：文字前面标明来源、一律用中性样式（不用主页面「错误」的红），免得冒充「接口 key 失效，请重填」这类系统提示。
     // 限频：脚本沙箱在 script-host.js 按沙箱限（10 秒 5 条）；前端卡在这里合起来限（10 秒 5 条）；同屏条数 dom.js toast 另有上限
     toastr: (ctx, kind, text) => {
@@ -518,10 +522,14 @@ export const HOST_METHOD_NAMES = Object.freeze(Object.keys(hostImpl));
  * @param {any[]} args
  * @param {{kind: 'message', messageId: number} | {kind: 'script', cardId: string, scriptId: string, scriptName?: string}} ctx
  */
+let wbMethods = null;
+const wbFn = name => { wbMethods ??= makeWorldbookMethods(hostLog); return Object.hasOwn(wbMethods, name) ? wbMethods[name] : null; };
+
 export function callHost(method, args, ctx) {
     if (ui.switching) throw new Error('正在切换存档，这次调用没有执行');
     if (staleScript(ctx)) throw new Error('角色卡已经换了，这次调用没有执行');
-    const fn = Object.hasOwn(hostImpl, method) ? hostImpl[method] : null;
+    // 世界书接口（wb* 开头，ui/worldbook-host.js；只在脚本沙箱的白名单里）：第一次用到时才建（避免 UI 模块之间的循环依赖在模块顶层求值）
+    const fn = Object.hasOwn(hostImpl, method) ? hostImpl[method] : (typeof method === 'string' && method.startsWith('wb') ? wbFn(method) : null);
     if (!fn) {
         hostLog(ctx, 'unimplemented', `${method}(${safeJson(args)})`);
         return undefined;
@@ -555,9 +563,31 @@ export const frameHost = {
  * 给某一次渲染用的宿主：记住这条消息是在哪个存档（epoch）里挂上去的。
  * 存档换了之后，旧 iframe 迟到的调用（比如异步回调里的 setChatMessages）直接丢掉，不会改到新存档。
  */
+/**
+ * 建 iframe 时宿主自己要的两样（render.js buildFrame：上下文快照、变量副本）。不是卡调用的、只读。
+ * 进存档那一刻最后一楼的前端卡是在切换（ui.switching）还没结束时立刻建的，那时 callHost 会拒绝（切换保护）——以前被 render.js 的 catch 吞成 null，
+ * 最后一楼的状态栏拿到 "context":null,"vars":null,"mvu":false（2026-12-12 性能测量发现，browser-tests/entry-frame-vars-ui.mjs）。
+ * 现在这两样遇到切换中就等切换结束（最多 SWITCH_WAIT_MS）再取：切换保护本身不放松（卡发起的调用照旧拒绝），快照拿的也是切换完成之后的状态
+ */
+const BOOT_READS = new Set(['getContextSnapshot', 'getFrameData']);
+const SWITCH_WAIT_MS = 10000;
+function afterSwitch() {
+    if (!ui.switching) return Promise.resolve();
+    return new Promise(resolve => {
+        const t0 = Date.now();
+        (function poll() { if (!ui.switching || Date.now() - t0 > SWITCH_WAIT_MS) resolve(); else setTimeout(poll, 30); })();
+    });
+}
+
 export function frameHostFor(epoch) {
     return {
         call(method, args, messageId) {
+            if (BOOT_READS.has(method) && ui.switching) {
+                return afterSwitch().then(() => {
+                    if (epoch !== persist.epoch) throw new Error('这条消息所在的存档已经不是当前存档');
+                    return frameHost.call(method, args, messageId);
+                });
+            }
             if (epoch !== persist.epoch) {
                 console.warn(`前端卡调用 ${method} 来自已经切走的存档，已丢弃`);
                 throw new Error('这条消息所在的存档已经不是当前存档');
