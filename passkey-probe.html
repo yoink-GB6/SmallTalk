@@ -35,6 +35,17 @@
 <button id="b2">2. 验证并取密钥</button>
 <button id="b3">3. 在隔离小页面里试一次</button>
 
+<h2>隔离小页面（sandbox）里的能力</h2>
+<button id="c1">开始检测</button>
+<pre id="capout" class="dim">还没检测</pre>
+
+<h2>从隔离小页面发请求（Origin 会是 null）</h2>
+<input type="text" id="apiurl" placeholder="填你平时用的接口地址，比如 https://xxx/v1" autocapitalize="off" autocorrect="off" spellcheck="false">
+<p class="dim">不要填 key。这个测试只看浏览器让不让连，不会发送你的 key；只发 GET，地址不会被保存。</p>
+<button id="f1">测试</button>
+<div id="mv1"></div><div id="mv2"></div>
+<pre id="fetchout" class="dim">还没测试</pre>
+
 <h2>结果汇总</h2>
 <textarea id="log" readonly></textarea>
 <button id="copy">复制</button>
@@ -180,6 +191,149 @@
         'catch(e){send({ok:false,text:(e&&e.name)+": "+(e&&e.message)});}})();<\/script>';
       document.body.appendChild(f);
     } catch (e) { log('建隔离页失败 ' + errText(e)); }
+  };
+
+  // ---- 隔离页通用：建 sandbox iframe，把里面发来的消息交给 onMsg，done() 时移除 ----
+  function sandboxRun(fn, arg, onMsg, host) {
+    const id = String(Math.random()).slice(2);
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-scripts'); f.style.cssText = 'position:absolute;width:300px;height:60px;opacity:0;border:0;pointer-events:none';
+    const h = function (ev) {
+      const d = ev.data;
+      if (ev.source !== f.contentWindow || !d || d.juttuBox !== id) return;
+      try { onMsg(d, f); } catch (e) { log('处理隔离页消息出错：' + errText(e)); }
+    };
+    window.addEventListener('message', h);
+    f.srcdoc = '<script>(' + fn.toString() + ')(' + JSON.stringify(Object.assign({ id: id }, arg || {})) + ')<\/script>';
+    (host || document.body).appendChild(f);
+    return { frame: f, done: function () { window.removeEventListener('message', h); f.remove(); } };
+  }
+  function showTo(el, lines) { el.textContent = lines.join('\n'); }
+
+  // ---- 隔离页能力 ----
+  function capCode(A) {
+    function send(o) { o.juttuBox = A.id; parent.postMessage(o, '*'); }
+    function line(s) { send({ line: s }); }
+    function err(e) { return (e && e.name) + ': ' + (e && e.message); }
+    const mem = Math.random().toString(36).slice(2);
+    (async function () {
+      try { line('1. isSecureContext=' + self.isSecureContext + '；origin=' + self.origin + '；crypto.subtle=' + (!!(self.crypto && crypto.subtle))); }
+      catch (e) { line('1. 失败 ' + err(e)); }
+      try {
+        const enc = new TextEncoder();
+        const km = await crypto.subtle.importKey('raw', enc.encode('probe-password'), 'PBKDF2', false, ['deriveKey']);
+        const t0 = performance.now();
+        const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', iterations: 600000, salt: crypto.getRandomValues(new Uint8Array(16)) }, km, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+        const ms = Math.round(performance.now() - t0);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, enc.encode('hello juttu'));
+        const pt = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, key, ct));
+        line('2. 加密往返 ' + (pt === 'hello juttu' ? '成功' : '失败（解出来不一致）') + '；PBKDF2 600000 轮 deriveKey 用了 ' + ms + ' 毫秒');
+      } catch (e) { line('2. 失败 ' + err(e)); }
+      try {
+        const mk = (s) => URL.createObjectURL(new Blob([s], { type: 'text/javascript' }));
+        const m = await import(mk('export const x = 41 + 1'));
+        line('3a. blob 模块 ' + (m.x === 42 ? '成功' : '值不对 ' + m.x));
+        try {
+          const b = mk('export const y = 7');
+          const a = await import(mk('import {y} from "' + b + '"; export const z = y * 6;'));
+          line('3b. 两层 blob 模块 ' + (a.z === 42 ? '成功' : '值不对 ' + a.z));
+        } catch (e) { line('3b. 两层 blob 模块失败 ' + err(e)); }
+      } catch (e) { line('3a. blob 模块失败 ' + err(e)); }
+      try {
+        const inp = document.createElement('input');
+        inp.type = 'password'; inp.autocomplete = 'off';
+        document.body.appendChild(inp); inp.focus();
+        line('5. 密码框 focus() 后 activeElement 是它：' + (document.activeElement === inp) + '（无头 / 页面不在前台时可能为 false）');
+      } catch (e) { line('5. 失败 ' + err(e)); }
+      send({ done: 1 });
+    })();
+  }
+  // 第 4 项用一个小 iframe：挪动 DOM 位置后看它里面的内存变量还在不在
+  function moveCode(A) {
+    const mem = Math.random().toString(36).slice(2);
+    addEventListener('message', function (ev) { if (ev.data === 'ping') parent.postMessage({ juttuBox: A.id, pong: mem }, '*'); });
+    parent.postMessage({ juttuBox: A.id, ready: mem }, '*');
+  }
+  function moveTest(add, next) {
+    let mem0 = null, moved = false, fin = false, run = null;
+    function finish() { if (fin) return; fin = true; setTimeout(function () { if (run) run.done(); next(); }, 50); }
+    try {
+      run = sandboxRun(moveCode, {}, function (d, f) {
+        if (d.ready && !moved) {
+          mem0 = d.ready; moved = true;
+          $('mv2').appendChild(f);
+          setTimeout(function () { try { f.contentWindow.postMessage('ping', '*'); } catch (e) {} }, 1000);
+        } else if (d.ready && moved) {
+          add('4. 挪动后 iframe 重新加载了（新随机数 ' + d.ready + '，旧 ' + mem0 + '）'); finish();
+        } else if (d.pong) {
+          add('4. 挪动后内存变量 ' + (d.pong === mem0 ? '还在（没重载）' : '变了（被重载）')); finish();
+        }
+      }, $('mv1'));
+      setTimeout(function () { if (!fin) { add('4. 挪动后一直没有回应'); finish(); } }, 5000);
+    } catch (e) { add('4. 失败 ' + errText(e)); finish(); }
+  }
+  $('c1').onclick = function () {
+    const out = [];
+    log('--- 隔离页能力检测 ---');
+    function add(s) { out.push(s); showTo($('capout'), out); log(s); }
+    let run = null;
+    try {
+      add('检测中……（第 2 项要做 60 万轮 PBKDF2，手机上可能要几秒）');
+      run = sandboxRun(capCode, {}, function (d) {
+        if (d.line) add(d.line);
+        if (d.done) { run.done(); moveTest(add, function () {}); }
+      }, $('mv1'));
+      setTimeout(function () { if (run) run.done(); }, 120000);
+    } catch (e) { add('检测出错 ' + errText(e)); if (run) run.done(); }
+  };
+
+  // ---- 从隔离页发请求 ----
+  function fetchCode(A) {
+    function send(o) { o.juttuBox = A.id; parent.postMessage(o, '*'); }
+    (async function () {
+      for (const withAuth of [false, true]) {
+        const label = withAuth ? '带假 Authorization 头（会预检）' : '不带任何头';
+        try {
+          const init = { method: 'GET', mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' };
+          if (withAuth) init.headers = { Authorization: 'Bearer probe-not-a-key' };
+          const r = await fetch(A.url, init);
+          send({ line: '隔离页 · ' + label + '：拿到响应，状态码 ' + r.status });
+        } catch (e) { send({ line: '隔离页 · ' + label + '：被浏览器拦了 ' + (e && e.name) + ': ' + (e && e.message) }); }
+      }
+      send({ done: 1 });
+    })();
+  }
+  $('f1').onclick = async function () {
+    const out = [];
+    function add(s) { out.push(s); showTo($('fetchout'), out); log(s); }
+    try {
+      let raw = $('apiurl').value.trim();
+      let u;
+      try { u = new URL(raw); } catch (e) { add('地址不合法：' + raw); return; }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') { add('只接受 http(s) 地址'); return; }
+      if (u.username || u.password) { add('地址里不要带账号密码'); return; }
+      const url = (u.origin + u.pathname.replace(/\/+$/, '')) + '/models';
+      log('--- 从隔离页发请求 --- 目标主机：' + u.host + '（只发 GET /models，不带 key）');
+      const host = $('mv1'); let run;
+      await new Promise(function (resolve) {
+        const t = setTimeout(resolve, 30000);
+        run = sandboxRun(fetchCode, { url: url }, function (d) {
+          if (d.line) add(d.line);
+          if (d.done) { clearTimeout(t); resolve(); }
+        }, host);
+      });
+      if (run) run.done();
+      for (const withAuth of [false, true]) {
+        const label = withAuth ? '带假 Authorization 头（会预检）' : '不带任何头';
+        try {
+          const init = { method: 'GET', mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' };
+          if (withAuth) init.headers = { Authorization: 'Bearer probe-not-a-key' };
+          const r = await fetch(url, init);
+          add('主页面 · ' + label + '：拿到响应，状态码 ' + r.status);
+        } catch (e) { add('主页面 · ' + label + '：被浏览器拦了 ' + errText(e)); }
+      }
+    } catch (e) { add('测试出错 ' + errText(e)); }
   };
 
   // ---- 复制 ----
