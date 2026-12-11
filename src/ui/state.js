@@ -458,7 +458,7 @@ function followChatPersona(meta, { draft }) {
     if (draft || id === state.activePersonaId) return;
     setPersonaFields(switchPersona(state, id));
     ui.rendered.clear();
-    if (personaNotice.on) toast(`人设换成了「${state.persona.remark ? `${state.persona.remark}（${state.persona.name}）` : state.persona.name}」（跟着这个存档）`);
+    // 不提示（2026-12-11 用户定：人设跟着存档走是默认行为，不用每次告知）。personaNotice 现在没人读了，留着只为不动 archive.js 的导入
 }
 
 /**

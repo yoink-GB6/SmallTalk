@@ -331,8 +331,10 @@ export function scrollChatToEnd() {
     const box = $('#chat');
     watchChatScroll(box);
     following = true;
-    box.scrollTop = box.scrollHeight;
-    lastTop = box.scrollTop; lastHeight = box.scrollHeight;
+    // scrollHeight 只读一次（读它会强制排版；改 scrollTop 不改变内容高度，后面不必再读一遍）
+    const sh = box.scrollHeight;
+    box.scrollTop = sh;
+    lastTop = box.scrollTop; lastHeight = sh;
 }
 
 /** 生成过程中内容变高之后的补滚（流式片段、收尾重画）：用户不在底部就什么都不做 */

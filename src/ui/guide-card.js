@@ -19,6 +19,7 @@
 // UI 模块之间有循环依赖（archive.js → tab-archive.js → 本文件 → archive.js）：本文件顶层语句不调用兄弟 ui 模块的函数，只在函数体里用。
 
 import { store } from '../store.js';
+import { cardKey } from '../migrate.js';
 import { parseCard } from '../card.js';
 import { guideVersionOf, isGuideCardRaw, GUIDE_CARD_URL, GUIDE_AVATAR_URL } from '../guide-card.js';
 import { toast, readDataUrl } from './dom.js';
@@ -43,25 +44,46 @@ const markPlaced = () => { try { localStorage.setItem(GUIDE_PLACED_KEY, '1'); } 
 const bootBlocked = () => persist.readOnly || persist.writerLost || persist.stopped || persist.paused || restoreActive();
 
 /**
- * 现在所有带标识的卡：[{id, version}]。当前卡看内存里的（可能还没落盘），其余读存储里的卡记录。只读不写。
+ * 现在所有带标识的卡：{list: [{id, version}], plain: Set<键>, guides: Map<键, {id, version}>}。只读不写。
+ * 当前卡看内存里的（可能还没落盘），它在存储里的那条记录不读；其余读存储里的卡记录。
+ *
+ * 【读多少】（2026-12-11 性能修复，docs/perf-notes-20261211.md 第 5 节 ⑦）：卡记录里带着整张头像的 data URL（常常几 MB），
+ * 整条读出来要在主线程上反序列化，卡多时一次扫描就是几十上百 MB、一两秒。存储里没有只放卡名 / 标识的目录可读（不加新键），所以：
+ *   - prev（上一次扫描的结果）给了就是「复查」：上次已经读过、确定不是说明书卡的键（plain）不再读，上次的说明书卡（guides）只看键还在不在，
+ *     只有上次没见过的键（这期间新加的卡）才真的读——initGuideCard 读文件前后两次判断，第二次因此几乎不读东西；
+ *   - firstOnly：只要知道「有没有」（「导入说明书」菜单项），找到第一张就停。
  * 读存储出错就抛（调用方当作「这次什么都不做」）。
+ * @param {{prev?: {plain: Set<string>, guides: Map<string, {id: string, version: number}>}, firstOnly?: boolean}} [opts]
  */
-async function guideCards() {
-    const out = [];
+async function guideCards({ prev = null, firstOnly = false } = {}) {
+    const list = [], plain = new Set(), guides = new Map();
     const curId = persist.cardId;
-    if (curId && guideVersionOf(state.card?.raw) > 0) out.push({ id: curId, version: guideVersionOf(state.card.raw) });
-    for (const k of await store.keys('card:')) {
-        const rec = await store.get(k);
-        if (!rec || rec.id === curId) continue;
-        const v = guideVersionOf(rec.card?.raw);
-        if (v > 0) out.push({ id: rec.id, version: v });
+    const curKey = curId ? cardKey(curId) : null;
+    if (curId && guideVersionOf(state.card?.raw) > 0) {
+        list.push({ id: curId, version: guideVersionOf(state.card.raw) });
+        if (firstOnly) return { list, plain, guides };
     }
-    return out;
+    for (const k of await store.keys('card:')) {
+        if (k === curKey) continue;   // 当前卡：上面已经按内存里的算过（存储里的可能是旧的），不必再读那条大记录
+        if (prev?.plain.has(k)) { plain.add(k); continue; }
+        let g = prev?.guides.get(k);
+        if (!g) {
+            const rec = await store.get(k);
+            if (!rec || rec.id === curId) continue;
+            const v = guideVersionOf(rec.card?.raw);
+            if (!(v > 0)) { plain.add(k); continue; }
+            g = { id: rec.id, version: v };
+        }
+        guides.set(k, g);
+        list.push(g);
+        if (firstOnly) break;
+    }
+    return { list, plain, guides };
 }
 
 /** 现在有没有带标识的卡（「导入说明书」菜单项用）。读存储出错就当「有」（宁可这次不显示，也别在读不全的时候多放一张） */
 export async function guideCardPresent() {
-    try { return (await guideCards()).length > 0; } catch (e) {
+    try { return (await guideCards({ firstOnly: true })).list.length > 0; } catch (e) {
         console.warn('说明书卡：读卡列表失败', e?.message ?? e);
         return true;
     }
@@ -92,13 +114,15 @@ const freshCard = raw => parseCard(structuredClone(raw));
 export async function initGuideCard() {
     try {
         if (testNoGuide() || bootBlocked()) return;
-        let have = await guideCards();
-        if (!have.length && placedAlready()) return;   // 删掉了：不放回来（也不用读文件）
+        // 卡记录整条读只读这一遍（理由见 guideCards）；放过了、又一张都没有（删掉了）就到此为止，连卡文件都不取
+        const first = await guideCards();
+        if (!first.list.length && placedAlready()) return;   // 删掉了：不放回来（也不用读文件）
         const { raw, avatar } = await loadGuideCard();
         const latest = guideVersionOf(raw);
-        // 读文件的这段时间里状态可能变了（变只读、开始恢复、别处已经放了一张……）：按现在的情况再判断一次
+        // 读文件的这段时间里状态可能变了（变只读、开始恢复、别处已经放了一张……）：按现在的情况再判断一次。
+        // 复查只读这期间新出现的卡记录（prev），上一遍读过的不再整条读
         if (bootBlocked()) return;
-        have = await guideCards();
+        const have = (await guideCards({ prev: first })).list;
         if (have.length) {
             markPlaced();
             for (const g of have) {

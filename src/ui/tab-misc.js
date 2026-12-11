@@ -22,7 +22,8 @@ import { stopMirrorNow } from './mirror.js';   // 「清空所有数据」时先
 import { tavernSection } from './tavern-ui.js'; // 「和酒馆整体互通」一节（酒馆整体备份 zip 的导入 / 导出成酒馆目录结构；逻辑都在 tavern-ui.js）
 import { pwaSection } from './pwa-ui.js';       // 「安装到主屏幕」一节（只在网页版显示；逻辑在 pwa-ui.js / src/pwa.js）
 import { renderProviderTab } from './tab-provider.js';   // 「接口」页（和 tab-provider.js 有循环依赖：这里只在函数体里调用）
-import { renderWallpaperPage } from './phone/wallpaper-pages.js';   // 「锁屏壁纸」「桌面」两页（只依赖 phone-store，没有循环）
+import { renderWallpaperPage } from './phone/wallpaper-pages.js';
+import { perfHudOn, setPerfHud } from './perf-hud.js';   // 「显示性能数字」开关（诊断用，默认关）   // 「锁屏壁纸」「桌面」两页（只依赖 phone-store，没有循环）
 
 // ───────────────────────────── 手机 Settings（原「杂项」页） ─────────────────────────────
 
@@ -41,6 +42,15 @@ export function initShowFloor() {
         try { if (box.checked) localStorage.removeItem(SHOW_FLOOR_KEY); else localStorage.setItem(SHOW_FLOOR_KEY, '0'); } catch { /* 存不了就只在这次页面里生效 */ }
     });
     initSplitThink();   // 同一页的另一个设备偏好开关，跟着一起接线（app.js 只调 initShowFloor）
+    initPerfHudBox();   // 同上：「显示性能数字」
+}
+
+/** 「显示性能数字」勾选框（#perf-hud，静态，默认关）：读写和文字块都在 perf-hud.js；文字块本身由 app.js 启动最后的 initPerfHud 按开关建 */
+function initPerfHudBox() {
+    const box = $('#perf-hud');
+    if (!box) return;
+    box.checked = perfHudOn();
+    box.addEventListener('change', () => setPerfHud(box.checked));
 }
 
 /**

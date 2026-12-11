@@ -46,15 +46,64 @@ let writeGuard = () => null;
  */
 export function setWriteGuard(fn) { writeGuard = typeof fn === 'function' ? fn : () => null; }
 
+// ───── 保险箱（试验中，默认关；types.js「保险箱」、docs/vault-plan.md）─────
+// 网页版里 localStorage smalltalk.vault = '1' 时，direct 后端里「带着 key 发请求」的那几个函数（发生成请求、拉模型列表、图片搜索）
+// 改由一个隔离的小页面（sandbox iframe）去发（llm-vault.js）。backendKind() 仍然报 'direct'：对界面来说还是网页版，什么都不用改。
+// 开关关着时下面的 direct() 和以前一字不差地走 llm-direct.js；本地版（server）永远不走保险箱。界面上没有入口（给我们和用户试用的暗开关）。
+export const VAULT_SWITCH_KEY = 'smalltalk.vault';
+function vaultWanted() {
+  try { return typeof document !== 'undefined' && typeof localStorage !== 'undefined' && localStorage.getItem(VAULT_SWITCH_KEY) === '1'; } catch { return false; }
+}
+/** 保险箱用不了、改由页面直接发：记一行日志（控制台 + 杂项页的日志；只有原因，不含 key） */
+function noteVaultFallback(why) {
+  const text = `保险箱（试验中）用不了，这次页面加载改由页面直接发请求：${why}`;
+  console.warn('juttu: ' + text);
+  import('./ui/frame-host.js').then((m) => m.frameHost.log({ scriptId: null, scriptName: '接口', level: 'warn', text })).catch(() => {});
+}
+
 let directPromise = null;
 /** direct 后端的实例（懒加载）。存储用页面自己的 IndexedDB（store.js，键 'endpoints'） */
 function direct() {
   if (!directPromise) {
     directPromise = Promise.all([import('./llm-direct.js'), import('./store.js')])
-      .then(([d, s]) => d.createDirectBackend({ kv: s.store, canWrite: () => writeGuard() }))
+      .then(([d, s]) => {
+        const plain = d.createDirectBackend({ kv: s.store, canWrite: () => writeGuard() });
+        if (!vaultWanted()) return plain;
+        // 保险箱后端：模块本身加载不了就直接用 plain（记日志）；建 iframe 在它里面异步进行，不挡列表和增删改
+        return import('./llm-vault.js').then((v) => v.createVaultBackend({
+          plain, kv: s.store, canWrite: () => writeGuard(),
+          startHost: () => import('./ui/vault-host.js').then((m) => m.startVault()),
+          onFallback: noteVaultFallback,
+        }), (e) => { noteVaultFallback((e && e.message) || e); return plain; });
+      })
       .catch((e) => { directPromise = null; throw e; });
   }
   return directPromise;
+}
+
+/**
+ * 启动时尽早把保险箱建起来（app.js 调；开关关着 / 本地版什么都不做）。不等它：建不起来由 llm-vault.js 记日志、退回页面直连。
+ */
+export function prepareVault() {
+  if (!vaultWanted()) return;
+  backendKind().then((k) => { if (k === 'direct') return direct(); }).catch(() => {});
+}
+
+/**
+ * 图片搜索接口的请求要不要交给保险箱（ui/phone/web-image.js fetchProvider 用）：要就返回一个和 imgsearch-fetch.js fetchProvider 同签名的函数，
+ * 不要（开关关着 / 本地版 / 保险箱后端没加载起来）返回 null，由调用方在页面里原地发。
+ */
+export async function vaultImgSearch() {
+  if (!vaultWanted()) return null;
+  const d = await directOrNull().catch(() => null);
+  return d && typeof d.imgSearch === 'function' ? d.imgSearch : null;
+}
+
+/** 保险箱现在的状态（测试 / 排查用）：'off' | 'starting' | 'on' | 'fallback' */
+export async function vaultState() {
+  if (!vaultWanted()) return 'off';
+  const d = await directOrNull().catch(() => null);
+  return d && typeof d.vaultState === 'function' ? d.vaultState() : 'off';
 }
 
 /** 是 direct 就返回它的实例，否则返回 null（走下面的 server 实现） */

@@ -590,9 +590,24 @@ export const LOCAL_STORAGE_PREFS = {
             + '追加的名字和 <think> / <thinking> 同等对待（开头折叠、不发回模型）；手机聊天也认。行为偏好，不进备份，恢复备份时不动',
         where: 'src/reasoning.js THINK_TAGS_KEY / thinkTags / normalizeThinkTags；输入框在 src/ui/tab-misc.js initSplitThink', default: '空（只认内置两组）',
     },
+    'smalltalk.perfHud': {
+        what: '「杂项」页「显示性能数字」（2026-12-11，诊断用）：开着是 "1"（默认不存）。开着时屏幕角上常驻一小块数字（楼层数、前端卡 iframe 已长好 / 总数、JS 堆、最近 10 秒最长的长任务）。'
+            + '设备偏好，不进备份，恢复备份时不动',
+        where: 'src/ui/perf-hud.js PERF_HUD_KEY；勾选框在 src/ui/tab-misc.js initPerfHudBox', default: '关（不建节点、不挂观察器）',
+    },
+    'smalltalk.perfHudLast': {
+        what: '「显示性能数字」开着时，页面隐藏 / 卸载那一刻的最后一组数字：JSON {at, floors, frames, sized, heapMB?, longMs?}，下次打开时显示成「上次离开时：…」（判断上次是不是崩了）。'
+            + '开关关掉时一起删；坏数据 = 不显示那一行。不进备份',
+        where: 'src/ui/perf-hud.js PERF_HUD_LAST_KEY', default: '没有',
+    },
     'smalltalk.noBubblePace': {
         what: '手机聊天里回复气泡「逐条冒出来」的开关："1" = 不排队、一批直接全出（默认不存；浏览器测试里默认设上）。界面偏好，不进备份',
         where: 'src/ui/phone/chat/chat-room.js paceOff', default: '逐条冒出来',
+    },
+    'smalltalk.vault': {
+        what: '保险箱（试验中，2026-12-11 第 ① 阶段；types.js「保险箱」、docs/vault-plan.md）的暗开关："1" = 网页版里带着 key 的请求（生成、拉模型列表、图片搜索接口）改由一个隔离的小页面（sandbox iframe）去发。'
+            + '默认不存（= 关，和以前完全一样）；界面上没有入口；本地版不看它。这一阶段 key 仍明文存在 endpoints / imgsearch 里，开不开都一样安全。行为开关，不进备份，恢复备份时不动',
+        where: 'src/llm.js VAULT_SWITCH_KEY / vaultWanted（页面加载时读一次，改了要刷新）', default: '没有（关）',
     },
     'smalltalk.deskLayout': {
         what: '手机桌面图标的摆放，按列数分别记：JSON { "<列数>": { 应用 id: [行, 列] } }（列数按屏幕算，至少 4）。从没拖过 / 恢复默认后不存这个键。'

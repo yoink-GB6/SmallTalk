@@ -109,15 +109,39 @@ const tabIsActive = () => isMeetupShown();
  */
 const enterRp = ok => { if (ok) closePhoneToHome(); };   // 收起并回桌面：再点手机图标不该还停在选存档这一页
 
-/** 存储里的卡 / 存档变了（任何存档操作之后、消息写完之后）：下次画之前重新读；这一页正开着就马上读 */
+// 「进存档」的操作（点存档、新对话）正在跑：这期间只标脏、不重画（见 actEnter）。是计数不是布尔：理论上能叠两个
+let holdDraw = 0;
+
+/** 存储里的卡 / 存档变了（任何存档操作之后、消息写完之后）：下次画之前重新读；这一页正开着就马上读（进存档的操作期间只标脏，见 actEnter） */
 export function invalidateArchiveTab() {
     dirty = true;
-    if (tabIsActive()) renderArchiveTab();
+    if (!holdDraw && tabIsActive()) renderArchiveTab();
 }
 
 /** 操作之后刷新：不管操作成没成功都重读一次（失败也可能改了点什么，比如导入到一半） */
 async function act(fn) {
     try { return await fn(); } finally { invalidateArchiveTab(); }
+}
+
+/**
+ * 「进存档」专用的 act（点存档、新对话；2026-12-11 性能修复，docs/perf-notes-20261211.md 第 5 节 ⑥）：
+ * 以前用 act：它的 finally 在 Meetup 还是当前页时就 invalidateArchiveTab → listCards（整条读所有卡记录，连几 MB 的头像）+ 整棵树重画，
+ * 画完手机马上就收起了，这一遍白画；卡多、头像大时每次进存档多卡 2–4 秒。切换过程中存档落盘（persist.onFlushed）也会来要求重画，同样白画。
+ * 现在：操作期间和成功之后都只标脏（dirty），成功就直接收起手机——下次真的显示 Meetup 时 app.js onPhoneView 会 renderArchiveTab(true) 重读，看到的照样是最新的。
+ * 做不成（op 返回 false：生成中、只读……原因已经提示过）或抛错：手机没收起、Meetup 还在屏幕上，立刻按原来的规矩重读重画一次（失败也可能改了点什么）。
+ * 留在 Meetup 里的操作（展开、选择、改名、删除、导入……）仍走 act，照旧立刻反映。
+ * @param {() => Promise<unknown>} fn 切换函数（archive.js op：true = 做完了）
+ */
+async function actEnter(fn) {
+    holdDraw++;
+    let ok = false;
+    try { ok = await fn(); return ok; }
+    finally {
+        holdDraw--;
+        dirty = true;
+        if (ok) enterRp(ok);
+        else invalidateArchiveTab();
+    }
 }
 
 async function load() {
@@ -141,6 +165,9 @@ async function load() {
 /** @param {boolean} [force] 从别的页切进来时为 true：重新读一遍 */
 export function renderArchiveTab(force = false) {
     if (force) dirty = true;
+    // 进存档的操作正在跑（actEnter）：切换途中的 renderAll（shell.js renderInspector 见 Meetup 开着就来画）也只标脏——成功了手机马上收起，画了也白画；
+    // 失败时 actEnter 自己补画
+    if (holdDraw) { dirty = true; return; }
     // 写卡页 / 挑对比的角色 / 对比视图（card-writer.js）不用这里的卡列表：不读存储，直接画（每次落盘都会来一次，写卡时不该每次都把所有卡读一遍）。
     // dirty 留着，回到列表时再读
     if (writerOwnsTab()) {
@@ -418,7 +445,7 @@ function cardBlock(c, ro) {
         h('span', { class: 'arch-text' }, h('b', { class: 'arch-name' }, c.name), h('span', { class: 'dim arch-sub' }, sub))),
         // 以前这里有个「当前」小标记：当前卡已经有 .current 的高亮边框（Princesse 主题是左侧一条线），用户定的去掉；
         // 读屏的信息留在 aria-current 和卡名按钮的 title（「当前角色卡：…」）上
-        actionBtn('新对话', `和「${c.name}」开一段新对话：先显示开场白，发了第一条消息才存成存档`, `new:${c.id}`, ro, () => act(() => newChat(c.active ? (Number($('#greeting-select').value) || 0) : 0, c.id)).then(enterRp)),
+        actionBtn('新对话', `和「${c.name}」开一段新对话：先显示开场白，发了第一条消息才存成存档`, `new:${c.id}`, ro, () => actEnter(() => newChat(c.active ? (Number($('#greeting-select').value) || 0) : 0, c.id))),
         // 当前卡这一行的开场白下拉框落脚处（draw 里把 #greeting-select 挪进来；只有一个开场白时它自己是 hidden 的）
         c.active ? h('span', { class: 'arch-greeting-slot' }) : null,
         // 每卡的「编辑」挪到了选择模式的工具条（只勾一张卡时出现），导出 / 删除也在那里。这个位置显示这张卡最后聊天的日期（没有存档记录就不显示）
@@ -462,7 +489,7 @@ function chatRow(c, x, ro) {
         // 只读标签页里切不了别的存档，但选择模式下点它是勾选，所以那时不禁用
         h('button', { class: 'arch-main', 'data-fk': `chat:${x.id}`, disabled: ro && !active && !batch,
             title: batch ? `选中 / 取消存档「${x.name}」` : active ? `当前存档：${x.name}` : (ro ? RO_TIP : `切换到存档「${x.name}」${c.active ? '' : `（角色卡「${c.name}」）`}`),
-            onclick: () => { if (c.id === persist.cardId && x.id === persist.chatId) { closePhoneToHome(); scrollChatToEnd(); } else act(() => openChat(c.id, x.id)).then(enterRp); } },   // 点的就是当前存档：直接收起手机，并回到最后一条（之前可能被 Clippings 跳转 / 搜索滚到了别处）
+            onclick: () => { if (c.id === persist.cardId && x.id === persist.chatId) { closePhoneToHome(); scrollChatToEnd(); } else actEnter(() => openChat(c.id, x.id)); } },   // 点的就是当前存档：直接收起手机，并回到最后一条（之前可能被 Clippings 跳转 / 搜索滚到了别处）
             // 时间放进悬停提示；楼数拿出来显示在改名按钮左边（当前存档的数字取 state.chat.length，见 archive.js liveChats）
             h('span', { class: 'arch-text' }, h('span', { class: 'arch-name', title: timeText(x.updatedAt) }, x.name))),
         // 「当前」小标记去掉了（同卡那一行）：靠 .current 的边框、aria-current 和 title（「当前存档：…」）认

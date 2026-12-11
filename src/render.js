@@ -702,28 +702,70 @@ function pruneDisconnected() {
  * 前端卡的 iframe 刚挂上时只有默认高度，内容跑起来 / 字体图片晚到之后才一次次长高。如果长高的 iframe 在用户眼前内容的上方，
  * 浏览器本来会自动把 scrollTop 加上同样的量、让眼前的字不动（overflow-anchor）；但实测在页面刚打开、卡的 iframe 陆续撑开的那几秒里，
  * 这个自动补偿经常不起作用：scrollTop 纹丝不动，眼前的内容却被推下去一大截——用户看到的就是"不碰屏幕，页面自己一跳一跳"。
- * 做法：改高度前记下聊天区最上面一小块里某个小元素的位置，改完量一次；它挪了（浏览器没补，或没补够）就把差值加到 scrollTop 上。
- * 浏览器补好了的话差值是 0，什么都不做，不会补两次。只处理聊天区（#chat）里的 iframe；找不到合适的参照元素就保持原样。
+ *
+ * 做法（2026-12-11 改，docs/perf-notes-20261211.md 第 5 节 ④；以前是每次报高度都沿视野中线最多 ~30 次 elementFromPoint 找参照元素，
+ * 每次都强制整个聊天区重排，149 个 iframe 陆续长高时光这一项就是十几秒）：
+ *   - 报上来的高度先记下，同一帧里所有 iframe 的变化攒到一个 requestAnimationFrame 里一起处理（flushFrameHeights），不读写交替；
+ *   - 处理时先一口气读完（聊天区的 scrollTop、视野上沿、每个要改的 iframe 自己的位置和现高度——只触发一次排版），
+ *     顶边在视野上沿之上的 iframe（整个在上方，或者跨着上沿）长高 / 变矮多少，视野里的内容就会被推下去 / 拉上来多少，这些差值加起来 = 应补的量；
+ *     顶边在视野里或下方的 iframe 改高度不影响眼前的内容，不用补；
+ *   - 再一口气改完高度，然后读一次 scrollTop：浏览器自己的滚动锚定补了多少，就体现在 scrollTop 的变化里（排版时就补上了）；
+ *     应补的量减去浏览器已经补的，剩下的（≥ 1px）才由我们加到 scrollTop 上。浏览器补好了的话剩下 0，什么都不做，不会补两次。
+ *   只处理聊天区（#chat）里的 iframe；聊天区在最顶上（scrollTop 为 0）时上面没有东西可推，直接改。
  */
+/** @type {Map<HTMLIFrameElement, string>} 等着下一帧改的高度（iframe → 'NNNpx'）；同一个 iframe 一帧里报好几次只留最后一次 */
+const pendingHeights = new Map();
+let heightFlushQueued = false;
+/** 报过至少一次高度的 iframe（「已长好」；诊断用的 perf-hud 数它，见 isFrameSized） */
+const sizedFrames = new WeakSet();
+
+/** 这个前端卡 iframe 报过高度没有（诊断开关 src/ui/perf-hud.js 用来数「已长好 / 总数」） */
+export const isFrameSized = iframe => sizedFrames.has(iframe);
+
 function setFrameHeight(iframe, h) {
-    const px = h + 'px';
-    if (iframe.style.height === px) return;
-    const box = iframe.closest?.('#chat');
-    if (!box || box.scrollTop <= 0) { iframe.style.height = px; return; }
-    const boxTop = box.getBoundingClientRect().top;
-    const doc = iframe.ownerDocument;
-    let ref = null;
-    const boxRect = box.getBoundingClientRect();
-    for (let dy = 8; dy < box.clientHeight && !ref; dy += 24) {
-        const el = doc.elementFromPoint(boxRect.left + boxRect.width / 2, boxTop + dy);
-        // 参照元素要小：整楼 / 整个正文块的上沿不会因为里面长高而动，当不了参照；正在改高度的这个 iframe 自己也不行
-        if (el && el !== iframe && box.contains(el) && el !== box && el.getBoundingClientRect().height < box.clientHeight / 2) ref = el;
+    pendingHeights.set(iframe, h + 'px');
+    if (heightFlushQueued) return;
+    heightFlushQueued = true;
+    const win = iframe.ownerDocument?.defaultView ?? globalThis.window;
+    // 一般等下一帧；页面不可见时 rAF 不跑（无头浏览器里也偶尔这样），另挂一个 100ms 的定时器兜底，两个谁先到谁处理（处理完队列就空了，后到的什么都不做）
+    win?.requestAnimationFrame?.(flushFrameHeights);
+    setTimeout(flushFrameHeights, 100);
+}
+
+function flushFrameHeights() {
+    heightFlushQueued = false;
+    if (!pendingHeights.size) return;
+    const items = [...pendingHeights];
+    pendingHeights.clear();
+    // 第一步：只读。按所在的聊天区分组（实际上只有一个 #chat）；不在 #chat 里的（Clippings 原貌等）直接改
+    /** @type {Map<HTMLElement, {top0: number, need: number, list: [HTMLIFrameElement, string][]}>} */
+    const boxes = new Map();
+    const direct = [];
+    for (const [iframe, px] of items) {
+        sizedFrames.add(iframe);
+        if (!iframe.isConnected || iframe.style.height === px) continue;
+        const box = iframe.closest?.('#chat');
+        if (!box) { direct.push([iframe, px]); continue; }
+        let g = boxes.get(box);
+        if (!g) {
+            g = { top0: box.scrollTop, edge: box.getBoundingClientRect().top, need: 0, list: [] };
+            boxes.set(box, g);
+        }
+        g.list.push([iframe, px]);
+        if (g.top0 > 0) {
+            const r = iframe.getBoundingClientRect();
+            if (r.top < g.edge) g.need += parseFloat(px) - r.height;   // 顶边在视野上沿之上：它的高度差会原样推动眼前的内容
+        }
     }
-    const before = ref ? ref.getBoundingClientRect().top : 0;
-    iframe.style.height = px;
-    if (!ref || !ref.isConnected) return;
-    const moved = ref.getBoundingClientRect().top - before;
-    if (Math.abs(moved) >= 1) box.scrollTop += moved;
+    // 第二步：只写
+    for (const [iframe, px] of direct) iframe.style.height = px;
+    for (const g of boxes.values()) for (const [iframe, px] of g.list) iframe.style.height = px;
+    // 第三步：浏览器补了多少（读 scrollTop 会触发排版，滚动锚定在排版时就补上了），差多少我们补多少
+    for (const [box, g] of boxes) {
+        if (g.top0 <= 0 || Math.abs(g.need) < 1) continue;
+        const rest = g.need - (box.scrollTop - g.top0);
+        if (Math.abs(rest) >= 1) box.scrollTop += rest;
+    }
 }
 
 function installResizeListener() {

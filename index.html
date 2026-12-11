@@ -26,8 +26,44 @@
 <!-- 启动遮盖：打开 / 刷新页面时手机会自动打开停在锁屏（phone.js openPhoneAtBoot），但那要等整个启动做完；
      不遮的话会先闪一下没有手机的 RP 界面。所以样式表之前先给 <html> 打 data-boot-cover，style.css 用它铺一层底色盖住页面；
      phone.js 打开手机后去掉它。浏览器测试的 cookie 开关（TEST_NO_BOOT_COOKIE）存在时不加（启动不开手机，遮了就永远没人撤）。
-     兜底：8 秒后无论如何自动撤掉，免得启动报错时页面一直被盖住 -->
-<script>try{if(!/(?:^|;\s*)smalltalk_test_phone_closed=1(?:;|$)/.test(document.cookie)){var d=document.documentElement;d.setAttribute('data-boot-cover','');setTimeout(function(){d.removeAttribute('data-boot-cover');},8000);}}catch(e){}</script>
+     兜底（2026-12-11 改，docs/perf-notes-20261211.md 第 5 节 ⑧）：以前 8 秒后无论如何撤掉，网慢 / 某个模块没取到时露出的是一个点什么都没反应的空页面。
+     现在 8 秒时应用还没起来（遮盖还在）就不撤，在遮盖上显示「加载太慢或失败了」+「重试」（= 刷新）；之后应用其实起来了（只是慢，phone.js 撤了遮盖），提示跟着消失。
+     入口模块（或它静态引用的任何一个模块）取失败时浏览器不报到页面上，只在 <script type="module"> 元素上派发 error：这里在 window 上用捕获阶段接住，立刻显示同样的提示，不用等 8 秒；
+     遮盖还在时的模块语法 / 链接错误（SyntaxError，来自 src/ 下的文件）、动态 import 取失败的 unhandledrejection 也算（隔 1.5 秒再看一眼遮盖还在才显示，免得应用正要撤遮盖时闪一下）。
+     提示的颜色用内联样式写死、按系统深浅色二选一（这时 style.css 可能根本没加载）。测试的 cookie 开关存在时没有遮盖，只有「入口模块取失败」这一条会显示提示 -->
+<script>try{(function(){
+var d=document.documentElement,cover=!/(?:^|;\s*)smalltalk_test_phone_closed=1(?:;|$)/.test(document.cookie),box=null;
+if(cover)d.setAttribute('data-boot-cover','');
+var covered=function(){return cover&&d.hasAttribute('data-boot-cover');};
+function show(){
+  if(box)return;
+  if(!document.body){document.addEventListener('DOMContentLoaded',show);return;}
+  var dark=false;try{dark=matchMedia('(prefers-color-scheme: dark)').matches;}catch(e){}
+  box=document.createElement('div');box.id='boot-fail';box.setAttribute('role','alert');
+  box.style.cssText='position:fixed;inset:0;z-index:2147483001;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;font:15px/1.6 system-ui,sans-serif;background:'+(dark?'#1f2125':'#ffffff')+';color:'+(dark?'#e6e6e6':'#222222');
+  var t=document.createElement('div');t.textContent='加载太慢或失败了';
+  var b=document.createElement('button');b.type='button';b.textContent='重试';b.setAttribute('data-fk','boot-retry');
+  b.style.cssText='font:inherit;padding:6px 24px;border-radius:6px;cursor:pointer;color:inherit;border:1px solid '+(dark?'#666666':'#bbbbbb')+';background:'+(dark?'#2c2f34':'#f4f4f4');
+  b.onclick=function(){location.reload();};
+  var s=document.createElement('div');s.textContent='可以先检查一下网络，再点重试';s.style.cssText='font-size:12px;opacity:.65';
+  box.append(t,b,s);document.body.appendChild(box);
+}
+var soon=function(){setTimeout(function(){if(covered())show();},1500);};
+if(cover){
+  setTimeout(function(){if(covered())show();},8000);
+  var mo=new MutationObserver(function(){if(!d.hasAttribute('data-boot-cover')){mo.disconnect();if(box){box.remove();box=null;}}});
+  mo.observe(d,{attributes:true,attributeFilter:['data-boot-cover']});
+}
+addEventListener('error',function(e){
+  var el=e&&e.target;
+  if(el&&el.tagName==='SCRIPT'&&el.type==='module'){show();return;}
+  if(covered()&&e.error instanceof SyntaxError&&/\/src\/[^?#]*\.js/.test(e.filename||''))soon();
+},true);
+addEventListener('unhandledrejection',function(e){
+  var r=e&&e.reason,m=String((r&&r.message)||r||'');
+  if(covered()&&/dynamically imported module|Importing a module script failed/i.test(m))soon();
+});
+})();}catch(e){}</script>
 <link rel="stylesheet" href="style.css">
 <!-- 手机壳的样式（src/ui/phone/）：单独一个文件，只影响 #phone 和顶栏的 #phone-toggle -->
 <link rel="stylesheet" href="phone.css">
@@ -213,6 +249,11 @@
           还要当成思考的标签 <input type="text" id="think-tags" placeholder="blend, 思考" autocomplete="off" spellcheck="false" maxlength="200">
         </label>
         <div class="dim misc-note">填标签名，用逗号或空格隔开；<code>&lt;名字&gt;…&lt;/名字&gt;</code> 写在回复开头时会和 <code>&lt;think&gt;</code> 一样折叠、不发回模型。</div>
+        <div class="section-title" id="misc-perf">性能数字</div>
+        <label class="inline" title="屏幕角上常驻一小块数字：楼层数、前端卡 iframe 数、JS 堆、最近 10 秒最长的一次卡顿（src/ui/perf-hud.js）">
+          <input type="checkbox" id="perf-hud"> 显示性能数字
+        </label>
+        <div class="dim misc-note">排查卡顿、白屏用：默认关。开着时还会记下离开页面那一刻的数字，下次打开时显示「上次离开时」。只是这台设备上的偏好，不进备份。</div>
         <div id="misc-rest-misc" class="misc-rest"></div>
       </section>
       <section class="ph-set-page" data-page="reset" hidden>

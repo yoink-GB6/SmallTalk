@@ -62,6 +62,52 @@ const headers = [
 ].join('\n');
 fs.writeFileSync(path.join(OUT, '_headers'), headers, 'utf8');
 
+// 第 3 步之二：给产物的 index.html 加 <link rel="modulepreload">（2026-12-11，docs/perf-notes-20261211.md 第 5 节 ⑨）。
+// 为什么：页面有两百多个 ES 模块、静态 import 最深 7 层。没命中离线缓存时（第一次打开、刚发新版、清过缓存、Via 这类没有 Service Worker 的 WebView）
+// 浏览器只能取到一层、解析完才知道下一层要什么，网慢时就是 7 个来回叠起来（模拟 4G 冷启动约 9 秒，3G 约 30 秒）。
+// 在 <head> 里把整张依赖图一次列出来，浏览器一开始就并行去取，瀑布压成一层。命中离线缓存时这些请求也由 sw.js 回答，几乎没有代价。
+// 列哪些：从入口 src/app.js 顺着【静态】import / export…from 走出来的全部模块，加上 app.js 里写死字符串的动态 import()（启动时一定会加载）各自的静态依赖图。
+// 不列：vendor/ 的库（前端卡 iframe 里用的，页面自己不当模块加载）、别处的懒加载模块。只改打包产物，根目录的 index.html 不动（本地版不受影响）。
+// 必须在生成 sw.js 之前做：离线缓存的版本号是产物内容的哈希，改过的 index.html 要算进去。
+function moduleGraph(entries) {
+  const seen = new Set();
+  const stack = [...entries];
+  // 行首的 import … from '…' / export … from '…' / import '…'（多行的 import { … } from 也认：[\s\S]*? 跨行，到第一个 from '…' 为止）；
+  // 注释里的 import 字样不在行首（前面有 // 或 *），不会被认成依赖
+  const STATIC = /^[ \t]*(?:import|export)\b(?:[^'"`;()]*?\bfrom\b)?\s*(['"])([^'"\n]+)\1/gm;
+  while (stack.length) {
+    const rel = stack.pop();
+    if (seen.has(rel)) continue;
+    const file = path.join(ROOT, rel);
+    if (!fs.existsSync(file)) throw new Error(`modulepreload：找不到模块 ${rel}`);
+    seen.add(rel);
+    const src = fs.readFileSync(file, 'utf8');
+    for (const m of src.matchAll(STATIC)) {
+      const spec = m[2];
+      if (!spec.startsWith('.')) continue;   // 页面里只有相对路径的 import；别的（没有）不管
+      stack.push(path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)));
+    }
+  }
+  return seen;
+}
+{
+  const entry = 'src/app.js';
+  const appSrc = fs.readFileSync(path.join(ROOT, entry), 'utf8');
+  const dyn = [...appSrc.matchAll(/\bimport\(\s*(['"])(\.[^'"\n]+)\1\s*\)/g)].map(m => path.posix.normalize(path.posix.join('src', m[2])));
+  const mods = [...moduleGraph([entry, ...dyn])].sort();
+  for (const rel of mods) {
+    if (!fs.existsSync(path.join(OUT, rel))) throw new Error(`modulepreload：${rel} 不在产物里（白名单漏了？）`);
+  }
+  const idxPath = path.join(OUT, 'index.html');
+  const html = fs.readFileSync(idxPath, 'utf8');
+  const nl = html.includes('\r\n') ? '\r\n' : '\n';
+  if (!html.includes('</head>')) throw new Error('modulepreload：index.html 里没有 </head>');
+  const links = [`<!-- 由 scripts/pack-web.mjs 生成：页面会加载的全部 ES 模块（${mods.length} 个），让浏览器一开始就并行去取（理由见 pack-web.mjs） -->`,
+    ...mods.map(rel => `<link rel="modulepreload" href="${rel}">`)].join(nl);
+  fs.writeFileSync(idxPath, html.replace('</head>', links + nl + '</head>'), 'utf8');
+  console.log(`modulepreload：${mods.length} 个模块`);
+}
+
 // 第 3 步半：离线缓存脚本。必须在复制完、写完 _headers 之后做：清单就是此刻产物目录里的全部文件（不含 _headers 和 sw.js 自己），
 // 版本号是这些文件内容的哈希。源码在 scripts/sw-template.js；项目根目录不放 sw.js，所以本地版永远装不上它。
 const sw = writeSw(OUT);

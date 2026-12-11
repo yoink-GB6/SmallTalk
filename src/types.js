@@ -953,7 +953,7 @@ export {};
  *     没有记录 / 记的人设已被删 / 只有一个人设 → 当前人设不动。这一步只改内存（换了人设之后 global 的 activePersonaId 跟着在下一次保存时写）。
  *     读入容错（personas.js chatPersonaId）：不是非空字符串、或者指向不存在的人设 → 从内存里的 meta 去掉（快照按去掉之后的记，不因此多写一次；
  *     存储里的旧值等这条记录因别的改动被写时换掉，和 authorNote / highlights 同一个规矩）。只读标签页里同样跟着换（只在内存里）。
- *     真的换了时提示一句「人设换成了「X」」；启动时恢复当前存档不提示（state.js personaNotice，archive.js initArchive 结束后才打开）。
+ *     换了不提示（2026-12-11 用户定：这是默认行为，不用告知；以前会提示一句「人设换成了「X」」，state.js personaNotice，archive.js initArchive 结束后才打开）。
  *   - 什么时候写：① 手动换人设（人设页「用它」、新建人设、删掉了当前人设落到别的上；tab-persona.js commit → state.js notePersonaInChat）→ 当前存档改记新的；
  *     只改名字 / 描述 / 备注不算（记的是 id），导入人设文件不换当前人设、不算。② 存档里有了新内容（buildWrites：消息变了、或这是一条还没写过的存档）而还没有记录 → 记下现在的。
  *     ③ 草稿建档（promoteDraft）→ 记下建档这一刻的人设（和存档默认名里的人设名是同一个）。单纯切到一个没记录的旧存档看一眼不写任何东西。
@@ -3238,3 +3238,53 @@ export {};
 //   FeedbackMessage = {id, fromAdmin, content, at（毫秒）}；FeedbackPost = {id, content, hasVote, at, myVote: 1|-1|0, up?, down?}；
 //   FeedbackThread = {thread, lastAt, lastFromAdmin, lastContent, count}。坏行丢掉；返回不是对象 / 没有 ok:true = 失败，页面照常显示。
 //   服务端来的文字一律只当纯文字渲染（textContent），不过 Markdown / HTML。
+// ═════════════════════════════ 保险箱（vault，试验中，2026-12-11 第 ① 阶段；src/vault/、src/llm-vault.js、src/ui/vault-host.js） ═════════════════════════════
+// 设计全文 docs/vault-plan.md（J 节「第 ① 阶段」、末尾「第 ① 阶段实现记录」）。目标是以后让 key 藏在页面够不着的地方；这一阶段只把「带着 key 发请求」
+// 搬进一个隔离的小页面（sandbox="allow-scripts" 的 srcdoc iframe，没有 allow-same-origin，下称保险箱）里做，【key 仍明文存在 endpoints / imgsearch 里，
+// 由主页面每次请求前递进去】——没有安全收益，只为把代发这条路做出来、测稳。
+//
+// 开关：localStorage['smalltalk.vault'] === '1'（llm.js VAULT_SWITCH_KEY；页面加载时读一次）。默认不存 = 关 = 和以前逐字节一样（llm.js direct() 直接返回 llm-direct.js 的实例）。
+//   界面上没有入口；本地版（server 后端）永远不走保险箱；backendKind() 开着时仍报 'direct'（界面不用分）。
+//   开着时由保险箱发的：生成（generate / complete，含记忆压缩、手机 Chat、各种自动请求、「测试连接」）、拉模型列表（fetchEndpointModels）、
+//   用户自己加的图片搜索接口（ui/phone/web-image.js fetchProvider → llm.js vaultImgSearch；必应 / 维基那两步不带 key，照旧在页面里发）。
+//   接口的列表 / 增删改 / 整体备份的出口照旧在页面里（不发网络请求）。
+//
+// 启动：app.js 在 initArchive 之前调 llm.js prepareVault()（不等它）；llm-vault.js 一创建就让 ui/vault-host.js startVault 建 iframe，
+//   VAULT_READY_TIMEOUT_MS（8 秒，从取源码开始算的总时间）内没就绪 / 源码取不到 / 装载出错 / 握手的协议版本 v 对不上（vault-protocol.js handshakeCheck）→ iframe 拆掉，控制台和杂项页日志记一行「保险箱（试验中）用不了…」，这次页面加载改由页面直接发。
+//   保险箱就绪后又被重新加载（有人挪了节点等）/ 被拆掉 → 在途请求失败，之后改由页面直接发（同样记一行）。
+//   「请求被跨域拦下」不自动改发：可能已经到了上游、花了额度；报错文字末尾多一句 vault-ops.js VAULT_NETWORK_NOTE（Origin 是 null 的原因）。
+//
+// iframe：固定挂在 <body> 下、绝不挪动（实测：一挪就重新加载、内存全丢）；data-vault="srcdoc"、sandbox="allow-scripts"、referrerpolicy="no-referrer"、allow=""；
+//   1×1、opacity 0、不接鼠标、不进 Tab 顺序（不用 display:none，有的浏览器会暂停它）。页面里没有任何可见内容。
+//   源码：主页面 fetch(相对 vault-host.js 的地址) 取 src/vault/loader.js VAULT_MODULES 里那几个纯模块的源码（走 sw.js，离线也有），塞进 srcdoc 里一个
+//   <script type="application/json">；iframe 里的装载器按叶子在前的顺序把相对 import 换成 blob: 地址、import() 入口 vault/vault-main.js。
+//   srcdoc 自带 CSP：default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data:; connect-src https:（页面是 http 时再加 http:）; form-action / frame-src / base-uri 'none'。
+//   「从哪加载」可换：loader 对象 {kind, prepare(ctx), apply(iframe, prepared)}（loader.js SRCDOC_LOADER）；将来的「备用域名」loader 只换这两个方法。
+//
+// 握手（window.postMessage，对 opaque origin 只能写 '*'）：
+//   保险箱 → 父：{type: 'vault-loaded', v: 1}（模块加载好了）或 {type: 'vault-boot-error', message}；
+//   父 → 保险箱：{type: 'vault-hello', v: 1, pageUrl} + transfer [MessagePort]。保险箱只认第一次 hello（之后不再听 window）；
+//   保险箱 → 父（走端口）：{type: 'vault-ready', v: 1}。父页面只认 source === iframe.contentWindow 的消息；握手后再收到 vault-loaded = 保险箱被重新加载了。
+//
+// RPC（之后全走端口；校验 vault-protocol.js checkRequest，原则：任何代码都可能拿到端口，保险箱对任何来信只做安全的事）：
+//   请求 {id: 正整数, type, args: 普通对象} → {id, ok: true, value} / {id, ok: false, error: {name: 'Error'|'AbortError', message, gatewayRetry?: true}}；
+//   流式事件 {id, event: 'delta', text: 增量}（同一块网络数据里的多个事件合成一条，主页面累加成全文再调 onDelta(textSoFar)）、{id, event: 'usage', usage: NormalizedUsage}。
+//   type 白名单：
+//     status                 → {v, stage: 1, endpoints: 个数, imgProviders: 个数}
+//     stage1-plain-keys-REMOVE-IN-STAGE2 （vault-protocol.js STAGE1_PLAIN_KEYS）【过渡用，第 ② 阶段删除】{endpoints?: Endpoint[]（整表替换）, imgProviders?: 图片搜索接口[]（每次搜图递一条，id 是这次调用专用的「原 id 或 draft」#序号，搜完保险箱就删）} → true
+//     post                   {body: 同 llm-direct.js post 的第一个参数} → 流式，ok(全文)
+//     abort                  {id: 要中止的请求 id} → true（主页面这边按停止时立刻以 AbortError 结束，不等保险箱回话）
+//     fetchModels            {id: 接口 id} → {models, modelsFetchedAt, modelCtx|null}（写存储由主页面 llm-vault.js 在同一个事务里核对「地址和 key 没变」后做）
+//     imgSearch              {providerId, q, timeoutMs?} → {thumb} | {reason, kind}（同 imgsearch-fetch.js fetchProvider，永远不抛）
+//   拒绝：不是普通对象、id 不对、type 不在白名单、args 里任意深度出现 apiKey / api_key / password / passphrase / secret / key / dek / prf 字段（只有过渡消息例外）、
+//     字符串总长超过 32 MB、嵌套超过 64 层、有 Date 之类不认识的对象。被拒的回 {ok: false, error: {message: '保险箱拒绝了这条消息：…'}}。
+//   地址绑定：保险箱只用自己表里的 baseUrl（路径固定 /chat/completions、/models）和图片搜索接口的模板拼地址；消息里写什么地址都没人看。
+//   出门前最后一道：只用这次请求那一把 key（接口的 / 图片搜索接口的），且 key ≥ 8 个字符（vault-ops.js MIN_SCRUB_KEY_LENGTH；`1`、`none` 这类短 key 不参与），
+//     只查要发出去的字符串值（增量 text、value 里的字符串、error.message），不查信封；查到就把那一段换成 [已隐藏] 照发，不把整条换成错误。
+//     报错文字照直连（llm-direct.js 的 scrub，不分长短）；模型正文只有原样出现这次请求的长 key 时才和直连不同（直连照显示）。
+//   中止：signal 已经中止 → 不发请求（client.stream 直接拒绝，llm-vault.post 在等保险箱和递 key 之后各查一次）；等保险箱就绪时也和 signal 赛跑。
+//   iframe 被拆掉（MutationObserver 盯 body 的子节点）→ 在途请求以普通错误结束（不重发），之后 alive() 为假 → 退回直连 + 日志。
+//   保险箱里发出的请求：和页面直连同一份代码（llm-direct.js / imgsearch-fetch.js），请求体逐字节一样；区别只有请求头里的 Origin 是 null（sandbox 的 opaque origin）。
+//
+// 多标签页 / 只读 / 写入权被顶：每个页面各有自己的保险箱（各自的内存）。只读判断在主页面（fetchEndpointModels 前查 canWrite，保险箱那头永远放行，它改的只是内存里的表）。
+// 不进备份、不写任何存储；保险箱里也用不了存储（opaque origin）。
