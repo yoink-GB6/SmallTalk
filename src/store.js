@@ -14,6 +14,12 @@
 //      旧页面在令牌写入之前开的事务 → 先提交，新页面之后的读看得到它；之后开的 → 读到别人的令牌，整个中止。
 //      'writer' 平时不存在（没人 steal 过就不写，存储形状不变）；正常拿到锁时如果有旧的就换成自己的（claimWriter）。
 
+// ── 卡目录（2026-12，types.js「卡头像缩略图」）──
+// 写 / 删 'card:<id>' 时，同一个事务里顺手写 / 删派生的 'cardlist:<id>'（名字、时间、头像指纹）和 'thumb:<id>'（小头像）：
+// 列表只读这两个小记录，不用把带原图的整条卡记录读出来。放在这一层是因为卡记录有十几处写入口（导入、写卡、恢复备份、酒馆 zip、说明书卡换新……），
+// 放在这里一处管住、而且和卡记录同一个事务，不会对不上。派生写入【不】通知监听方（镜像不该看到它们）。
+import { derivedCardOps } from './card-thumb.js';
+
 const DB_NAME = 'smalltalk';
 const STORE = 'kv';
 /** 写者令牌的键（见文件头第 2 条；data-inventory.js STORE_KEYS.writer） */
@@ -124,7 +130,15 @@ export async function claimWriter(t, { steal = false } = {}) {
 let onChanged = null;
 /** 登记「这些键刚写进去了」的监听方（只留一个；传 null 取消） */
 export function setOnStoreChanged(fn) { onChanged = typeof fn === 'function' ? fn : null; }
+// 另一个只管「卡记录写进去了」的监听方（ui/card-thumbs.js：该给这几张卡补小头像了）。和上面那个互不影响，镜像没开也照常通知
+let onCardsWritten = null;
+export function setOnCardsWritten(fn) { onCardsWritten = typeof fn === 'function' ? fn : null; }
 function notifyChanged(ops) {
+    const cw = onCardsWritten;
+    if (cw) {
+        const ids = ops.filter(op => 'set' in op && op.set.startsWith('card:')).map(op => op.set.slice(5));
+        if (ids.length) queueMicrotask(() => { try { cw(ids); } catch (e) { console.warn('卡写入通知的监听方出错（不影响写入）', e?.message ?? e); } });
+    }
     const fn = onChanged;
     if (!fn || !ops.length) return;
     const keys = ops.map(op => ('set' in op ? op.set : op.del));
@@ -148,7 +162,7 @@ async function write(ops) {
         tx.onerror = tx.onabort = () => reject(f?.fenced() ? new WriterLostError() : (tx.error ?? new Error('事务被中止')));
         f = fence(tx, os, () => {
             try {
-                for (const op of ops) {
+                for (const op of [...ops, ...derivedCardOps(ops)]) {
                     if ('set' in op) os.put(op.value, op.set);
                     else os.delete(op.del);
                 }
@@ -196,6 +210,22 @@ function readOnlyTransact(db, keys, fn) {
 export const store = {
     /** @returns {Promise<any>} 不存在返回 undefined */
     get: (key) => read((os) => os.get(key)),
+    /**
+     * 一个只读事务里读多个键（比逐个 get 各开一个事务快：画列表时几十张卡 × 两个小记录）。
+     * @param {string[]} keys
+     * @returns {Promise<any[]>} 和 keys 同序，不存在的是 undefined
+     */
+    getMany: async (keys) => {
+        if (!keys.length) return [];
+        const db = await openDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE, 'readonly');
+            const os = tx.objectStore(STORE);
+            const reqs = keys.map((k) => os.get(k));
+            tx.oncomplete = () => resolve(reqs.map((r) => r.result));
+            tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('事务被中止'));
+        });
+    },
     /** @returns {Promise<void>} */
     set: (key, value) => write([{ set: key, value }]),
     /** @returns {Promise<void>} */
@@ -235,7 +265,7 @@ export const store = {
                 const done = () => {
                     try {
                         const ops = fn(values) ?? [];
-                        for (const op of ops) ('set' in op ? os.put(op.value, op.set) : os.delete(op.del));
+                        for (const op of [...ops, ...derivedCardOps(ops)]) ('set' in op ? os.put(op.value, op.set) : os.delete(op.del));
                         wrote = ops.length > 0;
                         written = ops;
                     } catch (e) {

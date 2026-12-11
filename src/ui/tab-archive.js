@@ -23,6 +23,7 @@ import {
 import { importFiles, importBlockedReason } from './importer.js';   // 循环依赖（importer 导入 archive）：只在函数体里调用
 import { importChatFiles } from './import-chats.js';   // 同上：只在函数体里调用
 import { openImportMenu } from './import-menu.js';
+import { displayAvatar } from './card-thumbs.js';
 import { guideCardPresent, importGuideCard } from './guide-card.js';   // 循环依赖（guide-card.js → archive.js → 本文件）：只在函数体里调用
 import { sessionsUsingCard } from './phone/phone-store.js';   // 只在函数体里调用（和 archive.js 同样的循环依赖顾虑）
 import { scrollChatToEnd } from './chat.js';   // 循环依赖：只在函数体里调用
@@ -221,11 +222,11 @@ function draw() {
 
     const ro = persist.readOnly;
     const cards = model.cards.map(c => c.id === persist.cardId
-        ? { ...c, name: state.card?.name ?? c.name, avatar: state.avatar ?? c.avatar, chats: liveChats(), active: true }
+        ? { ...c, name: state.card?.name ?? c.name, avatar: state.avatar == null ? c.avatar : displayAvatar(c, state.avatar), chats: liveChats(), active: true }   // 列表用小头像；刚换还没存的才用内存里的原图
         : { ...c, chats: model.chats.get(c.id) ?? null, active: false });
     // 没卡状态下发了第一条消息：占位卡的记录还没落盘，列表里先用内存里的
     if (persist.cardId && !cards.some(c => c.active)) {
-        cards.unshift({ id: persist.cardId, name: state.card?.name ?? 'Assistant', avatar: state.avatar, usedAt: persist.cardMeta?.usedAt, chats: liveChats(), active: true });
+        cards.unshift({ id: persist.cardId, name: state.card?.name ?? 'Assistant', avatar: displayAvatar(undefined, state.avatar), usedAt: persist.cardMeta?.usedAt, chats: liveChats(), active: true });
     }
     for (const c of cards) {
         if (c.chats) c.chatCount = c.chats.length;

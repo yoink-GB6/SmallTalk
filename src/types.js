@@ -3340,3 +3340,109 @@ export {};
 //
 // 多标签页 / 只读 / 写入权被顶：每个页面各有自己的保险箱（各自的内存）。只读判断在主页面（fetchEndpointModels 前查 canWrite，保险箱那头永远放行，它改的只是内存里的表）。
 // 不进备份、不写任何存储；保险箱里也用不了存储（opaque origin）。
+
+// ───────────────────────────── 卡头像缩略图（2026-12；纯逻辑 src/card-thumb.js，读 / 补 src/ui/card-thumbs.js，写入挂钩 store.js） ─────────────────────────────
+// 为什么：CardRecord.avatar 是整张原图（导入 PNG 卡时就是原文件，常 1–2 MB）。Meetup、导入选卡、写卡「对比」选卡、手机 Chat 的会话 / 好友 / 群成员 / 朋友圈 / 通知条
+// 都只要「名字 + 32px 头像」，却要整条读所有卡记录再解码原图（30 张大头像 4 倍降速首开 19 秒）。所以另存两份【派生数据】，列表只读它们：
+//   'cardlist:<cardId>'  卡目录项 {v: 1, id, name, createdAt, usedAt, sig}：sig = 头像指纹（avatarSig：长度 + FNV-1a 32 位；没头像 = ''）。
+//                        store.js 在写 / 删 'card:<id>' 的【同一个事务】里顺手写 / 删（derivedCardOps），所以永远和卡记录一致，不用在十几个写卡的入口各处理。
+//   'thumb:<cardId>'     小头像 {v: 1, sig, url, failed?}：url = 128px 以内的正方形（居中裁，和列表里 object-fit: cover 一致）webp data URL（不支持 webp 编码时 png；
+//                        原图字符串 ≤ 24000 字符时就是原图本身）。sig 和目录项的 sig 不同 = 过期（头像换了），列表退回用原图并重新生成；failed = 生成不出来（图坏了），
+//                        记下来不再试、列表照旧用原图。生成在空闲时一张一张做（scheduleThumbs），写入走 store.transact 并在事务里重核头像指纹。
+// 谁用：archive.js listCards() 返回 [{id, name, avatar, sig, createdAt, usedAt, chatCount}]，avatar 是小头像（还没有时是原图，没头像 ''）；需要清晰原图的地方
+//   （看大图、写卡页头像预览、导出卡、说明书卡比对）自己读卡记录。当前卡的头像在内存里（state.avatar）：displayAvatar(entry, state.avatar) 指纹一致就用小头像，
+//   刚换还没落盘的才用内存里的原图。
+// 谁让它作废：不需要谁。改头像的入口（导入卡 / 同名更新、写卡页换头像、恢复备份、酒馆 zip 导入、说明书卡换新、卡头像编辑）都只是写 card:<id>，
+//   写的时候目录项里的 sig 跟着变，旧小头像自动对不上。手机里的头像（PhoneProfile.avatar / PhoneSession.chatAvatar，phoneimg:）本来就缩到 ≤ 512px，不在这里。
+// 归类：派生数据（data-inventory.js STORE_KEYS.cardList / cardThumb）——不进整体备份、不进镜像（store.js 的派生写入不通知监听方，mirror 也不认这两种键）、
+//   不进酒馆导出；恢复备份 = 写卡记录 = 目录项自动生成，小头像随后台补；删卡（批量里的 del 'card:<id>'）一起删两者；备份提醒的数据指纹不看它们；
+//   存储占用算进「角色卡」。老用户第一次打开：目录项缺 → listCards 读卡记录并补写（和原来一样慢一次），小头像在空闲时补，补之前用原图顶着。
+// 只读标签页：照常读；生成的小头像记在内存里，写入被闸门拒绝后不再试写。
+
+// ───────────────────────────── MVU 变量（2026-12；纯逻辑 src/mvu.js + src/mvu-formats.js，接线 src/ui/mvu-sync.js；调查 docs/mvu-compat-notes.md） ─────────────────────────────
+// MVU（MagVarUpdate，MIT）的对外约定：模型在回复里写 _.set / _.add / _.insert(_.assign) / _.delete(_.remove / _.unset) 命令或 <JSONPatch>，
+// 按楼算出每楼每候选一份状态。我们不跑 MVU 的远程代码，在宿主里照它的行为算（第一批：只有解析 + 每楼状态，没有给脚本的 Mvu 对象 / 事件 / 宏 / 占位符）。
+//
+// 存在哪：【没有新字段】——就是现成的楼层变量 ChatMessage.variables[swipeId]（每个候选一份，同酒馆助手 / 真 MVU 的 chat[i].variables[swipe_id]），
+//   读写走 script-sync.js messageVarsOf / setMessageVars（导入的消息原值在 st.variables，读时两处都认、第一次写时提升出来）。这一格里 MVU 管这几个键：
+/**
+ * @typedef {Object} MvuData   一楼一个候选的楼层变量里 MVU 的部分（其余键是别的脚本写的，MVU 只换自己的键、其余留着）
+ * @property {Object} stat_data     当前值（给别人读的就是它）。值可能是 [值, "说明"]（VWD）；set / add 对 VWD 只改 [0]
+ * @property {Object} schema        结构定义（type / properties / extensible / required / template / elementType…，从 InitVar 的 $meta 和 $__META_EXTENSIBLE__$ 生成；
+ *                                  根上可能有 strictSet / strictTemplate / concatTemplateArray）。【必须写】：真 MVU「往前找」只认同时有 stat_data 和 schema 的楼
+ * @property {Record<string, any[]>} initialized_lorebooks   读过 InitVar 的世界书 {书名: []}
+ * @property {Object} [display_data]  本楼的显示版：变了的值写成 "旧->新 (原因)"，其余照抄（MVU 已标废弃，老状态栏还在读）
+ * @property {Object} [delta_data]    只含本楼变了的值，格式同上（已废弃）
+ */
+// 什么时候写（只在本地算，【绝不发模型请求】；时机照 MVU，见 ui/mvu-sync.js 文件头）：生成开始 = 初始化检查；用户消息发出 = 初始化检查 + 处理这一楼；
+//   回复写完（含新候选、停止留下的半截、手动模式贴回来的）= 处理这一楼；第 0 楼换开场白（新对话 / 翻页）= 按这个开场白重算第 0 楼。
+//   换到已有候选、编辑原文、删楼、分支都【不重算】（同 MVU：换候选用那个候选自己那份；编辑后 MVU 要用户手动「重新处理变量」；删楼后剩下的楼本来就对；分支连变量一起拷）。
+// 「往前找」（mvu.js lastValidIndex）：处理第 i 楼时起点是 [0, i) 里最后一个「当前候选的楼层变量同时有 stat_data 和 schema」的楼（第 0 楼用自己）；
+//   找不到 = 这个存档不用 MVU，什么都不写。真 MVU 的自动清理会清掉老楼的状态，从酒馆导进来的存档老楼可能是空的，靠这条找回去。
+// 只对用 MVU 的存档生效（ui/mvu-sync.js mvuWanted）：生效的世界书里有 [InitVar] 条目（标题含 [initvar]，不分大小写，关着的也算），或卡启用的脚本引用了 MagVarUpdate，
+//   或聊天里已经有 MVU 状态。不满足时一个字段都不写——不用 MVU 的存档形状不变、每楼零开销。
+// 草稿：第 0 楼写 variables 不算动过（state.js draftPristine 本来就放过 variables），所以导入 MVU 卡、翻开场白都不建档。
+// 往返：备份 / 镜像 / 分支 / chatSig / 酒馆 .jsonl 全跟着楼层变量走（data-inventory.js chat 那一条），形状和真 MVU 一样，导出去真 MVU 认得、导进来接着算。
+// 不发给模型、不碰记忆（改楼层变量不作废摘要）；前端卡 / 脚本照旧能用 getVariables({type:'message'}) 读写这一格（下一批再加 Mvu 对象和事件）。
+// 读接口（mvu.js，给下一批：模板 getvar、Mvu.getMvuData、状态栏、宏）：mvuDataAt(chat, i) / statDataAt(chat, i) / latestStatData(chat)（往前找、返回副本）、
+//   getByPath(obj, lodash 路径) / getValue(obj, 路径, 默认)（VWD 取 [0]）、mvuDataOf(msg)（只看这一楼）、chatHasMvu(chat)。
+//
+// ── 第二批（2026-12，脚本侧；上面「编辑原文不重算」一句被这里改掉了，以这里为准）──
+// 给卡脚本和前端卡的 Mvu 对象和事件、认出 MVU 本体、沙箱全局 z / YAML / klona、parent 遮蔽、占位符、前端卡同步读变量、编辑后重算。【没有新的存储字段】。
+//   · 两遍（ui/mvu-sync.js 文件头）：宿主先同步算一遍（没有监听器，和回复 / 编辑同一次落盘），再请这张卡的脚本沙箱带着卡脚本的监听器从同一个起点算一遍
+//     （script-host.js requestMvu：宿主 → 沙箱 {kind:'mvuRun', id, op:'run'|'init', …}，沙箱 → 宿主 {kind:'mvuDone', id, ok, results:[{variables, content?}|null]}），
+//     按楼核对没变才盖上去。沙箱没起来 / 不用 MVU / 15 秒超时 / 报错 / 被拆 / 保险箱锁着 = 第一遍的结果留着。一次只在途一遍、排着的合并（从最早那楼起）。
+//     沙箱里跑的是内联进去的同一份 mvu.js（mvuFactory / mvuFormatsFactory 自包含工厂，toString 进 srcdoc；只有用 MVU 的卡的沙箱才带）。
+//     发送时拼提示词之前最多等第二遍 1.5 秒（mvuSettling）。
+//   · 事件：Mvu.events = mvu.js MVU_EVENTS（mag_variable_initialized / _update_started / mag_command_parsed / _update_ended / mag_before_message_update / 已废弃的 mag_variable_updated），
+//     加只给 MVU zod 的 *_for_zod 三个；沙箱里依次 await 每个监听器（script-stub.js fireAwait），原地改 variables / commands 生效。
+//     前端卡里没有这条流程：第二遍结束后宿主给前端卡发一次 mag_variable_update_ended（先推变量副本），状态变了的楼重画。
+//   · 占位符：用 MVU 的存档里 assistant 楼处理完在正文末尾加 '\n\n<StatusPlaceHolderImpl/>'（和回复同一次写入，不打「原文改过」）；发给模型前去掉 '\n<StatusPlaceHolderImpl/>'（chat.js generateReply 的 wire）。
+//   · 【和真 MVU 有意不同】编辑了某楼原文（chat.js applyMessageEdit、setChatMessages 改正文）：从这一楼起到最后一楼依次重算（mvu-sync.js mvuEdited → mvu.js recomputeFrom），
+//     只动各楼当前候选那一格的 MVU 键，非 MVU 的键留着；手动用 replaceMvuData / 楼层变量接口写进去的状态会被这次重算盖掉。第 0 楼 = 按开场白重新初始化。不用 MVU 的存档零开销。
+//   · 认 MVU 本体（mvu-detect.js）：远程 import 地址里有 MagVarUpdate（一行 import 的脚本整个不跑；还有别的代码就只去掉那几条 import）、或整份打包代码；状态点「运行中：MVU：内置实现」。
+//   · 前端卡的变量副本（ui/frame-host.js「前端卡的变量副本」）：getVariables / getAllVariables / Mvu.getMvuData 在前端卡里同步读；建 iframe 时给一份
+//     （render.js buildFrame → getFrameData：{vars: {len, lastVisible, chat, global, character, msgs: {楼号: 楼层变量}}, mvu}），之后推增量 {kind:'vars', vars}。
+//     楼层变量只带第 0 楼、本楼、最后 12 楼和之后变过的楼，别的楼读到 {}。
+//   · parent 遮蔽：脚本沙箱和前端卡里 window.parent（裸写的 parent）= iframe 自己；top 换不了（不可伪造）。直通模式不遮蔽。安全边界不变（没有 allow-same-origin）。
+//   · 复核后（2026-12-11）：updateVariables 有墙钟预算（opts.budgetMs，默认 1500；recomputeFrom 整串 ctx.chainBudgetMs 默认 3000），数学 / 解析都有上限；
+//     「这张卡用 MVU」只看卡自己的书和脚本（mvu-detect.js cardUsesMvu），全局书不算；greetingInit 在副本上算、没算成不动原来的；
+//     脚本 setChatMessages 改正文触发的重算同一楼 2 秒内最多 3 次；requestMvu 超时回 {ok:false, timeout:true}（mvu-sync 记下没补上的楼，下一遍一起算）。
+
+// ───────────────────────────── 提示词模板和酒馆助手的变量宏（2026-12；纯逻辑 src/prompt-template.js + src/template-pass.js + macros.js substituteMacroLike + src/yaml-dump.js，接线 ui/pipeline.js） ─────────────────────────────
+// 重型卡在世界书 / 预设 / 角色描述里写 ST-Prompt-Template 扩展的 EJS（<% if (getvar('stat_data.好感度') > 50) { %>…<% } %>）和酒馆助手的 {{get_/format_…_variable::路径}}。
+// 【没有新的存储字段】：只读现成的数据（存档变量 local、全局变量 global、楼层变量 ChatMessage.variables、角色卡变量 cardvars），只改「这一次发出去的文字」。
+// 安全：模板是卡作者写的代码，在主页面里算——自己写的解释器（不用 eval / Function / import / <script>），只认白名单里的名字和方法，
+//   __proto__ / constructor / prototype 和对象原型上的名字一律拒绝，步数 / 调用深度 / 嵌套深度 / 字符串 / 数组 / 输出都有上限（LIMITS）。完整清单在 prompt-template.js 文件头。
+// 时机（照 酒馆 1.19.0 + 酒馆助手 + ST-Prompt-Template 的事件顺序）：
+//   ① 世界书扫描之前（扩展的 WORLDINFO_ENTRIES_LOADED）：prepareWorldEntries——特殊条目拿走、@@if、@@preprocessing 先算模板（算出的字参与扫描）、@@private、@@activate / @@dont_activate、
+//      开头的 @@ 行去掉（酒馆自己就去掉）。不用这些写法 = 原数组原对象。
+//   ② 拼装（assemble.js，酒馆自己的宏在这里）。聊天正文里的 <% … %> 在发送侧正则之后去掉（扩展默认的「生成时忽略消息里的模板」= stripChatTemplates）。
+//   ③ 最终提示词（templatePass）：先换酒馆助手的变量宏（GENERATE_AFTER_DATA），再把每条消息当一个模板算（CHAT_COMPLETION_SETTINGS_READY）。
+// 只有 RP 的拼装（ui/pipeline.js computePrompt，含「拼装」页预览、重新生成）走 ①②③。手机聊天读不到 RP 的变量：世界书照 ① 去装饰器（条件当没算成），
+//   每条消息里的模板整块去掉（stripTemplate），绝不发源码。外置记忆的压缩请求只发聊天正文，不处理（见 NOTES）。
+/**
+ * @typedef {Object} TemplateFailure   一块没算成的模板（evaluateTemplate 的 failures[i]）
+ * @property {number} pos          这块的第一个标签在送进去的文字里的位置
+ * @property {'unsupported'|'error'|'limit'} kind   不认识的语法 / 名字；算的时候出错（相当于 JS 抛异常）；超出上限
+ * @property {string} reason       给人看的原因（「暂不支持「setvar」」……）
+ * @property {string} [what]       不认识的名字（setvar、getwi……），给报告和日志点名
+ *
+ * @typedef {Object} TemplateResult    evaluateTemplate(text, env, {budget}) 的结果
+ * @property {string} text         算完的文字（没算成的块整块去掉）
+ * @property {boolean} evaluated   false = 文字里没有「<%」，原样返回
+ * @property {({start:number,end:number}|{pos:number,str:string})[]|null} pieces   输出由原文的哪几段 / 哪个标签算出的值拼成（template-pass.js 拿它对回出处）
+ * @property {TemplateFailure[]} failures
+ * @property {number} regions      一共几块
+ */
+// env = makeTemplateEnv({chat, variables, user, char})：一次拼装（一个阶段）一份；variables 是存储的副本（getvar 默认读：全局 → 存档变量 → 最后一楼的楼层变量，浅合并；
+//   最后一楼没有变量时拿它前面最近一个有变量的楼的，盖上它自己的——扩展的 clonePreviousMessage；和 MVU 的「往前找」不同，不要求 stat_data / schema）。
+// budget = newBudget()：一次拼装里所有模板共用的账本 {steps, max, ms, maxMs}——步数和花在模板上的毫秒数（LIMITS.passMs，只数模板自己的时间）；
+//   单块 LIMITS.regionMs、单段 LIMITS.textMs 另有墙钟上限，超了按「没能算」（kind 'limit'）。templatePass / substituteMacroLike 从不抛错（出错的块 / 宏去掉、进日志）。
+// 出处（AssembledMessage.sources[i]）多一个可选标记：被模板 / 变量宏改过、或在 ① 里预处理过的段 → label 末尾加「（模板）」、template: true。
+//   逐段对不回去（一个 if 跨了两段）时整条消息并成一个出处（同 assemble.js 宏跨段的 collapse）。
+// 日志（AssembleLogEntry，「拼装」页的拼装日志）：算了几条 info；每条消息「第 N 条消息（哪一段）里有 k 块模板没能算，已整块去掉」warn；特殊条目 / @@if / 预处理 / 不支持的装饰器 / 聊天正文过滤各一句。
+// 酒馆助手的变量宏 substituteMacroLike(text, vars)：vars = {message, chat, character, preset, global}，每项是表或返回表的函数；message = latestMessageVars(chat)
+//   （最后一个当前候选的楼层变量是对象的楼）、chat = 存档变量 local、global = 全局变量、character = cardvars 的 character（没写过 = 卡文件里带的）、preset = {}（我们没有预设变量）。
+// 不支持、这一批不做的（遇到 = 那块没算成）：setvar 一类写变量的函数（会让一次拼装改存储）、getwi / getchr / getprp 一类（读世界书 / 卡 / 预设再套模板）、activewi / injectPrompt 一类、
+//   [GENERATE:…] / [RENDER:…] / @INJECT / [InitialVariables] 等特殊条目、消息渲染时的模板。接缝：prompt-template.js KNOWN_UNSUPPORTED、UNSUPPORTED_DECORATORS。

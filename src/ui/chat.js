@@ -20,6 +20,8 @@ import { renderAll } from './shell.js';
 import { chatChanged } from './chat-search.js';
 import { repaintHighlights } from './highlight-ui.js';   // 循环依赖：只在函数体里调用
 import { emitTavernEvent, emitStreamToken, flushStreamToken } from './script-host.js';   // 循环依赖：只在函数体里调用
+import { mvuGreeting, mvuGenerationStarted, mvuMessageSent, mvuMessageReceived, mvuEdited, mvuSettling } from './mvu-sync.js';
+import { stripStatusPlaceholder } from '../mvu.js';   // MVU 变量（不发请求，只在本地算；只在函数体里调用）
 // 酒馆事件（第 3 期）：事件名、参数、顺序照酒馆 1.19.0 public/script.js（行号是那个版本的）；都经 emitTavernEvent 发给脚本沙箱和消息前端卡，
 // 先推副本再发，所以回调里同步读到的是新值。酒馆助手对 MESSAGE_* 等的第一个参数做 parseInt，我们发的本来就是整数。
 
@@ -34,6 +36,7 @@ export function startChat(greetingIndex = 0) {
     if (first) {
         const ctx = macroContext([], state.variables);
         state.chat.push({ role: 'assistant', name: c.name, content: permanentRegex(substitute(first, ctx), 'assistant') });
+        mvuGreeting();   // 用 MVU 的卡：按这个开场白算第 0 楼的变量（ui/mvu-sync.js；写楼层变量不算动过草稿）
     }
     save();
     renderAll();
@@ -372,6 +375,8 @@ function applyMessageEdit(i, text) {
         markTurnEdited(state.chat, i);
         // 划线跟着改：改动段之前的不动、之后的平移、交叠的删掉（highlight.js shiftAfterEdit）。新旧原文只在这一刻都在
         highlightsAfterEdit(i, before, state.chat[i].content);
+        // 用 MVU 的存档：从这一楼起按新原文重算状态（和真 MVU 有意不同，见 ui/mvu-sync.js mvuEdited），和这次编辑同一次落盘
+        mvuEdited(i);
     }
 }
 
@@ -492,15 +497,21 @@ export async function send() {
         state.chat.push({ role: 'user', name: state.persona.name || 'User', content: permanentRegex(text, 'user') });
         $('#send_textarea').value = '';
         fitInput();   // 发出去了：输入框缩回一行
+        mvuMessageSent(state.chat.length - 1);   // MVU 在 MESSAGE_SENT 上：先初始化检查，再处理这条用户消息（用户楼也带一份状态）
         emitTavernEvent('message_sent', state.chat.length - 1);
         renderChat();
         emitTavernEvent('user_message_rendered', state.chat.length - 1);
+        // MVU：沙箱里带监听器的那一遍还在算这条用户消息的话，拼提示词之前最多等 1.5 秒（酒馆会 await 事件处理）；
+        // 等的时候占着 busy（不画「停止」），免得连点发送。不用 MVU 的存档 mvuSettling 是 null，一点不等
+        const settling = mvuSettling(1500);
+        if (settling) { ui.busy = true; try { await settling; } finally { ui.busy = false; } }
     }
     await generateReply({ started: true });
 }
 
 /** GENERATION_STARTED(type, options, dry_run)。酒馆的 options 里还有 signal（不能跨窗口传），这里只给那几个都是 undefined 的键 */
 function emitGenerationStarted(type) {
+    mvuGenerationStarted();   // MVU 在 GENERATION_STARTED 上做初始化检查（有新的世界书才读 InitVar）；放在这里，发送 / 重新生成两条路都经过
     emitTavernEvent('generation_started', type, { automatic_trigger: undefined, force_name2: undefined, quiet_prompt: undefined, quietToLoud: undefined, skipWIAN: undefined, force_chid: undefined, quietImage: undefined }, false);
 }
 
@@ -594,7 +605,9 @@ export async function generateReply({ swipe = false, type = null, started = fals
     const block = $('.mes_block', row);
     if (target) { unmountMessage(body); body.innerHTML = '…'; paintReasoning(block, { reasoning: '' }); }   // 旧候选里可能有前端卡 iframe，先释放；酒馆这时也先显示「...」；旧候选的思考块拿掉
     try {
-        const wire = prompt.messages.map(({ role, content, name }) => (name ? { role, content, name } : { role, content }));
+        // MVU 的状态栏占位 '\n<StatusPlaceHolderImpl/>' 不发给模型（MVU 在 CHAT_COMPLETION_SETTINGS_READY 上删；只认带换行的那种，照抄）。
+        // 「拼装」页的预览和字数里还看得到它（拼装在 pipeline.js / assemble.js，那边接手时可以挪过去）
+        const wire = prompt.messages.map(({ role, content, name }) => { content = stripStatusPlaceholder(content); return name ? { role, content, name } : { role, content }; });
         const full = await generate(wire, {
             signal: ui.abort.signal,
             // 聊天模型 = 右侧面板「预设」页顶部选的「接口 + 模型」。接口被删了也照发：服务端会报错并指向「接口」页，不会悄悄换别的接口
@@ -651,6 +664,8 @@ export async function generateReply({ swipe = false, type = null, started = fals
         const at = state.chat.indexOf(msg);
         if (at === index || (at < 0 && removedAt === index && index === state.chat.length)) ui.rendered.delete(index);
         else ui.rendered.clear();
+        // MVU 在 MESSAGE_RECEIVED 上处理这一楼（条件和下面发这个事件的一样）；放在 save 之前，状态和回复同一次落盘。只在写完时算，流式中途不解析
+        if (received && at >= 0 && !(errored && target)) mvuMessageReceived(at);
         save();
         renderAll();
         followChatToEnd();   // 收尾重画：用户在流式中上翻了就别把他拽下去
@@ -805,6 +820,7 @@ export function setGreetingAt(index) {
     const text = permanentRegex(substitute(list[index], macroContext([], state.variables)), 'assistant');
     if (m.content === text && persist.chatMeta?.greeting?.index === index) return false;
     m.content = text;
+    mvuGreeting();   // MVU：换了开场白就按新开场白重算第 0 楼（真 MVU 是每个开场白候选各存一份，我们原地换、现算）
     noteGreetingFlip(index);
     ui.rendered.delete(0);
     ui.previewIsSent = false;

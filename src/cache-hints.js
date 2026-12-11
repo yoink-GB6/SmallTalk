@@ -119,6 +119,11 @@ const RULES = [
     { name: 'isodate', show: '{{isodate}}', re: /{{isodate}}/gi, level: 'day', advice: '同一天里不变，只是跨天那一次会让缓存失效，影响很小。' },
     { name: 'getvar', show: '{{getvar::…}}', re: /{{getvar::([^}]+)}}/gi, level: 'var', advice: '只有这个变量被改了才变。如果变量每轮都在变（比如被 incvar），它就等于每次都不同。' },
     { name: 'getglobalvar', show: '{{getglobalvar::…}}', re: /{{getglobalvar::([^}]+)}}/gi, level: 'var', advice: '只有这个变量被改了才变。如果变量每轮都在变，它就等于每次都不同。' },
+    // 酒馆助手的变量宏、提示词模板（template-pass.js：在最终提示词上算，算出来的文字跟着变量走）
+    { name: 'getVariableMacro', show: '{{get_…_variable::…}} / {{format_…_variable::…}}', re: /{{(?:get|format)_(?:message|chat|character|preset|global)_variable(?:_quoted)?::[^}]*}}/gi, level: 'var',
+      advice: '酒馆助手的变量宏：读的变量（MVU 卡常是每轮都变的楼层变量）一变，这里的文字就变。放在越靠后越好，比如挪到作者注释或聊天记录之后的条目里。' },
+    { name: 'template', show: '<% … %>（提示词模板）', re: /<%(?!%)[\s\S]*?%>/g, level: 'var',
+      advice: '提示词模板按当前变量算出文字，变量（尤其是每轮都变的楼层变量）一变结果就变。放在系统提示开头会让后面的内容全部吃不到缓存；能挪就挪到靠后的位置。' },
 ];
 
 /**
@@ -128,7 +133,7 @@ const RULES = [
  */
 export function findUnstableMacros(text, opts = {}) {
     const out = [];
-    if (!text || !String(text).includes('{{')) return out;
+    if (!text || (!String(text).includes('{{') && !String(text).includes('<%'))) return out;
     for (const r of RULES) {
         if (opts.stableRandom && r.stableRandom) continue;
         const n = (String(text).match(new RegExp(r.re.source, 'gi')) ?? []).length;

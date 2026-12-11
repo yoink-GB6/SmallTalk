@@ -36,6 +36,63 @@ import { varOps } from '../vars-ops.js';
 import { messageVarsOf, setMessageVars } from '../script-sync.js';
 import { cardScripts, flattenScripts, cardCharacterVars } from '../scripts.js';
 import { restoreActive } from './backup.js';   // 循环依赖：只在函数体里调用
+import { mvuWanted, mvuMacros, mvuEdited } from './mvu-sync.js';   // 同上
+import { updateVariables as mvuUpdate } from '../mvu.js';
+import { pushFrameVars, liveFrameCount } from '../render.js';
+
+// ───────────────────────────── 前端卡的变量副本（2026-12，MVU 第二批） ─────────────────────────────
+// 酒馆助手里前端卡同步读变量（getVariables / getAllVariables / Mvu.getMvuData）。我们的前端卡在跨源沙箱里，同步读只能读本地副本：
+//   建 iframe 的那一刻（render.js buildFrame → getFrameData）给一份；之后 save() 合并到一个微任务里推增量（flushFrameVars，
+//   script-host.js 的 persist.onSave 里一起排），宿主回前端卡的 RPC 结果之前、发酒馆事件之前也各推一次（保序：之后同步读到的是新的）。
+// 楼层变量不全带（一楼一整份 MVU 状态，100 楼的存档全带一份会让每个 iframe 的 srcdoc 大到上 MB）：只带第 0 楼、本楼、最后 12 楼；
+//   之后哪一楼变了就推哪一楼。读不在副本里的楼得到 {}，记一次日志。lastVisible = 最后一条没隐藏的楼（读 'latest' 用）。
+const RECENT_FLOORS = 12;
+/** 推增量用的影子：上次推出去时各作用域的 JSON、各楼当前候选的楼层变量对象（按引用比；setMessageVars 每次换新对象） */
+let frameShadow = null;
+function lastVisibleIndex() { for (let i = state.chat.length - 1; i >= 0; i--) if (!isHidden(state.chat[i])) return i; return -1; }
+function scopeTables() {
+    return { chat: readScope({ kind: 'chat' }), global: readScope({ kind: 'global' }), character: persist.cardId ? readScope({ kind: 'character' }) : {} };
+}
+/** 建 iframe 那一刻的副本（messageId = 它所在的楼） */
+export function frameVarsSnapshot(messageId) {
+    const len = state.chat.length;
+    const msgs = {};
+    const want = new Set([0, messageId]);
+    for (let i = Math.max(0, len - RECENT_FLOORS); i < len; i++) want.add(i);
+    for (const i of want) if (Number.isInteger(i) && i >= 0 && i < len) msgs[i] = messageVarsOf(state.chat[i]);
+    return { len, lastVisible: lastVisibleIndex(), ...scopeTables(), msgs };
+}
+/** 算出和上次推的差别并推给所有已建好的前端卡（没有前端卡时只把影子作废：下次有了再从头比） */
+export function flushFrameVars() {
+    frameQueued = false;
+    if (!liveFrameCount()) { frameShadow = null; return; }
+    const t = scopeTables();
+    const json = { chat: JSON.stringify(t.chat), global: JSON.stringify(t.global), character: JSON.stringify(t.character) };
+    const refs = state.chat.map(m => messageVarsOf(m));
+    const out = {};
+    let any = false;
+    const sh = frameShadow;
+    if (!sh || sh.len !== refs.length) { out.len = refs.length; any = true; }
+    const lv = lastVisibleIndex();
+    if (!sh || sh.lastVisible !== lv) { out.lastVisible = lv; any = true; }
+    for (const k of ['chat', 'global', 'character']) if (!sh || sh.json[k] !== json[k]) { out[k] = t[k]; any = true; }
+    const msgs = {};
+    for (let i = 0; i < refs.length; i++) {
+        // 影子还没有（第一次 / 前端卡全拆过）：只补第 0 楼和最后几楼（新建的 iframe 自己的快照本来就是新的）；有影子：引用变了的楼都推
+        const changed = sh ? sh.refs[i] !== refs[i] : (i === 0 || i >= refs.length - RECENT_FLOORS);
+        if (changed) { msgs[i] = refs[i]; any = true; }
+    }
+    if (Object.keys(msgs).length) out.msgs = msgs;
+    frameShadow = { len: refs.length, lastVisible: lv, json, refs };
+    if (any) { try { pushFrameVars(out); } catch (e) { console.error(e); } }
+}
+let frameQueued = false;
+/** save() 之后排一次（合并到一个微任务里）；script-host.js 的 persist.onSave 调 */
+export function queueFrameVars() {
+    if (frameQueued || !liveFrameCount()) return;
+    frameQueued = true;
+    queueMicrotask(flushFrameVars);
+}
 
 // ───────────────────────────── 前端卡 iframe 的宿主侧 ─────────────────────────────
 
@@ -300,6 +357,7 @@ const hostImpl = {
             ui.previewIsSent = false;
             if (shown) setTimeout(ensureMemories, 0);   // 同界面：只有取消隐藏才可能多出待压缩的轮
         }
+        let editedFrom = Infinity;   // 原文被改的最早一楼（MVU 从这里重算，见循环后面）
         for (const { u, i } of list) {
             const m = state.chat[i];
             // 原文真的变了：和手动编辑同一条规则（2026-11-29）——外置记忆不作废、不重压、不发请求，
@@ -309,7 +367,7 @@ const hostImpl = {
                 // 基线跟着换成新文字，不因此建档（2026-12-09；用户反馈过「只是看开场白就多出存档」）。界面上的「编辑」不走这里，照旧算动过
                 const draftGreeting = i === 0 && persist.draft && greetingPager(1) !== null;
                 // 划线跟着平移 / 删掉，和界面上的编辑同一条规则（state.js highlightsAfterEdit）
-                if (m.content !== u.message) { const before = m.content; m.content = u.message; markTurnEdited(state.chat, i); highlightsAfterEdit(i, before, m.content); }
+                if (m.content !== u.message) { const before = m.content; m.content = u.message; markTurnEdited(state.chat, i); highlightsAfterEdit(i, before, m.content); editedFrom = Math.min(editedFrom, i); }
                 if (draftGreeting && persist.chatMeta.greeting) persist.chatMeta.greeting.text = m.content;
                 ui.rendered.delete(i);
             }
@@ -337,6 +395,11 @@ const hostImpl = {
                     }
                 }
             }
+        }
+        // 用 MVU 的存档：原文改了的楼起到最后一楼按新原文重算状态（和真 MVU 有意不同，见 ui/mvu-sync.js mvuEdited），和这次改动同一次落盘。
+        // 同一次调用里 data 也写了的话，这里的重算会盖掉那几楼 data 里 MVU 的键（非 MVU 的键留着）
+        if (editedFrom !== Infinity && mvuEdited(editedFrom, { byScript: true }) === 'throttled') {
+            hostLog(ctx, 'warn', `setChatMessages：第 ${editedFrom} 楼的正文 2 秒内被反复改写，这次没有重算 MVU 变量（防止脚本在变量事件里改正文、来回触发停不下来）`);
         }
         save(); renderAll();
     },
@@ -381,6 +444,21 @@ const hostImpl = {
     substitudeMacros: (ctx, text) => substitute(String(text ?? ''), macroContext(state.chat, structuredClone(state.variables))),
     // name：不给 / 'current' / 这张卡的名字 → 这张卡；别的名字（别的卡）→ null（我们只给当前卡）
     getCharData: (ctx, name) => (name === undefined || name === null || name === 'current' || name === card().name ? structuredClone(card().raw) : null),
+    /** 建前端卡 iframe 时（render.js buildFrame）：这一刻的变量副本 + 这张卡用不用 MVU（用就给 iframe 一个 Mvu 对象）。不在任何白名单里，卡调不到 */
+    getFrameData: (ctx) => ({ vars: frameVarsSnapshot(ctx?.messageId ?? -1), mvu: !!mvuWanted() }),
+    /**
+     * 前端卡里的 Mvu.parseMessage(text, old)：在 old 的副本上跑一遍 MVU 的更新（同一份 mvu.js；前端卡里没有监听器，和真 MVU 在
+     * 没有守卫脚本时的结果一样），返回新数据，不写楼层。宏照 MVU 先替换（变量用副本，{{setvar}} 不生效）
+     */
+    mvuParseMessage: (ctx, text, old) => {
+        if (!varOps.isPlain(old)) throw new Error('Mvu.parseMessage：old_data 必须是一个对象');
+        const r = varOps.sanitize(old);
+        if (!r.ok) throw new Error(`Mvu.parseMessage：${r.error}`);
+        const data = structuredClone(r.value);
+        const out = mvuUpdate(String(text ?? ''), data, { macros: mvuMacros() });
+        for (const e of out.errors) hostLog(ctx, 'warn', `Mvu.parseMessage：${e}`);
+        return data;
+    },
     getContextSnapshot: () => ({
         name1: state.persona.name, name2: card().name, characterId: 0, chatId: 'smalltalk',
         // is_system 照酒馆的含义 = 隐藏楼层（旁白在酒馆里 is_system 是 false）
@@ -487,5 +565,7 @@ export function frameHostFor(epoch) {
             return frameHost.call(method, args, messageId);
         },
         log(entry) { if (epoch === persist.epoch) frameHost.log(entry); },
+        /** render.js 回 RPC 结果之前调：变量副本的改动先推过去 */
+        flush() { if (epoch === persist.epoch) flushFrameVars(); },
     };
 }

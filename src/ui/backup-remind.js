@@ -10,6 +10,7 @@
 // 浏览器已经答应长期保留本站数据（navigator.storage.persisted() 为 true，用户定的）；首次指引弹窗开着时横幅先藏着，等它关了再露出来。
 
 import { store } from '../store.js';
+import { isDerivedCardKey } from '../card-thumb.js';
 import { h } from './dom.js';
 import { ui, persist } from './state.js';
 import { quickBackup, restoreActive } from './backup.js';   // 循环依赖：只在函数体里调用
@@ -65,7 +66,7 @@ const FP_PREFIX = ['index:', 'preset:'];
  * @returns {Promise<string>}
  */
 export async function dataFingerprint(keys) {
-    const all = (keys ?? await store.keys('')).filter(k => k !== 'ideasCache').slice().sort();   // Ideas 的公开条目缓存（可重新拉的副本，不进备份）每次同步都在变，不算「数据变了」
+    const all = (keys ?? await store.keys('')).filter(k => k !== 'ideasCache' && !isDerivedCardKey(k)).slice().sort();   // Ideas 的公开条目缓存（可重新拉的副本，不进备份）每次同步都在变，不算「数据变了」；卡目录 / 小头像是派生数据，后台补生成也不算
     const parts = [['keys', all.join('\n')]];
     const g = await store.get('global');
     parts.push(['global', JSON.stringify(globalForBackup(g) ?? null)]);

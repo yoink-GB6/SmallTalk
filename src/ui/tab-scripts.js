@@ -577,7 +577,7 @@ export function paintScriptStatus() {
         const { status, text } = scriptStatus(dot.dataset.id);
         dot.dataset.status = status;
         const label = STATUS_TEXT[status] ?? status;
-        dot.title = status === 'error' && text ? `${label}：${text}` : label;
+        dot.title = (status === 'error' || status === 'running') && text ? `${label}：${text}` : label;   // running 带字 = MVU 本体换成了内置实现（script-host.js bootScript）
         dot.setAttribute('aria-label', dot.title);
     }
     const rerun = tab.querySelector('[data-fk="scr-rerun"]');

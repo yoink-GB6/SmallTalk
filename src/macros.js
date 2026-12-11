@@ -36,6 +36,8 @@
 
 /** @typedef {import('./types.js').MacroContext} MacroContext */
 
+import { dumpYaml } from './yaml-dump.js';
+
 const FALLBACK_RNG = () => Math.random();
 
 // 对应 variables.js getLocalVariable：纯数字字符串会变成 Number（所以 "007" 读出来是 7）
@@ -243,4 +245,137 @@ export function substitute(text, ctx) {
         }
     }
     return content;
+}
+
+// ───────────────────────────── 酒馆助手的变量宏（2026-12） ─────────────────────────────
+// {{get_<作用域>_variable::路径}} / {{format_<作用域>_variable::路径}} / {{format_<作用域>_variable_quoted::路径}}，作用域 message / chat / character / preset / global。
+// 不是酒馆自己的宏，是酒馆助手（JS-Slash-Runner，PolyForm Noncommercial：只学格式和行为）src/function/macro_like.ts 注册的「类宏」：
+//   · 什么时候换：在【最终提示词】的每条消息上换（酒馆的 GENERATE_AFTER_DATA 事件，比酒馆自己的宏晚、比提示词模板早）——所以
+//     它不走上面的 substitute，由 template-pass.js 在拼好的消息上调用 substituteMacroLike；渲染消息时酒馆助手也会换，我们的显示不换（见 NOTES）。
+//   · 三条规则按这个顺序各跑一遍：get_ → format_…_quoted → format_。
+//   · 值：照 lodash _.get(变量表, 路径, null) 取（路径先做一次 HTML 反转义 _.unescape），再【深度去掉所有 $ 开头的键】（omitDeepBy）。
+//     get_：字符串原样，否则 JSON.stringify（没有这个变量 = "null"）。
+//     format_：字符串原样，否则 YAML（yaml-dump.js，同 YAML.stringify(值, {blockQuote: 'literal'}) 再去掉结尾空白）；
+//       多行时第 2 行起每行前面补「宏前面那段文字」那么多个空格（正则 ^(.*)\{\{format_… 带 m 标志：前缀 = 这一行宏前面的文字，
+//       同一行有两个 format_ 时先换最后一个，前缀里的那个递归再换）。_quoted 版本里字符串值一律双引号（顶层是字符串时仍原样）。
+//   · message 作用域：最后一个「当前候选的楼层变量是对象」的楼（不是 MVU 那种要同时有 stat_data 和 schema 的「往前找」）。
+//   · preset 作用域：酒馆助手的预设变量我们没有，读到的是空表（所以总是 null）。
+// vars：{message, chat, character, preset, global}，每项是一张表或返回表的函数（用到才取）。
+// 出错不冒出去（拼装不能因为一个宏失败）：哪一个宏算不出来（值太深、展开太长……），那个宏换成空串，并通过 onError 报一句（template-pass.js 记进拼装日志）。
+// 上限：每个宏展开后最多 MACRO_LIMITS.out 字；值最多嵌套 MACRO_LIMITS.depth 层；一段文字里这几种宏最多 MACRO_LIMITS.count 个，超了这段文字不换（原样留着、报一句）。
+
+/** 变量宏的上限。测试可以临时改 */
+export const MACRO_LIMITS = { out: 1000000, depth: 200, count: 1000 };
+
+const MACRO_LIKE_TYPES = 'message|chat|character|preset|global';
+const GET_RE = new RegExp(`\\{\\{get_(${MACRO_LIKE_TYPES})_variable::(.*?)\\}\\}`, 'gi');
+const FMT_Q_RE = new RegExp(`^(.*)\\{\\{format_(${MACRO_LIKE_TYPES})_variable_quoted::(.*?)\\}\\}`, 'gim');
+const FMT_RE = new RegExp(`^(.*)\\{\\{format_(${MACRO_LIKE_TYPES})_variable::(.*?)\\}\\}`, 'gim');
+const FMT_Q_ONE = new RegExp(FMT_Q_RE.source, 'im');
+const FMT_ONE = new RegExp(FMT_RE.source, 'im');
+
+// lodash 4.17.21 的路径正则（MIT，Copyright OpenJS Foundation and other contributors），同 mvu.js
+const rePropName = /[^.[\]]+|\[(?:(-?\d+(?:\.\d+)?)|(["'])((?:(?!\2)[^\\]|\\.)*?)\2)\]|(?=(?:\.|\[\])(?:\.|\[\]|$))/g;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/**
+ * lodash 的 castPath：一个路径字符串切成几段键。obj 自己有这个键（整串）、或者串里没有 . 和 [] 时就是一段。
+ * prompt-template.js 的取值（_.get、getvar）也用它。
+ * @param {any} obj
+ * @param {string} path
+ * @returns {string[]}
+ */
+export function lodashKeys(obj, path) {
+    const isObj = obj !== null && obj !== undefined && (typeof obj === 'object' || typeof obj === 'string');
+    if ((isObj && Object.hasOwn(Object(obj), path)) || /^\w*$/.test(path) || !/\.|\[(?:[^[\]]*|(["'])(?:(?!\1)[^\\]|\\.)*?\1)\]/.test(path)) return [path];
+    const keys = [];
+    if (path.charCodeAt(0) === 46) keys.push('');
+    path.replace(rePropName, (match, number, quote, sub) => { keys.push(quote ? sub.replace(/\\(\\)?/g, '$1') : (number || match)); return match; });
+    return keys;
+}
+/** _.get(obj, path)，只认自己的键（危险键一律读不到） */
+function lodashGet(obj, path) {
+    if (obj === null || obj === undefined) return undefined;
+    if (path.length > 1000) throw new Error('路径太长（超过 1000 字）');   // lodashKeys 里那条正则遇到大量 [" 会平方级回溯
+    const keys = lodashKeys(obj, path);
+    let cur = obj;
+    for (const k of keys) {
+        if (cur === null || cur === undefined || UNSAFE_KEYS.has(k)) return undefined;
+        if (typeof cur === 'string' && k === 'length') return cur.length;
+        if (!Object.hasOwn(Object(cur), k)) return undefined;
+        cur = cur[k];
+    }
+    return keys.length ? cur : undefined;
+}
+const htmlUnescape = s => s.replace(/&(?:amp|lt|gt|quot|#39);/g, m => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" })[m]);
+/** 深度去掉 $ 开头的键（数组里的对象也去）。嵌套超过上限就报错（不让递归把栈撑爆） */
+function omitDollar(v, depth = 0) {
+    if (v === null || typeof v !== 'object') return v;
+    if (depth > MACRO_LIMITS.depth) throw new Error(`变量嵌套太深（超过 ${MACRO_LIMITS.depth} 层）`);
+    if (Array.isArray(v)) return v.map(x => omitDollar(x, depth + 1));
+    const o = {};
+    for (const k of Object.keys(v)) if (!k.startsWith('$')) o[k] = omitDollar(v[k], depth + 1);
+    return o;
+}
+const tooLong = n => { if (n > MACRO_LIMITS.out) throw new Error(`展开后太长（超过 ${MACRO_LIMITS.out} 字）`); };
+
+/**
+ * 在一段文字上换酒馆助手的变量宏（规则见上面）。没有这几种宏时原样返回。从不抛错。
+ * @param {string} text
+ * @param {{message?: object|(() => object), chat?: object|(() => object), character?: object|(() => object), preset?: object|(() => object), global?: object|(() => object)}} vars
+ * @param {(message: string) => void} [onError]  某个宏没换成时报一句（那个宏换成空串）
+ * @returns {string}
+ */
+export function substituteMacroLike(text, vars = {}, onError = () => {}) {
+    text = String(text ?? '');
+    if (!/\{\{(?:get|format)_/i.test(text)) return text;
+    const count = (text.match(/\{\{(?:get|format)_/gi) ?? []).length;
+    if (count > MACRO_LIMITS.count) { onError(`变量宏太多（${count} 个，超过 ${MACRO_LIMITS.count}），这段文字里的都没换`); return text; }
+    // 三条正则都在一行之内找（.*? / ^(.*)）：没写完的宏会让每次尝试扫到行尾。个数 × 最长一行太大时不换，免得卡住
+    let longest = 0;
+    for (const line of text.split('\n')) if (line.length > longest) longest = line.length;
+    if (count * longest > 50000000) { onError(`变量宏所在的行太长（${longest} 字 × ${count} 个），这段文字里的都没换`); return text; }
+    const table = type => {
+        const v = vars[type.toLowerCase()];
+        const t = typeof v === 'function' ? v() : v;
+        return t !== null && typeof t === 'object' ? t : {};
+    };
+    const valueOf = (type, path) => {
+        const v = lodashGet(table(type), htmlUnescape(String(path)));
+        return omitDollar(v === undefined ? null : v);
+    };
+    let total = text.length;   // 换完之后整段的长度（估），也不许超过上限的 5 倍
+    const safe = (name, f) => (sub, prefix, ...a) => {
+        try {
+            const r = f(sub, prefix, ...a);
+            total += r.length - sub.length;
+            if (total > MACRO_LIMITS.out * 5) throw new Error('这段文字换完后太长');
+            return r;
+        } catch (e) {
+            onError(`${name} 没换成（${e instanceof RangeError ? '展开后太长或嵌套太深' : e.message}），换成了空的`);
+            // format_ 的匹配连着这一行宏前面的文字（前缀）：前缀是正文，留下（里面别的 format_ 宏一并去掉）
+            return name.startsWith('{{format') ? String(prefix).replace(/\{\{format_[^}\n]*\}\}/gi, '') : '';
+        }
+    };
+    const fmt = (one, quote) => function apply(_sub, prefix, type, path) {
+        const m = prefix.match(one);
+        if (m) prefix = apply('', m[1], m[2], m[3]) + prefix.slice(m[0].length);
+        const v = valueOf(type, path);
+        const s = typeof v === 'string' ? v : dumpYaml(v, { quote, maxDepth: MACRO_LIMITS.depth }).trimEnd();
+        // 每一行都要补 prefix.length 个空格：先估总长，超了就不展开（6 万字的前缀 × 2 万行能到十亿字）
+        const lines = s.length ? s.split('\n').length : 1;
+        tooLong(prefix.length + s.length + (lines - 1) * prefix.length);
+        return prefix + s.replaceAll('\n', `\n${' '.repeat(prefix.length)}`);
+    };
+    GET_RE.lastIndex = 0;
+    text = text.replace(GET_RE, safe('{{get_…_variable}}', (_sub, type, path) => {
+        const v = valueOf(type, path);
+        const s = typeof v === 'string' ? v : JSON.stringify(v);
+        tooLong(s.length);
+        return s;
+    }));
+    FMT_Q_RE.lastIndex = 0;
+    text = text.replace(FMT_Q_RE, safe('{{format_…_variable_quoted}}', fmt(FMT_Q_ONE, true)));
+    FMT_RE.lastIndex = 0;
+    text = text.replace(FMT_RE, safe('{{format_…_variable}}', fmt(FMT_ONE, false)));
+    return text;
 }

@@ -9,6 +9,7 @@
 //      旧楼层上的按钮、旧 iframe 的调用碰不到新存档。
 
 import { store, claimWriter, revokeWrites, setOnWritesRevoked } from '../store.js';
+import { listCardEntries, setOnThumbsReady, scheduleThumbs } from './card-thumbs.js';
 import { takeStealMark, canTakeOver, takeOverButton } from './writer-takeover.js';   // 只导入 dom.js，没有循环
 import {
     migrateV1, fingerprint, normalizeCard, cardKey, chatKey, chatPrefix, indexKey, buildIndex, isPristineGlobal,
@@ -42,12 +43,17 @@ async function getAll(keys) {
     return (await Promise.all(keys.map(k => store.get(k)))).filter(Boolean);
 }
 
-/** 所有卡：[{id, name, avatar, createdAt, usedAt, chatCount}]，最近用过的在前 */
+/**
+ * 所有卡：[{id, name, avatar, sig, createdAt, usedAt, chatCount}]，最近用过的在前。
+ * 只给【列表】用：avatar 是列表用的小头像（还没生成时才是原图），要清晰原图的地方自己读卡记录（store.get(cardKey(id))）。
+ * 读的是卡目录项 + 小头像两个小记录，不读整条卡记录（card-thumbs.js；types.js「卡头像缩略图」）。sig = 头像指纹（displayAvatar 用）。
+ */
 export async function listCards() {
-    const [recs, chatKeys] = await Promise.all([getAll(await store.keys('card:')), store.keys('chat:')]);
-    return recs.map(r => ({
-        id: r.id, name: r.card?.name ?? '?', avatar: r.avatar ?? '', createdAt: r.createdAt, usedAt: r.usedAt ?? r.createdAt,
-        chatCount: chatKeys.filter(k => k.startsWith(chatPrefix(r.id))).length,
+    const all = await store.keys('');   // 键名只读一遍（每次 getAllKeys 都要扫整个库）
+    const chatKeys = all.filter(k => k.startsWith('chat:'));
+    const entries = await listCardEntries(all);
+    return entries.map(r => ({
+        ...r, chatCount: chatKeys.filter(k => k.startsWith(chatPrefix(r.id))).length,
     })).sort((a, b) => String(b.usedAt).localeCompare(String(a.usedAt)));
 }
 
@@ -386,6 +392,9 @@ async function resolveLeftover(meta, old) {
  */
 export async function initArchive() {
     try { await bootArchive(); } finally { personaNotice.on = true; }
+    // 列表用的小头像（card-thumbs.js）：老数据没有，空闲时一张一张补；补完让 Meetup 重画（它只在显示着时才真重画）
+    setOnThumbsReady(() => invalidateArchiveTab());
+    scheduleThumbs();
 }
 
 async function bootArchive() {

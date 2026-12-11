@@ -69,7 +69,9 @@ import { parseSandboxMessage, scrubSecrets, cleanButtonList, parseRegions, regio
 import { cardScripts, enabledScriptsOf, stripCodeFence, flattenScripts } from '../scripts.js';
 import { state, ui, persist, card, cardVarsReady, save, setCardVarsField } from './state.js';
 import { STORAGE_LIMIT } from '../cardvars.js';
-import { callHost, frameHost, readScope } from './frame-host.js';   // 循环依赖：只在函数体里调用
+import { callHost, frameHost, readScope, queueFrameVars, flushFrameVars } from './frame-host.js';   // 循环依赖：只在函数体里调用
+import { mvuCardWanted } from './mvu-sync.js';                    // 同上
+import { mvuScriptKind, remoteImports, isMvuUrl } from '../mvu-detect.js';
 import { restoreActive } from './backup.js';                        // 同上
 import { paintScriptStatus, ownScriptTree, renderScriptsTab } from './tab-scripts.js';   // 同上
 import { renderScriptButtons } from './script-buttons.js';          // 同上
@@ -197,6 +199,8 @@ function teardown() {
     if (!rec) return;
     const r = rec;
     rec = null;
+    for (const p of r.mvuPending.values()) { clearTimeout(p.timer); p.resolve(null); }   // 在途的 MVU 那一遍：当失败（宿主自己算的结果留着）
+    r.mvuPending.clear();
     r.ac.abort();
     r.ro?.disconnect();
     if (r.bridge) { r.bridge.receive = () => {}; r.bridge.pull = () => {}; }   // 拆了以后脚本（已经没有了）再调也不进宿主
@@ -252,6 +256,7 @@ function build(list, trusted = false) {
         rects: [], dragOpen: false, regionsQueued: null, ro: null,
         rate: { sec: 0, n: 0, said: false }, toastTimes: [],
         trusted, snap, bridge: null, faLink: null,
+        mvu: false, mvuSeq: 0, mvuPending: new Map(),   // MVU 那一遍的请求（requestMvu）：id → {resolve, timer}
     };
     const me = rec;
     if (trusted) {
@@ -280,7 +285,12 @@ function build(list, trusted = false) {
     const themeMo = new MutationObserver(() => { if (me === rec) flushScripts(); else themeMo.disconnect(); });
     themeMo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     ac.signal.addEventListener('abort', () => themeMo.disconnect());
-    iframe.srcdoc = trusted ? buildScriptSrcdoc({ frameId, colorScheme: scheme, trusted: true, jqueryUrl: libUrl('jquery') }) : buildScriptSrcdoc({ frameId, colorScheme: scheme });
+    // MVU（2026-12）：这张卡用 MVU 时把 mvu.js 内联进沙箱（Mvu 对象和带监听器的更新流程在沙箱里跑）；z / YAML / klona 只在脚本代码里用到时才加
+    let mvu = false;
+    try { mvu = !!mvuCardWanted(list.map(s => stripCodeFence(s.content))); } catch (e) { console.error(e); }
+    me.mvu = mvu;
+    const libCode = list.map(s => String(s.content ?? '')).join('\n');
+    iframe.srcdoc = trusted ? buildScriptSrcdoc({ frameId, colorScheme: scheme, trusted: true, jqueryUrl: libUrl('jquery'), mvu, libCode }) : buildScriptSrcdoc({ frameId, colorScheme: scheme, mvu, libCode });
     host.append(iframe);
     if (!trusted) {   // 直通模式没有悬浮区：不裁剪、不量布局
         applyClip(me);
@@ -524,6 +534,7 @@ export function flushScripts() {
 
 /** state.js save() 的回调：排一个微任务合并推送 */
 persist.onSave = () => {
+    try { queueFrameVars(); } catch (e) { console.error(e); }   // 前端卡的变量副本（ui/frame-host.js「前端卡的变量副本」）也在这里排
     if (!rec || flushQueued) return;
     flushQueued = true;
     queueMicrotask(flushScripts);
@@ -554,7 +565,7 @@ export function emitScriptEvent(name, ...args) {
  */
 export function emitTavernEvent(name, ...args) {
     emitScriptEvent(name, ...args);
-    try { emitFrameEvent(String(name), args); } catch (e) { console.error(e); }
+    try { flushFrameVars(); emitFrameEvent(String(name), args); } catch (e) { console.error(e); }   // 先推变量副本：回调里同步读到新的
 }
 
 /**
@@ -647,6 +658,7 @@ function dispatch(r, raw) {
     else if (d.kind === 'log') scriptLog(r, d.scriptId, d.level, d.text);
     else if (d.kind === 'status') { r.status.set(d.scriptId, { status: d.status, text: d.text }); paintTab(); }
     else if (d.kind === 'call') void handleCall(r, d);
+    else if (d.kind === 'mvuDone') mvuDone(r, d);
     else if (d.kind === 'regions' && !r.trusted) {
         // 只在下一帧处理最新的一条（动画时桩每帧都可能报一次）
         const first = r.regionsQueued === null;
@@ -732,11 +744,81 @@ async function sendBoot(r) {
     r.epoch = persist.epoch;
     r.shadow = null;
     const { ops, commit } = collectOps(r);
-    const scripts = r.list.map(s => ({ id: s.id, name: s.name, info: s.info, button: s.button, code: stripCodeFence(s.content) }));
+    const scripts = r.list.map(s => bootScript(s));
     r.booted = true;
     // localStorage 的整份初值只在 boot 时传这一次（壁纸之类可能几 MB），之后沙箱只把改了的键发回来（storageWrite）
     // 直通模式不带：脚本用的是浏览器真的 localStorage（和主页面同源，和酒馆里一样），桩也没装替身
-    if (post(r, r.trusted ? { kind: 'boot', ops, scripts } : { kind: 'boot', ops, scripts, storage: persist.cardVars?.storage ?? {} })) commit();
+    if (post(r, r.trusted ? { kind: 'boot', ops, scripts, mvu: r.mvu } : { kind: 'boot', ops, scripts, mvu: r.mvu, storage: persist.cardVars?.storage ?? {} })) commit();
+    drainMvuWaiting();
+}
+
+/**
+ * 一个脚本 → boot 里的样子（2026-12 起多了 MVU 和远程 import 的处理，规则见 mvu-detect.js）：
+ *   - MVU 本体（一行 import MagVarUpdate 的地址 / 整份打包代码）：不加载它的远程代码。只有那几条 import → skip（整个不跑），
+ *     还有别的代码 → 去掉那几条 import（等长空白，行号不变）照常跑。note 显示在状态点上「MVU：内置实现」。
+ *   - remote：代码里别的远程 import 的地址。沙箱拿它把「远程模块里调 getScriptId / 抛错」认到这个脚本头上（错误栈里只有远程地址，没有 blob 地址）
+ */
+function bootScript(s) {
+    const code = stripCodeFence(s.content);
+    const base = { id: s.id, name: s.name, info: s.info, button: s.button };
+    const k = mvuScriptKind(code);
+    if (k.kind === 'bundle' || (k.kind === 'import' && k.only)) return { ...base, code: '', skip: true, note: 'MVU：内置实现' };
+    const run = k.kind === 'import' ? k.code : code;
+    const remote = [...new Set(remoteImports(run).map(x => x.url).filter(u => !isMvuUrl(u)))].slice(0, 50);
+    return { ...base, code: run, remote, ...(k.kind === 'import' ? { note: 'MVU：内置实现（其余代码照常运行）' } : {}) };
+}
+
+// ───────────────────────────── MVU 那一遍（2026-12，ui/mvu-sync.js 发起） ─────────────────────────────
+// 宿主先自己算（没有监听器的结果，和回复同一次落盘），然后请沙箱带着卡脚本的监听器（变量守卫、MVU zod……）再算一遍，结果回来再盖上。
+// 这里只管传话：{kind:'mvuRun', id, op, …} 发进去，等 {kind:'mvuDone', id, ok, results}。沙箱没起来 / 不用 MVU / 超时 / 被拆 → null（调用方保留宿主的结果）。
+// 沙箱还在建（刚换卡 / 刚打开存档）：请求先排着，boot 之后发；排到超时就当失败。
+
+const mvuWaiting = [];   // {cardId, payload, resolve, deadline, timer}
+
+/**
+ * @param {Object} payload  {op: 'run' | 'init', …}（形状见 script-stub.js「MVU」的 mvuRun）
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ok: boolean, results?: any[], error?: string, timeout?: boolean} | null>}  null = 没有第二遍可做；{timeout: true} = 发出去了、没等到
+ */
+export function requestMvu(payload, timeoutMs = 15000) {
+    return new Promise(resolve => {
+        // 保险箱锁着 / 只读 / 停止保存 / 恢复中：卡的脚本不跑（同 wanted() 的前几条），这一遍不做
+        if (!gateOpen() || !state.card || !persist.cardId || persist.readOnly || persist.stopped || persist.paused || restoreActive()) return resolve(null);
+        const deadline = Date.now() + timeoutMs;
+        const r = rec;
+        if (r && r.cardId === persist.cardId && r.cardObj === state.card) {
+            if (!r.mvu) return resolve(null);
+            if (r.booted) return sendMvu(r, payload, resolve, deadline);
+        } else if (!enabledNow().length) return resolve(null);   // 这张卡没有启用的脚本，不会有沙箱
+        const w = { cardId: persist.cardId, payload, resolve, deadline, timer: 0 };
+        w.timer = setTimeout(() => { const at = mvuWaiting.indexOf(w); if (at >= 0) mvuWaiting.splice(at, 1); resolve(null); }, timeoutMs);
+        mvuWaiting.push(w);
+    });
+}
+function sendMvu(r, payload, resolve, deadline) {
+    const id = ++r.mvuSeq;
+    // 超时：告诉调用方是「超时」而不是「没有沙箱」（ui/mvu-sync.js 记下没补上的楼，下一遍一起重算）
+    const timer = setTimeout(() => { if (r.mvuPending.delete(id)) resolve({ ok: false, timeout: true, error: '沙箱超时没算完' }); }, Math.max(0, deadline - Date.now()));
+    r.mvuPending.set(id, { resolve, timer });
+    flushScripts();   // 先推副本（沙箱里的监听器同步读到的是现在的聊天和变量）
+    if (!post(r, { kind: 'mvuRun', id, ...payload })) { clearTimeout(timer); r.mvuPending.delete(id); resolve(null); }
+}
+/** boot 之后：把排着的、属于这个沙箱的那张卡的请求发出去（不用 MVU 的沙箱 → 都当失败） */
+function drainMvuWaiting() {
+    const r = rec;
+    for (const w of mvuWaiting.splice(0)) {
+        clearTimeout(w.timer);
+        if (!r || r.cardId !== w.cardId || !r.mvu || Date.now() >= w.deadline) { w.resolve(null); continue; }
+        sendMvu(r, w.payload, w.resolve, w.deadline);
+    }
+}
+/** 沙箱回来的结果 */
+function mvuDone(r, d) {
+    const p = r.mvuPending.get(d.id);
+    if (!p) return;
+    r.mvuPending.delete(d.id);
+    clearTimeout(p.timer);
+    p.resolve(d);
 }
 
 /** 会改聊天 / 触发生成的调用：日志里记一行（用户能看到是谁在改、是谁在花额度）。变量写太频繁，不记 */

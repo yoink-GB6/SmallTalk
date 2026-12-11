@@ -38,6 +38,11 @@ export function parseSandboxMessage(d, ids) {
             if (!Array.isArray(d.rects) || d.rects.length > 1000) return null;
             return { kind: 'regions', rects: d.rects, drag: d.drag === true };
         }
+        case 'mvuDone': {
+            // MVU 那一遍的结果（2026-12，ui/script-host.js requestMvu）。内容（各楼的变量、正文）由 ui/mvu-sync.js 逐项清洗后才写
+            if (!Number.isInteger(d.id)) return null;
+            return { kind: 'mvuDone', id: d.id, ok: d.ok === true, results: Array.isArray(d.results) ? d.results.slice(0, 10000) : [], error: String(d.error ?? '').slice(0, 2000) };
+        }
         case 'status': {
             if (sid === null || sid === undefined || !['running', 'error'].includes(d.status)) return null;
             return { kind: 'status', scriptId: sid, status: d.status, text: String(d.text ?? '').slice(0, 500) };

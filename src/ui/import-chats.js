@@ -17,6 +17,7 @@ import { chatKey } from '../migrate.js';
 import { parseChatFile } from '../chatfile.js';
 import { matchChatToCards, summarizeChatImport } from '../chat-match.js';
 import { listCards, importChatFile, openChat } from './archive.js';
+import { displayAvatar } from './card-thumbs.js';
 import { closePhoneToHome } from './phone/phone.js';
 import { importBlockedReason } from './importer.js';   // 循环依赖（importer 导入本文件）：只在函数体里调用
 
@@ -28,7 +29,7 @@ let running = false;   // 一批还没做完（选择框开着也算）：不接
  */
 async function cardsForMatch() {
     const list = await listCards();
-    const live = list.map(c => c.id === persist.cardId ? { ...c, name: state.card?.name ?? c.name, avatar: state.avatar ?? c.avatar } : c);
+    const live = list.map(c => c.id === persist.cardId ? { ...c, name: state.card?.name ?? c.name, avatar: state.avatar == null ? c.avatar : displayAvatar(c, state.avatar) } : c);   // 列表用小头像
     if (persist.cardId && !live.some(c => c.id === persist.cardId) && state.card) live.unshift({ id: persist.cardId, name: state.card.name, avatar: state.avatar ?? '' });
     return live;
 }

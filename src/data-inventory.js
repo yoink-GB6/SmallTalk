@@ -242,6 +242,8 @@ export const STORE_KEYS = {
             + '（按旧规矩存下的、成员跳过隐藏回复的已换上的段先升级再判断）。隐藏标记（hidden）不碰记忆：隐藏的楼已有的摘要照旧发。'
             + '楼层变量（ChatMessage.variables，酒馆助手的 message 作用域，2026-11-23 第 2 期加）挂在消息上：跟着存档进备份、参与 chatSig、'
             + '跟着 .jsonl 的 variables 往返；不发给模型，前端卡和脚本读写得到。'
+            + 'MVU 变量（2026-12，src/mvu.js，types.js「MVU 变量」）【不是新字段】：就写在这一楼当前候选的楼层变量里（stat_data / schema / initialized_lorebooks / display_data / delta_data），'
+            + '所以备份、镜像、分支、chatSig、.jsonl 往返全跟着楼层变量走，形状和真 MVU 一样（导出去真 MVU 认得，导进来接着算）；只对用 MVU 的存档写，不用的存档一个字段都不多。'
             + '划线（ChatRecord.highlights，2026-11-28 加；types.js「划线」、src/highlight.js）：【内容】，挂在存档记录上、不挂在消息上（消息对象的形状不变），'
             + '一条都没有时不写这个键。只记位置（第几楼、第几个候选、原文的第几个字）不存文字。跟着存档进整体备份；'
             + '恢复时【判重不看划线】（chatSig 和划线功能出现之前逐字相同，2026-11-28 用户定的）：备份里的存档和本机的除划线外完全相同 → 不新增存档，'
@@ -533,6 +535,18 @@ export const STORE_KEYS = {
         how: '是公开表的副本、随时能重新拉，所以不进备份、不进任何导出（备份里 Ideas 只有用户自己的私人条目 global.ideasMine），恢复时不动；「清空所有数据」整库清空时跟着没。'
             + '读入容错 ideas-sync.js normalizeCache：不是对象 / 版本不对 / items 不是数组 = 没有缓存（页面照常打开，退回全量拉），坏条目丢掉；上限 5000 条、内容总字数 ≤ 6,000,000，超了丢最旧的。'
             + '写入遵守手机写闸门（ideas-cache.js：只读标签页 / 正在恢复备份时不写）。不放 global 的原因：global 每次保存整份重写、又整份进备份，缓存体积大、又不该进备份。内容是别人写的公开文字，只当纯文字渲染',
+    },
+    cardList: {
+        key: 'cardlist:<cardId>', what: '卡目录项（2026-12，types.js「卡头像缩略图」）：{v, id, name, createdAt, usedAt, sig}，列表（Meetup、导入选卡、手机 Chat）不读整条卡记录就能画',
+        kind: 'pointer', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '派生数据：store.js 在写 / 删 card:<id> 的同一个事务里顺手写 / 删，永远对得上卡记录；缺了（老用户第一次打开）读卡记录时补写。'
+            + '不进备份、不进镜像、不进酒馆导出，恢复备份时随恢复进来的卡记录自动生成；「清空所有数据」时跟着删。不算「数据变了」（备份提醒的指纹不看它）',
+    },
+    cardThumb: {
+        key: 'thumb:<cardId>', what: '卡的列表用小头像（2026-12，types.js「卡头像缩略图」）：{v, sig, url, failed?}，url 是 128px 以内的 webp / png data URL',
+        kind: 'pointer', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '派生数据：空闲时后台从卡头像生成（ui/card-thumbs.js），sig（头像指纹）和目录项对不上就算过期、列表退回用原图并重新生成，所以换头像的所有入口都不用单独处理；'
+            + '生成失败记 failed、不再试、列表照旧用原图。不进备份 / 镜像 / 酒馆导出；删卡时一起删；「清空所有数据」时跟着删；不算「数据变了」',
     },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',

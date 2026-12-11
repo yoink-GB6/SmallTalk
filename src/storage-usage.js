@@ -16,7 +16,7 @@ export const CATEGORIES = Object.freeze([
 
 const PREFIX = [
     ['chat:', 'chats'],
-    ['card:', 'cards'], ['cardvars:', 'cards'],
+    ['card:', 'cards'], ['cardvars:', 'cards'], ['cardlist:', 'cards'], ['thumb:', 'cards'],   // 后两个是列表用的派生数据（card-thumb.js）
     ['phonechat:', 'phone'],
     ['phoneimg:', 'images'],
     ['music:', 'music'], ['musicart:', 'music'], ['musiclrc:', 'music'],

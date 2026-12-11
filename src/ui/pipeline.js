@@ -16,6 +16,9 @@ import { state, ui, card, preset, persist } from './state.js';
 import { foldChat } from './memory.js';
 import { foldSendFloors, memoryChunkTexts, placeMemory } from '../memory-fold.js';
 import { tablesOf, tablesForChat } from '../memory-table.js';
+import { makeTemplateEnv, evaluateTemplate, evaluateCondition, prepareWorldEntries, stripChatTemplates, latestMessageVars, newBudget } from '../prompt-template.js';
+import { templatePass } from '../template-pass.js';
+import { cardCharacterVars } from '../scripts.js';
 import { renderInspector } from './shell.js';
 import { recordSent } from './sent-log.js';
 import { modelCtxOf } from './model-picker.js';   // 只在函数体里调用
@@ -129,16 +132,42 @@ export function computePrompt(chat, { commit }) {
         if (floors[k] === 0) return { ...m, content: sub(c) };
         return c === m.content ? m : { ...m, content: c };
     });
-    const worldInfo = scanWorldInfo({ entries: allEntries(), chat: scanChat, settings: effectiveWiSettings(state.wi), substitute: sub });
+    // 1'. 提示词模板（ST-Prompt-Template，src/prompt-template.js 文件头）在世界书扫描之前的那一步：特殊条目拿走、@@if 条件、
+    //     @@preprocessing 条目先算好模板再拿去扫描（所以算出来的文字能触发别的条目的关键词）、@@activate / @@dont_activate、开头的 @@ 行去掉。
+    //     不用这些写法的卡：prepareWorldEntries 原样返回同一个数组，下面和以前逐字节一样
+    const tplBudget = newBudget();
+    const tplEnv = () => makeTemplateEnv({ chat, variables, user: ctx.user, char: ctx.char });
+    let preEnv = null;
+    // 模板这一层出任何意外的错都不能让拼装失败：退到「只去掉模板块、不算」（prepareWorldEntries 不给 hooks），再不行就用原条目（最后那一遍还会去掉模板块）
+    let wiPrep;
+    try {
+        wiPrep = prepareWorldEntries(allEntries(), {
+            substitute: sub,
+            evaluate: text => { const r = evaluateTemplate(text, preEnv ??= tplEnv(), { budget: tplBudget }); return { text: r.text, failures: r.failures }; },
+            condition: expr => evaluateCondition(expr, preEnv ??= tplEnv(), { budget: tplBudget }),
+        });
+    } catch (e) {
+        console.error('提示词模板（世界书预处理）出错，改为只去掉模板块', e);
+        try { wiPrep = prepareWorldEntries(allEntries()); } catch { wiPrep = { entries: allEntries(), removed: [], ifUnknown: [], preprocessed: [], unsupported: [] }; }
+    }
+    const worldInfo = scanWorldInfo({ entries: wiPrep.entries, chat: scanChat, settings: effectiveWiSettings(state.wi), substitute: sub });
 
     // 2. 发送侧正则：每一楼进 prompt 之前先过一遍 promptOnly 脚本（带楼层深度）
     const scripts = allScripts();
     const regexHits = [];
     //    回复开头的思考在跑提示词正则【之前】去掉（酒馆里思考入库时就离开了正文，正则作用在不含思考的 mes 上）；开关关着 / 用户楼 = 原文
-    const transformChat = (msg, depth) => runRegexScripts(promptContent(msg), scripts, {
-        placement: placementOf(msg), isPrompt: true, depth, substitute: sub,
-        onApply: ({ script, before, after }) => regexHits.push({ script, depth, delta: after.length - before.length }),
-    });
+    //    最后去掉聊天正文里的 <% … %>：提示词模板扩展默认开着「生成时忽略消息里的模板」，做法就是一条只作用于发送的正则（prompt-template.js stripChatTemplates）。
+    //    （扩展的那条正则挂在全局正则的最后、预设和卡的正则之前；这里放在所有正则之后——只有正则自己产出 <% %> 时才有差别）
+    let chatTplStripped = 0;
+    const transformChat = (msg, depth) => {
+        const text = runRegexScripts(promptContent(msg), scripts, {
+            placement: placementOf(msg), isPrompt: true, depth, substitute: sub,
+            onApply: ({ script, before, after }) => regexHits.push({ script, depth, delta: after.length - before.length }),
+        });
+        const r = stripChatTemplates(text);
+        chatTplStripped += r.removed;
+        return r.text;
+    };
 
     // 3. 拼装：预设条目 + 角色卡 + 世界书 + 聊天记录 → messages
     // 3'. 外置记忆：把较早的楼层从聊天记录里拿掉（世界书扫描和宏仍然看得到完整记录），稍后换成一块摘要
@@ -194,6 +223,20 @@ export function computePrompt(chat, { commit }) {
 
     // 记忆块插进去（memory-fold.js placeMemory：没有发原文的轮时只有一块、插在第一条聊天记录前面，和以前逐字相同）
     const placed = placeMemory(messages, fold.rows, fold.raw);
+
+    // 最终提示词上的那一遍（template-pass.js 文件头）：酒馆助手的 {{get_/format_…_variable::…}}，再算每条消息里的 <% %> 模板。
+    // 消息里没有这两样时什么都不变（messages 还是同一个数组、同一批对象）
+    const preKeys = new Set(wiPrep.preprocessed.map(p => `${p.entry.book ?? ''}\u0000${p.entry.uid}`));
+    const tp = templatePass(messages, {
+        env: tplEnv, budget: tplBudget,
+        macroVars: {
+            message: () => latestMessageVars(chat), chat: variables.local, global: variables.global, preset: {},
+            character: () => persist.cardVars?.character ?? cardCharacterVars(card().raw),
+        },
+        mark: preKeys.size ? s => s.kind === 'worldinfo' && preKeys.has(`${s.book ?? ''}\u0000${s.id}`) : undefined,
+    });
+    if (tp.changed) messages.splice(0, messages.length, ...tp.messages);
+    log.push(...templateLog(wiPrep, chatTplStripped), ...tp.log);
     if (tableText) log.push({ level: 'info', message: messages.some(m => m.sources?.some(s => s.id === 'memory-table'))
         ? `外置记忆：记忆表格 ${tableText.length} 字，单独一条插在最后一条消息之前（深度 1）`
         : '外置记忆：记忆表格超出上下文上限，这次没发' });
@@ -210,6 +253,25 @@ export function computePrompt(chat, { commit }) {
 
     if (commit) recordSent(messages);   // 真发送才记，「拼装」页拿它和之后的预览对比（纯展示）
     return { messages, log, worldInfo, regexHits, variables, fold, budget: budget ?? null, limitInfo, hidden };
+}
+
+/** 提示词模板在世界书扫描前那一步、以及聊天正文过滤的日志（「拼装」页的拼装日志里看得到） */
+function templateLog(prep, chatStripped) {
+    const out = [];
+    const names = list => list.slice(0, 6).map(e => `「${e.comment || `条目 ${e.uid}`}」`).join('、') + (list.length > 6 ? ` 等 ${list.length} 条` : '');
+    const special = prep.removed.filter(r => r.why === 'special').map(r => r.entry);
+    const ifFalse = prep.removed.filter(r => r.why === 'if').map(r => r.entry);
+    if (special.length) out.push({ level: 'warn', message: `提示词模板：${names(special)} 是扩展的「特殊条目」（[GENERATE:…] / [RENDER:…] / @INJECT / [InitialVariables]，或带 @@generate_* / @@render_* / @@only_preload / @@initial_variables），扩展不把它们当普通世界书发；这些功能还没做，这次没发` });
+    if (ifFalse.length) out.push({ level: 'info', message: `提示词模板：${names(ifFalse)} 的 @@if 条件不成立，没进世界书扫描` });
+    if (prep.ifUnknown.length) out.push({ level: 'warn', message: `提示词模板：${names(prep.ifUnknown)} 的 @@if 条件没能算，照扩展的规矩当作成立（照常参与扫描）` });
+    if (prep.preprocessed.length) {
+        out.push({ level: 'info', message: `提示词模板：${names(prep.preprocessed.map(p => p.entry))} 带 @@preprocessing，在世界书扫描之前先算好了模板（算出来的文字参与扫描）` });
+        const bad = prep.preprocessed.filter(p => p.failures.length);
+        if (bad.length) out.push({ level: 'warn', message: `提示词模板：${names(bad.map(p => p.entry))} 里有 ${bad.reduce((n, p) => n + p.failures.length, 0)} 块模板没能算，已整块去掉、没发给模型。原因：${[...new Set(bad.flatMap(p => p.failures.map(f => f.reason)))].slice(0, 3).join('；')}` });
+    }
+    for (const u of prep.unsupported) out.push({ level: 'warn', message: `提示词模板：世界书条目「${u.entry.comment || `条目 ${u.entry.uid}`}」的装饰器 ${u.names.join('、')} 还没实现，按普通条目处理` });
+    if (chatStripped) out.push({ level: 'info', message: `提示词模板：聊天记录里有 ${chatStripped} 块 <% … %>，按扩展的默认设置（生成时忽略消息里的模板）去掉了，不执行也不发` });
+    return out;
 }
 
 export const refreshPreview = debounce(() => {

@@ -38,6 +38,7 @@ import { groupIntroText, groupAvatarLine, groupFormatText, groupMaxBubbles, norm
 import { TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pace.js';
 import { modelCtxCap } from './openai-shared.js';
 import { PAT_RULE, GROUP_PAT_RULE, normalizePat, patPromptLine } from './phone-pat.js';
+import { prepareWorldEntries, stripTemplate, stripChatTemplates } from './prompt-template.js';
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -274,7 +275,12 @@ export function buildPhonePrompt(args) {
 
     // 3. 世界书：扫的是第 2 步的历史（合并后的条数 = 扫描深度数的「楼」）
     const worldInfo = scanWorldInfo({
-        entries: Array.isArray(args.worldEntries) ? args.worldEntries : [],
+        // 提示词模板的装饰器（prompt-template.js prepareWorldEntries）：特殊条目拿走、开头的 @@ 行去掉、@@activate 等照 RP；
+        // 手机没有楼层变量可读，所以 @@if 一律当没算成（照扩展的规矩留着），@@preprocessing 条目里的模板块直接去掉。不用这些写法 = 原数组
+        entries: (() => {
+            const list = Array.isArray(args.worldEntries) ? args.worldEntries : [];
+            try { return prepareWorldEntries(list).entries; } catch { return list; }   // 出意外也不让拼装失败（最后还会整块去掉模板）
+        })(),
         chat: ctx.chat, settings: args.wi ?? effectiveWiSettings({}), substitute: sub,
     });
     ctx.outlets = worldInfo.outlets ?? {};   // {{outlet::名字}} 在后面的文字里才取得到
@@ -435,6 +441,28 @@ export function buildPhonePrompt(args) {
         if (i < hist.length) body.push({ role: hist[i].role, content: photoOf[i] ? photoOf[i].content : hist[i].content });
     }
     const messages = [head, ...body, ...(tail ? [tail] : [])];
+    // 提示词模板（<% … %>，ST-Prompt-Template 的写法）：手机聊天不读 RP 的楼层变量，算不了，但也绝不能把模板源码发出去——
+    // 每一块整块去掉（连同块里「条件成立才出现」的文字，prompt-template.js stripTemplate）。没有 <% 的消息原样不动（逐字节不变）
+    let tplRemoved = 0;
+    // stripTemplate 是线性的；万一出意外，退到聊天正文那条线性过滤（也只去掉配对的 <% … %>），不让拼装失败
+    const strip = t => { try { return stripTemplate(t); } catch { return stripChatTemplates(t); } };
+    const stripMsg = m => {
+        if (typeof m.content === 'string') {
+            const r = strip(m.content);
+            if (!r.removed) return m;
+            tplRemoved += r.removed;
+            return { ...m, content: r.text };
+        }
+        if (!Array.isArray(m.content) || !m.content.some(b => b?.type === 'text' && typeof b.text === 'string' && b.text.includes('<%'))) return m;
+        return { ...m, content: m.content.map(b => {
+            if (b?.type !== 'text' || typeof b.text !== 'string') return b;
+            const r = strip(b.text);
+            tplRemoved += r.removed;
+            return r.removed ? { ...b, text: r.text } : b;
+        }) };
+    };
+    for (let k = 0; k < messages.length; k++) messages[k] = stripMsg(messages[k]);
+    if (tplRemoved) log.push({ level: 'warn', message: `提示词模板：手机聊天读不到 RP 的变量，${tplRemoved} 块 <% … %> 模板整块去掉了，没发给模型` });
     const photos = photoOf.slice(from).reduce((n, p) => n + (p ? p.count : 0), 0);
     if (photos) info(`这次带了 ${photos} 张图片`);
     if (send.size > photos) info(`有 ${send.size - photos} 张新发的图片因为上下文上限没带上`);

@@ -27,6 +27,7 @@ import { bindChatSearch } from './ui/chat-search.js';
 import { bindHighlights } from './ui/highlight-ui.js';
 import { bindGuideNav } from './ui/guide-nav.js';
 import { emitTavernEvent } from './ui/script-host.js';
+import { mvuMessageReceived } from './ui/mvu-sync.js';
 import { decideVaultBoot, runVaultBoot, vaultSplashDone } from './ui/vault-boot.js';
 
 // ───────────────────────────── 事件绑定 ─────────────────────────────
@@ -84,6 +85,7 @@ function bind() {
         $('#manual-reply').value = '';
         setTimeout(ensureMemories, 0);
         $('#manual-panel').hidden = true;
+        mvuMessageReceived(state.chat.length - 1);   // 贴回来的回复和生成的一样算 MESSAGE_RECEIVED：MVU 处理这一楼，和回复同一次落盘
         save(); renderAll(); scrollChatToEnd();
         // 手动模式贴回来的回复：和生成的回复一样发 MESSAGE_RECEIVED / CHARACTER_MESSAGE_RENDERED（第 3 期，chat.js generateReply）
         const at = state.chat.length - 1;

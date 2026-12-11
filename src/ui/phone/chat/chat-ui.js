@@ -9,7 +9,8 @@
 
 import { h } from '../../dom.js';
 import { state, persist } from '../../state.js';
-import { listCards } from '../../archive.js';   // 循环依赖：只在函数体里调用
+import { listCards } from '../../archive.js';
+import { displayAvatar } from '../../card-thumbs.js';   // 循环依赖：只在函数体里调用
 import { icon } from '../icons.js';
 import { pushLayer } from '../../nav-history.js';   // 后退键：小菜单算一层（弹框由 app.js 统一登记）
 import { avatarImage, phoneMem, getImage } from '../phone-store.js';
@@ -73,10 +74,10 @@ let cardsCache = null;
 export async function cardInfo({ fresh = false } = {}) {
     if (!cardsCache || fresh) {
         const list = await listCards();
-        cardsCache = new Map(list.map(c => [c.id, { name: c.name, avatar: c.avatar || '' }]));
+        cardsCache = new Map(list.map(c => [c.id, { name: c.name, avatar: c.avatar || '', sig: c.sig }]));
     }
     const map = new Map(cardsCache);
-    if (persist.cardId && map.has(persist.cardId) && state.card) map.set(persist.cardId, { name: state.card.name ?? map.get(persist.cardId).name, avatar: state.avatar || '' });
+    if (persist.cardId && map.has(persist.cardId) && state.card) { const c0 = map.get(persist.cardId); map.set(persist.cardId, { name: state.card.name ?? c0.name, avatar: displayAvatar(c0, state.avatar || ''), sig: c0.sig }); }   // 列表用小头像；刚换还没存的才用内存里的原图
     return map;
 }
 /** 同步版：拿上一次读到的（还没读过 = 空表）。重画列表这种高频的地方用它，不每次读存储 */

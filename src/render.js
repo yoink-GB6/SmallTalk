@@ -19,6 +19,7 @@
 
 import { frameStubMain, BRIDGED_API, LOCAL_API, UNIMPLEMENTED_API } from './frame-stub.js';
 import { randomToken } from './bytes.js';
+import { LIB_WHEN } from './mvu-detect.js';   // 按需加的 z / YAML / klona（纯模块）
 import { gateOpen, onGateOpen } from './vault-state.js';   // 保险箱的闸门（纯模块，不 import 任何东西）
 
 // 闸门打开时（保险箱封存了）补建被挡住的前端卡：不在 #chat 里的（root 为 null）直接建；在 #chat 里的重新交给观察器——
@@ -523,6 +524,12 @@ export const FRAME_LIBS = Object.freeze([
     { name: 'tailwind', when: 'always', kind: 'js', path: 'vendor/tailwindcss-browser/4.1.12/index.global.js' },
     { name: 'vue', when: 'always', kind: 'js', path: 'vendor/vue/3.5.13/vue.global.prod.min.js' },
     { name: 'lodash', when: /(^|[^\w$.])_\s*[.(]/, kind: 'js', path: 'vendor/lodash/4.17.21/lodash.min.js' },
+    // 2026-12（MVU 第二批）：酒馆助手给 iframe 的 z（zod 4）、YAML，以及 MVU 生态脚本常默认有的 klona。只在代码里看起来用到时才加（mvu-detect.js LIB_WHEN）。
+    // zod / yaml 是 jsDelivr 的 +esm 单文件改成的经典脚本（结尾的 export 换成挂全局，见 vendor/README.md）；klona 是官方 UMD，它挂的是
+    // {klona: 函数}，unwrap 把全局换成函数本身（脚本写的是 klona(x)）
+    { name: 'zod', when: LIB_WHEN.zod, kind: 'js', path: 'vendor/zod/4.6.7/zod.global.js' },
+    { name: 'yaml', when: LIB_WHEN.yaml, kind: 'js', path: 'vendor/yaml/2.9.1/yaml.global.js' },
+    { name: 'klona', when: LIB_WHEN.klona, kind: 'js', path: 'vendor/klona/2.0.6/klona.min.js', unwrap: 'klona' },
 ]);
 
 /** 默认的 assetBase：浏览器里是宿主页面的 base URL；Node 里（单元测试）没有页面，返回 '' = 保留相对地址 */
@@ -533,7 +540,9 @@ export function frameLibTag(lib, assetBase = defaultAssetBase()) {
     let url = lib.path;
     if (assetBase) { try { url = new URL(lib.path, assetBase).href; } catch { /* 保留相对地址 */ } }
     const attr = url.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return lib.kind === 'css' ? `<link rel="stylesheet" href="${attr}">` : `<script src="${attr}"></script>`;
+    if (lib.kind === 'css') return `<link rel="stylesheet" href="${attr}">`;
+    const unwrap = lib.unwrap ? `<script>if(self.${lib.unwrap}&&typeof self.${lib.unwrap}.${lib.unwrap}==='function')self.${lib.unwrap}=self.${lib.unwrap}.${lib.unwrap};</script>` : '';
+    return `<script src="${attr}"></script>${unwrap}`;
 }
 
 /** 前端卡 iframe 的 sandbox。没有 allow-same-origin（见文件头），也没有 allow-top-navigation / allow-popups-to-escape-sandbox。 */
@@ -625,13 +634,16 @@ export function themeVarsStyle(win = globalThis.window) {
  * @param {{messageId: number, frameId: string, frameIndex?: number, context?: any, viewportHeight?: number, maxHeight?: number, assetBase?: string, themeStyle?: string}} opts
  *        assetBase：把 FRAME_LIBS 的相对地址算成绝对地址用的基准，默认是宿主页面的 document.baseURI（见 FRAME_LIBS 的注释）
  */
-export function buildSrcdoc(code, { messageId, frameId, frameIndex = 0, context = null, viewportHeight = 0, maxHeight = options.maxFrameHeight, assetBase = defaultAssetBase(), themeStyle = '' }) {
+export function buildSrcdoc(code, { messageId, frameId, frameIndex = 0, context = null, viewportHeight = 0, maxHeight = options.maxFrameHeight, assetBase = defaultAssetBase(), themeStyle = '', frameData = null }) {
     code = replaceVhInContent(String(code));
     const boot = {
         frameId: String(frameId),
         messageId: Number(messageId),
         frameIndex: Number(frameIndex) || 0,
         context,
+        // 变量副本和「这张卡用 MVU」（2026-12；宿主 ui/frame-host.js getFrameData 给，见 frame-stub.js「变量：同步读本地副本」）
+        vars: frameData && typeof frameData.vars === 'object' ? frameData.vars : null,
+        mvu: frameData?.mvu === true,
         viewportHeight: Number(viewportHeight) || 0,
         maxHeight: Number(maxHeight) || 4000,
         bridged: [...BRIDGED_NAMES],
@@ -905,6 +917,17 @@ export function emitFrameEvent(name, args = [], filter = {}) {
     }
 }
 
+/**
+ * 宿主 → 所有已建好的前端卡 iframe：变量副本的增量（2026-12，ui/frame-host.js flushFrameVars 算好的；形状见 frame-stub.js applyVars）。
+ * 不看订阅（每个前端卡都可能同步读变量）。还没建的收不到，等建的时候拿那一刻的整份副本
+ */
+export function pushFrameVars(vars) {
+    pruneDisconnected();
+    for (const rec of frames.values()) postToFrame(rec, { kind: 'vars', vars });
+}
+/** 现在有没有已建好的前端卡（没有就不用算变量增量） */
+export const liveFrameCount = () => frames.size;
+
 /** 调试 / 测试用：当前活着的 iframe 数和 message 监听器数（应当相等）；pending = 还没建的前端卡占位数（晚建，见上面「前端卡 iframe 晚建」） */
 export function getFrameStats() {
     let pending = 0;
@@ -1076,16 +1099,16 @@ function buildFrame(placeholder, code, { messageId, host, frameIndex }) {
     frames.set(frameId, rec);
     installResizeListener();
 
-    // 先拿上下文快照（host.call 可以是同步也可以是异步），再设置 srcdoc。监听器已经先装好，不会漏掉早到的消息。
-    Promise.resolve()
-        .then(() => host.call('getContextSnapshot', [], messageId))
-        .catch(() => null)
-        .then((context) => {
+    // 先拿上下文快照和变量副本（host.call 可以是同步也可以是异步），再设置 srcdoc。监听器已经先装好，不会漏掉早到的消息。
+    // getFrameData（2026-12）：这一刻的变量副本 + 这张卡用不用 MVU；宿主没实现 / 出错就是 null（iframe 里同步读到 {}、没有 Mvu）
+    const ask = (name) => Promise.resolve().then(() => host.call(name, [], messageId)).catch(() => null);
+    Promise.all([ask('getContextSnapshot'), ask('getFrameData')])
+        .then(([context, frameData]) => {
             if (rec.disposed) return;
             iframe.srcdoc = buildSrcdoc(code, {
                 messageId, frameId, frameIndex, context: context ?? null,
                 viewportHeight: win.innerHeight, maxHeight: options.maxFrameHeight,
-                themeStyle: themeVarsStyle(win),
+                themeStyle: themeVarsStyle(win), frameData: frameData ?? null,
             });
         });
 
@@ -1127,8 +1150,11 @@ async function handleCall(rec, d, { host, messageId, log }) {
 
     try {
         const value = await host.call(method, args, messageId);
+        // 先把变量副本的改动推过去再回结果（postMessage 保序）：await replaceVariables(...) 之后同步读到的就是新的
+        try { host.flush?.(); } catch { /* ignore */ }
         reply(true, value);
     } catch (err) {
+        try { host.flush?.(); } catch { /* ignore */ }
         const text = String((err && err.message) || err);
         log('error', `${method} 失败：${text}`);
         reply(false, text);

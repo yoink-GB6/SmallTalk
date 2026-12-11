@@ -32,6 +32,9 @@ import { FRAME_LIBS, frameLibTag, embedJson } from './render.js';
 import { varOpsFactory } from './vars-ops.js';
 import { chatSyncFactory } from './script-sync.js';
 import { STORAGE_LIMIT } from './cardvars.js';
+import { mvuFactory } from './mvu.js';
+import { mvuFormatsFactory } from './mvu-formats.js';
+import { remoteImports, isMvuUrl } from './mvu-detect.js';
 
 /**
  * @param {{frameId: string, unimplemented: Record<string, string>, versions: {helper: string, tavern: string}}} BOOT
@@ -42,6 +45,12 @@ export function scriptStubMain(BOOT, LIB) {
     var W = window;
     var HOST = W.parent;   // parent 是可以被改掉的属性，先抓住真正的父窗口
     var FRAME_ID = BOOT.frameId;
+    // 遮蔽 parent（2026-12，产品负责人定的；和 frame-stub.js 同一做法）：酒馆助手的脚本 iframe 和酒馆同源，卡里大量写
+    // window.parent.Mvu / window.parent.$ / window.parent.SillyTavern / parent.eventOn……沙箱里读真的 parent 只会拿到跨源错误。
+    // 把 window.parent（裸写的 parent 也是它）换成沙箱自己的 window：这些写法拿到的就是这里提供的同名东西；parent.document 是沙箱自己的文档。
+    // 不改变安全边界（没有 allow-same-origin）。桩自己和宿主通信只用上面抓住的 HOST，下面任何地方都不再读 window.parent。
+    // top 是 [LegacyUnforgeable]，换不了：window.top.X 照旧是跨源错误。直通模式不换（同源 iframe，parent 就是真的主页面，和酒馆里一样）。
+    if (BOOT.trusted !== true) { try { Object.defineProperty(W, 'parent', { get: function () { return W; }, set: function () {}, configurable: true, enumerable: true }); } catch (e) { /* 换不了就算了 */ } }
     var V = LIB.varOps;
     var applyOps = LIB.sync.applyOps;
     var hasOwn = Object.prototype.hasOwnProperty;
@@ -109,13 +118,25 @@ export function scriptStubMain(BOOT, LIB) {
     }
     function nameOf(sid) { return sid != null && SCRIPTS[sid] ? (SCRIPTS[sid].name || '(未命名)') : '某个脚本'; }
 
-    /** 从错误栈里认出是哪个脚本（栈里有它的 blob 地址）；认不出 → null */
+    /**
+     * 从错误栈里认出是哪个脚本（栈里有它的 blob 地址）；认不出 → null。
+     * 2026-12：只有一行「import 远程地址」的脚本（MVU 生态常见），远程模块里调 getScriptId / 抛错时栈里只有远程地址、没有 blob 地址——
+     * 宿主把每个脚本 import 的远程地址列在 boot 里（script-host.js bootScript 的 remote），这里按地址认回那个脚本。
+     * 同一个地址被两个脚本 import 时（浏览器只加载一次），算第一个脚本的
+     */
+    var REMOTE2ID = Object.create(null);
+    function sidFromUrl(u) {
+        u = String(u || '');
+        if (URL2ID[u] !== undefined) return URL2ID[u];
+        if (REMOTE2ID[u] !== undefined) return REMOTE2ID[u];
+        return null;
+    }
     function sidFromStack(stack) {
         var s = String(stack || '');
-        var re = /blob:[^\s)]+?(?=:\d+:\d+|\)|\s|$)/g, m;
+        var re = /(?:blob:|https?:\/\/)[^\s)]+?(?=:\d+:\d+|\)|\s|$)/g, m;
         while ((m = re.exec(s))) {
-            var u = m[0];
-            if (URL2ID[u] !== undefined) return URL2ID[u];
+            var hit = sidFromUrl(m[0]);
+            if (hit !== null) return hit;
         }
         return null;
     }
@@ -426,7 +447,8 @@ export function scriptStubMain(BOOT, LIB) {
             return;
         }
         var msg = e.message || (e.error ? toText(e.error) : 'Script error');
-        var sid = (e.filename && URL2ID[e.filename] !== undefined) ? URL2ID[e.filename]
+        // filename 是 blob 地址（脚本自己）或远程模块的地址（2026-12：远程模块求值抛错也认得到是哪个脚本，状态点如实变成「出错」）
+        var sid = (e.filename && sidFromUrl(e.filename) !== null) ? sidFromUrl(e.filename)
             : (sidFromStack(e.error && e.error.stack) ?? sidFromMessage(msg));
         var where = e.lineno ? '（第 ' + e.lineno + ' 行）' : '';
         log(sid, 'error', msg + where + hint(msg));
@@ -536,6 +558,26 @@ export function scriptStubMain(BOOT, LIB) {
         });
     }
 
+    /**
+     * 依次 await 每个监听器（2026-12，MVU 用）：酒馆的 eventSource.emit 是逐个 await 的，MVU 也是 `await eventEmit(...)` 等监听器跑完，
+     * 变量守卫 / MVU zod 靠「原地改参数对象」生效，必须等它们改完再往下算。一个监听器出错只记日志，后面的照跑（同酒馆）
+     */
+    function fireAwait(name, args) {
+        var list = (listeners.get(String(name)) || []).slice();
+        var i = 0;
+        function next() {
+            if (i >= list.length) return Promise.resolve();
+            var l = list[i++];
+            if (l.once) off(name, l.fn);
+            var fail = function (err) { log(l.sid ?? sidFromStack(err && err.stack), 'error', '事件 ' + name + ' 的监听器出错：' + toText(err) + hint(toText(err))); };
+            var r;
+            try { r = l.fn.apply(null, args); } catch (err) { fail(err); return next(); }
+            if (r && typeof r.then === 'function') return Promise.resolve(r).then(null, fail).then(next);
+            return next();
+        }
+        return next();
+    }
+
     // ───────── 宿主的消息 ─────────
 
     if (!TRUSTED) W.addEventListener('message', function (e) {
@@ -570,6 +612,8 @@ export function scriptStubMain(BOOT, LIB) {
             fire(String(d.name), Array.isArray(d.args) ? d.args : []);
         } else if (d.kind === 'release') {
             endDrag(true);
+        } else if (d.kind === 'mvuRun') {
+            mvuRun(d);
         } else if (d.kind === 'boot' && !booted) {
             bootData = d;
             maybeStart();
@@ -597,6 +641,13 @@ export function scriptStubMain(BOOT, LIB) {
         var hs = o.hide_state === 'hidden' || o.hide_state === 'unhidden' ? o.hide_state : 'all';
         return parseRange(range).map(function (i) {
             var m = M.chat[i];
+            if (o.include_swipes === true) {
+                // 酒馆助手的 ChatMessageSwiped（2026-12 补）：所有候选的正文。swipes_data 只有当前候选那一格是真的（副本里只带当前候选的楼层变量），别的格是 {}
+                var sw = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.slice() : [m.message];
+                var sid = Math.min(Math.max(0, m.swipe_id | 0), sw.length - 1);
+                return { message_id: i, name: m.name, role: m.role, is_hidden: m.is_hidden, swipe_id: sid, swipes: sw,
+                    swipes_data: sw.map(function (x, k) { return k === sid ? clone(m.data || {}) : {}; }), swipes_info: sw.map(function () { return {}; }) };
+            }
             return { message_id: i, name: m.name, role: m.role, is_hidden: m.is_hidden, message: m.message, data: clone(m.data || {}), extra: clone(m.extra || {}) };
         }).filter(function (m) { return (!role || m.role === role) && (hs === 'all' || m.is_hidden === (hs === 'hidden')); });
     }
@@ -878,15 +929,23 @@ export function scriptStubMain(BOOT, LIB) {
         return unimpl[name];
     }
 
+    function saveChat() { return Promise.resolve(); }
     function context() {
         fresh();
         var c = {
-            chat: M.chat.map(function (m) { return { name: m.name, is_user: m.role === 'user', is_system: m.is_hidden, mes: m.message, message_id: m.message_id, swipe_id: m.swipe_id, swipes: m.swipes.slice() }; }),
+            // variables：酒馆聊天数组里每楼的 variables（按候选的数组）。MVU 生态的代码会直接读 SillyTavern.chat[i].variables[swipe_id]；
+            // 副本里只有当前候选那一格（别的格是 {}），给的是副本里的对象本身（不拷贝，和酒馆一样是「活的」；改了只影响沙箱自己的副本）
+            chat: M.chat.map(function (m) {
+                var vars = []; for (var k = 0; k <= (m.swipe_id | 0); k++) vars.push(k === (m.swipe_id | 0) ? (m.data || {}) : {});
+                return { name: m.name, is_user: m.role === 'user', is_system: m.is_hidden, mes: m.message, message_id: m.message_id, swipe_id: m.swipe_id, swipes: m.swipes.slice(), variables: vars };
+            }),
             name1: M.ctx.name1, name2: M.ctx.name2, characterId: 0, chatId: M.ctx.chatId, groupId: null,
             characters: [{ name: M.ctx.name2, avatar: '', data: clone(M.card.raw && M.card.raw.data) }],
             chatMetadata: { variables: clone(M.vars.chat) },
             getCurrentChatId: function () { return M.ctx.chatId; },
             onlineStatus: 'connected',
+            // saveChat / saveChatConditional（2026-12）：Juttu 每次改动都自动存盘，没有「手动存一下聊天文件」；MVU 生态的脚本改完楼层会调它
+            saveChat: saveChat, saveChatConditional: saveChat,
         };
         return new Proxy(c, {
             get: function (t, p) {
@@ -937,9 +996,23 @@ export function scriptStubMain(BOOT, LIB) {
     };
     impl.waitGlobalInitialized = function (name) {
         name = String(name);
-        if (name in W) return Promise.resolve(W[name]);
-        return new Promise(function (resolve) { on(null, 'global_' + name + '_initialized', function () { resolve(W[name]); }, { once: true }); });
+        // 酒馆助手：等 'Mvu' 时还要等到第 0 楼或最近 10 楼里有 stat_data（global.ts waitMvu；waitUntil 默认最多 5 秒，超时也照常返回）
+        var after = function () { return name === 'Mvu' ? waitMvuData().then(function () { return W[name]; }) : W[name]; };
+        if (name in W) return Promise.resolve(after());
+        return new Promise(function (resolve) { on(null, 'global_' + name + '_initialized', function () { resolve(after()); }, { once: true }); });
     };
+    function hasMvuData() {
+        var ok = function (m) { return !!(m && m.data && typeof m.data === 'object' && m.data.stat_data !== undefined); };
+        if (ok(M.chat[0])) return true;
+        for (var i = Math.max(0, M.chat.length - 10); i < M.chat.length; i++) if (ok(M.chat[i])) return true;
+        return false;
+    }
+    function waitMvuData() {
+        return new Promise(function (resolve) {
+            var t0 = Date.now();
+            (function poll() { fresh(); if (hasMvuData() || Date.now() - t0 > 5000) resolve(); else setTimeout(poll, 100); })();
+        });
+    }
     impl.getAllEnabledScriptButtons = function () {
         var out = {};
         ORDER.forEach(function (id) {
@@ -975,6 +1048,100 @@ export function scriptStubMain(BOOT, LIB) {
     Object.keys(BOOT.unimplemented).forEach(function (name) { if (!(name in W)) define(name, unimplemented(name)); });
     define('TavernHelper', TavernHelper);
     define('SillyTavern', SillyTavern);
+
+    // ───────── MVU（2026-12 第二批；宿主一侧 ui/mvu-sync.js、ui/script-host.js requestMvu，纯逻辑 src/mvu.js）─────────
+    // 我们不跑 MVU 本体（卡里那条 import 由宿主去掉，见 mvu-detect.js），在这里给出它对外的全局 Mvu 和事件。
+    // 这张卡用 MVU（宿主 BOOT.mvu / boot.mvu）时 LIB.mvu 是内联进来的 mvu.js（mvuFactory，和宿主同一份代码）。
+    //   - Mvu 在任何脚本运行之前就挂好（真 MVU 是它的脚本加载完才 initializeGlobal；waitGlobalInitialized('Mvu') 的写法两边都能等到）。
+    //   - 宿主请求 {kind:'mvuRun'}：等全部脚本加载完（监听器都注册了）再算——宿主已经先算过一遍（没有监听器）、和回复一起落盘了，
+    //     这一遍带着卡脚本的监听器（依次 await，原地改参数生效），结果回给宿主盖上。出错 / 超时宿主保留自己那份。
+    //   op 'run'：[{messageId, swipeId, assistant, skip, text, processed, content}] 依次算，第 k 楼的结果是第 k+1 楼的起点；
+    //     assistant 楼算完发 BEFORE_MESSAGE_UPDATE({variables, message_id, swipe_id, message_content})，监听器改了 message_content 就带回去。
+    //   op 'init'：第 0 楼（开场白）初始化：先发 VARIABLE_INITIALIZED(data, 开场白下标)，再对开场白正文跑更新（MVU variable_init.ts 的顺序）。
+    var MVU = BOOT.mvu === true && LIB.mvu ? LIB.mvu : null;
+    var settleScripts = null;
+    var scriptsSettled = new Promise(function (r) { settleScripts = r; });   // 全部脚本加载完（成功或失败）后 resolve（maybeStart）
+    function mvuHooks() {
+        var H = {};
+        Object.keys(MVU.HOOK_EVENTS).forEach(function (k) { H[k] = function () { return fireAwait(MVU.HOOK_EVENTS[k], Array.prototype.slice.call(arguments)); }; });
+        return H;
+    }
+    function mvuRun(d) {
+        if (!MVU) { try { post({ kind: 'mvuDone', id: d.id, ok: false, error: '这个沙箱没有 MVU' }); } catch (e) { /* ignore */ } return; }
+        scriptsSettled.then(function () {
+            // 监听器常在 await waitGlobalInitialized('Mvu') 之后才注册：脚本都加载完之后再让一个宏任务，给它们的 await 链走完
+            return new Promise(function (r) { setTimeout(r, 50); });
+        }).then(function () {
+            var H = mvuHooks(), results = [];
+            if (d.op === 'init') {
+                var data = d.pre && typeof d.pre === 'object' ? d.pre : {};
+                return fireAwait(MVU.MVU_EVENTS.VARIABLE_INITIALIZED, [data, d.swipeId | 0]).then(function () {
+                    return MVU.updateVariablesAsync(String(d.text || ''), data, { macros: function () { return String(d.processed || ''); }, hooks: H });
+                }).then(function () { return [{ variables: data }]; });
+            }
+            var items = Array.isArray(d.items) ? d.items : [];
+            var base = d.base && typeof d.base === 'object' ? d.base : null;
+            var k = 0;
+            function step() {
+                if (k >= items.length || !base) return Promise.resolve(results);
+                var it = items[k++];
+                if (it.skip) { results.push(null); return step(); }
+                var vars = clone(base);
+                return MVU.updateVariablesAsync(String(it.text || ''), vars, { macros: function () { return String(it.processed || ''); }, hooks: H }).then(function () {
+                    if (!it.assistant) return null;
+                    var ctx = { variables: vars, message_id: it.messageId, swipe_id: it.swipeId | 0, message_content: String(it.content || '') };
+                    return fireAwait(MVU.MVU_EVENTS.BEFORE_MESSAGE_UPDATE, [ctx]).then(function () { return ctx.message_content !== it.content ? String(ctx.message_content) : null; });
+                }).then(function (content) {
+                    results.push(content === null ? { variables: vars } : { variables: vars, content: content });
+                    base = vars;
+                    return step();
+                });
+            }
+            return step();
+        }).then(function (results) {
+            post({ kind: 'mvuDone', id: d.id, ok: true, results: results });
+        }).then(null, function (err) {
+            log(null, 'warn', 'MVU 的变量更新（带脚本的监听器那一遍）出错了，用的是不带监听器算的结果：' + toText(err));
+            try { post({ kind: 'mvuDone', id: d.id, ok: false, error: toText(err) }); } catch (e) { /* ignore */ }
+        });
+    }
+    if (MVU) {
+        var isVWD = function (v) { return Array.isArray(v) && v.length === 2 && typeof v[1] === 'string'; };
+        var catData = function (data, category) { return !data ? undefined : category === 'display' ? data.display_data : category === 'delta' ? data.delta_data : data.stat_data; };
+        // MagVarUpdate src/function/global/index.ts createMvu 的成员。getMvuData / replaceMvuData 就是 getVariables / replaceVariables（不传 option = 聊天变量）
+        define('Mvu', Object.freeze({
+            events: MVU.MVU_EVENTS,
+            getMvuData: function (option) { return GLOBAL.getVariables(option); },
+            replaceMvuData: function (data, option) { GLOBAL.replaceVariables(data, option); return Promise.resolve(); },
+            // 在 old 的副本上跑一遍更新（会发 MVU 的事件、等监听器，同真 MVU），不写楼层。宏照 MVU 先替换（宿主算）
+            parseMessage: function (message, old) {
+                var result = clone(old && typeof old === 'object' ? old : {});
+                var text = String(message === undefined ? '' : message);
+                return rpc('substitudeMacros', [text], caller()).then(null, function () { return text; }).then(function (processed) {
+                    return MVU.updateVariablesAsync(text, result, { macros: function () { return String(processed); }, hooks: mvuHooks() });
+                }).then(function () { return result; });
+            },
+            getCurrentMvuData: function () { return impl.getCurrentMessageId(); },   // 已废弃；脚本里没有「当前楼」，和酒馆助手一样抛错
+            replaceCurrentMvuData: function () { return Promise.reject(new Error('replaceCurrentMvuData 只能在消息里的前端卡里用（已废弃的接口）')); },
+            reloadInitVar: function () { logOnce(caller(), 'unimplemented', 'Mvu.reloadInitVar：Juttu 不支持（已废弃的接口；初始值由 Juttu 在开场白 / 生成开始时自动读）'); return Promise.resolve(false); },
+            setMvuVariable: function (data, path, value) {
+                // 已废弃（MVU updateVariable）：按 set 的规矩改 data.stat_data（[值, "说明"] 只改第 0 项），不发事件
+                if (!data || typeof data !== 'object' || !data.stat_data || !MVU.hasPath(data.stat_data, path)) return Promise.resolve(false);
+                var old = MVU.getPath(data.stat_data, path);
+                if (isVWD(old)) old[0] = value; else MVU.setPath(data.stat_data, path, value);
+                return Promise.resolve(true);
+            },
+            getMvuVariable: function (data, path, o) {
+                o = o || {};
+                var v = MVU.getPath(catData(data, o.category), path);
+                if (v === undefined) v = o.default_value;
+                return isVWD(v) ? v[0] : v;
+            },
+            getRecordFromMvuData: function (data, category) { return catData(data, category); },
+            isDuringExtraAnalysis: function () { return false; },
+            invokeExtraModelWithStrategy: function () { logOnce(caller(), 'unimplemented', 'Mvu.invokeExtraModelWithStrategy：Juttu 不支持「额外模型解析」，返回 null'); return Promise.resolve(null); },
+        }));
+    }
     define('__VUE_PROD_DEVTOOLS__', false);
     define('__VUE_OPTIONS_API__', true);
     define('__VUE_PROD_HYDRATION_MISMATCH_DETAILS__', false);
@@ -1008,14 +1175,19 @@ export function scriptStubMain(BOOT, LIB) {
             if (SCRIPTS[id]) return;
             SCRIPTS[id] = { id: id, name: String(s.name || ''), info: String(s.info || ''), code: String(s.code || ''),
                 button: { enabled: !!(s.button && s.button.enabled !== false), buttons: cleanButtons((s.button && Array.isArray(s.button.buttons)) ? s.button.buttons : []) },
-                status: 'loading', api: null };
+                status: 'loading', api: null, skip: s.skip === true, note: typeof s.note === 'string' ? s.note.slice(0, 200) : '' };
             ORDER.push(id);
+            // 这个脚本 import 的远程地址 → 它（见 sidFromStack）；已经登记过的地址不改（算第一个脚本的）
+            (Array.isArray(s.remote) ? s.remote : []).forEach(function (u) { if (typeof u === 'string' && REMOTE2ID[u] === undefined) REMOTE2ID[u] = id; });
         });
         var left = ORDER.length;
-        var doneOne = function () { left--; if (left === 0) { appReadyFired = true; fire('app_ready', []); } };
-        if (!left) return;
+        var settle = settleScripts;
+        var doneOne = function () { left--; if (left === 0) { appReadyFired = true; fire('app_ready', []); settle(); } };
+        if (!left) { settle(); return; }
         ORDER.forEach(function (id) {
             var s = SCRIPTS[id];
+            // MVU 本体（宿主认出来、整个不跑的，script-host.js bootScript）：不加载，状态点显示「运行中：MVU：内置实现」
+            if (s.skip) { setStatus(id, 'running', s.note || 'MVU：内置实现'); doneOne(); return; }
             var skip = PREFIX_NAMES.filter(function (n) { return declared(s.code, n); });
             if (skip.length) log(id, 'warn', '脚本自己声明了 ' + skip.join('、') + '：这几个名字用的是全局版本（getScriptId 等按调用栈认是哪个脚本，认不出来时会报错）');
             var names = PREFIX_NAMES.filter(function (n) { return skip.indexOf(n) < 0; });
@@ -1026,7 +1198,7 @@ export function scriptStubMain(BOOT, LIB) {
             var el = document.createElement('script');
             el.type = 'module';
             el.setAttribute('data-script-id', id);
-            el.onload = function () { setStatus(id, 'running'); doneOne(); };
+            el.onload = function () { setStatus(id, 'running', s.note); doneOne(); };
             el.onerror = function () { doneOne(); };   // 原因由上面的 error 监听（捕获阶段）记
             el.src = url;
             document.head.appendChild(el);
@@ -1130,6 +1302,8 @@ export const COMPAT_VERSIONS = Object.freeze({ helper: '4.12.2', tavern: '1.19.0
 
 /** 脚本的库：和前端卡同一批本地文件，去掉 Tailwind（酒馆助手的脚本 iframe 也不带它），lodash 总是带（酒馆助手给脚本的 _ 是父页面的 lodash） */
 const SCRIPT_LIBS = ['fontawesome', 'jquery', 'lodash', 'vue'];
+/** 按需加的（2026-12）：脚本代码里用到才加 */
+const SCRIPT_EXTRA_LIBS = ['zod', 'yaml', 'klona'];
 
 /**
  * 沙箱的 srcdoc（纯函数，Node 里可测）。只有桩和库，【没有】脚本代码——代码在 boot 消息里，用 Blob URL 加载（见 script-stub.js 文件头）。
@@ -1137,13 +1311,22 @@ const SCRIPT_LIBS = ['fontawesome', 'jquery', 'lodash', 'vue'];
  * 不放 jQuery / Font Awesome 的标签（Font Awesome 由宿主挂到主页面的 <head>，脚本画的图标在主页面上），也不要覆盖层那段透明样式（iframe 是隐藏的）。
  * @param {{frameId: string, assetBase?: string, colorScheme?: string, trusted?: boolean, jqueryUrl?: string}} opts
  */
-export function buildScriptSrcdoc({ frameId, assetBase, colorScheme = 'light', trusted = false, jqueryUrl = '' }) {
+export function buildScriptSrcdoc({ frameId, assetBase, colorScheme = 'light', trusted = false, jqueryUrl = '', mvu = false, libCode = '' }) {
     const boot = { frameId: String(frameId), unimplemented: SCRIPT_UNIMPLEMENTED, versions: COMPAT_VERSIONS, tavernEvents: TAVERN_EVENTS, storageLimit: STORAGE_LIMIT };
     if (trusted === true) { boot.trusted = true; boot.jqueryUrl = String(jqueryUrl); }
+    if (mvu === true) boot.mvu = true;
     const scheme = colorScheme === 'dark' ? 'dark' : 'light';
-    const lib = `{varOps: (${varOpsFactory.toString()})(), sync: (${chatSyncFactory.toString()})()}`;
+    // 这张卡用 MVU：把 mvu.js / mvu-formats.js 的自包含工厂内联进来（约 80 KB；只有用 MVU 的卡的沙箱才带），沙箱里的更新流程和宿主同一份代码
+    const mvuLib = mvu === true ? `, mvu: (${mvuFactory.toString()})((${mvuFormatsFactory.toString()})())` : '';
+    const lib = `{varOps: (${varOpsFactory.toString()})(), sync: (${chatSyncFactory.toString()})()${mvuLib}}`;
     const stub = `<script data-smalltalk-script-stub>(${scriptStubMain.toString()})(${embedJson(boot)}, ${lib});</script>`;
-    const libs = SCRIPT_LIBS.filter(n => trusted !== true || (n !== 'jquery' && n !== 'fontawesome'))
+    // z / YAML / klona：只在这张卡启用的脚本代码里看起来用到时才加（render.js FRAME_LIBS 的 when，规则在 mvu-detect.js LIB_WHEN）
+    // 只要有任何（不是 MVU 本体的）远程 import，三个都加（2026-12 复核）：远程模块里用全局 YAML / klona / z 时，它的代码不在卡里、看不出来；
+    // 脚本沙箱每张卡只有一个，多背几百 KB 可以接受。前端卡 iframe 仍只按自己的代码判断
+    const code = String(libCode ?? '');
+    const anyRemote = remoteImports(code).some(x => !isMvuUrl(x.url));
+    const extra = FRAME_LIBS.filter(l => SCRIPT_EXTRA_LIBS.includes(l.name) && (anyRemote || (l.when instanceof RegExp && l.when.test(code)))).map(l => l.name);
+    const libs = [...SCRIPT_LIBS, ...extra].filter(n => trusted !== true || (n !== 'jquery' && n !== 'fontawesome'))
         .map(n => FRAME_LIBS.find(l => l.name === n)).filter(Boolean)
         .map(l => (assetBase === undefined ? frameLibTag(l) : frameLibTag(l, assetBase))).join('\n');
     if (trusted === true) {
