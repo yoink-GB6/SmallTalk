@@ -119,6 +119,8 @@ function refresh() {
 /** 量 .ph-grid 的内容区，算格子；列数 / 行数变了才重排 */
 function measure() {
     if (!grid) return;
+    // 桌面被收起 / 切走（量出来是 0）时手指还「按着」= 这次手势的 pointerup 多半不会来了（手机收起、切到别的应用、后退键）：收尾，别留着拿起的图标
+    if ((drag || press) && !grid.clientWidth) abortGesture();
     if (drag || press) { sizePending = true; return; }
     const cs = getComputedStyle(grid);
     const w = grid.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
@@ -198,6 +200,17 @@ function listen(on) {
     f('pointercancel', onUp);
 }
 
+/**
+ * 不管手势是怎么断的（pointerup / pointercancel 没来：页面失焦、切到别的标签页 / 应用、手机被收起、被新的按下顶掉），都走这一个收尾；可重复调用。
+ * 没到长按 = 当普通点按放掉；已经拿起 = 图标回原位（不存）。window 上的 pointermove / up / cancel 监听、grid 的拖动 class、目标格元素、
+ * 图标的 transform 都在这里还原——这些残留是「拖动之后别处点不动」那类问题的第一嫌疑，所以收尾只留这一条路。
+ */
+function abortGesture() {
+    if (drag) finishDrag(visible);
+    else if (press) cancelPress();
+    swallowClick = false;   // 没有 click 要吞了（手势断了，不会再有这次按压的 click）
+}
+
 function cancelPress() {
     if (!press) return;
     clearTimeout(press.timer);
@@ -241,8 +254,9 @@ function finishDrag(nextVisible) {
 function onDown(e) {
     const tile = e.target.closest?.('.ph-tile');
     swallowClick = false;
-    if (!tile || !grid.contains(tile) || !e.isPrimary || drag || press) return;
+    if (!tile || !grid.contains(tile) || !e.isPrimary) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (drag || press) abortGesture();   // 又来了一个主指针的按下 = 上一次的 pointerup 丢了（真机上被系统打断时会这样）：先收尾再开始新的，不然桌面永远卡在「拖动中」
     press = { id: tile.dataset.app, tile, pid: e.pointerId, x: e.clientX, y: e.clientY, timer: setTimeout(startDrag, LONG_MS) };
     listen(true);
 }
@@ -265,6 +279,9 @@ export function initDesk(gridEl, ids) {
     grid.addEventListener('click', e => { if (swallowClick) { e.preventDefault(); e.stopPropagation(); swallowClick = false; } }, true);
     grid.addEventListener('contextmenu', e => { if (e.target.closest?.('.ph-tile')) e.preventDefault(); });
     grid.addEventListener('dragstart', e => e.preventDefault());
+    // 手势被系统打断时 pointerup / pointercancel 不一定会来（切到别的应用、下拉通知栏、页面失焦）：这两条兜底，走同一个收尾
+    addEventListener('blur', abortGesture);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) abortGesture(); });
     new MutationObserver(() => show(drag ? drag.preview : visible)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 }
 
