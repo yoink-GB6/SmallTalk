@@ -1,6 +1,23 @@
 /* 启动遮盖（index.html 的内联脚本打属性，phone.js openPhoneAtBoot 去掉）：手机自动打开之前不让人先看到没有手机的 RP 界面。
    用 body::before 铺一层页面底色（各主题的 --bg 自己会变）；pointer-events 不拦，就算兜底超时前被点到也不会卡死 */
 html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-index: 2147483000; background: var(--bg); pointer-events: none; }
+/* 欢迎页（index.html 的内联脚本在字体到了之后打 data-boot-splash）：遮盖上写一行手写体「Hyvä juttu.」（Great Vibes，vendor/great-vibes，SIL OFL 1.1；字体由 index.html 的 FontFace 取）。
+   body::after 缩成文字那么大再居中（inset:0 + margin:auto + max-content），clip-path 才是从文字左边写到右边。颜色跟主题变量走。
+   撤遮盖时 phone.js 先打 data-boot-fade，底色和字一起淡出 .35s 再去掉 data-boot-cover */
+html[data-boot-cover][data-boot-splash] body::after {
+  content: "Hyvä juttu."; position: fixed; inset: 0; margin: auto; width: max-content; height: fit-content; z-index: 2147483000; pointer-events: none;
+  font-family: "Juttu Splash", "Segoe Script", "Brush Script MT", "Snell Roundhand", cursive;
+  font-size: clamp(48px, 13vw, 92px); line-height: 1.3; padding: 0 .3em; white-space: nowrap;
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
+  clip-path: inset(0 100% 0 0); transform: translateY(6px);
+  animation: boot-splash-write .9s cubic-bezier(.4, .1, .3, 1) .05s forwards;
+}
+@keyframes boot-splash-write { to { clip-path: inset(0 -10% 0 0); transform: none; } }
+html[data-boot-cover][data-boot-fade] body::before, html[data-boot-cover][data-boot-fade] body::after { opacity: 0; transition: opacity .35s ease; }
+@media (prefers-reduced-motion: reduce) {
+  html[data-boot-cover][data-boot-splash] body::after { animation: none; clip-path: none; transform: none; }
+  html[data-boot-cover][data-boot-fade] body::before, html[data-boot-cover][data-boot-fade] body::after { transition: none; }
+}
 /* ═══════════════════════════════════════════════════════════════════════════
    主题与变量
    一套主题 = 覆盖下面这些变量；布局规则（网格、flex、宽度、间距、排版用的 gap / margin）不随主题变。

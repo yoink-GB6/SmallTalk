@@ -38,6 +38,22 @@ button:disabled{opacity:.55;cursor:default}
 .strength{font-size:12px;color:var(--dim);margin:-4px 0 8px;min-height:1.2em}
 .strength.weak{color:var(--bad)}
 .dest{font-size:12px;color:var(--dim);margin:0 0 6px;word-break:break-all}
+.bare{padding:4px}
+.bare .msg:empty{display:none}
+.pwrow{position:relative}
+.pwrow input{height:46px;padding:0 50px 0 16px;border-radius:999px;background:color-mix(in srgb,var(--panel) 82%,transparent);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.pwrow input:disabled{opacity:.7}
+button.go{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:34px;height:34px;min-height:0;padding:0;border-radius:50%;
+  display:grid;place-items:center;background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+button.go svg{width:18px;height:18px;display:block}
+button.go.spin{opacity:1}
+button.go.spin svg{display:none}
+button.go.spin::after{content:"";width:16px;height:16px;box-sizing:border-box;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:vspin .8s linear infinite}
+@keyframes vspin{to{transform:rotate(360deg)}}
+.shake{animation:vshake .42s}
+@keyframes vshake{0%,100%{transform:translateX(0)}20%{transform:translateX(-9px)}40%{transform:translateX(8px)}60%{transform:translateX(-6px)}80%{transform:translateX(4px)}}
+@media (prefers-reduced-motion:reduce){.shake{animation:none}button.go.spin::after{animation-duration:2.4s}}
 `;
 
 /** 主题变量名 → CSS 变量名（vault-protocol.js THEME_VAR_NAMES 里的那几个） */
@@ -83,6 +99,15 @@ export function createVaultUi(doc, { onSize = () => {}, onBusy = () => {} } = {}
     for (const c of kids) if (c) n.append(c);
     return n;
   }
+  /** 小图标（SVG 用 createElementNS 拼，同样不用 innerHTML）。现在只有密码页的箭头 */
+  const ICONS = { arrow: ['M5 12h13', 'M13 6l6 6-6 6'] };
+  function icon(name) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(NS, 'svg');
+    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
+    for (const d of ICONS[name] ?? []) { const p = doc.createElementNS(NS, 'path'); p.setAttribute('d', d); svg.append(p); }
+    return svg;
+  }
   const field = (label, input) => el('label', {}, el('span', { text: label }), input);
   const pwInput = (fk, autocomplete = 'off') => el('input', { type: 'password', 'data-fk': fk, autocomplete, spellcheck: 'false', autocapitalize: 'off' });
   const textInput = (fk, value = '', placeholder = '') => {
@@ -94,14 +119,28 @@ export function createVaultUi(doc, { onSize = () => {}, onBusy = () => {} } = {}
 
   /** 各个界面：返回 {body: Node[], values(), first, buttons: [{text, action, kind}], busyText(action), clearOnError?} */
   const SCREENS = {
+    // 密码页（2026-12-12 改成像真手机）：主页面在锁屏上被点了一下才让我们画这个，盖在它那层压暗的密码页正中。
+    // 只有一个密码框 + 框右端的箭头按钮（回车也提交），没有任何文字：标题、说明、「解锁」字样、忙碌文字都不要。
+    // 「跳过」「忘了密码？」是主页面画的（不碰密码）。算密钥时框禁用、箭头变转圈；密码错 = 框抖一下、清空，不出字；别的错照常出文字。
     unlock() {
       const pw = pwInput('vault-pw', 'current-password');
+      pw.setAttribute('aria-label', '密码');
+      const row = el('div', { class: 'pwrow' }, pw);
       return {
-        body: [el('h2', { text: '输入密码解锁 key' }), pw],
-        foot: el('p', { class: 'dim', text: 'Juttu 只在打开页面时的锁屏上问这个密码；用着用着弹出来要密码的一定是假的。' }),
+        bare: true, autofocus: true,
+        body: [row],
         values: () => ({ pw: pw.value }), first: pw, clearOnError: [pw],
-        buttons: [{ text: '跳过', action: 'skip', kind: 'link grow', fk: 'vault-skip' }, { text: '解锁', action: 'ok', kind: 'primary', fk: 'vault-unlock' }],
-        busy: { ok: '正在解锁…（慢的手机上要一两秒）' },
+        buttons: [{ action: 'ok', kind: 'go', fk: 'vault-unlock', icon: 'arrow', label: '解锁', into: row }],
+        setBusy: (b, btns) => { pw.disabled = b; for (const x of btns) x.classList.toggle('spin', b); },
+        onError: (r) => {
+          if (r.code !== 'wrong-password') return false;
+          pw.value = '';
+          pw.classList.remove('shake');
+          void pw.offsetWidth;   // 重新触发动画
+          pw.classList.add('shake');
+          pw.focus();
+          return true;
+        },
         wipe: () => { pw.value = ''; },
       };
     },
@@ -225,26 +264,40 @@ export function createVaultUi(doc, { onSize = () => {}, onBusy = () => {} } = {}
       const me = { resolve, wipe: s.wipe };
       current = me;
       let busy = false;
-      const btns = s.buttons.map((b) => el('button', { type: 'button', class: b.kind || '', 'data-fk': b.fk, text: b.text, onclick: () => act(b.action) }));
+      // 按钮：一般是文字按钮排在底下一行；b.into 给了就塞进那个元素（密码页的箭头在输入框里），b.icon 是图标按钮（无文字，label 只给读屏）
+      const btns = s.buttons.map((b) => {
+        const n = el('button', { type: 'button', class: b.kind || '', 'data-fk': b.fk, text: b.icon ? null : b.text, 'aria-label': b.icon ? b.label : null, onclick: () => act(b.action) });
+        if (b.icon) n.append(icon(b.icon));
+        return n;
+      });
+      const rowBtns = btns.filter((n, i) => !s.buttons[i].into);
+      s.buttons.forEach((b, i) => { if (b.into) b.into.append(btns[i]); });
       const okAction = s.buttons.some((b) => b.action === 'ok') ? 'ok' : null;
-      const form = el('form', { class: 'box', 'data-fk': `vault-form-${screen}`, novalidate: true }, ...s.body, msg, el('div', { class: 'row' }, ...btns), s.foot || null);
+      const form = el('form', { class: s.bare ? 'bare' : 'box', 'data-fk': `vault-form-${screen}`, novalidate: true }, ...s.body, msg,
+        rowBtns.length ? el('div', { class: 'row' }, ...rowBtns) : null, s.foot || null);
       form.addEventListener('submit', (e) => { e.preventDefault(); if (okAction) act(okAction); });   // 回车 = 确定 / 解锁
       root.replaceChildren(form);
       root.hidden = false;
       report();
-      // 电脑上把焦点放进第一个框；触屏上不放（会直接弹出键盘挡住锁屏）
-      try { if (s.first && doc.defaultView.matchMedia('(pointer: fine)').matches) s.first.focus(); } catch { /* ignore */ }
+      // 电脑上把焦点放进第一个框；触屏上不放（会直接弹出键盘挡住锁屏）。
+      // 密码页（autofocus）例外：它是用户点了锁屏才弹出来的，就是要输密码，触屏上也放（主页面点的那一下已经把焦点给了这个 iframe）
+      try { if (s.first && (s.autofocus || doc.defaultView.matchMedia('(pointer: fine)').matches)) s.first.focus(); } catch { /* ignore */ }
 
       async function act(action) {
         if (current !== me || busy) return;
         busy = true;
+        // 先取值再禁用（禁用的输入框值还在，只是保险起见）
+        const values = action === 'cancel' || action === 'skip' ? {} : s.values();
         btns.forEach((b) => { b.disabled = true; });
+        try { s.setBusy?.(true, btns); } catch { /* ignore */ }
         if (s.busy?.[action]) setMsg(s.busy[action]);
+        else if (s.bare) setMsg('');
         let r;
-        try { r = await submit(action === 'cancel' || action === 'skip' ? {} : s.values(), action); } catch (e) { r = { error: String((e && e.message) || e) }; }
+        try { r = await submit(values, action); } catch (e) { r = { error: String((e && e.message) || e) }; }
         if (current !== me) return;   // 等的时候被 cancel 了
         busy = false;
         btns.forEach((b) => { b.disabled = false; });
+        try { s.setBusy?.(false, btns); } catch { /* ignore */ }
         if (r && 'done' in r) {
           current = null;
           try { s.wipe?.(); } catch { /* ignore */ }
@@ -252,7 +305,8 @@ export function createVaultUi(doc, { onSize = () => {}, onBusy = () => {} } = {}
           resolve(r.done);
           return;
         }
-        if (r?.error) { for (const i of s.clearOnError ?? []) i.value = ''; setMsg(r.error, 'bad'); (s.clearOnError?.[0])?.focus?.(); }
+        if (r?.error && s.onError?.(r)) { /* 界面自己处理了（密码页：密码错 = 抖一下、清空，不出字） */ }
+        else if (r?.error) { for (const i of s.clearOnError ?? []) i.value = ''; setMsg(r.error, 'bad'); (s.clearOnError?.[0])?.focus?.(); }
         else setMsg(r?.info ?? '', r?.info ? 'ok' : '');
       }
     });

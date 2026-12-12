@@ -47,7 +47,7 @@ import { THEMES } from '../themes.js';
 
 const OWN_CLASSES = new Set(['panel-collapsed', 'drawer-open', 'pwa-has-update']);
 const DECO_ATTRS = THEMES.flatMap(t => [t.decoPick?.fitAttr, t.decoPick?.posAttr, t.decoPick?.rawAttr]).filter(x => typeof x === 'string');
-const OWN_ATTRS = new Set(['data-theme', 'data-hide-floor', 'data-vault-locked', 'data-boot-cover', ...DECO_ATTRS]);
+const OWN_ATTRS = new Set(['data-theme', 'data-hide-floor', 'data-vault-locked', 'data-boot-cover', 'data-boot-splash', 'data-boot-fade', ...DECO_ATTRS]);
 const OWN_PROPS = new Set(['--topbar-h', ...THEMES.map(t => t.decoPick?.cssVar).filter(Boolean)]);
 /** 留给脚本的空位（index.html 里的空容器，酒馆页面上同名的元素）：我们自己从来不往里放东西 */
 export const SLOT_IDS = ['leftSendForm', 'rightSendForm', 'bg1'];

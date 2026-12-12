@@ -3285,7 +3285,7 @@ export {};
 //   明文模式（默认，没设密码）：和以前一模一样——key 明文存在 'endpoints' / 'imgsearch'，页面直连，不建保险箱 iframe。第 ① 阶段的试验开关 smalltalk.vault 已删除。
 //   保险箱模式（存储里有 'vault' 键）：key 只以密文落盘；主页面存储里没有任何明文 key（唯一例外：迁移做到一半的「明文 + 密文并存」过渡态，
 //     下次锁屏解锁时补完；这期间保险箱模式下一切改接口的操作都被拒——llm-vault.js mustEdit / commit、MIGRATION_PENDING）；带 key 的请求由保险箱 iframe 代发（llm.js direct() → llm-vault.js）。
-//   解锁过渡页：保险箱 → 主页面另有一种没有 id 的消息 {type: 'vault-ui-busy', busy: true | false | 'done'}（开始 / 没成 / 成了算密钥推导），主页面据此画「Hyvä juttu.」（ui/vault-boot.js showSplash，data-fk="vault-splash"）。
+//   解锁过渡页：保险箱 → 主页面另有一种没有 id 的消息 {type: 'vault-ui-busy', busy: true | false | 'done'}（开始 / 没成 / 成了算密钥推导），主页面据此在算的时候禁用密码页上的「跳过」「忘了密码？」、数连着没成几次（ui/vault-boot.js）；转圈画在保险箱自己的密码框里。原来主页面那行「解锁中…」（data-fk="vault-busy"）2026-12-12 删了。手写体「Hyvä juttu.」欢迎页（2026-12-12 起）不在解锁之后，而是画在页面一打开的启动遮盖上（index.html 内联脚本打 data-boot-splash，style.css body::after，phone.js liftBootCover 保证最短停留 1 秒再淡出）。
 //
 // 存储键：
 //   'vault'      VaultBlob（src/vault/keyring.js）= {format: 'smalltalk-vault', version: 1, vaultId: 16 字节 b64, updatedAt: ISO,
@@ -3301,7 +3301,11 @@ export {};
 //
 // 启动顺序（app.js；ui/vault-boot.js）：decideVaultBoot（initArchive 之前：读 'vault' 和待办；要走保险箱就关闸门 src/vault-state.js closeGate）
 //   → initArchive、建界面 → runVaultBoot：手机钉在锁屏（phone.js holdVaultLock，测试开关也不管），html[data-vault-locked] 盖住整页（宽屏手机居中），
-//   建保险箱、握手 → 保险箱在锁屏占位上画密码框（解锁 / 跳过 / 忘了密码？）→ 解锁后顺带做锁屏上才能做的事（设密码迁移、改密码、不再加密、补完做到一半的迁移）
+//   建保险箱、握手 → 锁屏看着和平时一样（时钟 + 指纹，html[data-vault-tap]）；点一下锁屏（phone.js holdVaultLock 的 onTap）→ 盖一层密码页
+//   （.ph-vault-page：压暗模糊的锁屏，正中占位里保险箱画的密码框 + 框右端箭头，回车也提交；左下「跳过」、右下「忘了密码？」是主页面画的，
+//   后者这次页面加载里连着没成 3 次——数 vault-ui-busy 的 busy:false——才出现；两者都走 hideUi，没有新消息类型；除此之外没有任何文字；
+//   密码错 = 框抖一下、清空、不出字，别的错照常出字；算密钥时框禁用、箭头转圈）→ 解锁后顺带做锁屏上才能做的事（设密码迁移、改密码、不再加密、补完做到一半的迁移；
+//   这些表单和设密码一样摆在时钟下面的占位上）
 //   → seal（封存）→ 开闸门 → renderAll。闸门关着时：render.js createFrame / upgradePre 不建楼层前端卡（留占位，开门时补），script-host.js wanted 返回 'locked'（沙箱和直通模式都不建）。
 //   这保证握手（只认第一次 hello）和收密码时页面上只有我们自己的代码。封存后保险箱拒绝 unlock / setup / importPlain / changePassword / disable。
 //   跳过 = vaultInfo.unlocked 为假：要 key 的请求报 VAULT_LOCKED_TEXT（「还没解锁 key：刷新页面……」）；自动请求在落盘计数之前被挡（phone-gen.js modelProblem、memory.js memoryRefStatus 问 vaultLocked）。

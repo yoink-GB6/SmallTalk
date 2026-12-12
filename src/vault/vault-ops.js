@@ -206,14 +206,15 @@ export function createVaultServer({ port, ui = NO_UI, fetchFn = (...a) => global
     const why = blobProblem(args.blob);
     if (why) throw vaultErr('保险箱的密文坏了：' + why, 'corrupt');
     return ask('unlock', {}, async (v, action, live) => {
-      if (action === 'skip') return { done: { result: 'skipped' } };
+      if (action === 'skip') return { done: { result: 'skipped' } };   // 2026-12-12 起密码页上的「跳过」画在主页面（走 hideUi → cancelled），界面里没有这个按钮了；留着不碍事
       if (state !== 'ready' || !live()) return { done: { result: 'cancelled' } };   // 等密码的时候被封存了（主页面那边出了别的事）
       busy(true);   // 主页面据此盖上过渡页（只是一个「在算」的信号，不带任何东西）
       let r;
       try { r = await unlockWithPassword(args.blob, String(v.pw ?? '')); }
       catch (e) {
         busy(false);
-        return { error: e && e.code === 'wrong-password' ? '密码不对，再试一次' : String((e && e.message) || e) };
+        // code 只给保险箱自己的界面用（vault-ui.js：密码错 = 输入框抖一下、清空，不出字；别的错照常显示文字），不出保险箱
+        return e && e.code === 'wrong-password' ? { error: '密码不对，再试一次', code: 'wrong-password' } : { error: String((e && e.message) || e) };
       }
       // 算的这一两秒里界面可能已经被取消（「忘了密码？→ 跳过」）、甚至已经封存：那就把解出来的 DEK 丢掉，什么都不改
       if (!live() || state !== 'ready') { r.dek.fill(0); busy(false); return { done: { result: 'cancelled' } }; }

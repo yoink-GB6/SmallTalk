@@ -95,7 +95,8 @@ const appBadges = new Set();           // 自己报了「有新东西」的应�
 let unread = 0;                        // Chat 里的未读总数（phone-store.js unreadTotal；桌面 Chat 图标上的数字、顶栏图标的红点）
 let refreshNav = null;                 // nav-history.js 给的 refresh（initPhone 里登记）
 const appLayers = new Map();           // 应用 id → 它自己的下一级层（onAppLayers）
-let vaultHold = false;                 // 保险箱锁屏（holdVaultLock）：手机钉在锁屏上，打开别的 / 收起 / 跳转 / 假指纹都不生效
+let vaultHold = false;                 // 保险箱锁屏（holdVaultLock）：手机钉在锁屏上，打开别的 / 收起 / 跳转都不生效；点锁屏 = 告诉 vault-boot（弹密码页）
+let vaultTap = null;                   // holdVaultLock 的 onTap
 
 /**
  * 登记某个应用内部的下一级层（后退键用）：fn 返回 [{id, close}]，从下到上；close 应当就是那一级现有「返回」按钮的处理函数。
@@ -475,9 +476,29 @@ function openFromHome(id) {
 const TEST_NO_BOOT_COOKIE = 'smalltalk_test_phone_closed=1';
 const testNoBoot = () => { try { return document.cookie.split(/;\s*/).includes(TEST_NO_BOOT_COOKIE); } catch { return false; } };
 
+/**
+ * 撤启动遮盖（含欢迎页）。欢迎页开始写了（index.html 打了 data-boot-splash，值是开始写的时刻）→ 从那时起至少停留 1 秒（让 0.9 秒的书写动画写完），
+ * 然后打 data-boot-fade 淡出 .35 秒，最后才去掉 data-boot-cover；没开始写（字体没到 / 没有遮盖）→ 立刻撤。
+ * 遮盖不拦点击（pointer-events:none），延后撤不影响操作；#boot-fail 的 MutationObserver 看的是 data-boot-cover 最终被去掉。
+ */
+const SPLASH_MIN_MS = 1000, SPLASH_FADE_MS = 350;
+let lifting = false;
+function liftBootCover() {
+    const d = document.documentElement;
+    const clear = () => { d.removeAttribute('data-boot-cover'); d.removeAttribute('data-boot-splash'); d.removeAttribute('data-boot-fade'); };
+    const at = Number(d.getAttribute('data-boot-splash'));
+    if (!d.hasAttribute('data-boot-cover') || !at) { clear(); return; }
+    if (lifting) return;
+    lifting = true;
+    setTimeout(() => {
+        d.setAttribute('data-boot-fade', '');
+        setTimeout(() => { lifting = false; clear(); }, SPLASH_FADE_MS);
+    }, Math.max(0, SPLASH_MIN_MS - (performance.now() - at)));
+}
+
 /** app.js 启动画完页面后调一次：打开手机、停在锁屏（测试开关见上） */
 export function openPhoneAtBoot() {
-    const lift = () => document.documentElement.removeAttribute('data-boot-cover');   // 启动遮盖（index.html / style.css）
+    const lift = liftBootCover;   // 启动遮盖（index.html / style.css）
     let opened = false;
     try {
         // 离开开着「应用全局美化」的卡后自动刷新的那次加载（page-guard.js takeReloadLanding）：用户刚才在 RP 里选好了存档，不停在锁屏、直接是那个存档。
@@ -501,17 +522,21 @@ export function openPhoneAtBoot() {
 }
 
 // ── 保险箱锁屏（2026-12-11 第 ② 阶段；ui/vault-boot.js 用；types.js「保险箱」）──
-// 用户给 key 设了密码时，打开 / 刷新页面先停在这个锁屏上：时钟下面一块占位，保险箱的密码框（在保险箱自己的 iframe 里）盖在占位上；
-// 解锁或跳过之前手机钉在锁屏上——收起、点图标、跳转、Esc、假指纹都不生效（宽屏时页面其余部分被 html[data-vault-locked] 盖住，phone.css）。
+// 用户给 key 设了密码时，打开 / 刷新页面先停在这个锁屏上。2026-12-12 起锁屏看着和平时一模一样（时钟 + 指纹）：
+// 点一下锁屏（指纹或空白处）→ 调 onTap，vault-boot.js 在锁屏上盖一层「密码页」，保险箱的密码框（在保险箱自己的 iframe 里）盖在密码页正中。
+// 时钟下面还有一块占位：设密码 / 改密码 / 不再加密的表单、保险箱起不来之类的提示照旧摆在那里。
+// 解锁或跳过之前手机钉在锁屏上——收起、点图标、跳转、Esc 都不生效（宽屏时页面其余部分被 html[data-vault-locked] 盖住，phone.css）。
 // 明文模式下这几个函数从不被调用，锁屏和以前一模一样。
 
 /**
  * 钉住锁屏、在时钟下面放一块占位并返回它（调用方把保险箱的界面盖上去）。手机没开就打开（不管测试开关）。
+ * @param {() => void} [onTap]  锁屏被点了一下（指纹，或锁屏上不是按钮的地方）；在点击事件里同步调用
  * @returns {HTMLElement|null}
  */
-export function holdVaultLock() {
+export function holdVaultLock(onTap) {
     if (!root) return null;
     vaultHold = true;
+    vaultTap = onTap ?? null;
     unlocked = false;
     root.setAttribute('data-vault-lock', '');
     if (!open) openPhoneAtBoot(); else showView('lock');
@@ -528,6 +553,7 @@ export function holdVaultLock() {
 export function releaseVaultLock() {
     if (!root || !vaultHold) return;
     vaultHold = false;
+    vaultTap = null;
     root.removeAttribute('data-vault-lock');
     root.querySelector('.ph-vault-slot')?.remove();
     unlocked = true;
@@ -593,7 +619,14 @@ function buildLock(extra) {
         h('span', { class: 'ph-finger-ring' }), icon('fingerprint'));
     extra.lockTime = h('div', { class: 'ph-lock-time' });
     extra.lockDate = h('div', { class: 'ph-lock-date' });
-    return h('section', { class: 'ph-view ph-lock', 'data-view': 'lock' },
+    // 保险箱锁屏：点指纹或锁屏空白处 = 弹密码页（vaultTap）。指纹自己的 unlock() 在 vaultHold 时什么都不做，点击冒泡到这里统一处理；
+    // 别的按钮（正在放歌的那一条）、保险箱的提示 / 占位 / 密码页里点了不算
+    const onLockClick = e => {
+        if (!vaultHold || !vaultTap) return;
+        if (e.target.closest?.('button:not(.ph-finger), a, input, audio, .ph-vault-note, .ph-vault-slot, .ph-vault-page')) return;
+        try { vaultTap(); } catch (err) { console.error(err); }
+    };
+    return h('section', { class: 'ph-view ph-lock', 'data-view': 'lock', onclick: onLockClick },
         h('div', { class: 'ph-lock-clock' }, extra.lockTime, extra.lockDate),
         createNowBar({ where: 'lock' }),     // 正在放歌时才出现（music/now-bar.js）
         h('div', { class: 'ph-lock-foot' }, finger));   // 不写提示文字，只留指纹图标（aria-label 给读屏用）

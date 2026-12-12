@@ -2161,41 +2161,35 @@ html[data-vault-locked] body::after { content: ""; position: fixed; inset: 0; z-
 @media (min-width: 901px) {
   html[data-vault-locked] #phone { left: 50% !important; top: 50% !important; transform: translate(-50%, -50%); }
 }
-#phone[data-vault-lock] .ph-finger { display: none; }   /* 假指纹在保险箱锁屏上不出现（点它也不会解锁，phone.js unlock） */
+/* 指纹：等着被点一下（弹密码页）时照常显示，锁屏看着和平时一样；设密码 / 出提示 / 改密码表单时不显示（vault-boot.js tapLook） */
+html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
+/* 密码页（2026-12-12）：点一下锁屏后盖住整块锁屏的一层——锁屏壁纸压暗 + 模糊；正中是保险箱的密码框占位，左下「跳过」、右下「忘了密码？」。
+   除此之外没有任何文字（标题、说明、「解锁中…」都不要）。状态栏（z-index 3，在 .ph-views 之上）照常露在上面 */
+#phone .ph-vault-page {
+  position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: var(--ph-status-h) 0 0; box-sizing: border-box;
+  background: color-mix(in srgb, var(--bg) 45%, rgb(0 0 0 / .35));
+  -webkit-backdrop-filter: blur(18px) saturate(1.1); backdrop-filter: blur(18px) saturate(1.1);
+  animation: ph-vault-page-in .18s ease-out;
+}
+#phone .ph-vault-page[hidden] { display: none; }
+@keyframes ph-vault-page-in { from { opacity: 0; } }
+#phone .ph-vault-pwslot { width: min(300px, 80%); min-height: 54px; margin-top: -8%; }
+#phone .ph-vault-page-foot { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; align-items: center;
+  padding: 0 22px calc(22px + env(safe-area-inset-bottom, 0px)); pointer-events: none; }
+#phone .ph-vault-page-foot > button { pointer-events: auto; font-size: 15px; color: var(--ph-ink); text-decoration: none; padding: 8px 4px; }
+#phone .ph-vault-page-foot > button[hidden] { display: none; }
+#phone .ph-vault-page-foot > button:disabled { opacity: .5; cursor: default; }
+#phone .ph-vault-page-foot > .ph-vault-forgot { margin-left: auto; }
+@media (prefers-reduced-motion: reduce) { #phone .ph-vault-page { animation: none; } }
 #phone .ph-vault-slot { width: min(320px, 88%); margin: 18px auto 0; min-height: 0; }
 #phone .ph-vault-note { width: min(320px, 88%); margin: 8px auto 0; text-align: center; }
 #phone .ph-vault-text { margin: 0 0 8px; font-size: 13px; line-height: 1.5; color: var(--ph-ink);
   background: color-mix(in srgb, var(--panel) 85%, transparent); border-radius: var(--radius-card); padding: 8px 10px; }
 #phone .ph-vault-btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-#phone button.ph-vault-forgot { font-size: 12px; color: color-mix(in srgb, var(--ph-ink) 70%, transparent); text-decoration: underline; padding: 4px; }
 /* 封存之后的保险箱表单弹框：占位最少给一个高度（保险箱报上来之前不塌成 0） */
 .vault-dlg-slot { min-height: 40px; }
 .vault-dlg .imp-note { margin-top: 8px; }
 .ep-vault { align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-/* 解锁过渡页（ui/vault-boot.js showSplash）：点了「解锁」、密钥推导在算时整屏盖上，应用画好后淡出。
-   手写体 Great Vibes（vendor/great-vibes，SIL OFL 1.1）：@font-face 只是声明，过渡页真用到（或保险箱模式启动时 document.fonts.load）浏览器才去取，
-   明文模式的用户启动时不取。取不到就退回系统的手写体 / cursive。颜色全跟主题变量走（五套主题、深浅色都一样写） */
-@font-face {
-  font-family: "Juttu Splash";
-  src: url("vendor/great-vibes/5.2.8/great-vibes-latin-400-normal.woff2") format("woff2");
-  font-display: swap;
-}
-.vault-splash {
-  position: fixed; inset: 0; z-index: 45; display: flex; align-items: center; justify-content: center;
-  background: var(--bg); opacity: 0; transition: opacity .35s ease; pointer-events: auto;
-}
-.vault-splash.in { opacity: 1; }
-.vault-splash.out { opacity: 0; transition-duration: .4s; }
-.vault-splash-text {
-  font-family: "Juttu Splash", "Segoe Script", "Brush Script MT", "Snell Roundhand", cursive;
-  font-size: clamp(48px, 13vw, 92px); line-height: 1.3; padding: 0 .3em; white-space: nowrap;
-  color: color-mix(in srgb, var(--accent) 65%, var(--text));
-  clip-path: inset(0 100% 0 0); transform: translateY(6px);
-  animation: vault-splash-write .9s cubic-bezier(.4, .1, .3, 1) .05s forwards;
-}
-@keyframes vault-splash-write { to { clip-path: inset(0 -10% 0 0); transform: none; } }
-@media (prefers-reduced-motion: reduce) {
-  .vault-splash, .vault-splash.out { transition: none; }
-  .vault-splash-text { animation: none; clip-path: none; transform: none; }
-}
+/* 手写体欢迎页「Hyvä juttu.」已挪到启动遮盖上（style.css 开头 + index.html 的内联脚本），解锁之后不再有过渡页 */
 /* ═══ 保险箱段结束 ═══ */

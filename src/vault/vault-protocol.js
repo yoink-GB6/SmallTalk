@@ -14,7 +14,7 @@ export const VAULT_HELLO = 'vault-hello';           // 父页面 → 保险箱�
 export const VAULT_READY = 'vault-ready';           // 保险箱 → 父页面（走端口）：握手完成
 /** 保险箱 → 主页面（走端口，没有 id）：保险箱自己画的界面现在要多高（主页面据此调占位的高度） */
 export const VAULT_UI_SIZE = 'vault-ui-size';
-/** 保险箱 → 主页面（走端口，没有 id）：{type, busy: true | false | 'done'}——开始算密钥推导 / 没成 / 成了。主页面据此画解锁过渡页。只是一个信号，不带任何东西 */
+/** 保险箱 → 主页面（走端口，没有 id）：{type, busy: true | false | 'done'}——开始算密钥推导 / 没成 / 成了。主页面据此在算的时候禁用密码页上的「跳过」「忘了密码？」、数连着没成几次（ui/vault-boot.js）。只是一个信号，不带任何东西 */
 export const VAULT_UI_BUSY = 'vault-ui-busy';
 /** 协议版本：第 ② 阶段消息全换了，所以是 2（主页面的代码和保险箱的源码来自两次加载、版本对不上时当启动失败） */
 export const PROTOCOL_VERSION = 2;
@@ -28,7 +28,7 @@ export const REQUEST_TYPES = Object.freeze([
   'abort',           // {id} → true
   'lock',            // → true：清掉内存里的 DEK 和表（之后什么都发不了）
   // ── 封存前（启动锁屏上） ──
-  'unlock',          // {blob} → 界面：密码框 → {result: 'unlocked', endpoints, imgsearch} | {result: 'skipped'}
+  'unlock',          // {blob} → 界面：密码框 + 箭头 → {result: 'unlocked', endpoints, imgsearch} | {result: 'cancelled'}（主页面密码页上的「跳过」「忘了密码？」都走 hideUi）| {result: 'skipped'}（旧，界面里已没有这个按钮）
   'setup',           // {plain: {endpoints, imgsearch}}（带明文 key）→ 界面：设两遍密码 → {result: 'created', blob, endpoints, imgsearch} | {result: 'cancelled'}
   'importPlain',     // {endpoints, imgsearch}（带明文 key）→ {blob, endpoints, imgsearch}：把明文并进已解开的表（迁移没做完时补上）
   'changePassword',  // → 界面：新密码两遍 → {result: 'changed', blob} | {result: 'cancelled'}

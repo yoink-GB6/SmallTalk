@@ -5,7 +5,9 @@
 //                       从这一刻起建卡的 iframe、酒馆助手脚本、直通模式都被挡住；明文模式立刻返回 null，什么都不做、不探测后端。
 //   runVaultBoot()      手机钉在锁屏上（phone.js holdVaultLock），时钟下面一块占位，宽屏时页面其余部分被盖住；
 //                       建保险箱 iframe、握手（这时页面上只有我们自己的代码，所以「认第一次 hello」是安全的）；
-//                       保险箱在占位上画密码框 → 解锁 / 跳过；在这里顺带做完锁屏上才能做的事：设密码（迁移）、改密码、关掉保险箱、补完做到一半的迁移；
+//                       保险箱模式：锁屏看着和平时一样，点一下 → 盖上「密码页」（见下面 pwPage），保险箱把密码框画在密码页正中 → 解锁 / 跳过；
+//                       设密码时保险箱的表单直接摆在时钟下面的占位上（和以前一样）；
+//                       在这里顺带做完锁屏上才能做的事：设密码（迁移）、改密码、关掉保险箱、补完做到一半的迁移（这些表单也在时钟下面的占位上）；
 //                       然后封存（seal）→ 开闸门 → app.js 接着 renderAll，卡的代码从这里才开始跑。
 // 「只在锁屏上问密码」：封存之后保险箱拒绝一切解锁 / 改密码 / 交出 key 的消息；接口页上的「改密码」「不再加密」只是记一个待办标记、重新加载，到锁屏上做。
 // 跳过：照常进应用（能看、能备份、能改卡），所有要 key 的请求都提示「还没解锁，刷新后在锁屏上输入密码」，自动请求不发、不计数（phone-gen.js / memory.js 问 vaultLocked）。
@@ -23,12 +25,12 @@ import { askConfirm } from './dialog.js';
 // 保险箱和迁移的模块只在保险箱模式下才动态加载（runVaultBoot 开头）。不设密码的用户（和本地版）启动时只多取三个小文件：
 // 这个文件、src/vault-state.js、ui/provider-vault.js；vault-host.js、vault-dialog.js、llm-vault.js、vault-migrate.js、src/vault/* 都不取
 // （imgsearch-store.js、provider-vault.js 里用到它们的地方也是函数体里 import()；vault-ui 的浏览器测试实测明文模式启动的请求里没有它们）
-let startVault, placeVault, unplaceVault, sendVaultTheme, migrateToVault, finishMigration, changeVaultPassword, disableVault, hasPlainKeys,
+let startVault, placeVault, unplaceVault, sendVaultTheme, vaultFrame, migrateToVault, finishMigration, changeVaultPassword, disableVault, hasPlainKeys,
   storeEndpoint, storeImgSearch;
 const VAULT_KEY = 'vault', STORE_KEY = 'endpoints', IMGSEARCH_KEY = 'imgsearch';   // 同 llm-vault.js / llm-direct.js / phone-imgsearch.js（这里不为三个字符串去静态加载它们）
 async function loadVaultModules() {
   const [host, mig, lv] = await Promise.all([import('./vault-host.js'), import('../vault-migrate.js'), import('../llm-vault.js')]);
-  ({ startVault, placeVault, unplaceVault, sendVaultTheme } = host);
+  ({ startVault, placeVault, unplaceVault, sendVaultTheme, vaultFrame } = host);
   ({ migrateToVault, finishMigration, changeVaultPassword, disableVault, hasPlainKeys } = mig);
   ({ storeEndpoint, storeImgSearch } = lv);
 }
@@ -67,37 +69,14 @@ export async function decideVaultBoot() {
   return { blob, todo };
 }
 
-// ───── 解锁过渡页（2026-12-11 用户要的）─────
-// 点「解锁」之后、PBKDF2 在算的那一两秒，整屏盖一层主题底色 + 手写体「Hyvä juttu.」（淡入 + 从左到右写出来）。
-// 由主页面画：里面没有任何秘密；保险箱的密码框这时收起（unplaceVault）。密码对了一直留到应用画好再淡出（最短 600ms，免得一闪而过）；
-// 密码错了立刻撤掉。字体是 vendor/great-vibes（OFL），@font-face 在 phone.css 保险箱段，只有这里用到才取。
-export const SPLASH_TEXT = 'Hyvä juttu.';
-const SPLASH_FONT = 'Juttu Splash';
-const SPLASH_MIN_MS = 600;
-let splashEl = null, splashAt = 0;
-function showSplash() {
-  if (splashEl) return;
-  splashEl = h('div', { class: 'vault-splash', 'data-fk': 'vault-splash', role: 'status', 'aria-label': '正在解锁' },
-    h('div', { class: 'vault-splash-text', lang: 'fi' }, SPLASH_TEXT));
-  document.body.append(splashEl);
-  splashAt = performance.now();
-  const el = splashEl;
-  requestAnimationFrame(() => el.classList.add('in'));
-}
-/** 撤掉过渡页。immediate = 立刻（密码错 / 出错）；否则满 600ms 后淡出 */
-function hideSplash(immediate) {
-  const el = splashEl;
-  if (!el) return;
-  splashEl = null;
-  if (immediate) { el.remove(); return; }
-  setTimeout(() => {
-    el.classList.remove('in');
-    el.classList.add('out');
-    setTimeout(() => el.remove(), 400);
-  }, Math.max(0, SPLASH_MIN_MS - (performance.now() - splashAt)));
-}
-/** app.js 在 renderAll 之后调：应用画好了，过渡页淡出（没有过渡页就什么都不做） */
-export function vaultSplashDone() { hideSplash(false); }
+// ───── 密码页（2026-12-12 改成像真手机）─────
+// 原来点「解锁」后整屏盖一层手写体「Hyvä juttu.」过渡页；现在手写体欢迎页挪到了页面一打开的启动遮盖上（index.html / style.css / phone.js liftBootCover），
+// 解锁之后不再有过渡页。
+// 锁屏看着和没设密码时一模一样；点一下锁屏 → 盖一层密码页（压暗 + 模糊的锁屏，phone.css .ph-vault-page），正中一块占位让保险箱画密码框和箭头，
+// 左下角「跳过」、右下角「忘了密码？」（这次页面加载里连续输错 3 次才出现）都是我们画的、不碰密码；除此之外没有任何文字。
+// 算密钥时的转圈、密码错时的抖动都在保险箱里（vault-ui.js），主页面不再有「解锁中…」那一行。
+// 「跳过」「忘了密码？」都走现成的 hideUi（让保险箱收起密码框，正在等的 unlock 以 cancelled 结束），没有新的消息类型。
+// 次数：保险箱的「正在算」信号 busy:false = 这次没成（几乎总是密码错），数到 3 就把「忘了密码？」亮出来。
 
 /** 锁屏占位下面那一行我们自己的字 + 按钮（保险箱起不来、只读、出错时用）。返回点了哪个按钮的 value */
 function notice(box, text, buttons = []) {
@@ -109,24 +88,45 @@ function notice(box, text, buttons = []) {
 }
 const say = (box, text) => { box.replaceChildren(text ? h('p', { class: 'ph-vault-text', 'data-fk': 'vault-note-text' }, text) : ''); };
 
+/** 密码页：盖住锁屏的一层（平时藏着），正中一块占位给保险箱的密码框，底下「跳过」「忘了密码？」 */
+function pwPage(slot) {
+  const inner = h('div', { class: 'ph-vault-pwslot', 'data-fk': 'vault-pwslot' });
+  const skip = h('button', { class: 'linkbtn ph-vault-skip', type: 'button', 'data-fk': 'vault-skip' }, '跳过');
+  const forgot = h('button', { class: 'linkbtn ph-vault-forgot', type: 'button', 'data-fk': 'vault-forgot', hidden: true }, '忘了密码？');
+  const el = h('div', { class: 'ph-vault-page', 'data-fk': 'vault-page', hidden: true }, inner, h('div', { class: 'ph-vault-page-foot' }, skip, forgot));
+  (slot?.closest('.ph-view') ?? document.body).append(el);
+  return { el, inner, skip, forgot };
+}
+
+/** 锁屏上显示指纹（= 点一下就弹密码页的样子）：html[data-vault-tap]，phone.css。设密码、出提示时不显示 */
+const tapLook = (on) => document.documentElement.toggleAttribute('data-vault-tap', on);
+
 /**
  * 启动锁屏上的保险箱流程。返回时闸门已经打开（无论解锁、跳过、出错），app.js 接着渲染。
  * @param {{blob: object|undefined, todo: string|null}} decision  decideVaultBoot 的结果
  */
 export async function runVaultBoot({ blob, todo }) {
   clearTodo();   // 待办只读一次：做到一半关了页面也不会在下次打开时又自动弹出来（存储状态自己会说明白，见 vault-migrate.js）
-  // 过渡页的手写体只在保险箱模式下预先取（明文模式的用户永远不会走到这里，不多取一个字节）；取不到就用系统的 cursive 字体
-  try { document.fonts?.load(`48px "${SPLASH_FONT}"`, SPLASH_TEXT).catch(() => {}); } catch { /* 没有 FontFace API */ }
   document.documentElement.setAttribute('data-vault-locked', '');
-  const slot = holdVaultLock();
-  const box = h('div', { class: 'ph-vault-note', 'data-fk': 'vault-note' });
+  // 点锁屏：等着的时候（waitTap）立刻盖上密码页（在点击事件里同步做，把焦点交给保险箱 iframe，它才能把焦点放进密码框）；
+  // 保险箱还没起来就被点了：先说一句「正在准备」，起来后直接盖上
+  let tapNow = null, tapEarly = false, box = null;
+  const onTap = () => {
+    if (tapNow) { const f = tapNow; tapNow = null; f(); }
+    else if (blob !== undefined && box && !tapEarly) { tapEarly = true; if (!vaultInfo.client) say(box, '正在准备保险箱…'); }
+  };
+  const slot = holdVaultLock(onTap);
+  box = h('div', { class: 'ph-vault-note', 'data-fk': 'vault-note' });
   slot?.after(box);
+  const page = blob !== undefined ? pwPage(slot) : null;
+  tapLook(blob !== undefined);
   const later = [];   // 开闸门之后再弹的提示（toast 在锁屏上看不见）
   try {
-    say(box, '正在准备保险箱…');
+    if (blob === undefined) say(box, '正在准备保险箱…');   // 设密码：表单直接摆在锁屏上；保险箱模式下锁屏和平时一样，不出字
     let client;
     try { await loadVaultModules(); client = await startVault(); }
     catch (e) {
+      tapLook(false);
       const why = String((e && e.message) || e).slice(0, 200);
       if (blob === undefined) {
         // 明文模式下要设密码，但保险箱起不来：什么都没动，key 还是明文
@@ -144,38 +144,42 @@ export async function runVaultBoot({ blob, todo }) {
     say(box, '');
     sendVaultTheme(client, slot);
     placeVault(slot);
-    // 解锁过渡页：保险箱开始算密钥推导（用户点了「解锁」/ 设密码时点了确定）→ 收起保险箱的框、盖上「Hyvä juttu.」；
-    // 没成（密码错）→ 立刻撤掉、框回来显示错误；成了 → 留着，等 app.js 把应用画好再淡出（vaultSplashDone）。
-    // 解锁之后锁屏上还要弹保险箱的表单（改密码 / 不再加密）时，成了也先撤掉，免得盖住那个表单
-    const moreUiAfter = blob !== undefined && (todo === 'change' || todo === 'disable') && !(persist.readOnly || persist.stopped);
-    client.onUiBusy((b) => {
-      if (b === true) { unplaceVault(slot); showSplash(); }
-      else if (b === false) { hideSplash(true); placeVault(slot); }
-      else if (b === 'done' && moreUiAfter) { hideSplash(true); placeVault(slot); }
-    });
     try {
-      if (blob !== undefined) await unlockStage(client, blob, todo, box, later);
-      else await setupStage(client, box, later);
+      if (blob !== undefined) {
+        const openPage = () => {
+          page.el.hidden = false;
+          placeVault(page.inner);
+          try { vaultFrame()?.focus(); } catch { /* 只影响焦点 */ }
+        };
+        const closePage = () => { page.el.hidden = true; tapLook(false); placeVault(slot); };
+        const waitTap = () => new Promise((resolve) => {
+          tapLook(true);
+          if (tapEarly) { tapEarly = false; say(box, ''); openPage(); resolve(); return; }
+          tapNow = () => { openPage(); resolve(); };
+        });
+        await unlockStage(client, blob, todo, { box, page, openPage, closePage, waitTap }, later);
+      } else await setupStage(client, box, later);
     } catch (e) {
       // 锁屏阶段出了意外（保险箱 iframe 被重新加载 / 拆掉、某条消息被拒……）：绝不能让异常冒到 app.js——那样 renderAll 不执行、页面成空壳。
       // 记一条给用户的话（只有我们自己的错误文字，不含秘密），照常封存、开闸门、往下渲染
       console.warn('保险箱：锁屏阶段出错', e && e.message);
       if (!client.alive()) vaultInfo.unlocked = false;
-      hideSplash(true);
       later.push([`保险箱这次出了点问题（${String((e && e.message) || e).slice(0, 120)}）${vaultInfo.mode === 'vault' && !vaultInfo.unlocked ? '，这次没解锁' : ''}。可以刷新页面再试`, 'error']);
     } finally {
       client.onUiBusy(null);
-      unplaceVault(slot);
+      unplaceVault();
       // 封存：从这里起保险箱不再接受解锁 / 改密码 / 交出 key 的消息。之后才开闸门、才有卡的代码
       await client.call('seal').catch((e) => console.warn('保险箱封存失败', e && e.message));
     }
   } catch (e) {
     // 兜底（同上）：锁屏这一段任何意外都不往外冒
     console.warn('保险箱：启动锁屏出错', e && e.message);
-    hideSplash(true);
     later.push([`保险箱这次出了点问题（${String((e && e.message) || e).slice(0, 120)}），可以刷新页面再试`, 'error']);
   } finally {
     box.remove();
+    page?.el.remove();
+    tapNow = null;
+    tapLook(false);
     releaseVaultLock();
     document.documentElement.removeAttribute('data-vault-locked');
     openGate();
@@ -184,27 +188,43 @@ export async function runVaultBoot({ blob, todo }) {
 }
 
 /** 保险箱模式：解锁（或跳过），解锁了再顺带做待办 / 补完迁移 */
-async function unlockStage(client, blob, todo, box, later) {
+async function unlockStage(client, blob, todo, { box, page, openPage, closePage, waitTap }, later) {
   let r;
-  for (;;) {
-    // 密码框下面一个「忘了密码？」（我们自己的链接，不碰密码）：点了先让保险箱收起密码框，再问要不要清掉保险箱
-    let forgot = false;
-    box.replaceChildren(h('button', { class: 'linkbtn ph-vault-forgot', type: 'button', 'data-fk': 'vault-forgot',
-      onclick: () => { forgot = true; client.call('hideUi').catch(() => {}); } }, '忘了密码？'));
-    try { r = await client.call('unlock', { blob }); }
-    catch (e) {
-      vaultInfo.unlocked = false;
-      if (!client.alive()) throw e;   // 保险箱 iframe 没了（被拆掉 / 重新加载）：交给 runVaultBoot 的兜底（提示 + 照常进应用），不是「密文坏了」
-      // 密文坏了（形状不对）：解不开。给「跳过」和「清掉保险箱」
-      await forgotFlow(box, `解不开：${String((e && e.message) || e).slice(0, 200)}`, false);
-      return;
+  // 「跳过」「忘了密码？」（密码页上我们自己的按钮，不碰密码）：都是先让保险箱收起密码框（hideUi），正在等的 unlock 以 cancelled 结束，
+  // 然后跳过 = 不解锁往下走；忘了密码 = 问要不要清掉保险箱
+  let skip = false, forgot = false, wrong = 0;
+  page.skip.onclick = () => { skip = true; client.call('hideUi').catch(() => {}); };
+  page.forgot.onclick = () => { forgot = true; client.call('hideUi').catch(() => {}); };
+  client.onUiBusy((b) => {
+    const on = b === true;   // 保险箱在算密钥：这一两秒里跳过 / 忘了密码点不了（和以前保险箱里的按钮一样）
+    page.skip.disabled = on; page.forgot.disabled = on;
+    if (b === false && ++wrong >= 3) page.forgot.hidden = false;   // 这次页面加载里连着没成 3 次
+  });
+  try {
+    let needTap = true;
+    for (;;) {
+      skip = false; forgot = false;
+      if (needTap) await waitTap(); else openPage();
+      try { r = await client.call('unlock', { blob }); }
+      catch (e) {
+        closePage();
+        vaultInfo.unlocked = false;
+        if (!client.alive()) throw e;   // 保险箱 iframe 没了（被拆掉 / 重新加载）：交给 runVaultBoot 的兜底（提示 + 照常进应用），不是「密文坏了」
+        // 密文坏了（形状不对）：解不开。给「跳过」和「清掉保险箱」
+        await forgotFlow(box, `解不开：${String((e && e.message) || e).slice(0, 200)}`, false);
+        return;
+      }
+      closePage();
+      if (forgot && !skip && r?.result === 'cancelled') {
+        // 「回去输密码」= 直接回到密码页，不用再点一次锁屏
+        if (await forgotFlow(box, '密码没有找回的办法（它只在你自己手里）', true) === 'back') { needTap = false; continue; }
+      }
+      break;
     }
-    box.replaceChildren();
-    if (forgot && r?.result === 'cancelled') {
-      if (await forgotFlow(box, '密码没有找回的办法（它只在你自己手里）', true) === 'back') continue;
-    }
-    break;
+  } finally {
+    client.onUiBusy(null);
   }
+  // 之后的「改密码」「不再加密」表单摆在时钟下面的占位上（closePage 已经把保险箱挪回那里，和以前一样）
   if (!r || r.result !== 'unlocked') {
     vaultInfo.unlocked = false;
     return;

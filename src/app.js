@@ -28,7 +28,7 @@ import { bindHighlights } from './ui/highlight-ui.js';
 import { bindGuideNav } from './ui/guide-nav.js';
 import { emitTavernEvent } from './ui/script-host.js';
 import { mvuMessageReceived } from './ui/mvu-sync.js';
-import { decideVaultBoot, runVaultBoot, vaultSplashDone } from './ui/vault-boot.js';
+import { decideVaultBoot, runVaultBoot } from './ui/vault-boot.js';
 
 // ───────────────────────────── 事件绑定 ─────────────────────────────
 
@@ -163,7 +163,6 @@ bindGuideNav();       // 说明书卡消息里的「带我去 → …」按钮�
 if (vaultBoot) await runVaultBoot(vaultBoot);
 renderAll();
 scrollChatToEnd();
-if (vaultBoot) requestAnimationFrame(() => vaultSplashDone());   // 解锁过渡页（有的话）：应用画好的下一帧再淡出
 openPhoneAtBoot();    // 打开页面先是手机锁屏（2026-11-29 用户定的；浏览器测试用一个 cookie 关掉它，见 phone.js）
 initPwaUi();          // 网页版：注册离线缓存、盯着有没有新版本（不 await，不挡启动；本地版什么都不做）
 refreshEndpoints();   // 读接口列表 → 「预设」页顶部 / 记忆页的模型选择器、手机图标上的红点和健康灯
