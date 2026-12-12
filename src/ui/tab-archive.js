@@ -30,7 +30,7 @@ import { sessionsUsingCard } from './phone/phone-store.js';   // 只在函数体
 import { scrollChatToEnd } from './chat.js';   // 循环依赖：只在函数体里调用
 import { closePhoneToHome, isMeetupShown } from './phone/phone.js';   // 这一页现在住在手机的 Meetup 里；进入 RP = 收起手机（规则见 enterRp）
 import { writerOwnsTab, drawWriter, openWriter, editCard } from './card-writer.js';   // 循环依赖：只在函数体里调用
-import { bindMeetupSearch, searchBarNodes, applyMeetupFilter, searchButton } from './meetup-search.js';   // 按名字搜卡（叶子模块，不绕圈）
+import { bindMeetupSearch, searchBarNodes, applyMeetupFilter, searchButton, meetupNameShown } from './meetup-search.js';   // 按名字搜卡（叶子模块，不绕圈）
 
 // ───────────────────────────── 运行期界面状态（不持久化，刷新页面就没了） ─────────────────────────────
 
@@ -287,8 +287,9 @@ function draw() {
         const onlyCard = picked.size === 1 && !chatN ? [...picked][0] : null;   // 恰好一张卡、没有单独的存档：才有「编辑」
         const bar = batch
             ? [h('button', { 'data-fk': 'batch-all', disabled: batchBusy, title: '把所有角色卡全部勾上；已经全勾时再点就全不选（单独勾的存档不受影响）',
-                onclick: () => { const all = cards.every(c => picked.has(c.id)); picked.clear(); if (!all) for (const c of cards) picked.add(c.id); draw(); } },
-                cards.every(c => picked.has(c.id)) ? '全不选' : '全选'),
+                // 搜索开着时只管看得见的卡（所见即所得）：全选后勾着的恰好是眼前这些，被搜索藏起来的不会被悄悄带上（之前勾过的也清掉）
+                onclick: () => { const vis = cards.filter(c => meetupNameShown(c.name)); const all = vis.length > 0 && vis.every(c => picked.has(c.id)); picked.clear(); if (!all) for (const c of vis) picked.add(c.id); draw(); } },
+                (() => { const vis = cards.filter(c => meetupNameShown(c.name)); return vis.length > 0 && vis.every(c => picked.has(c.id)); })() ? '全不选' : '全选'),
             onlyCard ? h('button', { 'data-fk': 'batch-edit', disabled: ro || batchBusy,
                 title: ro ? RO_TIP : `在写卡页改这张卡的名字、头像、人设、开场白${onlyCard === persist.cardId ? '' : '（会先切到这张卡）'}`,
                 onclick: () => editPicked(onlyCard) }, '编辑') : null,

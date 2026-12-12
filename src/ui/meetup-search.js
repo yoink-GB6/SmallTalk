@@ -45,6 +45,9 @@ export function searchBarNodes() {
     return [bar, none];
 }
 
+/** 这个名字的卡现在看不看得见（搜索关着 = 都看得见）。选择模式的「全选」用它：只选看得见的（用户 2026-12-12 定的，所见即所得） */
+export function meetupNameShown(name) { return nameMatches(name, open && input ? input.value : ''); }
+
 /** draw() 画完后调：按输入框里的词藏 / 显卡；不传 tab 时在现有的页上做（打字时只过滤、不重画） */
 export function applyMeetupFilter(tab = document.querySelector('#tab-archive')) {
     if (!tab) return;
