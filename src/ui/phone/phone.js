@@ -477,23 +477,34 @@ const TEST_NO_BOOT_COOKIE = 'smalltalk_test_phone_closed=1';
 const testNoBoot = () => { try { return document.cookie.split(/;\s*/).includes(TEST_NO_BOOT_COOKIE); } catch { return false; } };
 
 /**
- * 撤启动遮盖（含欢迎页）。欢迎页开始写了（index.html 打了 data-boot-splash，值是开始写的时刻）→ 从那时起至少停留 0.95 秒（用户 2026-12-12 定的节奏：0.05 秒起笔 + 0.7 秒写完 + 停 0.2 秒；改动画时长要两边一起改，style.css boot-splash-write），
- * 然后打 data-boot-fade 淡出 .35 秒，最后才去掉 data-boot-cover；没开始写（字体没到 / 没有遮盖）→ 立刻撤。
- * 遮盖不拦点击（pointer-events:none），延后撤不影响操作；#boot-fail 的 MutationObserver 看的是 data-boot-cover 最终被去掉。
+ * 撤启动遮盖（含欢迎页）。欢迎页开始写了（index.html 打了 data-boot-splash）→ 应用准备好了（= 这个函数被调）才让字写完：
+ * 调 index.html 的 window.__juttuSplash.finish(done)，从字当前写到的位置接着写完（CSS 驱动，不跳变），写完后停 0.2 秒，
+ * 打 data-boot-fade 淡出 .35 秒，最后才去掉 data-boot-cover；没开始写（字体没到 / 没有遮盖）→ 立刻撤。
+ * 页面不可见时动画会停：等「写完」有定时器兜底（SPLASH_FINISH_CAP_MS），绝不卡着不撤遮盖。
+ * 遮盖不拦点击（pointer-events:none），延后撤不影响操作；#boot-fail / #boot-slow 的 MutationObserver 看的是 data-boot-cover 最终被去掉。
  */
-const SPLASH_MIN_MS = 950, SPLASH_FADE_MS = 350;
+const SPLASH_HOLD_MS = 200, SPLASH_FADE_MS = 350, SPLASH_FINISH_CAP_MS = 1200;
 let lifting = false;
 function liftBootCover() {
     const d = document.documentElement;
-    const clear = () => { d.removeAttribute('data-boot-cover'); d.removeAttribute('data-boot-splash'); d.removeAttribute('data-boot-fade'); };
-    const at = Number(d.getAttribute('data-boot-splash'));
-    if (!d.hasAttribute('data-boot-cover') || !at) { clear(); return; }
+    const clear = () => {
+        d.removeAttribute('data-boot-cover'); d.removeAttribute('data-boot-splash'); d.removeAttribute('data-boot-fade'); d.removeAttribute('data-boot-finish');
+        for (const p of ['--splash-from', '--splash-ty', '--splash-dur']) d.style.removeProperty(p);
+    };
+    if (!d.hasAttribute('data-boot-cover') || !d.hasAttribute('data-boot-splash')) { clear(); return; }
     if (lifting) return;
     lifting = true;
-    setTimeout(() => {
-        d.setAttribute('data-boot-fade', '');
-        setTimeout(() => { lifting = false; clear(); }, SPLASH_FADE_MS);
-    }, Math.max(0, SPLASH_MIN_MS - (performance.now() - at)));
+    let went = false;
+    const afterWritten = () => {
+        if (went) return;
+        went = true;
+        setTimeout(() => {
+            d.setAttribute('data-boot-fade', '');
+            setTimeout(() => { lifting = false; clear(); }, SPLASH_FADE_MS);
+        }, SPLASH_HOLD_MS);
+    };
+    setTimeout(afterWritten, SPLASH_FINISH_CAP_MS);
+    try { const hook = window.__juttuSplash; if (hook && typeof hook.finish === 'function') hook.finish(afterWritten); else afterWritten(); } catch { afterWritten(); }
 }
 
 /** app.js 启动画完页面后调一次：打开手机、停在锁屏（测试开关见上） */

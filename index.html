@@ -27,19 +27,23 @@
      不遮的话会先闪一下没有手机的 RP 界面。所以样式表之前先给 <html> 打 data-boot-cover，style.css 用它铺一层底色盖住页面；
      phone.js 打开手机后去掉它。浏览器测试的 cookie 开关（TEST_NO_BOOT_COOKIE）存在时不加（启动不开手机，遮了就永远没人撤）。
      兜底（2026-12-11 改，docs/perf-notes-20261211.md 第 5 节 ⑧）：以前 8 秒后无论如何撤掉，网慢 / 某个模块没取到时露出的是一个点什么都没反应的空页面。
-     现在 8 秒时应用还没起来（遮盖还在）就不撤，在遮盖上显示「加载太慢或失败了」+「重试」（= 刷新）；之后应用其实起来了（只是慢，phone.js 撤了遮盖），提示跟着消失。
+     现在分两种提示（2026-12-12 起，欢迎页兼当加载页，慢是常态，不再 8 秒就吓人）：真失败（下面入口模块取失败 / 语法链接错 / 动态 import 失败）立刻显示全屏的 #boot-fail「加载太慢或失败了」+「重试」（= 刷新）；
+     只是慢：20 秒时遮盖还在，才在屏幕靠下显示一小块 #boot-slow（「加载有点慢」+「重试」，role=status，不盖住中间的字，自己带底色）；已经显示了它、之后又检测到真失败 → 换成全屏的。之后应用其实起来了（phone.js 撤了遮盖），提示跟着消失。
      入口模块（或它静态引用的任何一个模块）取失败时浏览器不报到页面上，只在 <script type="module"> 元素上派发 error：这里在 window 上用捕获阶段接住，立刻显示同样的提示，不用等 8 秒；
      遮盖还在时的模块语法 / 链接错误（SyntaxError，来自 src/ 下的文件）、动态 import 取失败的 unhandledrejection 也算（隔 1.5 秒再看一眼遮盖还在才显示，免得应用正要撤遮盖时闪一下）。
      欢迎页（2026-12-12 起，原来在解锁之后的「Hyvä juttu.」挪到这里）：遮盖上写一行手写体字，所有人打开网站都先看到它。字体靠下面的 preload 和这段脚本里的 FontFace 取，
-     到了才打 data-boot-splash（style.css 据此出字、开始写的动画）；没到就一直只有底色。字开始写了的话 phone.js liftBootCover 保证从开始写起至少停留 0.95 秒（写 0.7 秒 + 停 0.2 秒）再淡出撤遮盖，没开始写就立刻撤。
-     新加在 <html> 上的属性（data-boot-splash / data-boot-fade）要登记进 ui/page-guard.js 的 OWN_ATTRS。
+     到了才打 data-boot-splash（style.css 据此出字、开始写的动画）；没到就一直只有底色。字开始写了的话，书写速度跟着加载走（假进度，style.css 的三段动画）：先写到约 75%，应用没准备好就越写越慢但不写完；准备好了（phone.js liftBootCover）调下面的 window.__juttuSplash.finish(done)，
+     它读出字当前写到哪（body::after 的 clip-path / transform）、写进 <html> 的 --splash-from / --splash-ty / --splash-dur 并打 data-boot-finish，CSS 接着从那里写完（不跳变，时长 = 剩余比例 × 0.7 秒、不短于 0.15 秒），写完或兜底定时到了调 done；
+     phone.js 再停 0.2 秒、淡出 0.35 秒、撤遮盖。没开始写（字体没到）就立刻撤；字体中途到了就从那时开始写；减少动态效果：直接是完整的字、finish 马上 done。
+     接缝：属性 data-boot-cover / data-boot-splash / data-boot-fade / data-boot-finish，变量 --splash-*，钩子 window.__juttuSplash.finish；新加在 <html> 上的属性和变量要登记进 ui/page-guard.js 的 OWN_ATTRS / OWN_PROPS。
      提示的颜色用内联样式写死、按系统深浅色二选一（这时 style.css 可能根本没加载）。测试的 cookie 开关存在时没有遮盖，只有「入口模块取失败」这一条会显示提示 -->
 <script>try{(function(){
-var d=document.documentElement,cover=!/(?:^|;\s*)smalltalk_test_phone_closed=1(?:;|$)/.test(document.cookie),box=null;
+var d=document.documentElement,cover=!/(?:^|;\s*)smalltalk_test_phone_closed=1(?:;|$)/.test(document.cookie),box=null,slow=null;
 if(cover)d.setAttribute('data-boot-cover','');
 var covered=function(){return cover&&d.hasAttribute('data-boot-cover');};
 function show(){
   if(box)return;
+  if(slow){slow.remove();slow=null;}
   if(!document.body){document.addEventListener('DOMContentLoaded',show);return;}
   var dark=false;try{dark=matchMedia('(prefers-color-scheme: dark)').matches;}catch(e){}
   box=document.createElement('div');box.id='boot-fail';box.setAttribute('role','alert');
@@ -51,10 +55,37 @@ function show(){
   var s=document.createElement('div');s.textContent='可以先检查一下网络，再点重试';s.style.cssText='font-size:12px;opacity:.65';
   box.append(t,b,s);document.body.appendChild(box);
 }
+function showSlow(){
+  if(box||slow)return;
+  if(!document.body){document.addEventListener('DOMContentLoaded',function(){if(covered())showSlow();});return;}
+  var dark=false;try{dark=matchMedia('(prefers-color-scheme: dark)').matches;}catch(e){}
+  slow=document.createElement('div');slow.id='boot-slow';slow.setAttribute('role','status');
+  slow.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:calc(32px + env(safe-area-inset-bottom,0px));z-index:2147483001;display:flex;align-items:center;gap:12px;padding:8px 8px 8px 16px;border-radius:999px;font:14px/1.4 system-ui,sans-serif;white-space:nowrap;background:'+(dark?'#2c2f34':'#f4f4f4')+';color:'+(dark?'#e6e6e6':'#222222')+';box-shadow:0 2px 10px rgba(0,0,0,.25)';
+  var t=document.createElement('span');t.textContent='加载有点慢';
+  var b=document.createElement('button');b.type='button';b.textContent='重试';b.setAttribute('data-fk','boot-retry');
+  b.style.cssText='font:inherit;padding:4px 16px;border-radius:999px;cursor:pointer;color:inherit;border:1px solid '+(dark?'#666666':'#bbbbbb')+';background:'+(dark?'#1f2125':'#ffffff');
+  b.onclick=function(){location.reload();};
+  slow.append(t,b);document.body.appendChild(slow);
+}
+/* 给 phone.js 的钩子：应用准备好了，把欢迎页的字写完。finish(done)：从字当前写到的位置（读 body::after 的 clip-path / transform）接着写完，
+   时长 = 剩余比例 × 0.7 秒（不短于 0.15 秒），写完（animationend）或定时兜底后调一次 done。字没开始写 / 减少动态效果 / 读不出：马上 done */
+window.__juttuSplash={finish:function(done){
+  var fin=false,t=0,onEnd=function(e){if(e.animationName==='boot-splash-finish')go();};
+  function go(){if(fin)return;fin=true;clearTimeout(t);document.removeEventListener('animationend',onEnd,true);done();}
+  try{
+    if(!d.hasAttribute('data-boot-splash')||matchMedia('(prefers-reduced-motion: reduce)').matches){go();return;}
+    var cs=getComputedStyle(document.body,'::after'),m=/inset\(\s*\S+\s+(-?[\d.]+)%/.exec(cs.clipPath),mt=/matrix\([^,]+,[^,]+,[^,]+,[^,]+,[^,]+,\s*(-?[\d.]+)/.exec(cs.transform);
+    var from=m?parseFloat(m[1]):17.5,p=Math.min(1,Math.max(0,(100-from)/110)),ms=Math.max(150,Math.round((1-p)*700));
+    d.style.setProperty('--splash-from',from+'%');d.style.setProperty('--splash-ty',(mt?parseFloat(mt[1]):0)+'px');d.style.setProperty('--splash-dur',ms+'ms');
+    d.setAttribute('data-boot-finish','');
+    document.addEventListener('animationend',onEnd,true);
+    t=setTimeout(go,ms+150);
+  }catch(e){go();}
+}};
 var soon=function(){setTimeout(function(){if(covered())show();},1500);};
 if(cover){
-  setTimeout(function(){if(covered())show();},8000);
-  var mo=new MutationObserver(function(){if(!d.hasAttribute('data-boot-cover')){mo.disconnect();if(box){box.remove();box=null;}}});
+  setTimeout(function(){if(covered())showSlow();},20000);
+  var mo=new MutationObserver(function(){if(!d.hasAttribute('data-boot-cover')){mo.disconnect();if(box){box.remove();box=null;}if(slow){slow.remove();slow=null;}}});
   mo.observe(d,{attributes:true,attributeFilter:['data-boot-cover']});
   /* 欢迎页：字体（FontFace，不等 style.css 的 @font-face）到了才给 <html> 打 data-boot-splash（值 = 开始写的时刻，phone.js 撤遮盖时据此补足最短停留），
      style.css 的 body::after 才出字。3 秒没到 / 没有 FontFace API / 遮盖已撤：什么都不做，一直只有底色 */
