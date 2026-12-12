@@ -31,7 +31,7 @@
      入口模块（或它静态引用的任何一个模块）取失败时浏览器不报到页面上，只在 <script type="module"> 元素上派发 error：这里在 window 上用捕获阶段接住，立刻显示同样的提示，不用等 8 秒；
      遮盖还在时的模块语法 / 链接错误（SyntaxError，来自 src/ 下的文件）、动态 import 取失败的 unhandledrejection 也算（隔 1.5 秒再看一眼遮盖还在才显示，免得应用正要撤遮盖时闪一下）。
      欢迎页（2026-12-12 起，原来在解锁之后的「Hyvä juttu.」挪到这里）：遮盖上写一行手写体字，所有人打开网站都先看到它。字体靠下面的 preload 和这段脚本里的 FontFace 取，
-     到了才打 data-boot-splash（style.css 据此出字、开始写的动画）；没到就一直只有底色。字开始写了的话 phone.js liftBootCover 保证从开始写起至少停留 0.6 秒再淡出撤遮盖，没开始写就立刻撤。
+     到了才打 data-boot-splash（style.css 据此出字、开始写的动画）；没到就一直只有底色。字开始写了的话 phone.js liftBootCover 保证从开始写起至少停留 0.95 秒（写 0.7 秒 + 停 0.2 秒）再淡出撤遮盖，没开始写就立刻撤。
      新加在 <html> 上的属性（data-boot-splash / data-boot-fade）要登记进 ui/page-guard.js 的 OWN_ATTRS。
      提示的颜色用内联样式写死、按系统深浅色二选一（这时 style.css 可能根本没加载）。测试的 cookie 开关存在时没有遮盖，只有「入口模块取失败」这一条会显示提示 -->
 <script>try{(function(){

@@ -477,11 +477,11 @@ const TEST_NO_BOOT_COOKIE = 'smalltalk_test_phone_closed=1';
 const testNoBoot = () => { try { return document.cookie.split(/;\s*/).includes(TEST_NO_BOOT_COOKIE); } catch { return false; } };
 
 /**
- * 撤启动遮盖（含欢迎页）。欢迎页开始写了（index.html 打了 data-boot-splash，值是开始写的时刻）→ 从那时起至少停留 0.6 秒（用户嫌 1 秒久，2026-12-12 缩短；书写动画跟着缩到 0.5 秒，刚好写完），
+ * 撤启动遮盖（含欢迎页）。欢迎页开始写了（index.html 打了 data-boot-splash，值是开始写的时刻）→ 从那时起至少停留 0.95 秒（用户 2026-12-12 定的节奏：0.05 秒起笔 + 0.7 秒写完 + 停 0.2 秒；改动画时长要两边一起改，style.css boot-splash-write），
  * 然后打 data-boot-fade 淡出 .35 秒，最后才去掉 data-boot-cover；没开始写（字体没到 / 没有遮盖）→ 立刻撤。
  * 遮盖不拦点击（pointer-events:none），延后撤不影响操作；#boot-fail 的 MutationObserver 看的是 data-boot-cover 最终被去掉。
  */
-const SPLASH_MIN_MS = 600,SPLASH_FADE_MS = 350;
+const SPLASH_MIN_MS = 950, SPLASH_FADE_MS = 350;
 let lifting = false;
 function liftBootCover() {
     const d = document.documentElement;

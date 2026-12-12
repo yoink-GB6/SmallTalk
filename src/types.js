@@ -3285,7 +3285,7 @@ export {};
 //   明文模式（默认，没设密码）：和以前一模一样——key 明文存在 'endpoints' / 'imgsearch'，页面直连，不建保险箱 iframe。第 ① 阶段的试验开关 smalltalk.vault 已删除。
 //   保险箱模式（存储里有 'vault' 键）：key 只以密文落盘；主页面存储里没有任何明文 key（唯一例外：迁移做到一半的「明文 + 密文并存」过渡态，
 //     下次锁屏解锁时补完；这期间保险箱模式下一切改接口的操作都被拒——llm-vault.js mustEdit / commit、MIGRATION_PENDING）；带 key 的请求由保险箱 iframe 代发（llm.js direct() → llm-vault.js）。
-//   解锁过渡页：保险箱 → 主页面另有一种没有 id 的消息 {type: 'vault-ui-busy', busy: true | false | 'done'}（开始 / 没成 / 成了算密钥推导），主页面据此在算的时候禁用密码页上的「跳过」「忘了密码？」、数连着没成几次（ui/vault-boot.js）；转圈画在保险箱自己的密码框里。原来主页面那行「解锁中…」（data-fk="vault-busy"）2026-12-12 删了。手写体「Hyvä juttu.」欢迎页（2026-12-12 起）不在解锁之后，而是画在页面一打开的启动遮盖上（index.html 内联脚本打 data-boot-splash，style.css body::after，phone.js liftBootCover 保证最短停留 0.6 秒再淡出）。
+//   解锁过渡页：保险箱 → 主页面另有一种没有 id 的消息 {type: 'vault-ui-busy', busy: true | false | 'done'}（开始 / 没成 / 成了算密钥推导），主页面据此在算的时候禁用密码页上的「跳过」「忘了密码？」、数连着没成几次（ui/vault-boot.js）；转圈画在保险箱自己的密码框里。原来主页面那行「解锁中…」（data-fk="vault-busy"）2026-12-12 删了。手写体「Hyvä juttu.」欢迎页（2026-12-12 起）不在解锁之后，而是画在页面一打开的启动遮盖上（index.html 内联脚本打 data-boot-splash，style.css body::after，phone.js liftBootCover 保证最短停留 0.95 秒再淡出）。
 //
 // 存储键：
 //   'vault'      VaultBlob（src/vault/keyring.js）= {format: 'smalltalk-vault', version: 1, vaultId: 16 字节 b64, updatedAt: ISO,
