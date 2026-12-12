@@ -10,7 +10,8 @@
 // 画的时候用缓存（model），只有「存储里的东西变了」（invalidateArchiveTab）才重新读。
 
 import { $, h, toast } from './dom.js';
-import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
+import { confirmBox, askChoice } from './dialog.js';   // 页内确认框 / 选择框（叶子模块，代替原生 confirm）
+import { attachCardSwipe, resetCardSwipe, recentTouch } from './card-swipe.js';   // 触屏上卡片左滑 / 右滑露出「新对话」/「删除」（叶子模块）
 import { state, persist } from './state.js';
 import { store } from '../store.js';
 import { cardKey, indexKey } from '../migrate.js';
@@ -22,13 +23,14 @@ import {
 } from './archive.js';
 import { importFiles, importBlockedReason } from './importer.js';   // 循环依赖（importer 导入 archive）：只在函数体里调用
 import { importChatFiles } from './import-chats.js';   // 同上：只在函数体里调用
-import { openImportMenu } from './import-menu.js';
+import { openImportMenu, closeImportMenu } from './import-menu.js';
 import { displayAvatar, onThumbReady } from './card-thumbs.js';
 import { guideCardPresent, importGuideCard } from './guide-card.js';   // 循环依赖（guide-card.js → archive.js → 本文件）：只在函数体里调用
 import { sessionsUsingCard } from './phone/phone-store.js';   // 只在函数体里调用（和 archive.js 同样的循环依赖顾虑）
 import { scrollChatToEnd } from './chat.js';   // 循环依赖：只在函数体里调用
 import { closePhoneToHome, isMeetupShown } from './phone/phone.js';   // 这一页现在住在手机的 Meetup 里；进入 RP = 收起手机（规则见 enterRp）
 import { writerOwnsTab, drawWriter, openWriter, editCard } from './card-writer.js';   // 循环依赖：只在函数体里调用
+import { bindMeetupSearch, searchBarNodes, applyMeetupFilter, searchButton } from './meetup-search.js';   // 按名字搜卡（叶子模块，不绕圈）
 
 // ───────────────────────────── 运行期界面状态（不持久化，刷新页面就没了） ─────────────────────────────
 
@@ -60,7 +62,7 @@ const picked = new Set();     // 勾选的卡 id
 const pickedChats = new Map();
 const chatPickKey = (cardId, chatId) => `${cardId}\n${chatId}`;
 let batchBusy = false;        // 批量导出 / 删除正在跑：别重复点
-let batchFmt = 'auto';        // 批量导出的格式：'auto' = 和单张导出一样（有头像 PNG，没有 JSON）；'json' = 全部 JSON
+// 批量导出的格式不再记在这里：点「导出」时现问一次（askBatchFormat），每次都问、不记上次的
 
 /**
  * 「导入」按钮点开的菜单有两项，各有一个文件选择框：
@@ -99,6 +101,7 @@ chatPicker.addEventListener('change', () => {
 
 /** 这一页现在是不是正显示在屏幕上（手机开着且在 Meetup 视图）。不显示时不白画，打开时 app.js 的 onPhoneView 会补一次 */
 const tabIsActive = () => isMeetupShown();
+bindMeetupSearch({ redraw: () => { if (model) draw(); }, writer: () => writerOwnsTab() });
 
 /**
  * 「进入 RP」：收起手机，露出后面的聊天画面。规则：
@@ -227,6 +230,8 @@ function draw() {
         if (persist.cardId && !open.has(persist.cardId)) { open.add(persist.cardId); auto.add(persist.cardId); }
     }
     fetchMissing();
+    if (document.querySelector('.import-menu [data-fk^="ctx-"]')) closeImportMenu();   // 卡头右键菜单开着：重画会换掉它所属的卡，一起关
+    resetCardSwipe();   // 重画会换掉所有卡的节点：滑开着的状态作废（列表重画 / 进选择模式 / 开搜索都会走到这里）
 
     const ro = persist.readOnly;
     const cards = model.cards.map(c => c.id === persist.cardId
@@ -264,17 +269,17 @@ function draw() {
                 { label: '导入聊天记录', fk: 'import-menu-chat', title: '酒馆的聊天记录（.jsonl），按角色名自动放进对应角色卡的新存档', onSelect: () => chatPicker.click() },
                 ...(noGuide ? [{ label: '导入说明书', fk: 'import-menu-guide', title: '把自带的说明书卡「帝pseek」加回来（教你怎么用这个网站）', onSelect: () => importGuideCard() }] : [])]);
         } }, '导入');
-    // 「写卡」（card-writer.js）：排在这一行最前面。新建一张空白卡（已经有一张没动过的空白卡就打开它）并进写卡页；
+    // 「写卡」（card-writer.js）：排在这一行最后面（导入、选择、写卡）。新建一张空白卡（已经有一张没动过的空白卡就打开它）并进写卡页；
     // 改已有的卡：「选择」里只勾一张卡时工具条上出现的「编辑」（每行的「编辑」按钮 2026-11-29 去掉了）。
     // 只读标签页里禁用（写卡页里全是写操作），和这一页别的操作按钮一样
     const writeBtn = h('button', { 'data-fk': 'card-writer', type: 'button', disabled: ro,
         title: ro ? RO_TIP : '写卡：新建一张空白角色卡并打开写卡页（已经有一张没动过的空白卡时直接打开它）', onclick: () => act(openWriter) }, '写卡');
     // 整体备份 / 恢复在手机 Settings（src/ui/backup.js 的 backupSection），这一页不再有备份那一行
-    const kids = [];
+    const kids = [...searchBarNodes()];
     if (!cards.length) {
         kids.push(h('div', { class: 'empty' }, '还没有角色卡。导入一张 PNG / JSON 角色卡后，它和它的聊天存档会按卡列在这里；'
             + '也可以不导入，直接和 Assistant 聊（发出第一条消息后会自动建一张占位卡），或者点「写卡」从零写一张。'),
-        h('div', { class: 'row', style: 'justify-content:center' }, writeBtn, importCard));
+        h('div', { class: 'row', style: 'justify-content:center' }, importCard, writeBtn));
     } else {
         // 顶上的「新对话」去掉了：每张卡那一行自己有「新对话」（当前卡的那个和以前顶上的一样，读同一个开场白下拉框）
         // 「全选」只管卡（用户定的，和以前一样）；单独勾的存档不受它影响
@@ -288,15 +293,14 @@ function draw() {
                 title: ro ? RO_TIP : `在写卡页改这张卡的名字、头像、人设、开场白${onlyCard === persist.cardId ? '' : '（会先切到这张卡）'}`,
                 onclick: () => editPicked(onlyCard) }, '编辑') : null,
             h('button', { class: 'primary', 'data-fk': 'batch-export', disabled: batchBusy || !picked.size,
-                title: '把勾选的卡逐张导出为酒馆角色卡（有头像的默认是 PNG，没有头像的是 JSON；右边可以改成全部 JSON）。单独勾的存档不导出：存档的导出在它那一行', onclick: () => batchExport(cards) }, '导出'),
-            h('select', { 'data-fk': 'batch-format', id: 'batch-format', title: '批量导出的格式', onchange: e => { batchFmt = e.target.value; } },
-                h('option', { value: 'auto', selected: batchFmt === 'auto' }, '默认格式'), h('option', { value: 'json', selected: batchFmt === 'json' }, '全部 JSON')),
+                title: '把勾选的卡逐张导出为酒馆角色卡（点了会先问格式：有头像的默认是 PNG，没有头像的是 JSON；也可以选全部 JSON）。单独勾的存档不导出：存档的导出在它那一行', onclick: () => batchExport(cards) }, '导出'),
             h('button', { class: 'danger', 'data-fk': 'batch-delete', disabled: ro || batchBusy || (!picked.size && !chatN),
                 title: ro ? RO_TIP : '删除勾选的角色卡（连同它们的全部存档）和勾选的单独存档', onclick: () => batchDelete(cards) }, '删除'),
             h('button', { 'data-fk': 'batch-cancel', disabled: batchBusy, onclick: () => { exitBatch(); draw(); } }, '取消'),
             h('span', { class: 'dim', 'data-fk': 'batch-count' }, `已选 ${picked.size} 张卡${chatN ? `、${chatN} 个存档` : ''}`)]
-            : [writeBtn, importCard,
-                h('button', { 'data-fk': 'batch', title: '选择模式：勾选角色卡或存档，一次导出、删除；只勾一张卡时可以编辑它', onclick: () => { batch = true; draw(); } }, '选择')];
+            : [importCard,
+                h('button', { 'data-fk': 'batch', title: '选择模式：勾选角色卡或存档，一次导出、删除；只勾一张卡时可以编辑它', onclick: () => { batch = true; draw(); } }, '选择'),
+                writeBtn, searchButton()];   // 导入、选择、写卡、搜索（选择模式下换成工具条，搜索按钮跟另外三个一起不显示；已开的搜索框照常）
         // 以前这一行右边有「N 张卡 · M 个存档」的统计，用户定的去掉
         kids.push(h('div', { class: 'summary' }, ...bar));
         kids.push(...cards.map(c => cardBlock(c, ro)));
@@ -307,6 +311,7 @@ function draw() {
     const sel = $('#greeting-select'), home = $('#greeting-home');
     if (sel && home && !home.contains(sel)) home.append(sel);
     tab.replaceChildren(...kids);
+    applyMeetupFilter(tab);
     const slot = tab.querySelector('.arch-greeting-slot');
     if (slot && sel) slot.append(sel);
     if (fk) tab.querySelector(`[data-fk="${CSS.escape(fk)}"]:not(:disabled)`)?.focus({ preventScroll: true });
@@ -346,17 +351,30 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function batchExport(cards) {
     const list = cards.filter(c => picked.has(c.id));
     if (!list.length || batchBusy) return;
+    // 格式只对角色卡有意义（单独勾的存档固定导出 .jsonl，不在这里导出）；勾了卡才问，取消 = 什么都不做、留在选择模式
+    const fmt = await askBatchFormat();
+    if (fmt === null || batchBusy) return;   // 框开着的时候又被点了一下：第一次的已经在导了
     batchBusy = true; draw();
     try {
         for (const [i, c] of list.entries()) {
             if (i) await sleep(350);
-            await exportCard(c, batchFmt === 'json');
+            await exportCard(c, fmt === 'json');
         }
     } finally {
         batchBusy = false; exitBatch();
         invalidateArchiveTab();
     }
 }
+
+/** 批量导出前问格式：'auto' = 默认格式（有头像的 PNG、没有的 JSON，和单张导出一样）/ 'json' = 全部 JSON / null = 取消（每次都问，不记上次选的） */
+const askBatchFormat = () => askChoice({
+    fk: 'batch-format-dlg', title: '导出格式',
+    body: [h('p', null, '默认格式：有头像的卡导出成 PNG（卡数据写在图里），没有头像的导出成 JSON。'), h('p', null, '全部 JSON：不管有没有头像，都导出成 JSON 文件。')],
+    buttons: [
+        { text: '默认格式', value: 'auto', fk: 'batch-fmt-auto', primary: true },
+        { text: '全部 JSON', value: 'json', fk: 'batch-fmt-json' },
+        { text: '取消', value: null, fk: 'batch-fmt-cancel' }],
+});
 
 /** 退出选择模式，勾选全清 */
 function exitBatch() { batch = false; picked.clear(); pickedChats.clear(); }
@@ -383,9 +401,14 @@ async function editPicked(cardId) {
  * 任何一步被拒（只读、生成中、切换中、恢复备份中——op 会弹原因）或取消、失败，就在那一步停下，提示删了什么、停在哪，剩下的不动、勾选留着。
  * 拒绝条件本身都在 archive.js 的 op 里（canSwitch），这里不另写一套。
  */
-async function batchDelete(cards) {
-    const list = cards.filter(c => picked.has(c.id));
-    const loose = loosePicks();
+const batchDelete = cards => deleteThese(cards.filter(c => picked.has(c.id)), loosePicks(), true);
+
+/**
+ * 删掉这几张卡（list）和这几个单独的存档（loose）：「选择 → 勾 → 删除」和卡片右滑露出的「删除」（只删这一张卡，loose 为空）共用这一条路，
+ * 确认框、手机会话提示、正则三选一、停在哪一步的提示都一样。
+ * @param {boolean} viaBatch 从选择模式来的：删完退出选择模式；确认框开着时若已退出选择模式就不再做
+ */
+async function deleteThese(list, loose, viaBatch) {
     if ((!list.length && !loose.length) || batchBusy) return;
     const chats = list.reduce((n, c) => n + (c.chatCount ?? 0), 0);
     // 手机里用到这些卡的会话（和单张删卡 archive.js deleteCard 同一句话）：不删，留着只能看。按卡数了再加起来；数不出来就不说，不挡删卡
@@ -400,7 +423,7 @@ async function batchDelete(cards) {
         + (phoneN ? `\n有 ${phoneN} 个手机会话用到它们：会话会留着、能看，但不能再聊。` : ''), { title: '删除', ok: '删除', danger: true })) return;
     // 确认框开着的时候：连点两下会叠两个框，第一个确定后这一批已经在删了；或者已经退出了选择模式。都不再做。
     // 每个存档 / 每张卡真正删之前还会在 archive.js 的 op 里再核对一遍（只读、生成中、已经不在了……）
-    if (batchBusy || !batch) return;
+    if (batchBusy || (viaBatch && !batch)) return;
     batchBusy = true; draw();
     let chatsDone = 0, cardsDone = 0, stoppedAt = null;
     try {
@@ -424,7 +447,7 @@ async function batchDelete(cards) {
         stoppedAt ??= '出错的那一步';
     } finally {
         batchBusy = false;
-        if (stoppedAt === null) exitBatch();
+        if (stoppedAt === null && viaBatch) exitBatch();
         invalidateArchiveTab();
     }
     if (stoppedAt !== null) {
@@ -451,6 +474,9 @@ onThumbReady((id, url) => {
 function cardBlock(c, ro) {
     const isOpen = open.has(c.id);
     const sub = `${c.chatCount ?? '…'} 个存档 · 上次使用 ${timeText(c.usedAt)}`;
+    // 「新对话」「删除」三条入口（触屏滑动露出的按钮、鼠标右键菜单）共用这两个函数。删除 = 和选择模式里只勾这一张卡再点「删除」同一条路（deleteThese）
+    const goNew = () => actEnter(() => newChat(c.active ? (Number($('#greeting-select').value) || 0) : 0, c.id));
+    const goDel = () => { resetCardSwipe(); closeImportMenu(); deleteThese([c], [], false); };
     const head = h('header', { class: `arch-head${batch ? ' batch-row' : ''}${batch && picked.has(c.id) ? ' batch-picked' : ''}` },
         // 勾选框外面包一层 32px 见方的 label 当命中区（手机上好点）；卡的勾选只靠它（点卡行别处 = 展开 / 收起）
         batch ? h('label', { class: 'arch-pick-hit' },
@@ -465,7 +491,10 @@ function cardBlock(c, ro) {
         h('span', { class: 'arch-text' }, h('b', { class: 'arch-name' }, c.name), h('span', { class: 'dim arch-sub' }, sub))),
         // 以前这里有个「当前」小标记：当前卡已经有 .current 的高亮边框（Princesse 主题是左侧一条线），用户定的去掉；
         // 读屏的信息留在 aria-current 和卡名按钮的 title（「当前角色卡：…」）上
-        actionBtn('新对话', `和「${c.name}」开一段新对话：先显示开场白，发了第一条消息才存成存档`, `new:${c.id}`, ro, () => actEnter(() => newChat(c.active ? (Number($('#greeting-select').value) || 0) : 0, c.id))),
+        // 这两个按钮在任何设备上都不在行里显示（style.css）：触屏靠左滑 / 右滑（card-swipe.js）才露出来，鼠标靠右键菜单（下面的 contextmenu）；
+        // DOM 里留着（同一个 data-fk），用脚本 .click() 的地方（测试、harness）照旧能点
+        actionBtn('新对话', `和「${c.name}」开一段新对话：先显示开场白，发了第一条消息才存成存档`, `new:${c.id}`, ro, goNew, 'ghost arch-swipe-act arch-swipe-new'),
+        actionBtn('删除', `删除「${c.name}」（连同它的全部存档）`, 'card-swipe-del', ro, goDel, 'btn danger arch-swipe-act arch-swipe-del'),
         // 当前卡这一行的开场白下拉框落脚处（draw 里把 #greeting-select 挪进来；只有一个开场白时它自己是 hidden 的）
         c.active ? h('span', { class: 'arch-greeting-slot' }) : null,
         // 每卡的「编辑」挪到了选择模式的工具条（只勾一张卡时出现），导出 / 删除也在那里。这个位置显示这张卡最后聊天的日期（没有存档记录就不显示）
@@ -474,6 +503,20 @@ function cardBlock(c, ro) {
     // 点头部（空白处或卡名）= 展开 / 收起，选择模式里也一样（用户 2026-11-29 定：点卡永远是展开，选择模式里勾卡只靠勾选框）。
     // 用捕获阶段拦：卡名是个按钮，键盘的 Enter / 空格也会变成它上面的 click。头部里别的控件（新对话、开场白下拉框、勾选框 / 它的 label）照常工作。
     // 这样选择模式里也能展开卡、勾到下面的存档（存档行的点击见 chatRow：选择模式下 = 勾选存档）
+    // 触屏滑动：必须在下面的点击监听之前挂（同一节点同阶段按挂的顺序跑，它要先拦住「滑完松手那一下」和「滑开着时点卡行」）；选择模式里不滑
+    if (!batch) attachCardSwipe(head);
+    // 鼠标右键卡头 → 在鼠标位置弹小菜单「新对话 / 删除」（复用「导入」那个菜单 import-menu.js）。只拦卡头这一行（存档行、别处不拦）；
+    // 选择模式里不出；触屏（含安卓长按派发的 contextmenu）不出——那里靠左滑 / 右滑，免得和滑动、长按选字打架
+    head.addEventListener('contextmenu', e => {
+        if (batch || e.pointerType === 'touch' || recentTouch()) return;
+        if (e.target.closest?.('select, input, textarea, a')) return;
+        e.preventDefault();
+        const tip = ro ? RO_TIP : '';
+        openImportMenu(head, [
+            { label: '新对话', fk: `ctx-new:${c.id}`, title: tip || `和「${c.name}」开一段新对话`, disabled: ro, onSelect: goNew },
+            { label: '删除', fk: `ctx-del:${c.id}`, title: tip || `删除「${c.name}」（连同它的全部存档）`, disabled: ro, danger: true, onSelect: goDel }],
+        { at: { x: e.clientX, y: e.clientY } });
+    });
     head.addEventListener('click', e => {
         const t = e.target.closest('button, a, input, select, textarea, label, summary');
         if (t && t !== head && !t.classList.contains('arch-main')) return;
@@ -485,10 +528,13 @@ function cardBlock(c, ro) {
     if (isOpen) {
         body = h('div', { class: 'body' },
             c.chats === null ? h('div', { class: 'dim' }, '读取中…')
-                : !c.chats.length ? h('div', { class: 'dim' }, '这张卡还没有存档（点「新对话」看开场白，发了消息才存档）')
+                : !c.chats.length ? h('div', { class: 'dim' }, '这张卡还没有存档（',
+                    // 「新对话」藏起来了：触屏写左滑、鼠标设备写右键（两个 span 由 style.css 的媒体查询切换）
+                    h('span', { class: 'arch-hint-mouse' }, '右键这张卡点「新对话」'), h('span', { class: 'arch-hint-touch' }, '左滑这张卡点「新对话」'),
+                    '看开场白，发了消息才存档）')
                     : h('div', { class: 'plist' }, c.chats.map(x => chatRow(c, x, ro))));
     }
-    return h('div', { class: `card arch-card${c.active ? ' current' : ''}`, 'data-card': c.id, 'aria-current': c.active ? 'true' : null }, head, body);
+    return h('div', { class: `card arch-card${c.active ? ' current' : ''}`, 'data-card': c.id, 'data-card-name': c.name, 'aria-current': c.active ? 'true' : null }, head, body);
 }
 
 function chatRow(c, x, ro) {

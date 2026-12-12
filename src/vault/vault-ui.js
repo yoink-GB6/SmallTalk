@@ -38,6 +38,10 @@ button:disabled{opacity:.55;cursor:default}
 .strength{font-size:12px;color:var(--dim);margin:-4px 0 8px;min-height:1.2em}
 .strength.weak{color:var(--bad)}
 .dest{font-size:12px;color:var(--dim);margin:0 0 6px;word-break:break-all}
+.head{display:flex;align-items:baseline;gap:8px}
+.head h2{margin-right:auto}
+textarea{resize:vertical;min-height:7.5em;margin:0 0 8px;display:block}
+[hidden]{display:none!important}
 .bare{padding:4px}
 .bare .msg:empty{display:none}
 .pwrow{position:relative}
@@ -167,30 +171,80 @@ export function createVaultUi(doc, { onSize = () => {}, onBusy = () => {} } = {}
       url.addEventListener('input', paintDest);
       paintDest();
       let model = '';
-      // 粘贴一整段连接信息（地址 + key + 模型名）：在任一格里粘贴就拆开填进各格（解析在 conn-info.js，纯函数）；拆出来的 key 只进这个密码框
+      /** 认出的才填（没认出的格子保留原样）；拆出来的 key 只进这个密码框 */
+      const fill = (info) => {
+        if (info.name) name.value = info.name;
+        if (info.baseUrl) url.value = info.baseUrl;
+        if (info.apiKey) key.value = info.apiKey;
+        if (info.model) model = info.model;
+        paintDest();
+      };
+      // 粘贴一整段连接信息（地址 + key + 模型名）：在任一格里粘贴就拆开填进各格（解析在 conn-info.js，纯函数）
       for (const input of [name, url, key]) {
         input.addEventListener('paste', (e) => {
           const text = e.clipboardData?.getData('text') ?? '';
           const info = text.length > 20 ? parseConnInfo(text) : null;
           if (!isConnInfoBlock(info)) return;
           e.preventDefault();
-          if (info.name) name.value = info.name;
-          if (info.baseUrl) url.value = info.baseUrl;
-          if (info.apiKey) key.value = info.apiKey;
-          if (info.model) model = info.model;
-          paintDest();
+          fill(info);
           setMsg('认出了连接信息，已经填进各格；确认后点「保存」。', 'ok');
         });
       }
+      const manualTip = el('p', { class: 'dim', text: '可以把一整段连接信息（地址、Key、模型名）粘贴到任一格里，会自动拆开。' });
+      const manualBox = el('div', {}, field('名字', name), field('接口地址', url), field('API Key', key), dest, manualTip);
+
+      // 「自动」「手动」（2026-12-12，只给新增；主页面 provider-panel.js 的明文表单同一套）：默认自动 = 一个多行框，
+      // 点「确定」才解析框里的当前内容（不靠 paste 事件：手机输入法的剪贴板条常常不触发它）。认出地址 → 填进上面那几格、照常走「保存」那一步
+      // （同一个 submit、同样的值，vault-ops.js 一点不知道有自动这回事）；没认出地址 / 保存被拒 → 切到手动让用户补。
+      // 原文不出保险箱，也不留：解析完马上清空多行框，不存变量、不进提示文字。
+      let mode = data.isNew ? 'auto' : 'manual';
+      const autoT = el('textarea', { rows: '5', 'data-fk': 'vault-ep-auto', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off',
+        placeholder: '把整段连接信息粘贴到这里：地址、Key、模型名' });
+      const autoBox = el('div', {}, autoT);
+      let okBtn = null;
+      const modeBtn = data.isNew ? el('button', { type: 'button', class: 'link', 'data-fk': 'vault-ep-mode', onclick: () => {
+        if (mode === 'auto' && autoT.value.trim()) {   // 自动 → 手动：框里有字就先解析一遍把认出的带过去；认不出就原样留在框里（不丢）
+          const info = parseConnInfo(autoT.value);
+          if (info) { autoT.value = ''; fill(info); setMsg('认出了连接信息，已经填进各格；确认后点「保存」。', 'ok'); }
+          else setMsg('没认出连接信息，请一格一格填写（至少要有接口地址）。', 'bad');
+        } else setMsg('');
+        setMode(mode === 'auto' ? 'manual' : 'auto');
+      } }) : null;
+      function setMode(m) {
+        mode = m;
+        autoBox.hidden = m !== 'auto';
+        manualBox.hidden = m !== 'manual';
+        if (modeBtn) modeBtn.textContent = m === 'auto' ? '手动填写' : '粘贴整段';
+        if (okBtn) okBtn.textContent = m === 'auto' ? '确定' : '保存';
+      }
+      setMode(mode);
       return {
-        body: [el('h2', { text: data.isNew ? '添加接口' : '编辑接口' }),
-          field('名字', name), field('接口地址', url), field('API Key', key), dest,
-          el('p', { class: 'dim', text: '可以把一整段连接信息（地址、Key、模型名）粘贴到任一格里，会自动拆开。' })],
+        body: [el('div', { class: 'head' }, el('h2', { text: data.isNew ? '添加接口' : '编辑接口' }), modeBtn),
+          ...(data.isNew ? [autoBox] : []), manualBox],
         values: () => ({ name: name.value, baseUrl: url.value, apiKey: key.value, model }),
-        first: data.isNew ? name : key,
+        first: data.isNew ? autoT : key,
+        mounted: (btns) => { okBtn = btns.find((b) => b.dataset.fk === 'vault-ep-save') ?? null; setMode(mode); },
+        // 自动模式点「确定」：先在这里解析；没认出地址就切到手动、提示缺什么，不提交（返回 true = 这次到此为止）
+        preAct: (action) => {
+          if (action !== 'ok' || mode !== 'auto') return false;
+          const info = parseConnInfo(autoT.value);
+          autoT.value = '';
+          if (info?.baseUrl) {
+            // 认出了地址：几格整个按这一段来（没写名字 = 空 → 保存时按默认规则用主机名起名；藏着的格子里以前留下的值不混进来），然后照常提交
+            name.value = info.name || ''; url.value = info.baseUrl; key.value = info.apiKey || ''; model = info.model || '';
+            paintDest();
+            return false;   // values() 读的就是刚填好的那几格
+          }
+          if (info) fill(info);   // 没认出地址：认出的先填上（没认出的格子保留原样），切到手动让用户补
+          setMode('manual');
+          setMsg(info ? '还缺接口地址：请补上后点「保存」。' : '没认出连接信息，请一格一格填写（至少要有接口地址）。', 'bad');
+          return true;
+        },
+        // 保存被拒（地址不合法、接口太多……）：自动模式下切到手动，报错照常显示（返回 false = 让通用逻辑去显示）
+        onError: () => { if (mode === 'auto') setMode('manual'); return false; },
         buttons: [{ text: '取消', action: 'cancel', fk: 'vault-cancel' }, { text: '保存', action: 'ok', kind: 'primary', fk: 'vault-ep-save' }],
         busy: { ok: '正在保存…' },
-        wipe: () => { key.value = ''; },
+        wipe: () => { key.value = ''; autoT.value = ''; },
       };
     },
     img(data) {
@@ -272,6 +326,7 @@ export function createVaultUi(doc, { onSize = () => {}, onBusy = () => {} } = {}
       });
       const rowBtns = btns.filter((n, i) => !s.buttons[i].into);
       s.buttons.forEach((b, i) => { if (b.into) b.into.append(btns[i]); });
+      try { s.mounted?.(btns); } catch { /* ignore */ }   // 界面要随状态改按钮文字的（接口表单：自动「确定」/ 手动「保存」）
       const okAction = s.buttons.some((b) => b.action === 'ok') ? 'ok' : null;
       const form = el('form', { class: s.bare ? 'bare' : 'box', 'data-fk': `vault-form-${screen}`, novalidate: true }, ...s.body, msg,
         rowBtns.length ? el('div', { class: 'row' }, ...rowBtns) : null, s.foot || null);
@@ -285,6 +340,8 @@ export function createVaultUi(doc, { onSize = () => {}, onBusy = () => {} } = {}
 
       async function act(action) {
         if (current !== me || busy) return;
+        // 界面自己先看一眼（接口表单的自动模式：没认出地址就切到手动，不提交）。返回 true = 这次不提交
+        try { if (s.preAct?.(action)) return; } catch { return; }
         busy = true;
         // 先取值再禁用（禁用的输入框值还在，只是保险起见）
         const values = action === 'cancel' || action === 'skip' ? {} : s.values();

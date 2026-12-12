@@ -471,7 +471,7 @@ html[data-boot-cover][data-boot-fade] body::before, html[data-boot-cover][data-b
 :root[data-theme="princesse"] :is(.arch-card.current, .arch-chat.current) { border-color: transparent; border-bottom-color: var(--line); box-shadow: inset 2px 0 0 var(--pr-current); }
 :root[data-theme="princesse"] #tab-persona .persona-item.active { border-color: transparent; border-bottom-color: var(--line); box-shadow: inset 2px 0 0 var(--pr-current); }
 :root[data-theme="princesse"] #tab-persona .persona-item.active > .persona-head { background: transparent; border-radius: 0; }
-:root[data-theme="princesse"] .persona-head .persona-cur { color: var(--pr-current); }
+:root[data-theme="princesse"] .persona-fields .persona-cur { color: var(--pr-current); }
 /* 下拉面板里的当前项、接口页"聊天中"的模型：象牙白底 + 左侧黑线（原来是强调色混出来的浅色块） */
 :root[data-theme="princesse"] :is(.mp-item.active, .ep-model.using) { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--pr-current); }
 :root[data-theme="princesse"] .mp-item.selected { color: var(--pr-current); }
@@ -1983,6 +1983,24 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .arch-avatar { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex: none; }
 .arch-avatar-none { display: grid; place-items: center; background: var(--panel-2); color: var(--dim); font-weight: 700; }
 .arch-card > .body { padding: 6px 8px 8px 30px; }
+/* Meetup 卡片的触屏滑动操作（ui/card-swipe.js）：左滑露出「新对话」、右滑露出「删除」。
+   没有鼠标的设备（和 card-swipe.js 里同一个条件）才生效；这两个按钮在行里任何设备上都不显示（2026-12-12 起），
+   有鼠标的设备改成在卡头上右键弹菜单（tab-archive.js contextmenu），按钮留在 DOM 里只给脚本 .click() 用；提示文字也跟着设备换。
+   两个按钮仍在头部里，绝对定位到头部盒子左右两侧的外面，卡片 overflow:hidden 把它们藏住，头部平移多少就露出多少；
+   平时 visibility:hidden（不占键盘焦点，也不会被当成看得见），卡上有 data-swipe 时才可见（收起时延迟到动画走完再藏） */
+.arch-swipe-new, .arch-swipe-del, .arch-hint-touch { display: none; }
+.import-menu-item.danger { color: var(--bad); }
+@media not all and (hover: hover) and (pointer: fine) {
+  .arch-hint-mouse { display: none; }
+  .arch-hint-touch { display: inline; }
+  #tab-archive .arch-card { overflow: hidden; overflow: clip; }   /* clip：连 scrollIntoView / 聚焦这类程序滚动也不许横向滚动（hidden 还能被程序滚走，把露出的按钮滚到屏幕外）；不认 clip 的旧浏览器退回 hidden。要 #tab-archive 抬高优先级：phone.css 的 .ph-settings .card { overflow-x: auto } 会盖过单个 class，露出来的按钮把卡撑出横向滚动条 */
+  .arch-card > header.arch-head { position: relative; touch-action: pan-y; transition: transform .2s ease; }
+  .arch-card > header.arch-head.arch-swiping, .arch-card > header.arch-head.arch-swipe-instant { transition: none; }
+  .arch-card > header.arch-head > .arch-swipe-act { display: flex; align-items: center; justify-content: center; position: absolute; top: 0; bottom: 0; width: 84px; margin: 0; padding: 0; box-sizing: border-box; border-radius: 0; visibility: hidden; transition: visibility 0s linear .2s; }
+  .arch-card > header.arch-head > .arch-swipe-new { left: 100%; }
+  .arch-card > header.arch-head > .arch-swipe-del { right: 100%; }
+  .arch-card[data-swipe] > header.arch-head > .arch-swipe-act { visibility: visible; transition-delay: 0s; }
+}
 .arch-chat.current { border-color: var(--accent); }
 
 /* ── 字数去向 ── */
@@ -2391,8 +2409,8 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 #tab-persona .persona-item.active > .persona-head { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-radius: 5px; }
 .persona-head .persona-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .persona-head .persona-sub { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
-.persona-head .persona-cur, .persona-head .persona-use { flex: none; margin-left: auto; }
-.persona-head .persona-cur { font-size: var(--font-size-sm); color: var(--accent); }
+.persona-fields .persona-cur, .persona-fields .persona-use { flex: none; }   /* 展开区名字行最右侧（input 已 flex:1，自然靠右） */
+.persona-fields .persona-cur { font-size: var(--font-size-sm); color: var(--accent); }
 .persona-head > input[type="checkbox"] { flex: none; margin: 0; }
 .persona-body { padding: 4px 8px 8px; }
 .persona-fields { display: flex; flex-wrap: wrap; gap: 6px 10px; }

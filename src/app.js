@@ -14,6 +14,7 @@ import { renderInspector, renderAll, paintManualBadge } from './ui/shell.js';
 import { refreshEndpoints } from './ui/tab-provider.js';
 import { initArchive, bindArchive, newChat } from './ui/archive.js';
 import { initDrawer } from './ui/drawer.js';
+import { initDrawerSwipe } from './ui/drawer-swipe.js';
 import { initTheme } from './ui/theme.js';
 import { initPhone, openSettings, onSettingsPage, onPhoneView, openMeetup, onAppHome, openPhoneAtBoot, onAppLayers } from './ui/phone/phone.js';
 import { writerOwnsTab, closeWriter, writerLayers } from './ui/card-writer.js';
@@ -144,6 +145,7 @@ const vaultBoot = await decideVaultBoot();
 await initArchive();
 bind();
 initDrawer();
+initDrawerSwipe();    // 窄屏抽屉里左右滑切页签
 initPhone();          // 手机壳（顶栏的手机图标接在这里；Settings 应用里装着原来的「杂项」页）
 onSettingsPage(page => renderMiscTab(page, true));   // 每次进入 Settings 的某一页都重画那一页（'all' = 全画，见 phone.js），保证不是旧内容；true：「接口」页进来时重读一遍配置
 onPhoneView(v => {   // 每次进入 Meetup / Clippings 都重画一遍（Meetup 重读存储），保证不是旧内容（Settings 各页由上面的 onSettingsPage 管）

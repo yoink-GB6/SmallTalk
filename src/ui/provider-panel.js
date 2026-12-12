@@ -9,7 +9,7 @@
 import { listEndpoints, createEndpoint, updateEndpoint, deleteEndpoint, fetchEndpointModels, complete, backendKind } from '../llm.js';
 import { CLI_TYPES as BUILTIN_TYPES } from '../openai-shared.js';   // 内置的命令行类接口的类型（纯常量，不是界面模块）
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
-import { describeFilled } from '../conn-info.js';   // 粘贴连接信息：解析是纯函数，提示文字不含 key
+import { describeFilled, parseConnInfo } from '../conn-info.js';   // 粘贴连接信息：解析是纯函数，提示文字不含 key
 import { wireConnPaste, connPasteButton } from './conn-paste.js'; import { vaultMode, vaultModeRows, vaultAddForm, vaultEditBtn } from './provider-vault.js';   // 保险箱模式（types.js「保险箱」）：地址和 key 只在保险箱的表单里填
 
 /** 小工具：建元素。props 里 text → textContent，其余当属性/事件处理。 */
@@ -107,6 +107,62 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
       say(describeFilled(info) + '确认无误后点「添加接口」。');
     };
     wireConnPaste([nameI, urlI, keyI], onInfo);
+
+    // 「自动」「手动」两种（2026-12-12 用户定的；保险箱表单 vault-ui.js 同一套）：默认自动 = 一个多行框，点「确定」才解析框里的【当前内容】，
+    // 不靠 paste 事件（手机输入法的剪贴板条常常不触发 paste，整段被塞进单行框）。认出地址就直接走下面 add() 加好；没认全 / 被拒就切到手动让用户补。
+    // 原文不保留：解析完立刻清空多行框，不存变量、不进提示文字；拆出来的 key 只进 keyI（密码框）。手动那几格一直在 DOM 里，只是自动时藏起来。
+    const autoT = el('textarea', { rows: '5', 'data-fk': 'ep-auto-text', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off',
+      placeholder: '把整段连接信息粘贴到这里：地址、Key、模型名' });
+    const autoBox = el('div', { className: 'ep-auto' }, autoT,
+      el('div', { className: 'row' },
+        el('button', { type: 'button', 'data-fk': 'ep-auto-cancel', text: '取消', onclick: () => { autoT.value = ''; say(''); } }),
+        el('button', { type: 'button', className: 'primary', 'data-fk': 'ep-auto-ok', text: '确定', onclick: (e) => autoOk(e.currentTarget) })));
+    const manualBox = el('div', { className: 'ep-manual' },
+      el('div', { className: 'kv' },
+        el('label', { text: '备注' }), nameI, el('label', { text: '接口地址' }), urlI, el('label', { text: 'API Key' }), keyI),
+      el('div', { className: 'row' }, addBtn, connPasteButton(onInfo, say)));
+    const modeBtn = el('button', { type: 'button', className: 'linkbtn', 'data-fk': 'ep-mode', onclick: () => setMode(mode === 'auto' ? 'manual' : 'auto', true) });
+    const card = el('div', { className: 'card ep ep-add' },
+      el('div', { className: 'row' }, el('div', { className: 'section-title', text: '添加接口' }), modeBtn), autoBox, manualBox);
+    let mode = 'auto';
+    /** 切换模式。carry = 用户点的切换：自动 → 手动时多行框里有字就先解析一遍，认出的填进各格（认不出就原样留在框里，不丢） */
+    function setMode(m, carry) {
+      if (carry && m === 'manual' && autoT.value.trim()) {
+        const info = parseConnInfo(autoT.value);
+        if (info) { autoT.value = ''; fill(info); say(describeFilled(info) + '确认无误后点「添加接口」。'); }
+        else say('没认出连接信息，请一格一格填写（至少要有接口地址）。', true);
+      }
+      mode = m;
+      card.dataset.mode = m;
+      autoBox.hidden = m !== 'auto';
+      manualBox.hidden = m !== 'manual';
+      modeBtn.textContent = m === 'auto' ? '手动填写' : '粘贴整段';
+    }
+    function fill(info) {   // 只填认出的格子；没认出的格子保留原样（切换不丢已填的内容）
+      if (info.name) nameI.value = info.name;
+      if (info.baseUrl) urlI.value = info.baseUrl;
+      if (info.apiKey) keyI.value = info.apiKey;
+      if (info.model) pendingModel = info.model;
+    }
+    async function autoOk(btn) {
+      if (btn.disabled) return;
+      const info = parseConnInfo(autoT.value);
+      autoT.value = '';   // 原文用完就丢
+      if (!info?.baseUrl) {
+        if (info) fill(info);
+        setMode('manual');
+        say(info ? describeFilled(info) + '还缺接口地址：请补上后点「添加接口」。' : '没认出连接信息，请一格一格填写（至少要有接口地址）。', true);
+        return;
+      }
+      // 认出了地址：这一段就是要加的接口，几格整个按它来（没写名字 = 空 → 保存时按默认规则用主机名起名；
+      // 不沿用藏着的格子里以前留下的名字 / key，免得用户看不见的旧值混进来）
+      nameI.value = info.name || ''; urlI.value = info.baseUrl; keyI.value = info.apiKey || ''; pendingModel = info.model || '';
+      btn.disabled = true;   // 防连点加两遍
+      try { if (!await add()) setMode('manual'); }   // 被拒：add() 已经显示了那句报错，切到手动让用户改
+      finally { btn.disabled = false; }
+    }
+    setMode('auto');
+
     async function add() {
       addBtn.disabled = true;
       try {
@@ -123,14 +179,11 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
         say(picked === 'picked' ? `已添加「${ep.name}」并设为聊天用的接口（模型 ${ep.models[0]}），可以直接聊天了。`
           : picked === 'picked-nomodel' ? `已添加「${ep.name}」并设为聊天用的接口。接下来点「获取模型列表」，再到右侧面板的「预设」页顶部选模型。`
           : `已添加「${ep.name}」。接下来可以点「获取模型列表」，再到右侧面板的「预设」页顶部选它来聊天。`);
-      } catch (e) { say('添加失败：' + errText(e), true); }
+        return true;
+      } catch (e) { say('添加失败：' + errText(e), true); return false; }
       finally { addBtn.disabled = false; keyI.value = ''; }   // 成功失败都清空密码框：key 不在 DOM 里多留
     }
-    return el('div', { className: 'card ep ep-add' },
-      el('div', { className: 'section-title', text: '添加接口' }),
-      el('div', { className: 'kv' },
-        el('label', { text: '备注' }), nameI, el('label', { text: '接口地址' }), urlI, el('label', { text: 'API Key' }), keyI),
-      el('div', { className: 'row' }, addBtn, connPasteButton(onInfo, say)));
+    return card;
   }
 
   // ── 一个接口一行 ──

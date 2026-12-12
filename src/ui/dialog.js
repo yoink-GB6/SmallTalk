@@ -89,7 +89,8 @@ export function askChoice({ fk, title, label, panelClass = '', body = [], button
     const shell = openShell({ fk, title, label, panelClass, cancelValue });
     const btns = buttons.map(b => h('button', { type: 'button', class: b.danger ? 'danger' : b.primary ? 'primary' : '', 'data-fk': b.fk,
         onclick: () => shell.close(b.value === null ? cancelValue : (getValue ? getValue(b.value) : b.value)) }, b.text));
-    shell.panel.append(h('div', { class: 'bk-body imp-body' }, ...body), h('div', { class: 'bk-foot' }, ...btns));
+    // 没有正文时不画正文块（同 askConfirm：空的 .bk-body 仍占上下内边距，多出一截空白）
+    shell.panel.append(...(body.length ? [h('div', { class: 'bk-body imp-body' }, ...body)] : []), h('div', { class: 'bk-foot' }, ...btns));
     document.body.append(shell.overlay);
     const at = focus !== undefined ? buttons.findIndex(b => b.fk === focus) : buttons.findIndex(b => b.value === null);
     (btns[at] ?? btns[0])?.focus();

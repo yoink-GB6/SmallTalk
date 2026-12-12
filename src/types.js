@@ -185,6 +185,8 @@ export {};
  * 打开只有两条路，都要用户在确认框（trust-confirm.js askTrust）里点「打开」：「脚本」区的勾选框（界面叫「应用全局美化」），
  * 和 2026-12-10 起的「导入单张卡后主动问」（importer.js importFiles → tab-scripts.js offerTrustAfterImport；脚本像要改页面才问，
  * script-trust.js scriptsWantPage；不用 = 什么都不记）。两条路共用 tab-scripts.js askAndTrust，确认后再核对当前卡和 scriptsBlocked()。
+ * 例外（2026-12-12）：「保险箱模式」（trust-confirm.js inSealedVaultMode：vaultInfo.mode === 'vault' 且本机没有明文 key 并存，解锁或跳过都算）下
+ * key 主页面读不到，勾选框直接应用、不弹框；导入后主动问的框保留但没有「能读到 API key」那句（trust-warn）。其余情况原样。
  *
  * script-host.js 给界面的接口：
  *   trustedNow(cardId = 当前卡) → boolean   有记录且覆盖当前启用的脚本（只读，不删记录）
@@ -3315,6 +3317,8 @@ export {};
 // 协议 v2（vault-protocol.js REQUEST_TYPES 的注释是逐条的权威说明）：状态 ready → open（unlock / setup）→ sealed-open；ready → sealed-locked（跳过）。
 //   只有 setup / importPlain 能带明文 key（而且只在封存前、对应状态下执行）；别的消息任意深度出现 apiKey / password / key… 字段一律拒绝。
 //   地址和 key 只从保险箱自己的表单进来：editEndpoint（名字 / 地址 / key / 粘贴连接信息）、editImgSearch（key 框 + 测试，只用新填的 key）。
+//   editEndpoint 新增时（2026-12-12）表单默认「自动」：多行框也在保险箱 iframe 里，点「确定」由 vault-ui.js 解析后填进那几格、照常走同一次 submit
+//   （值的形状 {name, baseUrl, apiKey, model} 不变，没有新消息类型，vault-ops.js 不知道有自动这回事）；没认出地址 / 保存被拒就切到手动。主页面的明文表单（provider-panel.js）同一套。
 //   站点绑定：接口地址改了一个字（逐字比较，比原来的同源更严）而没在表单里同时填新 key → 表单报错不保存；图片搜索的模板 / key 放法改了同理。
 //   updateEndpoint 只收 name / models / modelCtx（带 baseUrl 就拒绝）；addEndpoint 只收 name / baseUrl（不带 key，恢复备份用）。
 //   出门检查：回给主页面的值里有 apiKey 这类字段 → 整条换成内部错误（只有 disable 例外）；长 key（≥ 8）出现在文字里 → 换成 [已隐藏]。

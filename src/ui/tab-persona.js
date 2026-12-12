@@ -7,8 +7,8 @@
 //
 // 界面精简（2026-11-22 用户定）后的样子：
 //   - 没有小标题和说明文字；首行「新建」「导入」「批量」。「批量」进入多选模式，工具条换成「导出」「删除」「取消」。
-//   - 每个人设一个 <details> 框：框头显示备注（没有备注就显示名字；有备注时名字作为小字跟在后面）、「当前」标记或「用它」按钮；
-//     展开后只有名字、备注、描述三个输入框。默认只展开当前在用的那个；之后用户展开 / 收起了哪几个记在 view.open（运行期的，不存盘）。
+//   - 每个人设一个 <details> 框：框头显示备注（没有备注就显示名字；有备注时名字作为小字跟在后面）；当前那个靠框头的颜色看出来。
+//     展开后有名字、备注、描述三个输入框，名字行最右侧是「当前」标记或「用它」按钮（useControl）。默认只展开当前在用的那个；之后用户展开 / 收起了哪几个记在 view.open（运行期的，不存盘）。
 //
 // 控件分两类：
 //   常驻的（index.html 里写死，不随页签重画）：当前人设的名字 #persona-name、备注 #persona-remark、描述 #persona-desc（包在 #persona-fields 里）。
@@ -155,6 +155,14 @@ function renderBar(locked) {
     );
 }
 
+/** 展开区里名字行最右侧的「当前」标记 / 「用它」按钮（收起的框头上不再放；当前是哪个靠框头的颜色看） */
+function useControl(p, locked) {
+    return p.active
+        ? h('span', { class: 'persona-cur', 'data-fk': 'persona-cur' }, '当前')
+        : h('button', { type: 'button', class: 'ghost persona-use', 'data-fk': 'persona-use', disabled: locked, title: '切换到这个人设',
+            onclick: () => tryOp(() => { view.open = new Set([p.id]); commit(switchPersona(state, p.id)); }) }, '用它');
+}
+
 /** 非当前人设的三个输入框（现建的）：直接改列表里那一项，不切换当前人设 */
 function otherFields(p, locked) {
     const edit = (patch, rerender) => {
@@ -171,7 +179,7 @@ function otherFields(p, locked) {
     const desc = h('textarea', { 'data-fk': 'persona-edit-desc', rows: 6, placeholder: '人设描述', disabled: locked, oninput: e => edit({ description: e.target.value }, false) });
     desc.value = p.description;
     return h('div', { class: 'persona-fields' },
-        h('label', { class: 'inline' }, '名字 ', name),
+        h('label', { class: 'inline' }, '名字 ', name, useControl(p, locked)),
         h('label', { class: 'inline' }, '备注 ', remark),
         desc);
 }
@@ -183,15 +191,8 @@ function personaBox(p, locked) {
             onchange: e => { e.target.checked ? view.picked.add(p.id) : view.picked.delete(p.id); renderBar(locked); } }) : null,
         h('span', { class: 'persona-label', 'data-fk': 'persona-label' }, p.remark || p.name),
         p.remark ? h('span', { class: 'dim persona-sub', 'data-fk': 'persona-sub' }, p.name) : null,
-        p.active
-            ? h('span', { class: 'persona-cur', 'data-fk': 'persona-cur' }, '当前')
-            : h('button', { type: 'button', class: 'ghost persona-use', 'data-fk': 'persona-use', disabled: locked, title: '切换到这个人设',
-                onclick: e => {
-                    e.preventDefault();   // 在 <summary> 里：不要顺带展开 / 收起这个框
-                    tryOp(() => { view.open = new Set([p.id]); commit(switchPersona(state, p.id)); });
-                } }, '用它'),
     );
-    // 批量模式下点框头（空白处或名字）= 切换勾选，不展开 / 收起；「用它」按钮和复选框自己照常工作
+    // 批量模式下点框头（空白处或名字）= 切换勾选，不展开 / 收起；复选框自己照常工作
     head.addEventListener('click', e => {
         if (!view.batch) return;
         const t = e.target.closest('button, a, input, select, textarea, label');
@@ -207,7 +208,12 @@ function personaBox(p, locked) {
     const box = h('details', { class: p.active ? 'persona-item active' : 'persona-item', 'data-fk': 'persona-item', 'data-id': p.id,
         open: view.open.has(p.id) }, head);
     box.addEventListener('toggle', () => { box.open ? view.open.add(p.id) : view.open.delete(p.id); });
-    // 当前那个：把常驻的输入框挪进来；别的：现建一组
+    // 当前那个：把常驻的输入框挪进来（名字行最右侧的「当前」每次重画时换新）；别的：现建一组
+    if (p.active) {
+        const nameRow = $('#persona-fields').querySelector('label.inline');
+        nameRow.querySelectorAll('.persona-cur, .persona-use').forEach(n => n.remove());
+        nameRow.append(useControl(p, locked));
+    }
     box.append(h('div', { class: 'persona-body' }, p.active ? $('#persona-fields') : otherFields(p, locked)));
     return box;
 }
@@ -219,10 +225,7 @@ export function renderPersonaTab() {
     if (!view.open) view.open = new Set(list.filter(p => p.active).map(p => p.id));   // 第一次画：只展开当前在用的那个
     for (const id of view.picked) if (!ids.has(id)) view.picked.delete(id);            // 别处删掉 / 恢复备份换掉了的，不留在勾选里
     renderBar(locked);
-    // 有两个以上人设时，列表上面一行小字说明「人设跟着存档走」（types.js ChatRecord.personaId）；只有一个人设时这条规则不起作用，不显示
-    const hint = list.length > 1 ? h('p', { class: 'dim', 'data-fk': 'persona-follow-hint', style: 'margin:0 0 6px;font-size:var(--font-size-sm)' },
-        '人设跟着存档走：切到别的存档会换成那个存档里上次用的人设') : null;
-    $('#persona-list').replaceChildren(...(hint ? [hint] : []), ...list.map(p => personaBox(p, locked)));
+    $('#persona-list').replaceChildren(...list.map(p => personaBox(p, locked)));
     // 正在输入时不覆盖：后台触发的重画会把用户打到一半的字冲掉
     const name = $('#persona-name'), desc = $('#persona-desc'), remark = $('#persona-remark');
     if (document.activeElement !== name) name.value = state.persona.name;
