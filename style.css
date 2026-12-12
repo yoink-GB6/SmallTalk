@@ -10,7 +10,7 @@ html[data-boot-cover][data-boot-splash] body::after {
   font-size: clamp(48px, 13vw, 92px); line-height: 1.3; padding: 0 .3em; white-space: nowrap;
   color: color-mix(in srgb, var(--accent) 65%, var(--text));
   clip-path: inset(0 100% 0 0); transform: translateY(6px);
-  animation: boot-splash-write .9s cubic-bezier(.4, .1, .3, 1) .05s forwards;
+  animation: boot-splash-write .5s cubic-bezier(.4, .1, .3, 1) .05s forwards;
 }
 @keyframes boot-splash-write { to { clip-path: inset(0 -10% 0 0); transform: none; } }
 html[data-boot-cover][data-boot-fade] body::before, html[data-boot-cover][data-boot-fade] body::after { opacity: 0; transition: opacity .35s ease; }
