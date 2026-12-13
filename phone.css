@@ -431,21 +431,41 @@
   #phone[data-wall-home] .wp-preview[data-slot="home"] .ph-wall { filter: brightness(.8); }
 }
 
-/* Settings 里「锁屏壁纸」「桌面」两页：一个缩小的手机屏幕预览 + 两个按钮 + 一句说明 */
-.wp-page { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+/* Settings「样式」页（2026-12-14，原「锁屏壁纸」「桌面」「风格」三页合一）：
+   第一行 .st-tiles 是各主题的预览块（theme.js 画）；下面 .st-seg 两段：左边缩小的手机屏幕预览，右边名字 + 说明 + 「恢复默认」「更换」。
+   颜色只用页面通用变量（--line / --accent / --panel / --text / --bad），五套主题各自覆盖这些变量，所以各主题下不用另写。
+   #theme-select 是同步着的隐藏下拉框：挪到屏幕外（仍有盒子，按 id 找它的脚本照常能用），不可聚焦、读屏不读。 */
+.st-sync { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+.st-tiles { position: relative; display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 8px; margin: 0 0 6px; scrollbar-width: thin; }
+.ph-settings .st-tile {
+  flex: none; width: 72px; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 4px 4px 6px; box-sizing: border-box;
+  background: none; border: 1px solid var(--line); border-radius: 10px; color: inherit; font: inherit; cursor: pointer; text-align: center;
+}
+.ph-settings .st-tile-pic { display: block; width: 100%; aspect-ratio: 140 / 287; border-radius: 6px; overflow: hidden; background: var(--panel); }
+.ph-settings .st-tile-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ph-settings .st-tile-name { font-size: var(--font-size-md); line-height: 1.2; overflow-wrap: anywhere; }
+.ph-settings .st-tile[data-on="1"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.ph-settings .st-tile[data-on="1"] .st-tile-name { font-weight: 700; }
+.ph-settings .st-tile:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.ph-settings .st-tile.st-noimg { justify-content: center; min-height: 64px; }
+.st-segs { display: flex; flex-direction: column; margin-top: 4px; }
+.st-seg { display: flex; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
+.st-seg-side { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.st-seg-name { font-weight: 600; }
+.st-seg-head .wp-note { margin-top: 2px; }
+.st-seg-btns { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+.st-seg-btns .btn[disabled] { opacity: .45; cursor: not-allowed; }
 .wp-preview {
-  position: relative; width: 150px; aspect-ratio: 9 / 16; box-sizing: border-box; overflow: hidden; flex: none;
-  border: 3px solid var(--ph-bezel); border-radius: calc(var(--ph-r) * .5); background: var(--bg); color: var(--ph-ink);
+  position: relative; width: 96px; aspect-ratio: 9 / 16; box-sizing: border-box; overflow: hidden; flex: none;
+  border: 2px solid var(--ph-bezel); border-radius: calc(var(--ph-r) * .35); background: var(--bg); color: var(--ph-ink);
 }
 .wp-preview > .ph-wall { z-index: 0; }
-.wp-prev-time { position: absolute; z-index: 1; left: 0; right: 0; top: 16%; text-align: center; font-size: 30px; font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
-.wp-prev-date { position: absolute; z-index: 1; left: 0; right: 0; top: calc(16% + 36px); text-align: center; font-size: 9px; opacity: .75; }
-.wp-prev-grid { position: absolute; z-index: 1; left: 10px; right: 10px; top: 16px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 6px; }
+.wp-prev-time { position: absolute; z-index: 1; left: 0; right: 0; top: 16%; text-align: center; font-size: 20px; font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
+.wp-prev-date { position: absolute; z-index: 1; left: 0; right: 0; top: calc(16% + 24px); text-align: center; font-size: 8px; opacity: .75; }
+.wp-prev-grid { position: absolute; z-index: 1; left: 7px; right: 7px; top: 12px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 4px; }
 .wp-prev-grid i { display: block; aspect-ratio: 1; border-radius: 28%; background: var(--panel); border: 1px solid var(--line); }
-.wp-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
-.wp-actions button[disabled] { opacity: .45; cursor: not-allowed; }
-.wp-note { margin: 0; text-align: center; font-size: var(--font-size-md); }
-.wp-why { margin: 0; text-align: center; font-size: var(--font-size-md); color: var(--bad); }
+.wp-note { margin: 0; font-size: var(--font-size-md); }
+.wp-why { margin: 0; font-size: var(--font-size-md); color: var(--bad); }
 /* ═══ 壁纸 段结束 ═══ */
 
 /* ═══ Chat 应用：会话列表、聊天画面、气泡、表情面板、底部三栏、顶部通知、角标。2026-11-29。只有做这一块的人改这一段 ═══ */

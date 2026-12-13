@@ -1,4 +1,4 @@
-// 主题切换：手机 Settings（原来的「杂项」页）最上面的下拉框 #theme-select。只有这一个下拉框。
+// 主题切换：手机 Settings「样式」页第一行的预览块 #theme-tiles（点哪块换哪套）。#theme-select 是同步着的隐藏下拉框（只为按 id 找它的脚本 / 测试），页面上只有这一个。
 //
 // 机制：<html data-theme="…">。「默认」= 不设这个属性，用 style.css :root 里的值；别的主题是 style.css 里的 `:root[data-theme="xxx"] { …覆盖变量… }`。
 // 选了哪个记在 localStorage['smalltalk.theme']：这是「这台设备的界面偏好」，不进 IndexedDB、不进整体备份（登记见 src/data-inventory.js 末尾）。
@@ -26,11 +26,58 @@ export function applyTheme(id) {
 /** 当前生效的主题 id（以 <html> 上的属性为准；没有就是默认） */
 export const currentTheme = () => themeOrDefault(document.documentElement.getAttribute('data-theme') ?? DEFAULT_THEME);
 
-/** 按清单（重新）填主题下拉框并选中当前主题。清单变了（测试里临时加一项）可以再调一次 */
+/** 按清单（重新）填主题预览块和同步着的隐藏下拉框，并选中当前主题。清单变了（测试里临时加一项）可以再调一次 */
 export function fillThemeSelect() {
+    const cur = currentTheme();
     const sel = document.querySelector('#theme-select');
-    if (sel) fillOne(sel, currentTheme());
+    if (sel) fillOne(sel, cur);
+    fillTiles(cur);
 }
+
+// 「样式」页第一行的主题预览块（2026-12-14，取代原来的主题下拉框）：每套主题一块 = 小截图 + 名字，点了就切（走 chooseTheme，和下拉框同一条路）。
+// 预览图是 themes/previews/<id>-light.webp / -dark.webp（真实的手机桌面小截图，各 1–4 KB），按系统深浅用 <picture> 选；
+// 没有图（清单里临时加的测试主题等）就藏掉图、只留名字。图 loading=lazy + decoding=async。
+// 语义：role=radiogroup 里的 role=radio 按钮（aria-checked），键盘 Tab 进来、空格 / 回车选。
+const TILE_NAMES = { default: '默认' };
+function fillTiles(cur) {
+    const box = document.querySelector('#theme-tiles');
+    if (!box) return;
+    box.replaceChildren(...THEMES.map(t => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'st-tile';
+        b.dataset.theme = t.id;
+        b.dataset.fk = 'theme-tile';
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(t.id === cur));
+        if (t.id === cur) b.dataset.on = '1';
+        const pic = document.createElement('picture');
+        pic.className = 'st-tile-pic';
+        if (SAFE_ID.test(t.id)) {
+            const dark = document.createElement('source');
+            dark.media = '(prefers-color-scheme: dark)';
+            dark.srcset = `themes/previews/${t.id}-dark.webp`;
+            const img = document.createElement('img');
+            img.src = `themes/previews/${t.id}-light.webp`;
+            img.alt = '';
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            img.draggable = false;
+            img.addEventListener('error', () => { pic.hidden = true; b.classList.add('st-noimg'); });
+            pic.append(dark, img);
+        } else pic.hidden = true;
+        const name = document.createElement('span');
+        name.className = 'st-tile-name';
+        name.textContent = TILE_NAMES[t.id] ?? t.name;
+        b.append(pic, name);
+        b.addEventListener('click', () => {
+            chooseTheme(t.id);   // 会把预览块整排重画：焦点还给新的那一块，键盘用户不会被甩出去
+            box.querySelector(`[data-theme="${t.id}"]`)?.focus({ preventScroll: true });
+        });
+        return b;
+    }));
+}
+const SAFE_ID = /^[a-z0-9_-]+$/i;
 function fillOne(sel, cur) {
     sel.replaceChildren(...THEMES.map(t => {
         const o = document.createElement('option');

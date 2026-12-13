@@ -1210,7 +1210,7 @@ export const importChatFile = (file, cardId = persist.cardId, { quiet = false, o
  *     切到 k 就自动用 k 那份，第 i 楼在新存档里是最后一楼、后面没有楼依赖它，所以不重算；局部变量照旧带原存档的当前值。
  *     原存档一个字不动（state.chat 不碰）。k 不合法（越界 / 就是选中的那个）= 和不带这个参数一样。
  */
-export const branchChat = (i, epoch = persist.epoch, { swipe = null } = {}) => {
+export const branchChat = (i, epoch = persist.epoch, { swipe = null, greeting = null } = {}) => {
     if (epoch !== persist.epoch) return Promise.resolve(false);
     if (persist.draft || !persist.chatMeta) { toast('还没有内容可分支', 'error'); return Promise.resolve(false); }
     return op(async () => {
@@ -1219,8 +1219,17 @@ export const branchChat = (i, epoch = persist.epoch, { swipe = null } = {}) => {
         const messages = structuredClone(state.chat.slice(0, i + 1));
         invalidateBeforeTruncate(messages, i + 1);
         // 带着正在查看的候选分支（见上面 opts.swipe）：只改拷贝，selectSwipe 对选中的那个 / 越界返回 false = 什么都不改
-        if (Number.isInteger(swipe) && i > 0 && messages[i].role === 'assistant' && selectSwipe(messages[i], swipe)) invalidateTurnAt(messages, i);
+        if (Number.isInteger(swipe) && messages[i].role === 'assistant' && selectSwipe(messages[i], swipe)) invalidateTurnAt(messages, i);
         const meta = structuredClone(persist.chatMeta);
+        // 第 0 楼正在查看卡里的第 index 个开场白（chat.js peekGreetingAt / peekedGreeting）：只在拷贝上把第 0 楼换成它的文字（宏替换、永久正则已经做过），
+        // 新存档的 greeting 基线跟着换成它——和「开场白翻页」之后的状态同一个形状。第 0 楼不存候选，所以不走 selectSwipe；摘要类字段一并作废。
+        // 楼层变量 / MVU 的初始值不为此重算：新存档第 0 楼带的还是原存档那一楼的值。
+        if (i === 0 && greeting && typeof greeting.text === 'string' && Number.isInteger(greeting.index)) {
+            const m0 = messages[0];
+            m0.content = greeting.text;
+            for (const k of ['memory', 'memoryError', 'memoryStale', 'memoryTable']) delete m0[k];
+            meta.greeting = { ...(meta.greeting ?? {}), index: greeting.index, text: greeting.text };
+        }
         const base = String(meta.name ?? '').replace(/ 分支(?: \(\d+\))?$/, '') || card().name;
         const taken = Object.values(persist.index?.chats ?? {}).map(c => c?.name).filter(n => typeof n === 'string');
         const name = uniquePresetName(`${base} 分支`, taken);

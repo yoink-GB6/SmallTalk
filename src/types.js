@@ -725,6 +725,14 @@ export {};
 //   （content / swipeId / swipes 都不动）、不作废记忆、不动变量 / MVU、不建档、不发 MESSAGE_SWIPED 等事件；拼装 / 发送 / 搜索 / Clippings 只认选中的候选。
 //   刷新、切存档、整页重画、这一楼的消息对象换了或成了最后一楼 → 回到选中的候选。查看期间行上有 class mes-peeking：这一楼划线不画、不能新划；
 //   编辑先回到选中的候选。
+//   第 0 楼（开场白）聊过之后也有同一个查看器（2026-12-14，chat.js peekCands / peekGreetingAt / peekedGreeting，同样的 data-fk peek-*，只在内存、同一套只读规矩）：
+//     候选 = 第 0 楼消息自己存的 swipes（≥ 2 个，酒馆 jsonl 导入的）；否则 = 这张卡的开场白（first_mes + alternate_greetings 去空，每个过宏替换〔变量用副本〕→ 永久正则），
+//     内容等于第 0 楼现存内容的那个是「真正的」，对不上（改过字 / 导入的）= [真正的, ...卡里全部]、真正的排第一。第 0 楼不是角色回复（用户消息 / 不是开场白建的且名字不是这张卡）、
+//     卡只有 1 个开场白时没有；archive.js greetingPager 还认为能翻（草稿 / 没动过、只有开场白一楼）时是真换开场白的 greet-* 箭头、没有查看器，两套控件不同时出现。
+//     分支：branchChat(0, epoch, {greeting:{text,index}}) 新档第 0 楼就是正在看的开场白（meta.greeting 跟着换），变量 / MVU 初始值不重算（带原第 0 楼的）。
+//     翻页器和操作图标同一个显示条件：非最后一楼展开时不显示，折叠后才出现；折叠后有查看器的楼占两行（第一行名字 + 楼层号，第二行左翻页器、右操作图标；style.css .mes_peek 一节）。
+//     例外：正在看别的候选（.peeking）时展开也留着；折叠着点翻页器会自动展开这一楼；翻回选中的后展开状态下又不显示。
+//   说明书卡的翻页按钮在聊过的存档里 = 第 0 楼的查看器临时翻到那一页（guide-nav.js goPage → peekGreetingAt）并滚进视野、折叠着先展开；不弹「翻不了页」。
 //   MigrateV1 的返回值多一个 discarded: string[]（被丢弃内容的说明；非空时调用方要留备份）
 //
 // 说明书卡（「帝pseek」，2026-12-09；纯规则 src/guide-card.js，界面 src/ui/guide-card.js，内容 presets/guide-card.json + presets/guide-card-avatar.jpg）：
@@ -738,7 +746,7 @@ export {};
 //     switchTo: false = 只加不切：只写一条 'card:<新id>'（和「更新同名卡」给非当前卡写记录同一个 store.set），state / 当前卡 / 当前存档不动。
 //     没卡的新用户：和导入一张卡一样切过去，进草稿（第一个开场白，0 个存档）。
 //   - 开场白是一本 7 页的说明书（版本 4）：第 1 页目录、第 2–6 页内容页、第 7 页进阶配置。翻页按钮 [翻页:页码|字]（guide-nav.js guidePageScript，
-//     ui/guide-nav.js goPage）= chat.js setGreetingAt，只在 archive.js greetingPager 认为能翻时翻（草稿 / 没动过的旧存档），聊过的存档里只给提示、不改历史。
+//     ui/guide-nav.js goPage）= chat.js setGreetingAt，在 archive.js greetingPager 认为能翻时真的翻（草稿 / 没动过的旧存档）；聊过的存档里临时翻过去看（第 0 楼查看器，见上面，不改历史）。
 //   - Meetup「导入」菜单的「导入说明书」（import-menu-guide）：每次打开菜单现查，没有带标识的卡才出现；点了 = importGuideCard（addCard asNew，切过去）。
 //   - 测试开关：cookie smalltalk_test_no_guide=1（browser-tests/harness.mjs setNoBootPhone 默认放）= 不自动放；「导入说明书」不受它管。
 //   - 不发任何模型请求。卡里的世界书 6 条只按词触发（扫描深度 1：只看用户刚发的那条）。
@@ -1817,7 +1825,7 @@ export {};
  *     读入一律 parseStore + layoutFor/normalizeLayout：坏数据回默认，位置必须是 [整数行, 0..列数-1] 且没被前面的应用占（先到先得），缺的应用放第一个空格。
  *   · 行数不够、存着的位置在可见行之外：显示时挪进第一个空格（visibleLayout），存储不改；拖动后只有显示位置变了的应用记新位置（applyVisibleMove）。
  *   · 长按（450ms，期间移动不超过 8px）图标进入拖动：松手落在空格 = 移过去，落在别的图标上 = 交换，落在格子外 = 回原位；普通点按照旧打开应用；拖动不是后退键的层。
- *   · DOM 顺序 = 视觉顺序（行优先）：Tab 顺序、打开手机时焦点落在"第一个应用"都按位置。Settings →「桌面」页的「恢复默认排列」删掉整个键（所有列数）。
+ *   · DOM 顺序 = 视觉顺序（行优先）：Tab 顺序、打开手机时焦点落在"第一个应用"都按位置。界面上没有「恢复默认排列」入口（2026-12-14 删了）。
  *   · 连片装饰（只在对应主题下）：
  *       bubble gum：groups8 按八个方向相邻分组，每组一块全息面板 = 外接矩形（deskPanels）；矩形可以重叠，叠放次序 stackOrder：越靠右下（r2+c2，再比 r1+c1……）越在上面。
  *       mi vida：joinsH 同一行左右紧挨着的图标标 data-join-l / data-join-r，方包向那一侧延伸到格子边、边对边相接（共用一条撕口虚线）；上下挨着不相连。

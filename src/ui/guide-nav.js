@@ -14,7 +14,7 @@ import { isGuideCard, guidePageCount } from '../guide-card.js';
 import { GUIDE_DESTS, isGuideDest, isGuideShort, isGuidePageLabel, guideButtonText, guideButtonTitle } from '../guide-nav.js';
 import { openSettings, openPhoneApp, closePhoneIfNarrow } from './phone/phone.js';
 import { greetingPager } from './archive.js';   // 循环依赖：只在函数体里调用
-import { setGreetingAt } from './chat.js';      // 同上
+import { setGreetingAt, peekGreetingAt } from './chat.js';      // 同上
 import { restoreActive } from './backup.js';    // 同上
 
 /**
@@ -78,14 +78,19 @@ export function goGuide(code) {
 
 /**
  * 翻到说明书的第 page 页（开场白下标 page-1）。和第 0 楼的 ◀ ▶（chat.js flipGreeting）同样的前提和同一个 setGreetingAt：
- *   - 只在能翻页时翻：草稿，或「只有开场白、没动过」的旧存档（archive.js greetingPager）；聊过的存档里第 0 楼还在，翻了等于改历史 → 只给一句提示；
+ *   - 草稿，或「只有开场白、没动过」的旧存档（archive.js greetingPager）：真的换；聊过的存档：临时翻过去看（chat.js peekGreetingAt，不写存档）；
  *   - 正在生成 / 切换 / 恢复时不动；没动过的旧存档是原地改第 0 楼，所以只读 / 停止保存时拒绝（草稿翻页什么都不写）。
  * 翻完把聊天区滚回顶上（新的一页从头看）。不发请求。
  */
 export function goPage(page) {
-    if (ui.busy || ui.switching || restoreActive()) return;
+    if (ui.switching) return;
     const pager = greetingPager(1);
-    if (!pager) { toast('聊过之后说明书就翻不了页了：在 Meetup 里点这张卡的「新对话」，就能重新从目录看起'); return; }
+    if (!pager) {
+        // 聊过的存档：只是临时翻过去看（chat.js 第 0 楼的候选查看器，不写存档、不动变量）；按钮在哪一楼都行，第 0 楼会滚进视野。生成中 / 只读也能看
+        if (Number.isInteger(page) && page >= 1) peekGreetingAt(page - 1);
+        return;
+    }
+    if (ui.busy || restoreActive()) return;
     if (!Number.isInteger(page) || page < 1 || page > pager.count) return;
     if (!persist.draft && (persist.readOnly || persist.stopped)) {
         toast(persist.stopped ? STOPPED_TEXT : '这个标签页是只读的，不能翻页', 'error');

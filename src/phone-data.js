@@ -458,10 +458,10 @@ export const MAX_STICKERS = 500;
 /** 表情上传时的尺寸规则：静态图长边超过 512 缩到 512 存 PNG（留透明）；动图（GIF、动态 WebP）原样；原样存的超过 1 MB 拒收 */
 export const STICKER_MAX_SIDE = 512;
 export const STICKER_MAX_BYTES = 1024 * 1024;
-/** 壁纸：静态图长边超过 2048 缩到 2048、存 JPEG（质量 0.85）；动图（GIF、动态 WebP）原样存、超过 5 MB 拒收（用户定的：壁纸可以是动图） */
+/** 壁纸：静态图长边超过 2048 缩到 2048、存 JPEG（质量 0.85）；动图（GIF、动态 WebP）原样存、超过 15 MB 拒收（用户定的：壁纸可以是动图） */
 export const WALLPAPER_MAX_SIDE = 2048;
 export const WALLPAPER_JPEG_QUALITY = 0.85;
-export const WALLPAPER_ANIMATED_MAX_BYTES = 5 * 1024 * 1024;
+export const WALLPAPER_ANIMATED_MAX_BYTES = 15 * 1024 * 1024;   // 2026-12-14 由 5 MB 放宽到 15 MB（用户要用大一点的动图壁纸）
 /** 静态图原样存时的上限（没超过尺寸、不用缩的那种）：防止一张几十 MB 的 PNG 原样进库、进备份 */
 export const WALLPAPER_STATIC_MAX_BYTES = 8 * 1024 * 1024;
 /**
@@ -497,7 +497,7 @@ export function isAnimatedImage(bytes) {
  * 上传一张图要怎么处理（纯函数：界面先读出字节、量出宽高，按这里的结论去缩放 / 原样存 / 拒收）。
  *   kind 'sticker'：动图原样（超过 1 MB 拒收）；静态图长边 ≤ 512 原样（超过 1 MB 拒收），超过就缩到 512、存 PNG。
  *   kind 'avatar'（个人头像，2026-11-29）：和表情完全一样（头像显示得比表情还小，512 足够；PNG 留透明）。
- *   kind 'wallpaper'：动图原样（超过 5 MB 拒收）；静态图长边 ≤ 2048 原样（超过 8 MB 拒收），超过就缩到 2048、存 JPEG。三个壁纸位置都用它。
+ *   kind 'wallpaper'：动图原样（超过 15 MB 拒收）；静态图长边 ≤ 2048 原样（超过 8 MB 拒收），超过就缩到 2048、存 JPEG。三个壁纸位置都用它。
  *   kind 'photo'（聊天里发的图片，2026-11-29）：动图原样（超过 3 MB 拒收）；静态图长边超过 1536 缩到 1536 存 JPEG；不超过 1536 但大于 1.5 MB 的
  *     同尺寸重新存成 JPEG（action 'resize'，w / h 不变）；其余原样。静态图不拒收（再大的照片缩完也就几百 KB）。
  *   不认识的类型（不是 png / jpeg / webp / gif，比如视频、SVG）拒收。

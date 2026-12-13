@@ -22,8 +22,8 @@ import { stopMirrorNow } from './mirror.js';   // 「清空所有数据」时先
 import { tavernSection } from './tavern-ui.js'; // 「和酒馆整体互通」一节（酒馆整体备份 zip 的导入 / 导出成酒馆目录结构；逻辑都在 tavern-ui.js）
 import { pwaSection } from './pwa-ui.js';       // 「安装到主屏幕」一节（只在网页版显示；逻辑在 pwa-ui.js / src/pwa.js）
 import { renderProviderTab } from './tab-provider.js';   // 「接口」页（和 tab-provider.js 有循环依赖：这里只在函数体里调用）
-import { renderWallpaperPage } from './phone/wallpaper-pages.js';
-import { perfHudOn, setPerfHud } from './perf-hud.js';   // 「显示性能数字」开关（诊断用，默认关）   // 「锁屏壁纸」「桌面」两页（只依赖 phone-store，没有循环）
+import { renderStylePage } from './phone/wallpaper-pages.js';   // 「样式」页的锁屏 / 桌面壁纸两段（只依赖 phone-store，没有循环）
+import { perfHudOn, setPerfHud } from './perf-hud.js';   // 「显示性能数字」开关（诊断用，默认关）
 
 // ───────────────────────────── 手机 Settings（原「杂项」页） ─────────────────────────────
 
@@ -98,8 +98,7 @@ export function renderMiscTab(page = 'all', force = false) {
     if (page === 'reset' || page === 'all') renderResetPage();
     if (page === 'install' || page === 'all') $('#misc-rest-install').replaceChildren(pwaSection());
     if (page === 'provider') renderProviderTab(force);
-    if (page === 'lock' || page === 'all') renderWallpaperPage('lock');
-    if (page === 'desktop' || page === 'all') renderWallpaperPage('home');   // 页 id 叫 desktop，壁纸位置叫 home（和数据层的 WALLPAPER_SLOTS 一致）
+    if (page === 'style' || page === 'all') renderStylePage();   // 主题块是静态的（theme.js 画）；这里画锁屏 / 桌面两段壁纸
 }
 
 function renderBackupPage() {

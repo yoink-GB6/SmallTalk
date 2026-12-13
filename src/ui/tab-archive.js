@@ -529,10 +529,10 @@ function cardBlock(c, ro) {
     if (isOpen) {
         body = h('div', { class: 'body' },
             c.chats === null ? h('div', { class: 'dim' }, '读取中…')
-                : !c.chats.length ? h('div', { class: 'dim' }, '这张卡还没有存档（',
+                : !c.chats.length ? h('div', { class: 'dim' },   // 没存档的卡：只留一句怎么开新对话（用户 2026-12-14 定的文案）
                     // 「新对话」藏起来了：触屏写左滑、鼠标设备写右键（两个 span 由 style.css 的媒体查询切换）
-                    h('span', { class: 'arch-hint-mouse' }, '右键这张卡点「新对话」'), h('span', { class: 'arch-hint-touch' }, '左滑这张卡点「新对话」'),
-                    '看开场白，发了消息才存档）')
+                    h('span', { class: 'arch-hint-mouse' }, '右键开启新对话'), h('span', { class: 'arch-hint-touch' }, '左滑开启新对话'),
+                    )
                     : h('div', { class: 'plist' }, c.chats.map(x => chatRow(c, x, ro))));
     }
     return h('div', { class: `card arch-card${c.active ? ' current' : ''}`, 'data-card': c.id, 'data-card-name': c.name, 'aria-current': c.active ? 'true' : null }, head, body);

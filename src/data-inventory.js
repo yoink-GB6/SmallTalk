@@ -648,9 +648,9 @@ export const LOCAL_STORAGE_PREFS = {
         where: 'src/ui/vault-boot.js VAULT_TODO_KEY / requestVaultTodo', default: '没有',
     },
     'smalltalk.deskLayout': {
-        what: '手机桌面图标的摆放，按列数分别记：JSON { "<列数>": { 应用 id: [行, 列] } }（列数按屏幕算，至少 4）。从没拖过 / 恢复默认后不存这个键。'
+        what: '手机桌面图标的摆放，按列数分别记：JSON { "<列数>": { 应用 id: [行, 列] } }（列数按屏幕算，至少 4）。从没拖过不存这个键。'
             + '读入一律过 src/phone-desk.js parseStore / layoutFor：第一版的旧格式 { 应用 id: 格子序号 } 按 4 列转换；坏数据回默认，越界 / 重叠 / 缺的应用放进第一个空格，多出来的 id 丢掉；只读标签页里也能改',
-        where: 'src/ui/phone/desk.js DESK_KEY（Settings →「桌面」页的「恢复默认排列」删掉它）', default: '按应用清单顺序从左上起排',
+        where: 'src/ui/phone/desk.js DESK_KEY（界面上没有复位入口）', default: '按应用清单顺序从左上起排',
     },
     'smalltalk.backupPrefs': {
         what: '一键备份用的「上次完整备份时的选择」（2026-12-02）：JSON {v: 1, keys, encrypt, music, books, stickers}，五个布尔值。'

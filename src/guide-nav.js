@@ -22,7 +22,7 @@
 export const GUIDE_DESTS = Object.freeze({
     '接口': { label: '接口页', go: { settings: '#tab-provider' } },
     '备份': { label: '备份页', go: { settings: '.ph-set-page[data-page="backup"]' } },
-    '风格': { label: '风格页', go: { settings: '.ph-set-page[data-page="style"]' } },
+    '风格': { label: '样式页', go: { settings: '.ph-set-page[data-page="style"]' } },   // 代号不改（卡里写的是它）；「锁屏壁纸」「桌面」「风格」三页 2026-12-14 合成了「样式」一页
     '导入': { label: 'Meetup 的导入', go: { app: 'meetup', focus: '[data-fk="import-card"]' } },
     '写卡': { label: 'Meetup 的写卡', go: { app: 'meetup', focus: '[data-fk="card-writer"]' } },
     '聊天': { label: '手机 Chat', go: { app: 'chat' } },

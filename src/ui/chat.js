@@ -108,7 +108,7 @@ export function renderChat() {
                     ),
                     h('span', { class: 'mes_actions mes_buttons' },
                         h('button', { class: 'ghost mes_ico_btn', type: 'button', title: '编辑', 'aria-label': '编辑', onclick: () => editMessage(i, epoch) }, icon('mes-edit')),
-                        h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-branch', title: '分支：从这一楼分出一个新存档（这一楼及之前的内容复制过去）', 'aria-label': '分支', onclick: () => branchChat(i, epoch, { swipe: peekedSwipe(i) }) }, icon('mes-branch')),   // 正在用查看器看别的候选：新存档里这一楼选中那个（archive.js branchChat）
+                        h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-branch', title: '分支：从这一楼分出一个新存档（这一楼及之前的内容复制过去）', 'aria-label': '分支', onclick: () => branchChat(i, epoch, { swipe: peekedSwipe(i), greeting: peekedGreeting(i) }) }, icon('mes-branch')),   // 正在用查看器看别的候选：新存档里这一楼选中那个（archive.js branchChat）
                         // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
                         h('button', { class: 'ghost mes_ico_btn mes_hide_btn', type: 'button', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }, icon('mes-unhide')),
                         // 「隐藏以上所有」是个开关：图标、title、aria-label 在下面按状态更新（这一楼及以上全都隐藏着 = 带划线，点了取消隐藏以上所有）
@@ -202,7 +202,7 @@ function paintBody(row, i, host = frameHostFor(persist.epoch)) {
 //     不动变量 / MVU、不建档、不发任何酒馆事件；拼装预览和发给模型的都还是存档里选中的那个（它们只读 state.chat）。
 //   · 刷新页面（Map 没了）、切存档（epoch 变了）、整页重画（行是新建的，renderChat 里删掉）、这一楼的消息对象换了 / 成了最后一楼 /
 //     候选数变了到越界：一律回到选中的候选（peekState 发现对不上就删）。
-//   · 只给「≥ 2 个候选、不是最后一楼、不是第 0 楼的回复楼」画（canPeek）；编辑中 / 流式中的楼不画。别的楼一个节点都不多。
+//   · 只给「≥ 2 个候选、不是最后一楼的回复楼」画（canPeek）；第 0 楼（开场白）聊过之后也画，翻的是卡里别的开场白（peekCands）；编辑中 / 流式中的楼不画。别的楼一个节点都不多。
 //   · 查看别的候选时：编辑先回到选中的候选再进编辑框（editMessage）；这一楼的划线不画、也不能新划（行上 class mes-peeking，
 //     highlight-ui.js viewOf 认它——划线的位置是按选中候选的原文算的）；隐藏 / 删楼照常（不依赖显示的内容）；
 //     「分支」把正在看的候选带进新存档（branchChat 的 swipe 参数，见 archive.js）。
@@ -212,7 +212,37 @@ const peeks = new Map();
 /** 第 i 楼能不能挂查看器：不是第 0 楼、不是最后一楼、是回复、≥ 2 个候选 */
 function canPeek(i) {
     const msg = state.chat[i];
-    return Boolean(msg) && i > 0 && i < state.chat.length - 1 && msg.role === 'assistant' && (readSwipes(msg)?.swipes.length ?? 0) >= 2;
+    if (!msg || msg.role !== 'assistant') return false;
+    if (i === 0) return Boolean(peekCands(0));   // 第 0 楼（开场白）：见下面 peekCands
+    return i < state.chat.length - 1 && (readSwipes(msg)?.swipes.length ?? 0) >= 2;
+}
+
+/**
+ * 第 i 楼的候选：{texts, id, cardIdx}（texts = 所有候选的文字，id = 存档里【真正的那个】的下标；cardIdx 只有第 0 楼按卡的开场白排的才有，
+ * 每个候选对应卡里第几个开场白、-1 = 卡里没有）。不能挂查看器 = null。
+ *   - 第 i > 0 楼：消息自己存的候选（readSwipes）。
+ *   - 第 0 楼：消息自己存了 ≥ 2 个候选（酒馆的 jsonl 把所有开场白存在第 0 楼的 swipes 里）就照这个，同上；
+ *     否则按这张卡的开场白（first_mes + alternate_greetings 去掉空的，和 startChat / setGreetingAt 同一种数法）：每个都过和 setGreetingAt 同一套
+ *     「宏替换 → 永久正则」（宏用变量的【副本】，写变量的宏不会落到真变量上），和真正的那个（msg.content）相同的那个就是「真正的」；
+ *     一个都对不上（用户改过字 / 导入的聊天）= [真正的那个, ...卡里全部]，真正的排第一。
+ *     只在「聊过的存档」出现：archive.js greetingPager 还认为能翻（草稿 / 没动过、只有开场白一楼）时是真的换开场白的箭头，这里返回 null，两套控件不同时出现。
+ *     第 0 楼不是角色的回复（用户消息 / 不是用开场白建的、名字也不是这张卡）、卡只有一个开场白也是 null。
+ */
+function peekCands(i) {
+    const msg = state.chat[i];
+    const s = readSwipes(msg);
+    if (i > 0 || (s && s.swipes.length >= 2)) return s ? { texts: s.swipes, id: s.id } : null;
+    if (!persist.cardId || !state.card || greetingPager()) return null;
+    const c = card();
+    if (!persist.chatMeta?.greeting && msg.name !== c.name) return null;
+    const list = [c.firstMes, ...(c.alternateGreetings ?? [])].filter(Boolean);
+    if (list.length < 2) return null;
+    const ctx = macroContext([], structuredClone(state.variables));
+    const texts = list.map(g => { try { return permanentRegex(substitute(g, ctx), 'assistant'); } catch { return g; } });
+    const want = persist.chatMeta?.greeting?.index;
+    let id = Number.isInteger(want) && texts[want] === msg.content ? want : texts.indexOf(msg.content);
+    if (id >= 0) return { texts, id, cardIdx: texts.map((_, k) => k) };
+    return { texts: [msg.content ?? '', ...texts], id: 0, cardIdx: [-1, ...texts.map((_, k) => k)] };
 }
 
 /** 第 i 楼现在正在看的别的候选：{k, n, text}；没在看（或查看状态已经对不上，顺手删掉）= null */
@@ -220,17 +250,44 @@ function peekState(i) {
     const p = peeks.get(i);
     if (!p) return null;
     const msg = state.chat[i];
-    const s = canPeek(i) ? readSwipes(msg) : null;
-    if (p.epoch !== persist.epoch || p.msg !== msg || !s || p.k >= s.swipes.length || p.k === s.id || typeof s.swipes[p.k] !== 'string') {
+    const s = canPeek(i) ? peekCands(i) : null;
+    if (p.epoch !== persist.epoch || p.msg !== msg || p.base !== msg.content || !s || p.k >= s.texts.length || p.k === s.id || typeof s.texts[p.k] !== 'string') {
         peeks.delete(i);
         return null;
     }
-    return { k: p.k, n: s.swipes.length, text: s.swipes[p.k] };
+    return { k: p.k, n: s.texts.length, text: s.texts[p.k], cardIdx: s.cardIdx?.[p.k] };
 }
 
-/** 第 i 楼正在看的候选下标（给「分支」用）；没在看别的候选 = null */
+/** 第 i 楼正在看的候选下标（给「分支」用，只给消息自己存的候选）；没在看别的候选 / 看的是卡里的开场白 = null */
 export function peekedSwipe(i) {
-    return peekState(i)?.k ?? null;
+    const pk = peekState(i);
+    return pk && !(i === 0 && peekCands(0)?.cardIdx) ? pk.k : null;
+}
+
+/** 第 0 楼正在看卡里的开场白（不是消息自己存的候选）时：{text, index}（index = 卡里第几个开场白）；给「分支」用。没在看 = null */
+export function peekedGreeting(i) {
+    const pk = i === 0 ? peekState(0) : null;
+    return pk && pk.cardIdx >= 0 ? { text: pk.text, index: pk.cardIdx } : null;
+}
+
+/**
+ * 说明书卡的翻页按钮在聊过的存档里：第 0 楼临时翻到卡里第 index 个开场白（只是看，和点查看器的箭头一样），展开、滚进视野。
+ * 做到了（或者本来就是它）= true；这一楼挂不了查看器 / index 对不上 = false
+ */
+export function peekGreetingAt(index) {
+    const row = $('#chat').children[0];
+    if (!row || !canPeek(0) || row.classList.contains('editing') || row.classList.contains('streaming')) return false;
+    const s = peekCands(0);
+    const k = s?.cardIdx ? s.cardIdx.indexOf(index) : -1;
+    if (k < 0) return false;
+    if (k === s.id) peeks.delete(0); else peeks.set(0, { epoch: persist.epoch, msg: state.chat[0], base: state.chat[0].content, k });
+    if (row.classList.contains('mes-folded')) toggleFold(row);
+    updatePeekControl(row, 0, persist.epoch);
+    paintBody(row, 0);
+    chatChanged();
+    repaintHighlights();
+    row.scrollIntoView({ block: 'start' });
+    return true;
 }
 
 /** 名字行里的查看器：该有就建（只建一次）、按状态更新；不该有就拿掉。行上的 mes-peeking 跟着「是不是正在看别的候选」 */
@@ -252,8 +309,8 @@ function updatePeekControl(row, i, epoch) {
         $('.mes_hidden_tag', row).after(box);   // 名字（和楼层号、「已隐藏」）后面，折叠时右边是操作图标
         peekBoxes.set(row, box);
     }
-    const s = readSwipes(state.chat[i]);
-    const n = s.swipes.length, at = pk ? pk.k : s.id;
+    const s = peekCands(i);
+    const n = s.texts.length, at = pk ? pk.k : s.id;
     const counter = $('.mes_peek_count', box);
     counter.textContent = `${at + 1}/${n}`;
     box.classList.toggle('peeking', Boolean(pk));
@@ -274,12 +331,12 @@ export function peekSwipe(i, dir, epoch) {
     const row = $('#chat').children[i];
     if (!row || row.classList.contains('editing') || row.classList.contains('streaming')) return;
     const msg = state.chat[i];
-    const s = readSwipes(msg);
-    const n = s.swipes.length;
+    const s = peekCands(i);
+    const n = s.texts.length;
     let to = (peekState(i)?.k ?? s.id) + dir;
     if (to < 0) to = n - 1;
     if (to >= n) { if (!isHidden(msg)) return; to = 0; }
-    if (to === s.id) peeks.delete(i); else peeks.set(i, { epoch: persist.epoch, msg, k: to });
+    if (to === s.id) peeks.delete(i); else peeks.set(i, { epoch: persist.epoch, msg, base: msg.content, k: to });
     if (row.classList.contains('mes-folded')) toggleFold(row);
     updatePeekControl(row, i, epoch);
     paintBody(row, i);

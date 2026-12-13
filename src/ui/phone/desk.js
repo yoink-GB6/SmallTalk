@@ -11,7 +11,7 @@
 //
 // 存储：localStorage['smalltalk.deskLayout'] = JSON { "<列数>": { 应用 id: [行, 列] } }，按列数分别记（规则见 phone-desk.js 文件头）。
 //   这台设备上的界面偏好（data-inventory.js LOCAL_STORAGE_PREFS）：不进整体备份、恢复时不动。在某个列数下拖过一次就记下这个列数的整份布局；
-//   没拖过的列数不写（显示时从最接近的列数推）。「恢复默认排列」删掉整个键（所有列数）。第一版的旧格式 { 应用 id: 格子序号 } 读入时按 4 列转换，下次保存写成新格式。
+//   没拖过的列数不写（显示时从最接近的列数推）。界面上没有「恢复默认排列」入口（2026-12-14 删了；想复位就清掉这个键）。第一版的旧格式 { 应用 id: 格子序号 } 读入时按 4 列转换，下次保存写成新格式。
 //   读写都包 try/catch；读出来的东西一律过 parseStore / layoutFor（坏数据、缺应用、重叠、越界都能回到合法布局）。只读标签页也能摆。
 //   行数不够、存着的位置在可见行之外：显示时挪进第一个空格（visibleLayout），存储不改；拖动后只有显示位置变了的应用记新位置（applyVisibleMove）。
 //
@@ -30,7 +30,7 @@
 //   · 都是 aria-hidden / 不拦点击、不可聚焦；别的主题什么都不加。
 
 import { h } from '../dom.js';
-import { gridSize, parseStore, layoutFor, visibleLayout, defaultLayout, sameLayout, moveApp, applyVisibleMove, deskPanels, joinsH, visualOrder, MIN_COLS, MIN_ROWS } from '../../phone-desk.js';
+import { gridSize, parseStore, layoutFor, visibleLayout, sameLayout, moveApp, applyVisibleMove, deskPanels, joinsH, visualOrder, MIN_COLS, MIN_ROWS } from '../../phone-desk.js';
 
 export const DESK_KEY = 'smalltalk.deskLayout';
 const LONG_MS = 450;     // 长按多久进入拖动
@@ -283,16 +283,4 @@ export function initDesk(gridEl, ids) {
     addEventListener('blur', abortGesture);
     document.addEventListener('visibilitychange', () => { if (document.hidden) abortGesture(); });
     new MutationObserver(() => show(drag ? drag.preview : visible)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-}
-
-/** 现在是不是默认排列（所有列数都没有记录）：Settings「桌面」页的「恢复默认排列」按钮据此灰掉 */
-export const isDeskDefault = () => !Object.keys(store).length && (!stored || sameLayout(stored, defaultLayout(appIds, cols), appIds));
-
-/** 恢复默认排列（Settings「桌面」页的按钮）：所有列数的记录都删掉、按清单顺序重排 */
-export function resetDeskLayout() {
-    if (!grid) return;
-    if (drag) finishDrag(visible);
-    store = {};
-    writeStore();
-    refresh();
 }

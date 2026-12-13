@@ -34,9 +34,7 @@ export const APPS = [
  * only: 'web' = 只有网页版才显示（本地版没有「安装到主屏幕」）；是否显示由 pwa-ui.js 通过 setSettingsItemHidden 决定，默认先藏着，免得本地版闪一下。
  */
 export const SETTINGS_PAGES = [
-    { id: 'lock', name: '锁屏壁纸' },
-    { id: 'desktop', name: '桌面' },
-    { id: 'style', name: '风格' },
+    { id: 'style', name: '样式' },         // 主题块 + 锁屏壁纸 + 桌面壁纸（原来是「锁屏壁纸」「桌面」「风格」三页，2026-12-14 合并）
     { id: 'install', name: '安装到主屏幕', only: 'web' },
     { id: 'provider', name: '接口' },      // 原来右侧面板的「接口」页（index.html 的 #tab-provider）
     { id: 'backup', name: '备份' },        // 整体备份 + 和酒馆整体互通
