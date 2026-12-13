@@ -2367,7 +2367,7 @@ export {};
 //     只要位图（jpeg / png / webp / gif），按搜索相关度取第一张。10 秒超时；任何失败 = 没找到。
 //   请求都不带 key / cookie / referrer；对 r.jina.ai 的请求同样没有自定义请求头。第三方 r.jina.ai 会知道搜了什么关键词（预设页的开关说明里写了）。
 //   结果写进气泡的 webimg（PhoneMessage.webimg，只有关键词和地址）；【现搜不存】：不下载、不进 phoneimg:、不算孤儿图。搜不到 / 出错 / 超时 / 被停止 = webimg 只有 q，气泡显示成
-//   一个灰色的占位气泡，字是「图片加载失败」（不带关键词；phone-web.js WEB_IMAGE_FAIL_TEXT，样式 .ph-bub-imgfail）。图片地址加载失败（失效 / 断网）时同样换成这个占位，不出坏图。
+//   一个灰色的占位气泡，字是「图片加载失败」（不带关键词；phone-web.js WEB_IMAGE_FAIL_TEXT，样式 .ph-bub-imgfail）。图片地址加载失败（失效 / 断网）时整个气泡静默不显示（2026-12-14 起不再画占位；存储不动）。
 //   生成中（流式和搜图期间）带 webq 的行【不画】，只有「正在输入」的三个点（不显示「正在找图」），搜完了图或占位才出来。
 //   读入容错：webimg.thumb / full 必须是 https://upload.wikimedia.org/ 或 https://thumb.wikimedia.org/ 开头、或必应缩略图域名（isBingThumbUrl），page 必须以 https://commons.wikimedia.org/ 开头，否则丢掉那个地址
 //   （缩略图丢了 = 没搜到）；不是对象 / 没有关键词 → 整个丢掉（气泡就是普通文字）；只有 assistant 的气泡认。

@@ -2522,6 +2522,8 @@ details[open] > .scr-head::before { content: '▾'; }
 .scr-trust { margin-bottom: 8px; font-size: var(--font-size-sm); }
 .scr-trust-warn, .trust-warn { color: var(--bad); }
 .scr-trust-warn { margin-top: 2px; }
+/* 确认框里 key 那句下面的小字提示（trust-confirm.js：网页版没设密码时才有）；「去设置」是 .linkbtn */
+.trust-vault-hint { margin: 4px 0 0; font-size: var(--font-size-sm); opacity: .8; }
 /* 悬浮区（ui/script-host.js「悬浮区」）：沙箱 iframe 盖在聊天区上，透明，按脚本画出的区域裁剪（clip-path 由脚本宿主设）。
    #sheld 成为它的定位参照，并用 isolation 建自己的层叠上下文：iframe 的 z-index 关在聊天区里，永远在顶栏、右侧面板 / 窄屏抽屉、
    弹框、模型下拉、提示条之下。高度由宿主算（到输入区上沿为止），不盖输入框和按钮排 */

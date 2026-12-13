@@ -533,6 +533,7 @@
 [data-fk="chat-pat-av"] { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .ph-bub-row { display: flex; align-items: flex-start; gap: 6px; max-width: 100%; }   /* 头像和这一组第一个气泡顶对齐（群聊私聊一样） */
 .ph-bub-row.me { flex-direction: row-reverse; }
+.ph-bub-row.ph-img-fail { display: none; }   /* 图没拿到 / 加载失败：整行静默不显示（只是样式，消息还在存储里；chat-room.js failHider） */
 .ph-chat-av-gap { visibility: hidden; }   /* 同一个人连续的气泡只有第一个带头像，后面的留空位对齐 */
 .ph-bub-row.cont { margin-top: -4px; }   /* 组内挨得近：行间距 6px → 2px */
 /* 默认主题的「成组」气泡（苹果 / Messenger 那样一摞）：组首上边两角、组尾下边两角是大圆角，组内相接的角（靠头像那一侧）变小圆角；

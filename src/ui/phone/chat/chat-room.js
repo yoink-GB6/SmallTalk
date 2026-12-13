@@ -56,7 +56,6 @@ import { openAssembly } from './chat-assembly.js';
 import { phoneNavChanged } from '../phone.js';   // 后退键：看大图开 / 关时让手机重算层（循环依赖：只在函数体里调用）
 import { fileToPhoneImage } from '../pick-image.js';
 import { MAX_PHOTOS_PER_SEND } from '../../../phone-photo.js';
-import { WEB_IMAGE_FAIL_TEXT } from '../../../phone-web.js';
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
@@ -371,20 +370,33 @@ function stickerFor(m) {
 }
 
 /** 表情图填进去（本机图按需读 'phoneimg:<id>'，有链接的直接用网址，见 phone-store.js loadStickerImg）；图丢了 / 链接打不开就换成灰色的文字 */
-function fillImage(img, sticker, fallback) {
-    loadStickerImg(img, sticker, () => img.replaceWith(h('span', { class: 'ph-bub-missing' }, fallback)));
+function fillImage(img, sticker, onFail) {
+    loadStickerImg(img, sticker, onFail);
 }
 
-/** 图片气泡的内容：缩略图（点开看大图）；图不在这台设备上（备份时没带图片、图被删了）→ 灰色的一行字 */
-function photoContent(m) {
-    const MISSING = '图片不在这台设备上';
+/**
+ * 图没拿到 / 加载失败 = 静默：整行气泡不显示（只是 hidden 样式，存储里的消息不动，下次图能加载了照常出现）。
+ * 气泡内容函数拿到的 onFail 就是这个：row 是 bubbleRow 建好之后才交进来的，失败来得比它早（极少）就先记着。
+ */
+const FAIL_CLASS = 'ph-img-fail';
+function failHider() {
+    let row = null, failed = false;
+    return {
+        fail: () => { failed = true; row?.classList.add(FAIL_CLASS); },
+        attach: r => { row = r; if (failed) r.classList.add(FAIL_CLASS); },
+    };
+}
+
+/** 图片气泡的内容：缩略图（点开看大图）；图不在这台设备上（备份时没带图片、图被删了）→ 整个气泡不显示 */
+function photoContent(m, onFail) {
     // 只加 decoding=async（解码不挡绘制）；不加 loading=lazy：气泡图没有固定宽高（只有上限），懒加载晚到会让聊天记录跳
     const img = h('img', { class: 'ph-bub-photo', alt: '图片', draggable: false, decoding: 'async' });
+    img.addEventListener('error', onFail, { once: true });
     getImage(m.image).then(x => {
-        if (!x) { img.replaceWith(h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-photo-missing' }, MISSING)); return; }
+        if (!x) { onFail(); return; }
         img.src = x.dataUrl;
         if (x.w && x.h) img.style.aspectRatio = `${x.w} / ${x.h}`;   // 图还没解码出来时先占好位置，免得滚动跳
-    }, () => img.replaceWith(h('span', { class: 'ph-bub-missing', 'data-fk': 'bub-photo-missing' }, MISSING)));
+    }, onFail);
     // 点一下看大图。长按 / 右键照旧出菜单（onLongPress 挂在外面的气泡上；长按触发菜单后浏览器不会再派发 click）
     img.addEventListener('click', e => { e.stopPropagation(); if (img.src) openViewer(img.src); });
     return { node: img, sticker: false, photo: true };
@@ -392,13 +404,11 @@ function photoContent(m) {
 
 /**
  * 角色搜图的气泡（PhoneMessage.webimg，types.js「角色搜图」）：有缩略图地址 → 直接用这个地址显示（现搜不存，没有本机的图）；点开看大图（用户定的：不显示来源行、不放文件页链接，要聊天的代入感）；
- * 没有地址（没搜到）、或地址加载失败（失效 / 断网）→ 换成一句灰色的文字，不出坏图。
+ * 没有地址（没搜到）、或地址加载失败（失效 / 断网）→ 整个气泡不显示（2026-12-14 用户定：静默失败，不留「图片加载失败」占位）。
  */
-function webImageContent(m) {
+function webImageContent(m, onFail) {
     const wi = m.webimg;
-    // 搜不到 / 加载失败：像聊天软件里「图片加载失败」的灰色占位（和图片气泡一样的框，文字不带关键词；2026-11-29 用户定的）
-    const miss = () => h('span', { class: 'ph-bub-imgfail', 'data-fk': 'bub-webimg-miss' }, WEB_IMAGE_FAIL_TEXT);
-    if (!wi.thumb) return { node: miss(), sticker: false, photo: true };
+    if (!wi.thumb) { onFail(); return { node: h('span'), sticker: false, photo: true }; }
     const img = h('img', { class: 'ph-bub-photo ph-bub-webphoto', alt: wi.title || wi.q, draggable: false, 'data-fk': 'bub-webimg', decoding: 'async' });   // 同上：只 async、不 lazy
     img.referrerPolicy = 'no-referrer';   // 不把我们的网址告诉图片服务器
     // 必应 / 维基的图：crossorigin=anonymous（它们回 access-control-allow-origin: *，所以能正常显示）。
@@ -407,16 +417,16 @@ function webImageContent(m) {
     const cors = wi.src !== 'custom';
     if (cors) img.crossOrigin = 'anonymous';
     img.loading = 'lazy';
-    img.addEventListener('error', () => img.replaceWith(miss()), { once: true });
+    img.addEventListener('error', onFail, { once: true });
     img.src = wi.thumb;
     img.addEventListener('click', e => { e.stopPropagation(); if (img.src) openViewer(img.src, { cors }); });
     return { node: img, sticker: false, photo: true };
 }
 
 /** 气泡里的内容：图片 = 缩略图，搜来的图 = 网上的缩略图，表情 = 图，认不出的表情 = 灰字，其余 = 原文 */
-function bubbleContent(m) {
-    if (m.image) return photoContent(m);
-    if (m.webimg) return webImageContent(m);
+function bubbleContent(m, onFail) {   // onFail：图没拿到 / 加载失败时调用（整行不显示）
+    if (m.image) return photoContent(m, onFail);
+    if (m.webimg) return webImageContent(m, onFail);
     const tr = parseTransfer(m.content);
     if (tr) return { node: transferCard(tr, m.role === 'user', !!cleanReceived(m.received), m.id, m.role === 'user' ? m.payBy : null), sticker: true, transfer: true };   // sticker: true = 沿用表情那套「没有气泡框」的规则
     const tk = parseTakeout(m.content);
@@ -424,7 +434,8 @@ function bubbleContent(m) {
     const st = stickerFor(m);
     if (st) {
         const img = h('img', { class: 'ph-bub-img', alt: `[表情:${st.name}]`, title: st.name, draggable: false, decoding: 'async' });   // 只有上限没有固定尺寸：只 async、不 lazy（链接表情 loadStickerImg 自己设 lazy）
-        fillImage(img, st, m.content);
+        img.addEventListener('error', onFail, { once: true });   // 本机图的数据解不出来也算失败（链接表情 loadStickerImg 里另有一条，重复调用无害）
+        fillImage(img, st, onFail);
         return { node: img, sticker: true };
     }
     if (m.sticker || WHOLE_TOKEN.test(m.content)) return { node: h('span', { class: 'ph-bub-missing' }, m.content), sticker: false };
@@ -508,7 +519,8 @@ function bubbleRow(m, i, s, mine, pos) {
     }
     const me = m.role === 'user';
     const fav = favoriteAt(s, i);
-    const { node, sticker, photo, transfer, takeout } = bubbleContent(m);
+    const hider = failHider();
+    const { node, sticker, photo, transfer, takeout } = bubbleContent(m, hider.fail);
     const meta = h('span', { class: 'ph-bub-meta' },
         fav ? h('span', { class: 'ph-bub-star', 'data-fk': 'bub-star', title: fav.note ? `已收藏：${fav.note}` : '已收藏', 'aria-label': '已收藏' }, icon('chat-star')) : null,
         h('time', null, clockText(m.at)));
@@ -527,10 +539,14 @@ function bubbleRow(m, i, s, mine, pos) {
         // 群聊：头像用这个成员的（私聊里的聊天头像 > 卡头像），一组里只有第一个气泡左边带头像（和私聊一样），不写名字
         const who = fromOf(s, m), nm = speakerName(s, m.from);
         const av = !pos.first ? avatarGap() : patTarget(namedAvatar(memberAv.get(who) ?? '', nm), who);
-        return h('div', { class: `ph-bub-row them${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
+        const grow = h('div', { class: `ph-bub-row them${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
+        hider.attach(grow);
+        return grow;
     }
     const av = !pos.first ? avatarGap() : me ? mine() : patTarget(avatarEl(locked ? '' : themAv, nameNow(s)), s.cards[0]);
-    return h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
+    const row = h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
+    hider.attach(row);
+    return row;
 }
 
 /**

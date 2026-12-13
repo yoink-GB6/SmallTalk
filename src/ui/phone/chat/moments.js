@@ -26,7 +26,6 @@ import {
     ensureMomentsLoaded, listMoments, momentImage, deleteMyPost, toggleMyLike, addMyComment, deleteMyComment,
     markMomentsRead, onMomentsChange,
 } from '../moments-store.js';
-import { WEB_IMAGE_FAIL_TEXT } from '../../../phone-web.js';
 import { replyToOf, mentionSpans } from '../../../phone-moments.js';
 import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, popupMenu, onLongPress, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
 import { sayError } from './me-common.js';
@@ -39,7 +38,6 @@ import { phoneNavChanged } from '../phone.js';   // 后退键：看大图开 / �
 export const BATCH = 20;
 const NARROW = '(max-width: 900px)';   // 和 chat-room.js / phone.js 的窄屏断点一致：窄屏回车换行、要点发送键
 const isNarrow = () => matchMedia(NARROW).matches;
-const MISSING_IMG = '图片不在这台设备上';
 
 let ctx = null;            // chat-app.js 给的 {repaint, isMomentsShowing}
 let pane = null;
@@ -241,15 +239,39 @@ function postEl(p, blocked) {
 /** 帖子的图：用户的帖子 = 本机存的图（1 张一列大图 / 2–4 张两列 / 5–9 张三列）；角色的帖子 = 一张网上的图（webimg） */
 function imagesEl(p) {
     if (p.images?.length) {
-        const n = p.images.length;
-        const cols = n === 1 ? 1 : n <= 4 ? 2 : 3;
-        return h('div', { class: `ph-mo-imgs c${cols}`, 'data-fk': 'mo-imgs', 'data-cols': cols, 'data-n': n }, p.images.map(id => localImg(id)));
+        const wrap = h('div', { 'data-fk': 'mo-imgs' }, p.images.map(id => localImg(id)));
+        relayoutImgs(wrap);
+        return wrap;
     }
-    if (p.webimg) return h('div', { class: 'ph-mo-imgs c1', 'data-fk': 'mo-imgs', 'data-cols': 1, 'data-n': 1 }, webImg(p.webimg));
+    // 角色的帖子：没搜到（没地址）= 当没有图的纯文字帖
+    if (p.webimg?.thumb) {
+        const wrap = h('div', { 'data-fk': 'mo-imgs' }, webImg(p.webimg));
+        relayoutImgs(wrap);
+        return wrap;
+    }
     return null;
 }
 
-/** 本机的一张图。懒加载：滚到附近才读存储；读不到 = 灰字 */
+/**
+ * 按剩下的图数重排九宫格（1 张一列大图 / 2–4 张两列 / 5–9 张三列）；一张都不剩 = 整块不要（帖子留着，只是没图）。
+ * 只是显示：存储里的 images / webimg 不动，下次图能加载了照常出现。
+ */
+function relayoutImgs(wrap) {
+    const n = wrap.children.length;
+    if (!n) { wrap.remove(); return; }
+    const cols = n === 1 ? 1 : n <= 4 ? 2 : 3;
+    wrap.className = `ph-mo-imgs c${cols}`;
+    wrap.dataset.cols = cols;
+    wrap.dataset.n = n;
+}
+/** 一张图没拿到 / 加载失败：静默去掉这一格（2026-12-14 用户定，不留灰字占位），剩下的重排 */
+function dropImgCell(cell) {
+    const wrap = cell.parentElement;
+    cell.remove();
+    if (wrap) relayoutImgs(wrap);
+}
+
+/** 本机的一张图。懒加载：滚到附近才读存储；读不到 = 这一格不显示 */
 function localImg(id) {
     const box = h('span', { class: 'ph-mo-img', 'data-fk': 'mo-img' });
     box.dataset.imgid = id;
@@ -260,27 +282,26 @@ function onSeen(entries) {
     for (const e of entries) if (e.isIntersecting) { io?.unobserve(e.target); fillLocal(e.target); }
 }
 function fillLocal(box) {
-    const miss = () => box.replaceChildren(h('span', { class: 'ph-bub-missing', 'data-fk': 'mo-img-missing' }, MISSING_IMG));
+    const miss = () => dropImgCell(box);
     momentImage(box.dataset.imgid).then(x => {
         if (!x) return miss();
         // 本机图本来就是滚到才读（上面的观察器）；这里只加 decoding=async，解码不挡绘制（格子有 aspect-ratio，布局不等图）
         const img = h('img', { alt: '朋友圈图片', draggable: false, decoding: 'async', src: x.dataUrl, 'data-fk': 'mo-img-el' });
         if (x.w && x.h) box.style.setProperty('--ar', `${x.w} / ${x.h}`);
         img.addEventListener('click', () => openViewer(x.dataUrl));
+        img.addEventListener('error', miss, { once: true });
         box.replaceChildren(img);
     }, miss);
 }
 
-/** 角色发的网上的图（和聊天里的搜图气泡同一套：现搜不存、没地址 / 加载失败 = 灰色的「图片加载失败」） */
+/** 角色发的网上的图（和聊天里的搜图气泡同一套：现搜不存；加载失败 = 静默去掉，调用方已保证有地址） */
 function webImg(wi) {
-    const miss = () => h('span', { class: 'ph-bub-imgfail', 'data-fk': 'mo-webimg-miss' }, WEB_IMAGE_FAIL_TEXT);
-    if (!wi.thumb) return miss();
     const img = h('img', { alt: wi.title || wi.q, draggable: false, 'data-fk': 'mo-webimg', class: 'ph-mo-webimg', decoding: 'async' });   // 没有固定尺寸：只 async、不 lazy
     img.referrerPolicy = 'no-referrer';
     const cors = wi.src !== 'custom';   // 用户自己加的图片搜索接口的图不加 crossorigin（很多图床不回跨域头），理由同 chat-room.js webImageContent
     if (cors) img.crossOrigin = 'anonymous';
     img.loading = 'lazy';
-    img.addEventListener('error', () => img.replaceWith(miss()), { once: true });
+    img.addEventListener('error', () => dropImgCell(img), { once: true });
     img.src = wi.thumb;
     img.addEventListener('click', () => { if (img.src) openViewer(img.src, { cors }); });
     return img;

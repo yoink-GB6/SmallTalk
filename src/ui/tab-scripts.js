@@ -28,7 +28,7 @@ import { restoreActive } from './backup.js';   // 循环依赖：只在函数体
 import { cardScripts, newScript, parseScriptFile, scriptFileObject, flattenScripts, enabledScriptsOf } from '../scripts.js';
 import { safeFileName } from '../card-export.js';
 import { restartScripts, reconcileScripts, scriptStatus, scriptsRunState, floatHidden, setFloatHidden, trustedNow, setTrusted, retrust } from './script-host.js';   // 循环依赖：只在函数体里调用
-import { askTrust, inSealedVaultMode } from './trust-confirm.js';
+import { askTrust, inSealedVaultMode, canOfferVaultHint } from './trust-confirm.js';
 import { scriptsWantPage } from '../script-trust.js';
 import { logLineText, renderMiscLog } from './tab-misc.js';   // 同上
 
@@ -472,7 +472,8 @@ async function askAndTrust(fromImport) {
     try {
         // 保险箱模式（key 已加密、主页面读不到）：手动开直接应用不弹框；导入后主动问的框保留、只是没有「能读到 key」那句
         const sealed = await inSealedVaultMode();
-        yes = (sealed && !fromImport) ? true : await askTrust({ cardName: state.card.name || '(未命名)', scriptNames: names, fromImport, noKeyWarn: sealed });
+        yes = (sealed && !fromImport) ? true : await askTrust({ cardName: state.card.name || '(未命名)', scriptNames: names, fromImport, noKeyWarn: sealed,
+            vaultHint: !sealed && await canOfferVaultHint() });
     } finally { trustAsking = false; }
     if (yes !== true) return;
     if (state.card !== cardAtStart || scriptsBlocked()) { toast('确认期间换了卡或开始了别的操作，没有打开', 'error'); renderScriptsTab(true); return; }

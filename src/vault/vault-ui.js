@@ -135,6 +135,15 @@ export function createVaultUi(doc, { onSize = () => {}, onBusy = () => {} } = {}
         body: [row],
         values: () => ({ pw: pw.value }), first: pw, clearOnError: [pw],
         buttons: [{ action: 'ok', kind: 'go', fk: 'vault-unlock', icon: 'arrow', label: '解锁', into: row }],
+        // 回车 = 点箭头：显式接 keydown，不全指望表单的隐式提交（有的手机键盘 / 浏览器不触发它）。
+        // 直接 click 箭头 = 和手点同一条路（同一个 onclick → act，忙时 act 里有 busy 挡重复）；组字中（输入法选词的那下回车）不算。
+        mounted: (btns) => {
+          pw.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+            e.preventDefault();   // 也挡掉表单的隐式提交，免得一下回车走两遍
+            btns[0]?.click();
+          });
+        },
         setBusy: (b, btns) => { pw.disabled = b; for (const x of btns) x.classList.toggle('spin', b); },
         onError: (r) => {
           if (r.code !== 'wrong-password') return false;
