@@ -2143,6 +2143,11 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
   /* 页签一行放不下就横向滚动，不换行 */
   #tabs { overflow-x: auto; flex: none; scrollbar-width: none; }
   #tabs button { flex: none; white-space: nowrap; min-height: 36px; padding: 6px 8px; }   /* 六个页签：收紧左右内边距，约 360px 宽的抽屉里正好一行放下 */
+  /* 抽屉里左右滑切页签的"跟手拖动"（src/ui/drawer-swipe.js）：拖动期间 #inspector 裁掉伸出去的部分（不出横向滚动条），
+     相邻页临时显示成绝对定位（top 由脚本按当前页的位置设），和当前页并排、一起 translateX；不挪 DOM。 */
+  #inspector.swipe-dragging { overflow: hidden; }
+  #inspector.swipe-dragging .tab.active, #inspector.swipe-dragging .tab.swipe-peer { will-change: transform; }
+  #inspector.swipe-dragging .tab.swipe-peer { display: block; position: absolute; left: 0; bottom: 0; width: 100%; box-sizing: border-box; }
 }
 
 /* ── 导入弹窗 ── */

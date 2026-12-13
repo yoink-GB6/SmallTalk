@@ -69,8 +69,26 @@ export function renderInspector(force = false) {
         return;
     }
     // 包一层 keepView：这一次重画紧跟在点启用 / 关闭开关之后（refreshPreview 停 150 ms 后触发），不保住的话滚动位置和焦点会在这里丢（keep-view.js）
-    keepView($(`#tab-${active}`), () => ({ prompt: renderPromptTab, world: renderWorldTab, persona: renderPersonaTab, preset: renderPresetTab, regex: f => { renderRegexTab(f); renderScriptsTab(f); },   // 脚本区并在「正则」页下面（各画各的容器）
-         memory: renderMemoryTab })[active]?.(force === true));
+    keepView($(`#tab-${active}`), () => TAB_RENDERERS[active]?.(force === true));
+}
+
+/** 右侧面板各页签的画法（页签名 → 画这一页的函数）。renderInspector 和 renderInspectorTab 共用 */
+// 每项都包成箭头函数：这张表在模块顶层建，ui 模块之间有循环依赖，顶层只许"提到"、不许此刻就去取兄弟模块的导出（见 CLAUDE.md「容易踩的坑」）
+const TAB_RENDERERS = { prompt: f => renderPromptTab(f), world: f => renderWorldTab(f), persona: f => renderPersonaTab(f), preset: f => renderPresetTab(f), regex: f => { renderRegexTab(f); renderScriptsTab(f); },   // 脚本区并在「正则」页下面（各画各的容器）
+     memory: f => renderMemoryTab(f) };
+
+/**
+ * 只画指定的一页（不管它是不是当前页）：抽屉里左右拖动切页签时，相邻页要在滑进来之前先画好（drawer-swipe.js，app.js 把本函数传给它）。
+ * 不带 force、不走 keepView、不碰别的页、不拼提示词（「拼装」页只用现有的 ui.preview 重画）；正在这一页的文本框里打字时跳过。
+ * 返回有没有画。
+ */
+export function renderInspectorTab(name) {
+    const draw = TAB_RENDERERS[name];
+    if (!draw) return false;
+    const focused = document.activeElement;
+    if (focused?.matches?.('textarea, input:not([type]), input[type="text"]') && $(`#tab-${name}`)?.contains(focused)) return false;
+    draw(false);
+    return true;
 }
 
 export function renderAll() {
