@@ -31,6 +31,60 @@ import { pickJson } from './importer.js';   // 循环依赖：只在函数体里
 /** 界面状态（运行期的）：open = 展开着的人设 id（null = 还没画过，第一次画时只展开当前那个）；batch = 是否在多选模式；picked = 勾选的 id */
 const view = { open: null, batch: false, picked: new Set() };
 
+// ───────────────────────────── 搜索（只在内存，不写任何存储） ─────────────────────────────
+// 搜索栏是模块里常驻的两个节点（输入框所在的一行 + 「没有找到」），重画时不会被换掉，所以打字不丢焦点；
+// 过滤只是给现有的 <details> 藏 / 显并重排（appendChild 把节点挪到列表末尾，按顺序挪一遍就排好了），不重画。
+const search = { open: false, bar: null, input: null, none: null };
+const normQ = s => String(s ?? '').trim().toLowerCase();
+/** 匹配层级：0 = 名字，1 = 备注，2 = 描述，-1 = 不匹配；空关键词 = 0（全匹配、不改顺序） */
+function matchTier(p, q) {
+    if (q === '') return 0;
+    if (normQ(p.name).includes(q)) return 0;
+    if (normQ(p.remark).includes(q)) return 1;
+    if (normQ(p.description).includes(q)) return 2;
+    return -1;
+}
+const searchQuery = () => (search.open && search.input ? normQ(search.input.value) : '');
+/** 现在看得见的人设（按搜索关键词；搜索关着 = 全部）。批量「全选」用它：所见即所得 */
+function shownPersonas(list) {
+    const q = searchQuery();
+    return list.filter(p => matchTier(p, q) >= 0);
+}
+/** 按关键词藏 / 显并按层级重排现有列表（同层保持原顺序）；不重画，所以输入框不丢焦点、展开区里正在改的字也不受影响 */
+function applySearch() {
+    const listEl = $('#persona-list');
+    if (!listEl) return;
+    const q = searchQuery();
+    const list = listPersonas(state);
+    const rows = list.map((p, i) => ({ p, i, t: matchTier(p, q), el: [...listEl.children].find(n => n.dataset?.id === p.id) })).filter(r => r.el);
+    rows.sort((a, b) => (a.t < 0 ? 9 : a.t) - (b.t < 0 ? 9 : b.t) || a.i - b.i);
+    for (const r of rows) { r.el.hidden = r.t < 0; listEl.append(r.el); }
+    if (search.none) search.none.hidden = !(q !== '' && rows.length > 0 && rows.every(r => r.t < 0));
+}
+function buildSearch() {
+    if (search.bar) return;
+    search.input = h('input', { type: 'search', class: 'ph-me-input ph-find-input', 'data-fk': 'persona-search-input', placeholder: '搜索人设', 'aria-label': '搜索人设',
+        autocomplete: 'off', enterkeyhint: 'search', oninput: () => applySearch() });
+    const close = h('button', { type: 'button', class: 'btn ph-find-clear', 'data-fk': 'persona-search-close', 'aria-label': '关闭搜索', onclick: () => toggleSearch(false) }, '取消');
+    search.bar = h('div', { class: 'ph-find-bar', 'data-fk': 'persona-search-bar' }, search.input, close);
+    search.none = h('p', { class: 'dim', 'data-fk': 'persona-search-none', hidden: true, style: 'text-align:center;margin:12px 0' }, '没有找到');
+}
+function toggleSearch(on) {
+    if (on === search.open) return;
+    search.open = on;
+    if (on) {
+        buildSearch();
+        $('#persona-bar').after(search.bar);
+        $('#persona-list').before(search.none);
+        search.input.focus({ preventScroll: true });
+    } else {
+        if (search.input) search.input.value = '';
+        search.bar?.remove(); search.none?.remove();
+    }
+    document.querySelectorAll('[data-fk="persona-search"]').forEach(b => b.setAttribute('aria-pressed', String(on)));
+    applySearch();
+}
+
 /** 现在能不能切换 / 新建 / 删除人设；能返回 null，不能返回原因（和 state.js 的 presetBlocked 同一个风格） */
 export function personaBlocked() {
     if (ui.busy) return '正在生成回复，等它结束（或点「停止」）再切换人设';
@@ -139,11 +193,13 @@ function renderBar(locked) {
             h('button', { type: 'button', id: 'persona-import', disabled: locked, title: '导入酒馆的人设备份：合并进来，名字、描述和备注都相同的跳过',
                 onclick: () => tryOp(() => pickJson(json => importPersonasJson(json))) }, '导入'),
             h('button', { type: 'button', id: 'persona-batch', title: '勾选几个人设，一起导出或删除', onclick: () => { view.batch = true; view.picked.clear(); renderPersonaTab(); } }, '批量'),
+            h('button', { type: 'button', id: 'persona-search', 'data-fk': 'persona-search', 'aria-pressed': String(search.open), title: '搜索人设（名字、备注、描述）',
+                onclick: () => toggleSearch(!search.open) }, '搜索'),
         );
         return;
     }
     const n = view.picked.size;
-    const list = listPersonas(state);
+    const list = shownPersonas(listPersonas(state));   // 搜索开着时只算看得见的
     const all = list.length > 0 && list.every(p => view.picked.has(p.id));
     bar.replaceChildren(
         h('button', { type: 'button', id: 'persona-pick-all', disabled: !list.length, title: '全部勾上；已经全勾时再点就全不选',
@@ -226,6 +282,8 @@ export function renderPersonaTab() {
     for (const id of view.picked) if (!ids.has(id)) view.picked.delete(id);            // 别处删掉 / 恢复备份换掉了的，不留在勾选里
     renderBar(locked);
     $('#persona-list').replaceChildren(...list.map(p => personaBox(p, locked)));
+    if (search.open && search.bar && !search.bar.isConnected) { $('#persona-bar').after(search.bar); $('#persona-list').before(search.none); }
+    applySearch();
     // 正在输入时不覆盖：后台触发的重画会把用户打到一半的字冲掉
     const name = $('#persona-name'), desc = $('#persona-desc'), remark = $('#persona-remark');
     if (document.activeElement !== name) name.value = state.persona.name;

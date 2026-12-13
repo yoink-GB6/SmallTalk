@@ -69,6 +69,8 @@ function viewOf(i) {
     const row = $('#chat')?.children[i], msg = state.chat[i];
     if (!row || !msg) return { err: 'gone' };
     if (row.classList.contains('editing') || row.classList.contains('streaming')) return { err: 'busy' };
+    // 正在用旧楼层的候选查看器看别的候选（chat.js peekSwipe）：显示的不是存档里选中的原文，划线的位置对不上——不画、不让新划
+    if (row.classList.contains('mes-peeking')) return { err: 'peek' };
     const body = $('.mes_text', row);
     const { nodes, visible } = collectText(body);
     const rendered = ui.rendered.get(i);
@@ -276,6 +278,7 @@ const FAIL = {
 };
 const BAD_FLOOR = {
     busy: f => `这里划不了：第 ${f} 楼正在编辑或生成，等它结束再划`,
+    peek: f => `这里划不了：第 ${f} 楼现在只是在查看别的候选，切回存档里选中的那个再划`,
     dynamic: f => `这里划不了：第 ${f} 楼的显示里有每次渲染都会变的内容（比如 {{random}}），位置对不回原文`,
     gone: f => `这里划不了：第 ${f} 楼已经不在了`,
     map: f => `这里划不了：第 ${f} 楼的显示内容算不出对照关系（详情见控制台）`,

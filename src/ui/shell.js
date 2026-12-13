@@ -18,6 +18,7 @@ import { renderPresetTab } from './tab-preset.js';
 import { refreshHealth, paintChatWarn } from './tab-provider.js';
 import { renderModelPicker } from './model-picker.js';
 import { reconcileScripts } from './script-host.js';
+import { keepView } from './keep-view.js';
 
 // ───────────────────────────── 顶栏与总渲染 ─────────────────────────────
 
@@ -67,8 +68,9 @@ export function renderInspector(force = false) {
         if (vars) vars.textContent = JSON.stringify(ui.preview?.variables ?? state.variables, null, 2);
         return;
     }
-    ({ prompt: renderPromptTab, world: renderWorldTab, persona: renderPersonaTab, preset: renderPresetTab, regex: f => { renderRegexTab(f); renderScriptsTab(f); },   // 脚本区并在「正则」页下面（各画各的容器）
-         memory: renderMemoryTab })[active]?.(force === true);
+    // 包一层 keepView：这一次重画紧跟在点启用 / 关闭开关之后（refreshPreview 停 150 ms 后触发），不保住的话滚动位置和焦点会在这里丢（keep-view.js）
+    keepView($(`#tab-${active}`), () => ({ prompt: renderPromptTab, world: renderWorldTab, persona: renderPersonaTab, preset: renderPresetTab, regex: f => { renderRegexTab(f); renderScriptsTab(f); },   // 脚本区并在「正则」页下面（各画各的容器）
+         memory: renderMemoryTab })[active]?.(force === true));
 }
 
 export function renderAll() {

@@ -17,6 +17,25 @@ import { h } from './dom.js';
 import { ui } from './state.js';
 import { openSettings } from './phone/phone.js';   // 警告按钮跳去手机 Settings 的「接口」页（phone.js 不导入本模块，没有循环）
 
+const ADD_EP = '__add_endpoint__';   // 接口下拉里「新增接口」假选项的值
+
+/** 去手机 Settings 的「接口」页，把添加接口的表单亮出来（没设密码：表单本来就在页上，滚到它；保险箱模式：点开保险箱的添加框） */
+function gotoAddEndpoint() {
+    // 目标 .ep-add 在接口面板探测完后端种类才画出来（provider-panel.js），不能直接当 openSettings 的选择器：
+    // 先跳到静态容器 #provider-panel，再等表单出现（最多约 3 秒），出现了才滚过去 / 点开
+    openSettings('#provider-panel');
+    let tries = 0;
+    const settle = () => {
+        const form = document.querySelector('#provider-panel .ep-add');
+        if (!form) { if (++tries < 60) setTimeout(settle, 50); return; }
+        const vaultBtn = form.querySelector('[data-fk="vault-add"]');
+        if (vaultBtn) { vaultBtn.click(); return; }   // 保险箱模式：直接弹保险箱自己的添加框（key 在它里面填）
+        const body = form.closest('.ph-app-body');    // 同 phone.js openSettings：手动算偏移，不用 scrollIntoView（会连手机外面的页面一起滚）
+        if (body) body.scrollTop += form.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
+    };
+    settle();
+}
+
 export const CLAUDE_ID = 'claude-code';
 const CLAUDE_MODELS = ['', 'fable', 'opus', 'sonnet', 'haiku'];
 const CLAUDE_LABEL = { '': '默认（跟随 Claude Code）', fable: 'Fable（最强）', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku（最快）' };
@@ -250,6 +269,12 @@ export function renderModelPicker(container, { value, onChange, compact = false,
 
     const epSel = h('select', { title: '接口', 'aria-label': '接口',
         onchange: (e) => {
+            if (e.target.value === ADD_EP) {
+                // 「新增接口」不是真接口：不换模型、不保存，把下拉框恢复成原来选的，然后去手机 Settings 的「接口」页把添加表单亮出来
+                e.target.value = value.endpoint;
+                gotoAddEndpoint();
+                return;
+            }
             const to = endpointById(e.target.value);
             const openai = needsModel(to);
             const model = openai ? (memoOf(container).get(to.id) ?? '') : '';
@@ -259,7 +284,10 @@ export function renderModelPicker(container, { value, onChange, compact = false,
         endpointList().map((e) => h('option', { value: e.id, selected: e.id === value.endpoint }, e.name + (e.ready ? '' : '（未就绪）'))),
         // 引用指向的接口不在列表里：占一个位显示原因。网页版里指向内置接口的引用 = 还没选（这一项不可再选，选了别的就换掉它）
         ep ? null : h('option', { value: value.endpoint, selected: true, disabled: refUnpicked(value) },
-            endpointsLoading() ? '加载中…' : refUnpicked(value) ? (hasUserEndpoints() ? '选择接口…' : '还没有接口') : '（已删除的接口）'));
+            endpointsLoading() ? '加载中…' : refUnpicked(value) ? (hasUserEndpoints() ? '选择接口…' : '还没有接口') : '（已删除的接口）'),
+        // 列表最后：分隔线 + 「新增接口」（假选项，见上面 onchange；列表还没读回来时不放，免得在读取中误导）
+        endpointsLoading() ? null : h('option', { disabled: true, class: 'mp-sep' }, '──────────'),
+        endpointsLoading() ? null : h('option', { value: ADD_EP, 'data-fk': 'mp-add-ep' }, '＋ 新增接口'));
 
     let modelCtl;
     if (!ep && refUnpicked(value)) {

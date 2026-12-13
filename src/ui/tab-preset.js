@@ -7,6 +7,7 @@ import { confirmBox, promptBox } from './dialog.js';   // 页内确认框 / 输�
 import { state, ui, preset, save, DEFAULT_PRESET, presets, listPresets, switchPreset, deleteCurrentPreset, renameCurrentPreset, presetBlocked } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { renderTopbar, renderAll } from './shell.js';
+import { keepView } from './keep-view.js';
 import { pickJson } from './importer.js';
 import { pickAndImportFiles } from './pick-import-files.js';
 import { importFiles } from './importer.js';
@@ -200,7 +201,6 @@ export function renderPresetTab() {
             h('button', { title: '从 JSON 追加条目：单个条目、条目数组，或另一个预设文件（取它启用的非占位条目）', onclick: () => pickJson(importPromptEntries) }, '导入条目'),
         ),
         samplerBox(),
-        h('div', { class: 'dim', style: 'margin-bottom:8px' }, '从上到下就是相对位置条目的拼装顺序；标了「@深度」的条目会被插进聊天记录里。勾选框 = 启用。'),
     ];
 
     const list = h('div', { class: 'plist' });
@@ -209,7 +209,7 @@ export function renderPresetTab() {
         const open = ui.openPrompts.has(o.identifier);
         const abs = pr?.injection_position === 1;
         const head = h('header', null,
-            h('input', { type: 'checkbox', checked: o.enabled, onchange: e => { ownOrderItem(i).enabled = e.target.checked; presetChanged(); } }),
+            h('input', { type: 'checkbox', checked: o.enabled, onchange: e => { ownOrderItem(i).enabled = e.target.checked; keepView($('#tab-preset'), presetChanged); } }),
             h('span', { class: 'name', title: o.identifier, onclick: () => { open ? ui.openPrompts.delete(o.identifier) : ui.openPrompts.add(o.identifier); renderPresetTab(); } },
                 pr ? (pr.name || o.identifier) : `（找不到条目 ${o.identifier}）`),
             pr?.marker ? h('span', { class: 'badge' }, '占位') : h('span', { class: `badge role-${pr?.role ?? 'system'}` }, pr?.role ?? 'system'),

@@ -224,14 +224,12 @@ addEventListener('unhandledrejection',function(e){
       <!-- 聊天用哪个接口和模型（原来在手机 Settings 的「接口」页顶部，2026-12-08 搬来）。常驻节点：renderPresetTab 每次重画时把 #model-box 原样挪回最上面
            （和记忆页的搜索框同一个做法），所以 #chat-model-section / #chat-model 的 id 没变，shell.js renderTopbar 照旧往里画选择器 -->
       <div id="model-box">
-        <div class="section-title">接口和模型</div>
         <div id="chat-model-section">
-          <span class="cm-lead">使用</span>
+          <span class="cm-lead">聊天模型：</span>
           <span id="chat-model" class="model-picker" data-sentence="1" title="聊天用的接口和模型"></span>
         </div>
         <!-- 聊天用的那条通道不可用时，tab-provider.js 的 refreshHealth 在这里写原因 -->
         <div id="chat-channel-note" class="dim" data-fk="chat-channel-note" hidden></div>
-        <div class="dim model-box-note">加接口、填 API Key 在手机 Settings 的「接口」页。</div>
       </div>
     </div>
     <div id="tab-world" class="tab"></div>

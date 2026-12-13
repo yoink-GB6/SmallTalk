@@ -716,6 +716,15 @@ export {};
 //   名字「<原名> 分支」（重名加 (2)…；酒馆是「- Branch #N」）。消息整条带（候选、隐藏、楼层变量、记忆字段）；作者注释 / personaId / greeting / stHeader 原样带
 //   （stHeader.chat_metadata.integrity 去掉、main_chat 记原名）；分支不带划线（免得 Clippings 里同一段话重复）；局部变量带【当前值】（回不到那一楼时的值）。
 //   外置记忆合并段被截断点切开 → invalidateBeforeTruncate 拆掉，成员回到待压缩，不发请求。草稿里点分支只提示。不记酒馆的 extra.branches 名单；切存档发 CHAT_CHANGED，不发 CHAT_CREATED（同酒馆）。
+//   branchChat(i, epoch, {swipe}) 的 swipe（2026-12-13）：第 i 楼正在用候选查看器看第 k 个候选时传 k。只在新存档的拷贝上 selectSwipe(k) + invalidateTurnAt
+//   （同最后一楼真换候选：这一轮的摘要 / 记忆表格改动 / 「原文改过」作废、合并段拆掉，回到待压缩）；楼层变量 / MVU 按候选各一份，自动用 k 那份；原存档不动。
+//   不传 / k 就是选中的那个 / 越界 = 原来的行为。
+//
+// 旧楼层的候选查看器（2026-12-13，chat.js peekSwipe / peekedSwipe）：≥ 2 个候选、不是最后一楼、不是第 0 楼的回复楼，名字行里一个「◀ k/n ▶」，只改显示。
+//   查看状态【只在内存】（chat.js 里一个 Map：楼号 → {epoch, 消息对象, k}），没有存储字段、没有偏好键：不 save、不改 ChatMessage 的任何字段
+//   （content / swipeId / swipes 都不动）、不作废记忆、不动变量 / MVU、不建档、不发 MESSAGE_SWIPED 等事件；拼装 / 发送 / 搜索 / Clippings 只认选中的候选。
+//   刷新、切存档、整页重画、这一楼的消息对象换了或成了最后一楼 → 回到选中的候选。查看期间行上有 class mes-peeking：这一楼划线不画、不能新划；
+//   编辑先回到选中的候选。
 //   MigrateV1 的返回值多一个 discarded: string[]（被丢弃内容的说明；非空时调用方要留备份）
 //
 // 说明书卡（「帝pseek」，2026-12-09；纯规则 src/guide-card.js，界面 src/ui/guide-card.js，内容 presets/guide-card.json + presets/guide-card-avatar.jpg）：

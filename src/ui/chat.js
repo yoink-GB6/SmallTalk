@@ -56,7 +56,7 @@ function toggleFold(row) {
 }
 function foldClick(e) {
     // 点的是楼层号 / 「已隐藏」标记 / 里面的按钮，或者正在拖选文字：不折叠
-    if (e.target.closest('.mes_idx, .mes_hidden_tag, button, a, input')) return;
+    if (e.target.closest('.mes_idx, .mes_hidden_tag, .mes_peek, button, a, input')) return;   // .mes_peek：旧楼层的候选查看器（点它的计数也不折叠）
     if (!getSelection()?.isCollapsed) return;
     if (e.currentTarget.closest('.mes').classList.contains('editing')) return;   // 正在编辑的楼不折叠（编辑框会被藏起来）
     toggleFold(e.currentTarget.closest('.mes'));
@@ -108,7 +108,7 @@ export function renderChat() {
                     ),
                     h('span', { class: 'mes_actions mes_buttons' },
                         h('button', { class: 'ghost mes_ico_btn', type: 'button', title: '编辑', 'aria-label': '编辑', onclick: () => editMessage(i, epoch) }, icon('mes-edit')),
-                        h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-branch', title: '分支：从这一楼分出一个新存档（这一楼及之前的内容复制过去）', 'aria-label': '分支', onclick: () => branchChat(i, epoch) }, icon('mes-branch')),
+                        h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-branch', title: '分支：从这一楼分出一个新存档（这一楼及之前的内容复制过去）', 'aria-label': '分支', onclick: () => branchChat(i, epoch, { swipe: peekedSwipe(i) }) }, icon('mes-branch')),   // 正在用查看器看别的候选：新存档里这一楼选中那个（archive.js branchChat）
                         // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
                         h('button', { class: 'ghost mes_ico_btn mes_hide_btn', type: 'button', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }, icon('mes-unhide')),
                         // 「隐藏以上所有」是个开关：图标、title、aria-label 在下面按状态更新（这一楼及以上全都隐藏着 = 带划线，点了取消隐藏以上所有）
@@ -118,6 +118,7 @@ export function renderChat() {
                 ),
             ));
             box.append(row);
+            peeks.delete(i);   // 新建的行（整页重画 / 切存档后）一律从存档里选中的候选看起
         }
         row.dataset.role = msg.role;
         const hid = isHidden(msg);
@@ -155,32 +156,135 @@ export function renderChat() {
         // 深度只数可见的楼（隐藏的楼不算深度，同酒馆，见 pipeline.js displayDepth）；隐藏的楼自己没有深度
         $('.mes_idx', row).textContent = hid ? `#${i}` : `#${i} · 深度 ${displayDepth(state.chat, i)}`;
         updateSwipeControls(row, i);
+        updatePeekControl(row, i, epoch);
         if (row.classList.contains('editing')) return;
-
-        // 回复开头的思考：拆出来画成 .mes_text 上方收起的折叠块（reasoning-block.js；规则 pipeline.js displaySplit）。正在流式的楼由 generateReply 自己画。
-        // 放在下面「显示内容没变就不动」之前：只改了思考、正文没变时也要更新折叠块
-        if (!row.classList.contains('streaming')) {
-            try { paintReasoning($('.mes_block', row), displaySplit(msg)); } catch (e) { console.error(e); }
-        }
-        let text;
-        try { text = displayText(msg, i); } catch (e) { console.error(e); text = msg.content; }
-        if (ui.rendered.get(i) === text) return;   // 显示内容没变就不动，iframe 不用重建
-        ui.rendered.set(i, text);
-        const body = $('.mes_text', row);
-        try {
-            // 前端卡 iframe 晚建（render.js「前端卡 iframe 晚建」）：最后一楼立刻建（绝大多数卡只关心最新一楼；刚收到的回复 / 流式收尾都是最后一楼），
-            // 别的楼先放占位、滚到附近才建
-            mountMessage(body, formatMessage(text), { messageId: i, host, eager: i === state.chat.length - 1 });
-            decorateGuideButtons(body);   // 说明书卡的带路 / 翻页按钮：补上公共按钮样子、按名单重写字（ui/guide-nav.js）；别的卡什么都不做
-        } catch (e) {
-            console.error(e);
-            body.textContent = text;
-        }
+        paintBody(row, i, host);
     });
     renderChatInfo();
     renderChatEmpty();
     chatChanged();   // 聊天里的内容可能变了：搜索栏开着的话防抖重算（见 chat-search.js）
     repaintHighlights();   // 划线的高亮是画在文字节点上的 Range，楼层重画后旧的就塌了：重建（见 highlight-ui.js 文件头）
+}
+
+/**
+ * 画第 i 楼的正文（思考折叠块 + .mes_text）。renderChat 每楼走这里；旧楼层的候选查看器（peekSwipe）切换时只对那一楼调它。
+ * 正在查看别的候选时，画的是那个候选：拿一个「只换了 content」的浅拷贝走同一套显示管线（思维链拆分、显示正则、前端卡），state.chat 里的消息一个字不动
+ */
+function paintBody(row, i, host = frameHostFor(persist.epoch)) {
+    const msg = state.chat[i];
+    const pk = peekState(i);
+    const shown = pk ? { ...msg, content: pk.text } : msg;
+    // 回复开头的思考：拆出来画成 .mes_text 上方收起的折叠块（reasoning-block.js；规则 pipeline.js displaySplit）。正在流式的楼由 generateReply 自己画。
+    // 放在下面「显示内容没变就不动」之前：只改了思考、正文没变时也要更新折叠块
+    if (!row.classList.contains('streaming')) {
+        try { paintReasoning($('.mes_block', row), displaySplit(shown)); } catch (e) { console.error(e); }
+    }
+    let text;
+    try { text = displayText(shown, i); } catch (e) { console.error(e); text = shown.content; }
+    if (ui.rendered.get(i) === text) return;   // 显示内容没变就不动，iframe 不用重建（查看的候选和选中的显示一样时也不重建）
+    ui.rendered.set(i, text);
+    const body = $('.mes_text', row);
+    try {
+        // 前端卡 iframe 晚建（render.js「前端卡 iframe 晚建」）：最后一楼立刻建（绝大多数卡只关心最新一楼；刚收到的回复 / 流式收尾都是最后一楼），
+        // 别的楼先放占位、滚到附近才建
+        mountMessage(body, formatMessage(text), { messageId: i, host, eager: i === state.chat.length - 1 });
+        decorateGuideButtons(body);   // 说明书卡的带路 / 翻页按钮：补上公共按钮样子、按名单重写字（ui/guide-nav.js）；别的卡什么都不做
+    } catch (e) {
+        console.error(e);
+        body.textContent = text;
+    }
+}
+
+// ───────────────────────────── 旧楼层的候选查看器（只读） ─────────────────────────────
+// 最后一楼的箭头是真的换候选（swipe()：改 swipe_id、作废记忆、落盘、发 MESSAGE_SWIPED）。更早的楼只能「看看当时别的回答」：
+// 名字行里名字后面一个小的「◀ 2/3 ▶」（.mes_peek），点了这一楼【只是显示】成那个候选，别的一概不碰——
+//   · 查看状态只在下面这个 Map 里（楼号 → {epoch, msg, k}），不写存储、不改 state.chat 的任何字段、不 save()、不作废记忆、
+//     不动变量 / MVU、不建档、不发任何酒馆事件；拼装预览和发给模型的都还是存档里选中的那个（它们只读 state.chat）。
+//   · 刷新页面（Map 没了）、切存档（epoch 变了）、整页重画（行是新建的，renderChat 里删掉）、这一楼的消息对象换了 / 成了最后一楼 /
+//     候选数变了到越界：一律回到选中的候选（peekState 发现对不上就删）。
+//   · 只给「≥ 2 个候选、不是最后一楼、不是第 0 楼的回复楼」画（canPeek）；编辑中 / 流式中的楼不画。别的楼一个节点都不多。
+//   · 查看别的候选时：编辑先回到选中的候选再进编辑框（editMessage）；这一楼的划线不画、也不能新划（行上 class mes-peeking，
+//     highlight-ui.js viewOf 认它——划线的位置是按选中候选的原文算的）；隐藏 / 删楼照常（不依赖显示的内容）；
+//     「分支」把正在看的候选带进新存档（branchChat 的 swipe 参数，见 archive.js）。
+// 聊天内搜索、Clippings 原貌都只读 state.chat，照旧只认选中的候选。
+const peeks = new Map();
+
+/** 第 i 楼能不能挂查看器：不是第 0 楼、不是最后一楼、是回复、≥ 2 个候选 */
+function canPeek(i) {
+    const msg = state.chat[i];
+    return Boolean(msg) && i > 0 && i < state.chat.length - 1 && msg.role === 'assistant' && (readSwipes(msg)?.swipes.length ?? 0) >= 2;
+}
+
+/** 第 i 楼现在正在看的别的候选：{k, n, text}；没在看（或查看状态已经对不上，顺手删掉）= null */
+function peekState(i) {
+    const p = peeks.get(i);
+    if (!p) return null;
+    const msg = state.chat[i];
+    const s = canPeek(i) ? readSwipes(msg) : null;
+    if (p.epoch !== persist.epoch || p.msg !== msg || !s || p.k >= s.swipes.length || p.k === s.id || typeof s.swipes[p.k] !== 'string') {
+        peeks.delete(i);
+        return null;
+    }
+    return { k: p.k, n: s.swipes.length, text: s.swipes[p.k] };
+}
+
+/** 第 i 楼正在看的候选下标（给「分支」用）；没在看别的候选 = null */
+export function peekedSwipe(i) {
+    return peekState(i)?.k ?? null;
+}
+
+/** 名字行里的查看器：该有就建（只建一次）、按状态更新；不该有就拿掉。行上的 mes-peeking 跟着「是不是正在看别的候选」 */
+const peekBoxes = new WeakMap();   // 行 → 它的查看器节点（不用每次重画都在整楼里 querySelector；没有查看器的楼只多一次 canPeek）
+function updatePeekControl(row, i, epoch) {
+    let box = peekBoxes.get(row);
+    const show = canPeek(i) && !row.classList.contains('editing') && !row.classList.contains('streaming');
+    const pk = show ? peekState(i) : null;
+    if (!show) peeks.delete(i);
+    if (!show && !box) return;
+    row.classList.toggle('mes-peeking', Boolean(pk));
+    if (!show) { box.remove(); peekBoxes.delete(row); return; }
+    if (!box) {
+        // 箭头画法和最后一楼的候选箭头一样（ghost 按钮 + ◀ ▶）
+        box = h('span', { class: 'mes_peek' },
+            h('button', { class: 'ghost', type: 'button', 'data-fk': 'peek-prev', title: '看上一个候选（只是查看，存档不变）', 'aria-label': '看上一个候选', onclick: () => peekSwipe(i, -1, epoch) }, '◀'),
+            h('span', { class: 'mes_peek_count', 'data-fk': 'peek-count' }),
+            h('button', { class: 'ghost', type: 'button', 'data-fk': 'peek-next', 'aria-label': '看下一个候选', onclick: () => peekSwipe(i, 1, epoch) }, '▶'));
+        $('.mes_hidden_tag', row).after(box);   // 名字（和楼层号、「已隐藏」）后面，折叠时右边是操作图标
+        peekBoxes.set(row, box);
+    }
+    const s = readSwipes(state.chat[i]);
+    const n = s.swipes.length, at = pk ? pk.k : s.id;
+    const counter = $('.mes_peek_count', box);
+    counter.textContent = `${at + 1}/${n}`;
+    box.classList.toggle('peeking', Boolean(pk));
+    counter.title = pk ? `只是查看，存档没变（存档里选中的是第 ${s.id + 1} 个）` : `第 ${at + 1} 个候选（存档里选中的就是它）`;
+    // 到头的规矩和最后一楼的箭头一样：左箭头第一个时绕回最后一个；右箭头到最后一个就停，隐藏的楼绕回第一个
+    const hid = isHidden(state.chat[i]);
+    const next = $('[data-fk="peek-next"]', box);
+    next.disabled = !hid && at >= n - 1;
+    next.title = hid ? '看下一个候选（这一楼已隐藏：到最后一个时绕回第一个；只是查看，存档不变）' : '看下一个候选（只是查看，存档不变）';
+}
+
+/**
+ * 点查看器的箭头：第 i 楼改成显示上 / 下一个候选（只改显示，见上面小节头）。折叠着就顺便展开。只重画这一楼和划线。
+ * 生成中 / 只读标签页照常能用（什么都不写）；切走了的旧存档的按钮、编辑中 / 流式中的楼不动。
+ */
+export function peekSwipe(i, dir, epoch) {
+    if (!stillCurrent(epoch) || !canPeek(i)) return;
+    const row = $('#chat').children[i];
+    if (!row || row.classList.contains('editing') || row.classList.contains('streaming')) return;
+    const msg = state.chat[i];
+    const s = readSwipes(msg);
+    const n = s.swipes.length;
+    let to = (peekState(i)?.k ?? s.id) + dir;
+    if (to < 0) to = n - 1;
+    if (to >= n) { if (!isHidden(msg)) return; to = 0; }
+    if (to === s.id) peeks.delete(i); else peeks.set(i, { epoch: persist.epoch, msg, k: to });
+    if (row.classList.contains('mes-folded')) toggleFold(row);
+    updatePeekControl(row, i, epoch);
+    paintBody(row, i);
+    chatChanged();         // 搜索栏开着的话：这一楼的 DOM 换了，按原文重新标一遍
+    repaintHighlights();   // 这一楼的划线：看别的候选时不画，切回选中的再画
 }
 
 /** 一张卡都没有、也还没聊过：聊天区显示「怎么开始」的引导（顶栏的导入按钮没了，得告诉用户入口在哪） */
@@ -418,8 +522,12 @@ export function editMessage(i, epoch = persist.epoch) {
     const row = $('#chat').children[i];
     if (!row || ui.busy || !stillCurrent(epoch)) return;
     if (row.classList.contains('mes-folded')) toggleFold(row);   // 折叠着点的编辑：先展开，否则编辑框画在被藏起来的正文里，看不见
+    // 正在用查看器看别的候选：先回到存档里选中的那个（编辑框里本来就是 state.chat[i].content = 选中的候选；保存 / 取消后整楼按选中的重画）
+    const peeked = peeks.delete(i);
     row.classList.add('editing');
     updateSwipeControls(row, i);
+    updatePeekControl(row, i, epoch);   // 编辑中不显示查看器
+    if (peeked) { ui.rendered.delete(i); try { paintReasoning($('.mes_block', row), displaySplit(state.chat[i])); } catch (e) { console.error(e); } }   // 思考折叠块编辑中是藏着的，也先换回选中候选的
     const body = $('.mes_text', row);
     const ta = h('textarea', { rows: Math.min(18, state.chat[i].content.split('\n').length + 2) });
     ta.value = state.chat[i].content;

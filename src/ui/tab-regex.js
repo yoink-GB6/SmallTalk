@@ -22,6 +22,7 @@ import { confirmBox, askChoice } from './dialog.js';   // 页内确认框（叶�
 import { state, ui, save, persist, card, preset, STOPPED_TEXT } from './state.js';
 import { allScripts, macroContext } from './pipeline.js';
 import { renderAll } from './shell.js';
+import { keepView } from './keep-view.js';
 import { pickAndImportFiles } from './pick-import-files.js';
 import { substitute } from '../macros.js';
 import {
@@ -167,7 +168,7 @@ function scriptItem(s, list, i, locked) {   // 移动按钮在展开后的编辑
     const errBadge = h('span', { class: 'badge bad', 'data-fk': 're-bad', hidden: check.ok, title: check.message }, '正则有误');
     const head = h('header', null,
         h('input', { type: 'checkbox', 'data-fk': 're-enable', checked: !s.disabled, disabled: locked, title: s.disabled ? '已关闭，点一下启用' : '已启用',
-            onchange: guarded(e => { s.disabled = !e.target.checked; applyNow(); renderRegexTab(); }) }),
+            onchange: guarded(e => { s.disabled = !e.target.checked; applyNow(); keepView($('#tab-regex'), renderRegexTab); }) }),
         nameEl,
         errBadge,
         h('span', { class: 'badge' }, (Array.isArray(s.placement) ? s.placement : []).map(p => PLACEMENT_NAMES[p] ?? p).join(' / ')),

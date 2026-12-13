@@ -17,6 +17,7 @@ import { importFiles } from './importer.js';     // 循环依赖：只在函数�
 import { bookScopeOf, isBookActiveFor, setBookScope, setBookName } from '../books.js';
 import { listCards } from './archive.js';        // 循环依赖：只在函数体里调用
 import { restoreActive } from './backup.js';     // 同上
+import { keepView } from './keep-view.js';
 
 // ───────────────────────────── 检查器：世界书 ─────────────────────────────
 
@@ -193,6 +194,8 @@ async function renameBook(b) {
 
 /** 改完统一走这里：存盘 → 刷新预览（拼装页、触发情况跟着变）→ 重画本页 */
 function changed() { save(); refreshPreview(); renderWorldTab(); }
+/** 点启用 / 关闭开关用的 changed：整页重画前后保住滚动位置、被点那一行的屏幕位置和焦点（见 keep-view.js） */
+function changedKeepView() { keepView($('#tab-world'), changed); }
 
 /** 现在能不能改数据：只读标签页、正在从备份恢复、已停止保存时都不能（返回 true = 禁用） */
 const readOnlyNow = () => persist.readOnly || persist.stopped || restoreActive();
@@ -346,7 +349,7 @@ function bookControls(b, i, ro) {
     const cardId = persist.cardId;
     const bound = !!cardId && s.cards.includes(cardId);
     const fk = name => `${name}:${i}`;
-    const set = patch => { setBookScope(b, patch); changed(); };
+    const set = patch => { setBookScope(b, patch); changedKeepView(); };
     return [
         h('label', { class: 'inline wbook-enable', title: '关掉后这本书不参与任何聊天的拼装' },
             h('input', { type: 'checkbox', 'data-fk': fk('wbook-enable'), checked: s.enabled, disabled: ro, onchange: e => set({ enabled: e.target.checked }) }), '启用'),
@@ -371,7 +374,7 @@ function cardBookControls(i, ro) {
     return h('label', { class: 'inline wbook-enable', title: '关掉后这张卡自带的世界书不参与拼装（比如它和一本额外世界书是同一本的两份）' },
         h('input', { type: 'checkbox', 'data-fk': `wbook-enable:${i}`, checked: on, disabled: ro, onchange: e => {
             if (e.target.checked) delete state.card.worldDisabled; else state.card.worldDisabled = true;   // 默认值不写
-            changed();
+            changedKeepView();
         } }), '启用');
 }
 
@@ -395,7 +398,7 @@ function entryRows(src, e, hit, miss, ro, active = true) {
     // 注意 disable 是反的：「启用」勾上 = disable:false
     const toggle = (field, invert) => h('input', {
         type: 'checkbox', disabled: ro, checked: invert ? !e[field] : Boolean(e[field]),
-        onchange: ev => { e[field] = invert ? !ev.target.checked : ev.target.checked; changed(); },
+        onchange: ev => { e[field] = invert ? !ev.target.checked : ev.target.checked; changedKeepView(); },
     });
     const main = h('tr', { class: `${a ? 'hit' : ''} ${e.disable ? 'off' : ''}` },
         h('td', { title: '启用' }, toggle('disable', true)),

@@ -2044,6 +2044,16 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .mes_swipes { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 4px; font-size: var(--font-size-md); }
 .mes_swipes[hidden], .mes_swipes [hidden] { display: none; }
 .mes_swipes .swipes_counter { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 3ch; text-align: center; }
+/* 旧楼层的候选查看器（chat.js peekSwipe，只是查看）：名字行里名字后面的小「◀ 2/3 ▶」，样子照上面的候选箭头；看的不是存档里选中的那个时计数用强调色 */
+.mes_peek { display: inline-flex; align-items: center; gap: 0; font-size: var(--font-size-sm); }
+.mes_peek > button { padding: 0 3px; min-width: 0; }   /* 窄屏上折叠后名字行还要放五个操作图标：尽量窄 */
+.mes_peek .mes_peek_count { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 3ch; text-align: center; cursor: help; }
+.mes_peek.peeking .mes_peek_count { color: var(--accent); }
+/* 折叠着、带查看器的楼：名字行不换行（窄屏上「名字 #楼层·深度 ◀2/3▶」+ 五个操作图标放不下时，楼层号 / 名字截断成「…」，图标不掉到第二行） */
+.mes.mes-folded .mes_head:has(> .mes_peek) { flex-wrap: nowrap; }
+.mes.mes-folded .mes_head:has(> .mes_peek) > :is(.mes_name, .mes_idx) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mes.mes-folded .mes_head:has(> .mes_peek) > .mes_idx { flex-shrink: 100; }   /* 先截楼层号，名字很长时才截名字 */
+.mes.mes-folded .mes_head:has(> .mes_peek) > :is(.mes_peek, .mes_hidden_tag, .mes_actions) { flex-shrink: 0; }
 
 /* ── 多预设 ── */
 /* 预设页顶部的选择器那一行：名字长的预设下拉框可以缩，按钮不换行挤掉 */

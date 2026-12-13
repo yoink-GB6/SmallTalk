@@ -16,8 +16,8 @@ import {
     V1_BACKUP_KEY, SCHEMA_VERSION, uniquePresetName,
 } from '../migrate.js';
 import { unmountMessage } from '../render.js';
-import { parseChatFile, serializeChatFile, legacyHiddenFloors } from '../chatfile.js';
-import { setHidden, invalidateBeforeTruncate } from '../memory-fold.js';
+import { parseChatFile, serializeChatFile, legacyHiddenFloors, selectSwipe } from '../chatfile.js';
+import { setHidden, invalidateBeforeTruncate, invalidateTurnAt } from '../memory-fold.js';
 import { $, h, toast, uid, download } from './dom.js';
 import { confirmBox, promptBox, askChoice } from './dialog.js';   // 页内确认框 / 输入框（叶子模块，代替原生 confirm / prompt）
 import {
@@ -1203,8 +1203,14 @@ export const importChatFile = (file, cardId = persist.cardId, { quiet = false, o
  *   - 酒馆在原消息 extra.branches 里记分支名单，这里不记（从简）。
  *   - 事件：切存档时 CHAT_CHANGED 自然会发（epoch 变了）；酒馆分支走 openCharacterChat，不发 CHAT_CREATED，这里也不发。
  * 草稿（还没建档，只看着开场白）→ 提示一句不做事。epoch = 按钮所在那批楼层的存档，换了就不做。
+ *   - opts.swipe（2026-12-13，旧楼层的候选查看器 chat.js peekSwipe）：点分支时第 i 楼正在【查看】第 k 个候选（不是存档里选中的那个）→
+ *     只在【拷贝出来的】消息上切到 k（chatfile.js selectSwipe：content / swipe_id 换成 k，这一楼的摘要、记忆表格改动、「原文改过」作废），
+ *     再按「这一轮整个换了」走 invalidateTurnAt（在合并段里的话那一段拆掉）——和最后一楼真换候选（chat.js swipe）同一套作废规则，
+ *     新存档里这一轮回到待压缩（这里照旧不主动发压缩请求，等正常时机）。楼层变量 / MVU 状态是按候选各存一份的（script-sync.js），
+ *     切到 k 就自动用 k 那份，第 i 楼在新存档里是最后一楼、后面没有楼依赖它，所以不重算；局部变量照旧带原存档的当前值。
+ *     原存档一个字不动（state.chat 不碰）。k 不合法（越界 / 就是选中的那个）= 和不带这个参数一样。
  */
-export const branchChat = (i, epoch = persist.epoch) => {
+export const branchChat = (i, epoch = persist.epoch, { swipe = null } = {}) => {
     if (epoch !== persist.epoch) return Promise.resolve(false);
     if (persist.draft || !persist.chatMeta) { toast('还没有内容可分支', 'error'); return Promise.resolve(false); }
     return op(async () => {
@@ -1212,6 +1218,8 @@ export const branchChat = (i, epoch = persist.epoch) => {
         const now = new Date().toISOString();
         const messages = structuredClone(state.chat.slice(0, i + 1));
         invalidateBeforeTruncate(messages, i + 1);
+        // 带着正在查看的候选分支（见上面 opts.swipe）：只改拷贝，selectSwipe 对选中的那个 / 越界返回 false = 什么都不改
+        if (Number.isInteger(swipe) && i > 0 && messages[i].role === 'assistant' && selectSwipe(messages[i], swipe)) invalidateTurnAt(messages, i);
         const meta = structuredClone(persist.chatMeta);
         const base = String(meta.name ?? '').replace(/ 分支(?: \(\d+\))?$/, '') || card().name;
         const taken = Object.values(persist.index?.chats ?? {}).map(c => c?.name).filter(n => typeof n === 'string');
