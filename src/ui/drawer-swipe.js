@@ -10,9 +10,17 @@
 // 相邻页的内容：右侧面板平时只画当前页（shell.js renderInspector），所以方向锁定成横向的那一刻用 renderTab 回调把相邻页现画一遍，
 //   滑进来的就是最新内容（「拼装」页只拿现成的结果重画，不重拼）；松手切过去后照常再画一次。
 //
-// 方向锁定（touchstart 是 passive，touchmove 不是：要在横向拖动时 preventDefault 挡掉纵向滚动）：
-//   · 按下后位移够 10px 才判定一次：横向 ≥ 纵向 1.5 倍 → 锁定横向拖动，此后 preventDefault；否则 → 这一划交还给纵向滚动，不再管。
-//   · 判定前不 preventDefault，所以纵向滚动手感不受影响。
+// 方向锁定（全部监听都是 passive，不 preventDefault）：
+//   · 按下后位移够 6px 才判定一次：横向 ≥ 纵向 1.5 倍 → 锁定横向拖动；否则 → 这一划交还给纵向滚动，不再管。
+//   · 锁定那一刻页面位移为 0、落后手指 dx（被浏览器吞掉的起手那段）；这段落后量按时间指数衰减（CATCH_TAU_MS，每帧上限 CATCH_MAX_PX）柔柔补上，之后严格 1:1。
+//     松手时没补完就从当前显示位置直接接松手动画。松手翻不翻页仍按手指实际走的总距离 / 速度。减少动态效果时不追赶（页面从锁定点起算）。
+//   · 为什么可以 passive：style.css 在 #inspector 和里面的 .tab 上声明了 touch-action: pan-y——浏览器自己只处理纵向滚动，横向的手势它根本不碰，
+//     所以不需要 preventDefault 去挡，touchmove 不用再等主线程才能放行滚动。touch-action 是按下时就定的，所以真能横向滚动的东西（有自己 overflow-x 的元素，
+//     以及单行输入框）在 css 里保留横向手势；它们滚到头后继续拖就翻页仍靠 JS 在锁定那一刻判（touchmove 照样收得到，浏览器没有接管）。
+//   · 位移写入放进 requestAnimationFrame（一帧最多写一次 transform）；宽度、相邻页的 top 在按下时读一次缓存，touchmove 里不读布局。
+// 相邻页提前画好：切页签后 / 当前页被 renderInspector 重画后，趁空闲（requestIdleCallback，没有就 setTimeout）把左右相邻页画好（shell.js 的 inspectorTabFresh 记着每页是不是
+//   已经是这一代的内容）；锁定那一刻只有相邻页还没画过才同步补画。只在窄屏 + 触屏 + 抽屉开着时才预画。
+// 图层预热：窄屏触屏抽屉开着时 #inspector 带 swipe-armed（当前页 will-change: transform），关了就撤掉。
 // 这些情况不触发（起点在滑块上、起点在页签栏、锁定时有文字选区 / 文字框里正选着字、页内弹框开着、多指、非窄屏、抽屉没开）：
 //   各自都是「用户这一划本来是干别的的」。
 // 起点在"用户真能看出来在横向滚动"的元素里（可滚距离 ≥ 8px 的宽表格 / 代码块 / 内容溢出的单行输入框）：
@@ -24,7 +32,7 @@
 // 本模块只用 DOM，不导入任何兄弟 ui 模块，不涉及循环依赖。
 
 const NARROW = '(max-width: 900px)';   // 必须和 drawer.js、style.css 里抽屉块的断点一致
-const LOCK_PX = 10;          // 位移够这么多才判定方向
+const LOCK_PX = 6;           // 位移够这么多才判定方向
 const RATIO = 1.5;           // 横向至少是纵向的几倍才算横向拖动
 const COMMIT_FRAC = 1 / 3;   // 拖过面板宽度的这一份，松手就切
 const FLING_V = 0.5;         // 甩动速度（px/ms）
@@ -32,6 +40,12 @@ const FLING_MIN = 40;        // 甩动至少要拖这么远（px），免得手�
 const EDGE_DAMP = 0.3;       // 到头时的阻尼
 const ANIM_MS = 230;         // 松手后的滑动时长
 const SAMPLE_MS = 100;       // 估速度只看最后这么久
+// 「开头追上手指」：浏览器会吞掉按下后 touch slop 里的 touchmove，所以锁定那一刻页面其实已经落后手指 15–18px（页面位移从锁定点起算）。
+// 一次性补上会"跳一下"，所以把这段落后量当成一个衰减项：显示位移 = 手指总位移 − 落后量 × exp(−t/CATCH_TAU_MS)，t 是锁定后的真实时间（rAF 里取 performance.now，
+// 不依赖 touchmove 频率，手指停住时也继续补完）。落后量只衰减、不变号，所以手指反向也不会抖动或过冲；补完后严格 1:1。
+const CATCH_TAU_MS = 100;    // 落后量的衰减时间常数：约 100ms 补掉 63%、300ms 基本补完——够快追上手指，又看不出是"拽过去"
+const CATCH_MAX_PX = 3.5;    // 落后量每帧最多补这么多：保证任何一帧的位移变化 ≤ 手指这一帧的移动 + 3.5px（落后量特别大时拉长补的时间，不一次补）
+const CATCH_EPS = 0.3;       // 落后量小于这个就直接清零，免得拖着一条看不见的尾巴一直占 rAF
 
 /** 文字框 / 可编辑区：右侧面板里一大半是它们（人设描述、便签……），所以起手在里面不能一概不理，
  *  否则"翻到人设页后第二下拖不动"。触屏上在文字框里横着划本来不会干任何事（光标靠点、选字靠长按），除非下面几种情况（见 scrollersFrom / selectingInField） */
@@ -74,12 +88,15 @@ function selectingInField() {
  * @param {{renderTab?: (name: string) => boolean}} [opts]  renderTab：只画指定一页（shell.js renderInspectorTab，app.js 传进来；
  *   本模块不导入兄弟 ui 模块）。方向锁定成横向的那一刻用它把相邻页先画好，免得滑进来的是空白 / 旧内容。
  */
-export function initDrawerSwipe({ renderTab } = {}) {
+export function initDrawerSwipe({ renderTab, isFresh, onDrawn } = {}) {
     const inspector = document.querySelector('#inspector');
     const tabs = document.querySelector('#tabs');
     if (!inspector || !tabs) return;
     const mq = matchMedia(NARROW);
     const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+    const isTouch = () => navigator.maxTouchPoints > 0 || 'ontouchstart' in window;
+    /** 窄屏 + 触屏 + 抽屉开着：预画相邻页、图层预热才有意义 */
+    const armed = () => mq.matches && isTouch() && document.body.classList.contains('drawer-open');
     // s：这一划的状态。null = 不算数；phase = pending（还没判定方向）/ drag（横向拖动中）/ ignore（交还给纵向滚动）/ anim（松手后动画中）
     let s = null;
     let animating = false;
@@ -104,29 +121,96 @@ export function initDrawerSwipe({ renderTab } = {}) {
         }
     }
 
-    /** 拖动中：按 dx 摆好当前页和相邻页（方向中途改了就换相邻页） */
-    function place(dx) {
+    // ── 相邻页预画（空闲时）──
+    let preTimer = 0;
+    const idle = fn => (typeof requestIdleCallback === 'function' ? requestIdleCallback(fn, { timeout: 600 }) : setTimeout(fn, 60));
+    /** 每次空闲只画一页（块要小）；抽屉关着 / 非窄屏 / 非触屏不画；正在拖或动画中等一等再来 */
+    function prerenderNeighbors() {
+        preTimer = 0;
+        if (!renderTab || !isFresh || !armed()) return;
+        if (s || animating) { schedulePre(); return; }
+        const btns = btnsOf();
+        const i = btns.findIndex(b => b.classList.contains('active'));
+        if (i < 0) return;
+        const todo = [btns[i - 1], btns[i + 1]].filter(b => b && !isFresh(b.dataset.tab));
+        if (!todo.length) return;
+        try { renderTab(todo[0].dataset.tab); } catch (err) { console.warn('drawer-swipe: 预画相邻页失败', err); }
+        if (todo.length > 1) schedulePre();
+    }
+    function schedulePre() {
+        if (preTimer || !renderTab || !isFresh || !armed()) return;
+        preTimer = 1;
+        setTimeout(() => idle(prerenderNeighbors), 120);        // 去抖：连续重画只预画一次
+    }
+    /** 图层预热的开关 + 抽屉刚开 / 窄屏刚变时触发一次预画 */
+    function syncArmed() {
+        const on = armed();
+        inspector.classList.toggle('swipe-armed', on);
+        if (on) schedulePre();
+    }
+    onDrawn?.(schedulePre);                                     // 当前页被 renderInspector 重画后（shell.js）
+    new MutationObserver(syncArmed).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    mq.addEventListener?.('change', syncArmed);
+    syncArmed();
+
+    // ── 位移写入：一帧最多写一次 ──
+    function flushPlace() {
+        if (!s) return;
+        if (s.raf) { cancelAnimationFrame(s.raf); s.raf = 0; }
+        if (s.phase === 'drag') place(shownNow());
+    }
+
+    /** 此刻该显示的位移 = 手指总位移 − 还没补上的落后量（减少动态效果时落后量不衰减，等于"从锁定点起算"） */
+    function shownNow() {
+        if (!reduce.matches) {
+            const target = Math.abs(s.lockDx) * Math.exp(-(performance.now() - s.lockT) / CATCH_TAU_MS);
+            let a = Math.max(target, Math.abs(s.lag) - CATCH_MAX_PX);   // 每帧最多补 CATCH_MAX_PX（同一帧内多次调用也只会再补一点，不会累积跳变）
+            if (a < CATCH_EPS) a = 0;
+            if (a < Math.abs(s.lag)) s.lag = s.lockDir * a;
+        }
+        return s.rawDx - s.lag;
+    }
+
+    /** 排一次 rAF：写一次位移；还有落后量没补完就接着排（手指停住不动也继续补） */
+    function schedulePlace() {
+        if (s.raf) return;
+        s.raf = requestAnimationFrame(() => {
+            if (!s) return;
+            s.raf = 0;
+            if (s.phase !== 'drag') return;
+            place(shownNow());
+            if (s.lag !== 0 && !reduce.matches) schedulePlace();
+        });
+    }
+
+    /** 拖动中：按 disp（从锁定那一刻起算的位移）摆好当前页和相邻页（方向中途改了就换相邻页） */
+    function place(disp) {
         const { cur, W, btns, i } = s;
-        const nextBtn = btns[i + (dx < 0 ? 1 : -1)];
+        const dir = disp !== 0 ? Math.sign(disp) : s.lockDir;
+        const nextBtn = btns[i + (dir < 0 ? 1 : -1)];
         const peerId = nextBtn ? `tab-${nextBtn.dataset.tab}` : null;
         if (s.peer?.id !== peerId) {
             s.peer?.classList.remove('swipe-peer');
             if (s.peer) { s.peer.style.transform = ''; s.peer.style.top = ''; }
             s.peer = peerId ? document.getElementById(peerId) : null;
-            // 相邻页先画好（每次拖动、每次换相邻页都画，保证是最新的；画法只用现有数据，不发请求、不写存储）；先画再显示，画失败也不影响拖动
-            if (s.peer && renderTab) { try { renderTab(nextBtn.dataset.tab); } catch (err) { console.warn('drawer-swipe: 画相邻页失败', err); } }
-            if (s.peer) { s.peer.style.top = cur.offsetTop + 'px'; s.peer.classList.add('swipe-peer'); }
+            // 相邻页平时已经在空闲时画好了；只有还没画过（刚改了数据、预画还没轮到）才在这里同步补画。
+            // 画法只用现有数据，不发请求、不写存储；先画再显示，画失败也不影响拖动
+            if (s.peer && renderTab && !(isFresh && isFresh(nextBtn.dataset.tab))) { try { renderTab(nextBtn.dataset.tab); } catch (err) { console.warn('drawer-swipe: 画相邻页失败', err); } }
+            if (s.peer) { s.peer.style.top = s.top + 'px'; s.peer.classList.add('swipe-peer'); }
         }
         s.btn = nextBtn || null;
-        const shown = s.peer ? dx : dx * EDGE_DAMP;            // 到头：阻尼
+        s.dir = dir;
+        const shown = s.peer ? disp : disp * EDGE_DAMP;        // 到头：阻尼
         cur.style.transform = `translateX(${shown}px)`;
-        if (s.peer) s.peer.style.transform = `translateX(${dx + (dx < 0 ? W : -W)}px)`;
-        s.dx = dx;
+        if (s.peer) s.peer.style.transform = `translateX(${disp + (dir < 0 ? W : -W)}px)`;
+        s.disp = disp;
     }
 
     /** 松手：commit = 滑到相邻页后点页签按钮；否则弹回 */
     function release(commit) {
-        const { cur, peer, W, dx, btn } = s;
+        flushPlace();                                           // 还没写出去的最后一次位移先落下
+        const { cur, peer, W, btn } = s;
+        const dx = s.dir;                                       // 只用方向（-1 往左 / 1 往右）
         const go = commit && btn;
         endStroke(); s = null;
         const finish = () => {
@@ -167,13 +251,15 @@ export function initDrawerSwipe({ renderTab } = {}) {
         const i = btns.findIndex(b => b.classList.contains('active'));
         if (!cur || i < 0) return;
         const t = e.touches[0];
-        s = { phase: 'pending', x: t.clientX, y: t.clientY, cur, btns, i, W: cur.clientWidth || inspector.clientWidth, peer: null, btn: null, dx: 0, samples: [],
+        // 宽度和相邻页要对齐的 top 在按下时读一次缓存；touchmove 里不再读布局
+        s = { phase: 'pending', x: t.clientX, y: t.clientY, cur, btns, i, W: cur.clientWidth || inspector.clientWidth, top: cur.offsetTop,
+              peer: null, btn: null, dir: 0, lockDir: 0, lockDx: 0, lockT: 0, lag: 0, rawDx: 0, disp: 0, raf: 0, samples: [],
               scrollers: scrollersFrom(e.target, inspector) };   // 起手位置往上"真在横向滚动"的元素，方向锁定时再看让不让
         // 触摸事件永远发给起手的那个元素：这一划中途它所在的页被重画（定时重画、切页补画……）而脱离文档后，
         // 后续的 touchmove / touchend 不再冒泡到 #inspector。所以同时挂一份在起手元素上，这一划结束再摘掉
         const tg = e.target;
         if (tg !== inspector && tg instanceof Element) {
-            tg.addEventListener('touchmove', onMove, { passive: false });
+            tg.addEventListener('touchmove', onMove, { passive: true });
             tg.addEventListener('touchend', onEnd, { passive: true });
             tg.addEventListener('touchcancel', onCancel, { passive: true });
             s.detach = () => { tg.removeEventListener('touchmove', onMove); tg.removeEventListener('touchend', onEnd); tg.removeEventListener('touchcancel', onCancel); };
@@ -185,7 +271,7 @@ export function initDrawerSwipe({ renderTab } = {}) {
     const once1 = e => { if (seen.has(e)) return false; seen.add(e); return true; };
     const endStroke = () => { s?.detach?.(); };
 
-    // 非 passive：横向锁定之后要 preventDefault 挡掉纵向滚动；锁定之前（pending）和 ignore 一律不挡
+    // passive：不 preventDefault（横向的手势由 css touch-action: pan-y 挡在浏览器之外，见文件头）
     const onMove = e => {
         if (!once1(e)) return;
         if (!s || s.phase === 'ignore' || s.phase === 'anim') return;
@@ -203,13 +289,15 @@ export function initDrawerSwipe({ renderTab } = {}) {
             // 起手位置往上有真在横向滚动的元素、而且它在手指这个方向上还没滚到头：这一划让给它；滚到头了继续拖就是翻页
             if (s.scrollers.some(el => canScrollToward(el, dx))) { s.phase = 'ignore'; return; }
             s.phase = 'drag';
+            s.lockDx = dx; s.lockDir = Math.sign(dx);           // 锁定时页面位移为 0（落后量 = dx），之后落后量按时间衰减到 0，不会一下子跳到 dx
+            s.lag = dx; s.lockT = performance.now();
             inspector.classList.add('swipe-dragging');
         }
-        if (e.cancelable) e.preventDefault();
         const now = performance.now();
         s.samples.push({ x: t.clientX, t: now });
         while (s.samples.length > 2 && now - s.samples[0].t > SAMPLE_MS) s.samples.shift();
-        place(dx);
+        s.rawDx = dx;                                           // 手指实际走的总距离（松手判断用）
+        schedulePlace();
     };
 
     const onCancel = e => {
@@ -228,13 +316,14 @@ export function initDrawerSwipe({ renderTab } = {}) {
         while (s.samples.length > 2 && nowT - s.samples[0].t > SAMPLE_MS) s.samples.shift();
         const a = s.samples[0], b = s.samples[s.samples.length - 1];
         if (a && b && b.t > a.t) v = (b.x - a.x) / (b.t - a.t);
-        const dx = s.dx;
-        const far = Math.abs(dx) >= s.W * COMMIT_FRAC;
-        const fling = Math.abs(dx) >= FLING_MIN && Math.abs(v) >= FLING_V && Math.sign(v) === Math.sign(dx);
+        flushPlace();                                           // 方向（相邻页）按最后一次位移定
+        const dx = s.rawDx, dir = s.dir;
+        const far = Math.abs(dx) >= s.W * COMMIT_FRAC && Math.sign(dx) === dir;
+        const fling = Math.abs(dx) >= FLING_MIN && Math.abs(v) >= FLING_V && Math.sign(v) === dir && Math.sign(dx) === dir;
         release(far || fling);
     };
 
-    inspector.addEventListener('touchmove', onMove, { passive: false });
+    inspector.addEventListener('touchmove', onMove, { passive: true });
     inspector.addEventListener('touchcancel', onCancel, { passive: true });
     inspector.addEventListener('touchend', onEnd, { passive: true });
 }

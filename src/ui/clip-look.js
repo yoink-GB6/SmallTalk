@@ -39,7 +39,7 @@ import { store } from '../store.js';
 import { cardKey, chatKey } from '../migrate.js';
 import { formatMessage, isFrontend, LOOK_STYLE_PREFIX, THEME_ALIAS_VARS } from '../render.js';
 import { normalizeAuthorNote } from '../author-note.js';
-import { chatDoc, mapFloor, rawToVisible, visibleHighlights } from '../highlight.js';
+import { chatDoc, mapFloor, rawToVisible, visibleHighlights, frontendFences, htmlReadable } from '../highlight.js';
 import { allScripts, macroContext, displayMapFor, displaySplit } from './pipeline.js';   // 循环依赖：只在函数体里调用
 import { paintReasoning } from './reasoning-block.js';   // 楼层里「思考」的折叠块（叶子模块）
 import { collectText, makeRange, SKIP } from './highlight-ui.js';         // 同上
@@ -67,6 +67,7 @@ function sheetText(rules) {
             else if (r instanceof CSSMediaRule) out += `@media ${r.media.mediaText} {\n${sheetText(r.cssRules)}}\n`;
             else if (r instanceof CSSSupportsRule) out += `@supports ${r.conditionText} {\n${sheetText(r.cssRules)}}\n`;
             else if (r instanceof CSSKeyframesRule) out += r.cssText + '\n';
+            else if (typeof CSSLayerBlockRule !== 'undefined' && r instanceof CSSLayerBlockRule) out += `@layer ${r.name} {\n${sheetText(r.cssRules)}}\n`;   // 「聊天里的字一律能选」那条在 @layer 里
             // @font-face / @property / @import 等：文档级的，shadow 里不用也能用到；跳过
         } catch { /* 一条规则读不出来就跳过 */ }
     }
@@ -259,6 +260,32 @@ function buildFloor(html, msg, split = null) {
     return { mes, body };
 }
 
+/**
+ * 划线整段落在第几个前端卡的源码里（按原文扫，highlight.js frontendFences），就在第几个占位下面加一行被划的字（纯文字，textContent），
+ * 返回盖住这行字的 Range。不在前端卡里 / 占位对不上 = null。
+ * 只在一一对得上时才挂（宁可不挂也不挂错）：占位个数 = 显示文字里前端卡围栏块的个数 = 原文里的个数，而且显示里第 k 块就是原文第 k 块搬过来的
+ * （它的正文开头对回原文第 k 块的正文开头）。显示正则另造出 / 吃掉前端卡、原文里还有不在围栏里的整页 HTML（也画成占位）时个数对不上 → 不挂。
+ */
+function frontendLine(body, r, start, end) {
+    if (!r.dm?.src) return null;
+    // 围栏扫描每一楼只做一次（记在这一楼的渲染缓存上，同一楼好几条划线共用），不随划线条数放大
+    const fs = r.fenceInfo ??= { raw: frontendFences(r.content), shown: frontendFences(r.dm.text) };
+    const k = fs.raw.findIndex(f => start >= f.bodyStart && end <= f.bodyEnd);
+    if (k < 0) return null;
+    const holders = body.querySelectorAll('.clip-look-frontend');
+    if (holders.length !== fs.raw.length || fs.shown.length !== fs.raw.length) return null;
+    if (r.dm.src[fs.shown[k].bodyStart] !== fs.raw[k].bodyStart) return null;
+    const ph = holders[k];
+    if (!ph) return null;
+    const text = htmlReadable(r.content.slice(start, end));   // 只对切出来的这一小段去标签
+    if (!text) return null;
+    const line = h('div', { class: 'clip-look-frontend-hl' }, text.length > 300 ? `${text.slice(0, 300)}……` : text);
+    ph.append(line);
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    return range;
+}
+
 /** 包含这个 Range 的所有 <details> 祖先展开（原貌是 inert 的，收着的折叠栏用户点不开；别的折叠栏保持原样） */
 function openDetailsAround(range, stop) {
     for (const n of [range.startContainer, range.endContainer, range.commonAncestorContainer]) {
@@ -338,6 +365,8 @@ async function mount(el, chatId, hl, onFail) {
         if (p) {
             const span = p.whole ? { start: 0, end: view.visible.length } : rawToVisible(r.fm, p.start, p.end);
             range = span && makeRange(view, span.start, span.end);
+            // 划在前端卡里的（2026-12-14）：原貌里前端卡只是一行静态占位，正文里没有这些字。占位下面多一行「被划的字」（去标签后的可读文字）并标亮
+            if (!range && !p.whole) range = frontendLine(body, r, p.start, p.end);
         }
     } catch (e) { console.warn('原貌：标亮失败', e?.message ?? e); range = null; }
     el.dataset.hl = range ? '1' : '0';

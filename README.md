@@ -42,3 +42,4 @@ exe：解压后双击/`node server.mjs`+`http://127.0.0.1:5178/` or `node server
 # 声明
 参卡酒馆1.19.0（`../SillyTavern-release/`）
 素材灵感东拼西凑，有问题告诉我就行
+外卖图标的狐狸耳朵照片：@chengren21（裁剪压缩后使用）

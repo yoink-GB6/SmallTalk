@@ -2151,6 +2151,12 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
      相邻页临时显示成绝对定位（top 由脚本按当前页的位置设），和当前页并排、一起 translateX；不挪 DOM。 */
   #inspector.swipe-dragging { overflow: hidden; }
   #inspector.swipe-dragging .tab.active, #inspector.swipe-dragging .tab.swipe-peer { will-change: transform; }
+  /* 抽屉开着（窄屏 + 触屏，drawer-swipe.js 加 swipe-armed）就给当前页预先建好合成层，拖动第一帧不用现建；抽屉关了就撤掉，不常驻占内存 */
+  #inspector.swipe-armed .tab.active { will-change: transform; }
+  /* 横向的手势不归浏览器管（它只管纵向滚动），拖动时 touchmove 才不用 preventDefault、可以是 passive；
+     真能横向滚动的东西各自保留横向手势：自己 overflow-x 的元素（touch-action 在它自己这一层就截止，不受这里影响）、输入框里很长的单行字 */
+  #inspector, #inspector .tab { touch-action: pan-y; }
+  #inspector input:not([type=range]):not([type=checkbox]):not([type=radio]) { touch-action: pan-x pan-y; }
   #inspector.swipe-dragging .tab.swipe-peer { display: block; position: absolute; left: 0; bottom: 0; width: 100%; box-sizing: border-box; }
 }
 
@@ -2557,6 +2563,15 @@ details[open] > .scr-head::before { content: '▾'; }
    颜色全是上面各主题里的 --hl-* 变量；带备注的多一条下划线，让人知道点开有话说。
    ═══════════════════════════════════════════════════════════════════════════ */
 ::highlight(st-hl) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+/* 聊天里的字一律能选（2026-12-14，用户定的：「明明只是文字」）：卡自带的 <style> 写了 user-select: none 也照样能选、能划线。
+   只有可点的东西（按钮、链接、summary、表单控件、label、role=button、带 onclick / tabindex 的、可拖动的）和它们里面的字尊重卡的设置；
+   图片 / 媒体不动（长按图片照旧）。放在 @layer 里加 !important：层里的 !important 压过所有不在层里的 !important，不管卡的选择器多具体。
+   前端卡 iframe 里面同一条规则由桩用 adoptedStyleSheets 加（frame-stub.js hlSelectSheet），两边改一边要改另一边 */
+@layer smalltalk-text-select {
+  .mes_text, .mes_text :not(:is(a, button, summary, input, textarea, select, option, label, img, video, audio, canvas, svg, [role="button"], [onclick], [tabindex], [draggable="true"]), :is(a, button, summary, input, textarea, select, option, label, [role="button"], [onclick], [tabindex], [draggable="true"]) *) {
+    -webkit-user-select: text !important; user-select: text !important;
+  }
+}
 /* 带备注的：同色双线（用户定：单纯划线一条线、有备注两条线；后登记的盖住上面的实线；每条线 2px——试过 1px，两条挤在一起和 2px 的单线分不出来；
    text-underline-offset 在 ::highlight 里多数浏览器不认，不影响线本身） */
 ::highlight(st-hl-note) { text-decoration: underline double var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
@@ -2612,6 +2627,7 @@ details[open] > .scr-head::before { content: '▾'; }
 .clip-look:is([data-bg="floor"], [data-bg="chat"]) .mes { padding: 0 !important; border: 0 !important; box-shadow: none !important; outline: 0 !important; }
 .clip-look .mes, .clip-look .mes * { pointer-events: none !important; }
 .clip-look-frontend { padding: 6px 8px; margin: 4px 0; background: var(--panel-2); color: var(--dim); border-radius: var(--radius-control); font-size: var(--font-size-xs); }
+.clip-look-frontend-hl { margin-top: 4px; color: var(--text); font-size: var(--font-size-sm); white-space: pre-wrap; }   /* 划线落在前端卡里：占位下面那行被划的字（clip-look.js frontendLine） */
 ::highlight(st-hl-look) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 /* ───── 首次打开的小指引（src/ui/first-run-guide.js）：居中的卡片 + 半透明底；z-index 24，低于页内弹框的遮罩（25）和更新提示条（31）。点底不关 ───── */
 .fr-guide { position: fixed; inset: 0; z-index: 24; background: var(--scrim); display: grid; place-items: center; padding: 16px; }

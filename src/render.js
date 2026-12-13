@@ -669,8 +669,30 @@ export function buildSrcdoc(code, { messageId, frameId, frameIndex = 0, context 
     return `<!DOCTYPE html>\n<html>\n<head>\n${head}</head>\n<body>\n${code}\n</body>\n</html>\n`;
 }
 
-function isFullDocument(code) {
-    return /^\s*(?:<!--[\s\S]*?-->\s*)*<!doctype\b/i.test(code) || /<html[\s>]/i.test(code);
+/**
+ * 源码是不是完整网页：开头（空白和注释之后）是 <!doctype，或者哪里有 <html 标签。highlight.js frameMap 也用它（两边判定必须一样）。
+ * 结果和原来的 /^\s*(?:<!--[\s\S]*?-->\s*)*<!doctype\b/i 逐字相同，但改成线性（2026-12-14）：那个写法在开头一串注释时回溯是指数级
+ * （二十几个 <!----> 就几十毫秒、再多卡死页面）。等价的道理：多个注释连起来也是一个「<!-- 任意 -->」，所以前缀合格 =
+ * 全是空白，或者「空白 + <!-- + 任意 + --> + 空白」（<!-- 和 --> 不重叠）。
+ */
+export function isFullDocument(code) {
+    const s = String(code);
+    if (/<html[\s>]/i.test(s)) return true;
+    const ws = c => c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+    let a = 0;
+    while (a < s.length && ws(s.charCodeAt(a))) a++;
+    const comment = s.startsWith('<!--', a);
+    const re = /<!doctype\b/gi;
+    for (let m = re.exec(s); m; m = re.exec(s)) {
+        const q = m.index;
+        if (q === a) return true;
+        if (!comment) return false;   // 开头不是注释：只有紧挨着空白的那一处才算，后面的都不算
+        let k = q;
+        while (k > a && ws(s.charCodeAt(k - 1))) k--;
+        if (k - 3 >= a + 4 && s.startsWith('-->', k - 3)) return true;
+    }
+    return false;
 }
 
 function insertAt(s, index, text) {
@@ -681,6 +703,28 @@ function insertAt(s, index, text) {
 
 /** frameId → 帧记录；用于事件转发、视口推送、清理 */
 const frames = new Map();
+
+// ── 划线（2026-12-14，契约见 types.js「划线」一节的「前端卡里的划线」）──
+// 宿主要知道每个前端卡画的是哪段源码（对回原文用），以及收发桩的划线消息。这里只做登记和转发，不懂划线：
+//   - 包裹元素（.smalltalk-frontend）→ {code, frameIndex}：upgradePre 时记下（建没建 iframe 都有）；
+//   - 桩发来的 hlsel / hlready / hlclick / hlpainted：在 onMessage 里过完同一道来源校验（是这个 iframe 的窗口 + 它的 frameId）后，原样交给登记的处理函数；
+//   - 宿主发给桩的只有 hl / hlflash / hlunselect 三种（postFrameHighlight 只放行这三种）。
+const frontendInfo = new WeakMap();
+/** 前端卡包裹元素 → {code, frameIndex}（不是前端卡包裹 = null） */
+export const frontendInfoOf = (wrapper) => frontendInfo.get(wrapper) ?? null;
+let frameHlHandler = null;
+const FRAME_HL_IN = new Set(['hlsel', 'hlready', 'hlclick', 'hlpainted']);
+const FRAME_HL_OUT = new Set(['hl', 'hlflash', 'hlunselect']);
+/** 登记划线消息的处理函数：fn(iframe, data)。data 是桩发来的原始对象（不可信，处理方自己校验） */
+export function setFrameHighlightHandler(fn) { frameHlHandler = typeof fn === 'function' ? fn : null; }
+/** 宿主 → 某个前端卡 iframe 的划线消息（kind 只能是 hl / hlflash / hlunselect）。iframe 不是我们建的、已经释放 = 什么都不做 */
+export function postFrameHighlight(iframe, msg) {
+    if (!msg || !FRAME_HL_OUT.has(msg.kind)) return false;
+    for (const rec of frames.values()) {
+        if (rec.iframe === iframe && !rec.disposed) { postToFrame(rec, msg); return true; }
+    }
+    return false;
+}
 /** container → 该容器里所有帧的 dispose 函数 */
 const containerFrames = new WeakMap();
 let liveMessageListeners = 0;
@@ -1000,6 +1044,7 @@ function upgradePre(pre, code, { messageId, host, frameIndex, root, now }) {
     pre.replaceWith(wrapper);
     details.append(pre);
     wrapper.append(placeholder, details);
+    frontendInfo.set(wrapper, { code, frameIndex });   // 划线用：这个前端卡画的源码（见上面「划线」）
 
     let disposeFrame = null;   // 建好之后 = 那个 iframe 的 rec.dispose
     const p = {
@@ -1097,6 +1142,9 @@ function buildFrame(placeholder, code, { messageId, host, frameIndex }) {
             case 'unsubscribe':
                 if (typeof d.name === 'string') rec.events.delete(d.name);
                 break;
+            default:
+                // 划线（见上面「划线」）：已经过了来源校验，交给 highlight-ui.js；处理函数出错不影响别的消息
+                if (FRAME_HL_IN.has(d.kind) && frameHlHandler) { try { frameHlHandler(iframe, d); } catch (e) { console.error(e); } }
         }
     };
     win.addEventListener('message', onMessage, { signal: ac.signal });

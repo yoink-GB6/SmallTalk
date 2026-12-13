@@ -1010,7 +1010,7 @@ const MORE_ITEMS = [
     { key: 'smile', fk: 'chat-smile', label: '表情', icon: () => icon('chat-smile'), expand: true, run: () => toggleStickers() },
     { key: 'photo', fk: 'chat-photo', label: '图片', title: `发图片（一次最多 ${MAX_PHOTOS_PER_SEND} 张，和这次的文字一起发）`, icon: () => icon('chat-image'), run: () => el.photoInput.click() },
     { key: 'transfer', fk: 'chat-transfer', label: '转账', icon: () => icon('chat-transfer'), run: () => doTransfer() },
-    { key: 'takeout', fk: 'chat-takeout', label: '外卖', title: '帮对方点外卖', icon: () => icon('chat-takeout'), run: () => doTakeout() },
+    { key: 'takeout', fk: 'chat-takeout', label: '外卖', title: '帮对方点外卖', icon: () => foxIcon(() => icon('chat-takeout')), run: () => doTakeout() },
 ];
 
 let moreOpen = false;
@@ -1215,6 +1215,19 @@ function openTakeoutDetail(m) {
 const TAKEOUT_SVG = iconSvg('chat-takeout');
 
 /**
+ * 狐狸耳朵图（img/fox-ear.webp，168px 的压缩小图，一张图靠 CSS 缩放给三处用：卡片默认图 / 「+」面板 / 下单弹框标题）。
+ * 尺寸由 phone.css 的 .ph-fox 定死（防抖动）；加载失败时退回上面那个线条 SVG（别出碎图）。fallback 可换成别的后备节点（「+」面板里用 icon()）。
+ */
+const FOX_SRC = 'img/fox-ear.webp';
+function foxIcon(fallback = () => svgNode(TAKEOUT_SVG)) {
+    const img = h('img', { class: 'ph-fox', alt: '', draggable: false, 'data-fk': 'takeout-fox' });
+    img.decoding = 'async';
+    img.addEventListener('error', () => img.replaceWith(fallback()), { once: true });
+    img.src = FOX_SRC;
+    return img;
+}
+
+/**
  * 外卖表单（页内弹框，「欢迎下单狐偷吃外卖」）：一个物品表格（表头「购买物品 / 单价 / 个数」只出现一次，最多 TAKEOUT_ROWS_MAX 行）、
  * 多久送达（两个单选：闪送 ＜10 分钟 / 常规 20–30 分钟，默认常规；下单时程序在范围里随机一个整数分钟）、备注、最下面一排「到付」（可切换）+ 取消 + 下单。校验不过不关、在表单里就地写原因。
  * 表格怎么用（2026-12-12 用户定的，像填表）：
@@ -1225,7 +1238,7 @@ const TAKEOUT_SVG = iconSvg('chat-takeout');
  */
 function askTakeout() {
     const { overlay, panel, close, result } = openDialog('takeout-form', '欢迎下单狐偷吃外卖');
-    panel.firstChild.prepend(svgNode(TAKEOUT_SVG));   // 标题旁的狐狸耳朵
+    panel.firstChild.prepend(foxIcon());   // 标题旁的狐狸耳朵
     const inp = (fk, attrs) => h('input', { class: 'ph-chat-dlg-input', 'data-fk': fk, enterkeyhint: 'next', ...attrs });   // enterkeyhint：手机键盘上的回车键显示成「下一项」
     const tbody = h('tbody');
     const table = h('table', { class: 'ph-tk-table', 'data-fk': 'takeout-table' },
@@ -1370,7 +1383,7 @@ function takeoutImg(hit) {
     img.referrerPolicy = 'no-referrer';
     if (hit.src !== 'custom') img.crossOrigin = 'anonymous';   // 理由同 webImageContent：用户自己加的接口的图不加
     img.loading = 'lazy';
-    img.addEventListener('error', () => img.replaceWith(svgNode(TAKEOUT_SVG)), { once: true });   // 加载失败（失效 / 断网）= 回到默认图标
+    img.addEventListener('error', () => img.replaceWith(foxIcon()), { once: true });   // 加载失败（失效 / 断网）= 回到默认图（狐狸图，它也失败再退 SVG）
     img.src = hit.thumb;
     return img;
 }
@@ -1394,7 +1407,7 @@ function takeoutCard(tk, m) {
     const status = state === 'received' ? (mine ? '对方已收到' : '已收到')
         : state === 'delivered' ? (mine ? '已送达' : '已送达，点击确认收到')
             : `配送中，预计 ${clockText(dueAt)} 送达`;
-    const pic = h('div', { class: 'ph-takeout-pic' }, svgNode(TAKEOUT_SVG));
+    const pic = h('div', { class: 'ph-takeout-pic' }, foxIcon());
     if (m.pic) {
         // 以前搜到过：直接用存下来的网址，不再搜。不知道它当时来自哪个来源，所以不加 crossorigin（<img> 只是显示，照样不带 referrer）
         pic.replaceChildren(takeoutImg({ thumb: m.pic, src: 'custom' }));

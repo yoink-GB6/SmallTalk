@@ -48,6 +48,7 @@ export function paintManualBadge() {
 
 /** @param {boolean} [force]  只对手机 Settings 的「接口」页有意义：它平时不跟着后台重画走（见 tab-provider.js），force 才重建 */
 export function renderInspector(force = false) {
+    gen++;   // 右侧面板各页签的「内容代数」：每次整体重画先 +1，之后各页签（当前页 / 预画的相邻页）画完各自记下代数（见 inspectorTabFresh）
     // 手机里的 Settings（原来的「杂项」「接口」页）：开着才重画，而且只画当前开着的那一页（菜单页没有动态内容；
     // 不可见时白画没意义，进某一页时 phone.js 的 onSettingsPage 会补一次，不会读到旧内容）。
     // 正在这一页的文本框里打字时不重画（「接口」页的输入框：重画会换掉文本框、光标就丢了），
@@ -70,7 +71,19 @@ export function renderInspector(force = false) {
     }
     // 包一层 keepView：这一次重画紧跟在点启用 / 关闭开关之后（refreshPreview 停 150 ms 后触发），不保住的话滚动位置和焦点会在这里丢（keep-view.js）
     keepView($(`#tab-${active}`), () => TAB_RENDERERS[active]?.(force === true));
+    freshGen[active] = gen;
+    drawnHook?.();   // 抽屉里左右滑切页签用：当前页画完了，趁空闲把左右相邻页预画好（drawer-swipe.js）
 }
+
+// 右侧面板各页签「画到哪一代了」：gen 每次 renderInspector 加一，freshGen[页签名] === gen 就说明这一页已经是最新一次重画之后的内容。
+// 抽屉左右滑切页签（drawer-swipe.js）靠它判断相邻页是否已经预画好，免得拖动那一刻才同步现画
+let gen = 0;
+const freshGen = {};
+let drawnHook = null;
+/** 登记「当前页画完了」的回调（一处，app.js 登记；本模块不导入 drawer-swipe，避免循环依赖） */
+export function onInspectorDrawn(fn) { drawnHook = fn; }
+/** 这一页的内容是不是已经是最新一次 renderInspector 之后画的 */
+export function inspectorTabFresh(name) { return freshGen[name] === gen; }
 
 /** 右侧面板各页签的画法（页签名 → 画这一页的函数）。renderInspector 和 renderInspectorTab 共用 */
 // 每项都包成箭头函数：这张表在模块顶层建，ui 模块之间有循环依赖，顶层只许"提到"、不许此刻就去取兄弟模块的导出（见 CLAUDE.md「容易踩的坑」）
@@ -88,6 +101,7 @@ export function renderInspectorTab(name) {
     const focused = document.activeElement;
     if (focused?.matches?.('textarea, input:not([type]), input[type="text"]') && $(`#tab-${name}`)?.contains(focused)) return false;
     draw(false);
+    freshGen[name] = gen;
     return true;
 }
 

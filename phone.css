@@ -2045,6 +2045,11 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
    手机宽 360px 时 面板 ≈ 320px：物品名自适应、单价 72px、个数 58px，不会横向溢出；格子高 36px，触屏点得中。只用 --dim / --line 这些变量，五套主题不单写。 */
 .ph-chat-dlg .bk-head .ph-transfer-ico { width: 22px; height: 22px; margin-right: 2px; color: var(--accent); }
 .ph-chat-dlg .bk-head .ph-transfer-ico svg { width: 22px; height: 22px; }
+/* 狐狸耳朵图（img/fox-ear.webp，chat-room.js foxIcon）：默认铺满所在格子；各处尺寸写死防抖动。照片不套滤镜 / 蒙版，只用圆角 */
+.ph-fox { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; filter: none; mix-blend-mode: normal; }
+.ph-takeout-pic:has(> .ph-fox) { background: none; }
+.ph-chat-moreico .ph-fox { width: 40px; height: 40px; border-radius: 12px; }
+.ph-chat-dlg .bk-head .ph-fox { flex: none; width: 24px; height: 24px; border-radius: 6px; margin-right: 6px; }
 .ph-tk-table { width: 100%; table-layout: fixed; border-collapse: collapse; border: var(--border-width, 1px) solid var(--line); }
 .ph-tk-table th { padding: 4px 6px; font-size: 11px; font-weight: normal; text-align: left; color: var(--dim); border: var(--border-width, 1px) solid var(--line); }
 .ph-tk-table th:nth-child(2) { width: 72px; }

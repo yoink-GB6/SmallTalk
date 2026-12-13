@@ -1077,6 +1077,74 @@ export {};
  * @property {boolean} exact     差分在上限内算完了（false = 退回了贪心匹配，个别字可能认错）
  */
 
+// ── 前端卡里的划线（2026-12-14；纯逻辑 highlight.js 第三部分，界面 ui/highlight-ui.js 文件头，iframe 那头 frame-stub.js「6. 划线」） ──
+// 记法一个字都不变（仍是 Highlight：楼层 + 候选 + 原文位置），存储、备份、合并、编辑后平移、Clippings 都不动。
+// 只是「选中 → 原文位置」「原文位置 → 画在哪」这两步在前端卡 iframe 里换了做法：iframe 是 sandbox、没有同源权限（不放宽），
+// 主页面看不见里面的选区和文字，所以由桩报字、宿主在「这块源码的可见文字」里找。原文里没有的字（卡的脚本现生成的、正则模板生成的）划不了。
+//   - 一条划线要么全在正文里，要么全在同一个前端卡里；跨正文和 iframe、跨两个 iframe 的选区浏览器本来就选不出来，也不接。
+//   - 整楼划线、跨楼时整个盖住前端卡的那一楼：这一块整块可见文字都画（all）。
+//   - 落在前端卡源码里的区间两端规整到可见字上（不切开标签 / 实体，highlight.js snapToFrameText）；存之前再核对一次：
+//     按位置从原文切出来、去标签后必须正好是选中的字，否则不记。
+//   - Clippings：列表 / 导出的文字和别的划线一样按位置切（sliceHighlight），前端卡里的划线显示成带标签的源码（用户定的，不另做可读文字）；
+//     原貌（clip-look.js）里前端卡是静态占位，划线在里面时占位下面多一行被划的字（只对切出来的那一段去标签）并标亮；
+//     围栏扫描每一楼只做一次（记在原貌的渲染缓存上），不随划线条数放大。
+//
+// 消息（都走 render.js 原有的那条 postMessage 通道：{smalltalk: true, frameId, kind, …}；宿主收的时候先核对来源是这个 iframe 的窗口、frameId 对得上，
+// 再交给 highlight-ui.js；桩收的时候核对来源是父窗口、frameId 对得上）：
+//   桩 → 宿主（宿主一律当不可信数据：限长、只当字符串比较 / 数字用、不插进页面、不执行）
+//     {kind: 'hlready'}                      桩准备好了（DOMContentLoaded）。宿主回一份 hl（iframe 晚建、重建后都靠它）
+//     {kind: 'hlsel', text, before, after, nth, count, sum, top, bottom, right}
+//                                            选区变了（selectionchange 去抖 150ms，鼠标按着时不报；和上次一样不重报）。text = 选中的字（规范化空白：
+//                                            空白折叠成一个空格、去首尾；最多 5000 字，超了截成 5001 让宿主拒），'' = 选区没了；before / after = 前后各 48 字；
+//                                            nth = 这段字在整份规范化文字里是第几处（0 起）；count = 一共几处；sum = 整份规范化文字的指纹（FNV-1a）；
+//                                            top / bottom / right = 第一个矩形的上沿、最后一个矩形的下沿和右沿（iframe 视口坐标，给按钮定位）
+//     {kind: 'hlclick', id, x, y}           点在已画的划线上（没在选字、没点在链接 / 按钮 / 表单上）。宿主只认上次发给这个 iframe 的 id
+//   hlsel / hlclick 只在「用户此刻确实在这个 iframe 里操作」时才认（2026-12-14 复核后加，highlight-ui.js userInFrame）：主页面的焦点在这个 iframe 上
+//   并且有用户激活（navigator.userActivation.isActive）；否则当没收到（不摆按钮、不弹浮层、不清主页面的选区）。按钮 / 浮层的坐标夹在这个 iframe
+//   露出来的那块里；iframe 触发的备注浮层不自动聚焦备注框。桩在松手（mouseup / touchend）时无条件再报一次。
+//     {kind: 'hlpainted', spots: [{id, y}]} 画完了：每条画出来的划线第一行的纵坐标（iframe 里的坐标）。跳转 / 闪一下用
+//   宿主 → 桩
+//     {kind: 'hl', marks: FrameMark[], line, flash}   要画的全部（整份替换；内容没变不重发）。line / flash = 当前主题 --hl-line / --hl-flash-bg 的计算值
+//     {kind: 'hlflash', id}                  让这条闪一下（1.6 秒）
+//     {kind: 'hlunselect'}                   清掉 iframe 里的选区（划完了 / 点了主页面别处）
+//   「可见文字」两边的拼法必须一样：<body> 里的文字节点按顺序连起来，跳过 script / style / noscript / template / title / textarea / iframe / noembed / noframes / xmp；
+//   宿主那边是对源码做分词（highlight.js htmlVisible，不执行、不加载），桩那边是 TreeWalker。找「是哪一处」两边同一套规矩（highlight.js pickOccurrence /
+//   桩 hlFind）：指纹一样（卡的脚本没改过字）就直接按 nth（count 也要对得上）；不一样 = 两边总处数必须相同，且紧挨着的前文（48 字）或后文完全相同的
+//   恰好一处，否则不记 / 不画（划错比拒绝糟得多：卡的脚本现生成的同样的字不能被记到原文那一处上）。桩那边卡的脚本改了 DOM：MutationObserver 去抖 400ms 重画，每份 hl 最多 5 次，不常驻。
+//   上限：源码 ≤ 40 万字（FRAME_SEL_MAX 等常量在 highlight.js）、一次选中 ≤ 5000 字、数「第几处」最多 2000 处、一份 hl 最多 500 条。
+
+/**
+ * 一个前端卡的对照表（highlight.js frameMap）：iframe 里的可见文字 ↔ 原文位置。
+ * @typedef {Object} FrameMap
+ * @property {string} visible     可见文字（源码分词的结果，见上）
+ * @property {string} norm        规范化后的可见文字（空白折叠、去首尾）
+ * @property {Int32Array} idx     norm 的每个字 → visible 的下标
+ * @property {Int32Array} back    visible 的每个字 → norm 的下标（去掉的首尾空白是 -1）
+ * @property {number} sum         norm 的指纹
+ * @property {Int32Array} rs      visible 的每个字 → 它在原文里的起点（实体是整段的起点；对不上原文 = -1）
+ * @property {Int32Array} re      同上，终点（不含）
+ * @property {number} rawMin      这个前端卡的源码在原文里的范围 [rawMin, rawMax)
+ * @property {number} rawMax
+ * @property {Int32Array} mi      对得上原文的可见字的下标（升序）；mrs / mre 是它们的原文起止。mono = 这些原文位置单调递增（是的话原文 → 可见字用二分）
+ * @property {Int32Array} mrs
+ * @property {Int32Array} mre
+ * @property {boolean} mono
+ */
+
+/**
+ * 宿主发给桩的一条「画哪段」。
+ * @typedef {Object} FrameMark
+ * @property {string} id        划线 id
+ * @property {true} [all]       整块都画（这时没有下面的 text 等）
+ * @property {string} [text]    规范化后的字（≤ 5000）
+ * @property {string} [before]  前文（≤ 48）
+ * @property {string} [after]   后文（≤ 48）
+ * @property {number} [nth]     第几处（0 起）
+ * @property {number} [count]   宿主这边一共几处（指纹不一样时桩要求自己这边也是这么多处）
+ * @property {number} [sum]     宿主算的指纹；和桩自己的一样才用 nth
+ * @property {boolean} note     有备注（画双线；跨楼的只在最后一段）
+ */
+
 /**
  * ChatMessage 在第二阶段新增的可选字段（基础定义在文件开头）：
  * @typedef {Object} ChatMessageExtra

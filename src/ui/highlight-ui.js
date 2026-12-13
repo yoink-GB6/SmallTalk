@@ -26,6 +26,16 @@
 // 点按钮时 mousedown / touchstart 都 preventDefault，选区不会因为点了按钮而塌掉；点击时用的是按钮出现时存下的选区副本，
 // 不依赖点击那一刻的 getSelection()（有的手机浏览器点按钮会先清选区）。点高亮不需要键盘 / 选区，靠点击坐标和 Range 的外框比对。
 //
+// ─────────────────────────── 前端卡（iframe）里的划线（2026-12-14） ───────────────────────────
+// 前端卡画在 sandbox iframe 里（不给同源权限，这是保护 key 的边界，不动），主页面看不见里面的选区和文字。做法（纯逻辑在 highlight.js 第三部分，
+// 消息契约在 types.js「划线」一节的「前端卡里的划线」，iframe 那头在 frame-stub.js「6. 划线」）：
+//   - 选中：桩报 hlsel（选中的字、前后文、第几处、指纹、选区在 iframe 视口里的位置）→ 这里记成 current = {frame}，按钮照旧是那一个，
+//     位置 = iframe 的位置 + 报来的选区矩形；点了在这一块的可见文字里找（locateInFrame）→ 换成原文下标 → 和正文同一个 addChatHighlight。
+//   - 画：每次重画时，落在某个前端卡源码区间里的划线算成「画哪段字」发给那个 iframe（hl，内容没变不重发）；iframe 晚建 / 重建后桩发 hlready，再补发一次。
+//   - 点已划的字：桩报 hlclick（只认这次发给它的 id）→ 开和正文里同一个备注 / 删除浮层。
+//   - Clippings 跳转：滚到那个 iframe（桩报的 hlpainted 里有每条划线在 iframe 里的纵坐标），让桩闪一下（hlflash）；iframe 还没建好就等它画好再闪。
+// 桩发来的一切都当不可信数据：限长、只当字符串比较、只认这个 iframe 自己的消息（render.js 的来源校验）、不插进页面也不执行。
+//
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，不调用兄弟 ui 模块的函数。
 
 import { $, h, toast } from './dom.js';
@@ -36,7 +46,11 @@ import {
 import { displayMapOf } from './pipeline.js';
 import { chatWriteBlocked } from './chat.js';          // 循环依赖：只在函数体里调用
 import { highlightsListChanged } from './tab-excerpts.js';   // 循环依赖：只在函数体里调用
-import { chatDoc, mapFloor, rangeFromSelection, rawToVisible, visibleHighlights } from '../highlight.js';
+import { frontendInfoOf, setFrameHighlightHandler, postFrameHighlight } from '../render.js';
+import {
+    chatDoc, mapFloor, rangeFromSelection, rawToVisible, visibleHighlights,
+    frameMap, locateInFrame, frameSelectionToRaw, frameRawToVisible, frameMark, snapToFrameText, htmlReadable, normWs, FRAME_SEL_MAX, FRAME_CTX,
+} from '../highlight.js';
 
 export const SKIP = 'style, script, .smalltalk-frontend';   // 这些里面的文字不算「可见文字」
 const NAME_ALL = 'st-hl', NAME_NOTE = 'st-hl-note', NAME_FLASH = 'st-hl-flash';
@@ -75,14 +89,34 @@ function viewOf(i) {
     const { nodes, visible } = collectText(body);
     const rendered = ui.rendered.get(i);
     const c = fmCache.get(i);
-    if (c && c.content === msg.content && c.rendered === rendered && c.visible === visible) return { row, body, nodes, visible, fm: c.fm };
+    if (c && c.content === msg.content && c.rendered === rendered && c.visible === visible) return { row, body, nodes, visible, fm: c.fm, dm: c.dm };
     let dm;
     try { dm = displayMapOf(msg, i); } catch (e) { console.error(e); return { err: 'map' }; }
     if (dm.text !== rendered) return { err: 'dynamic' };
     const fm = mapFloor(msg.content, visible, { display: dm });
-    fmCache.set(i, { content: msg.content, rendered, visible, fm });
-    return { row, body, nodes, visible, fm };
+    fmCache.set(i, { content: msg.content, rendered, visible, fm, dm });   // dm 留着给这一楼的前端卡用（frameMapFor）
+    return { row, body, nodes, visible, fm, dm };
 }
+
+/** 前端卡包裹 → {dm, code, fm}：这一楼的显示文字（dm 换了 = 原文 / 渲染变了）和源码都没变就不重算 */
+const frameCache = new WeakMap();
+
+/** 第 i 楼（viewOf 的结果 view）里这个前端卡的对照表（highlight.js frameMap）；对不回原文 = null */
+function frameMapFor(view, wrapper) {
+    const info = frontendInfoOf(wrapper);
+    if (!info || !view?.dm) return null;
+    const c = frameCache.get(wrapper);
+    if (c && c.dm === view.dm && c.code === info.code) return c.fm;
+    let fm = null;
+    try { fm = frameMap(view.dm, info.code, info.frameIndex); } catch (e) { console.error(e); }
+    frameCache.set(wrapper, { dm: view.dm, code: info.code, fm });
+    return fm;
+}
+
+/** 包裹里已经建好的 iframe（晚建还没建 = null） */
+const frameOf = wrapper => wrapper?.querySelector(':scope > iframe.smalltalk-frontend-frame') ?? null;
+/** 这个元素在聊天区第几楼（不在 #chat 里 = -1） */
+const floorOfEl = el => { const row = el?.closest?.('.mes'); const box = $('#chat'); return row && box && row.parentElement === box ? [...box.children].indexOf(row) : -1; };
 
 /** DOM 边界点 (node, offset) → 这一楼可见文字的下标。点在某个文字节点里就是它的起点 + 偏移；在元素之间就取它前面所有文字节点的总长 */
 function toVisibleIndex(view, node, offset) {
@@ -130,10 +164,11 @@ export function repaintHighlights() {
     if (list !== lastList) { lastList = list; highlightsListChanged(); }   // 摘抄页开着就跟着刷新
     if (!supported()) return;
     const all = new Highlight(), noted = new Highlight();
+    const views = new Map();   // 楼号 → viewOf 的结果（这一轮里同一楼只算一次）
+    const view = f => { if (!views.has(f)) views.set(f, viewOf(f)); return views.get(f); };
+    const shown = list.length ? visibleHighlights(list, chatDoc(state.chat)) : [];
     if (list.length) {
-        const views = new Map();   // 楼号 → viewOf 的结果（这一轮里同一楼只算一次）
-        const view = f => { if (!views.has(f)) views.set(f, viewOf(f)); return views.get(f); };
-        for (const p of visibleHighlights(list, chatDoc(state.chat))) {
+        for (const p of shown) {
             const v = view(p.floor);
             if (v.err) continue;
             let span = { start: 0, end: v.visible.length };   // 整楼的划线：画整楼
@@ -147,7 +182,152 @@ export function repaintHighlights() {
     }
     CSS.highlights.set(NAME_ALL, all);
     CSS.highlights.set(NAME_NOTE, noted);
+    paintFrames(shown, view);
     if (pop && !currentHighlights().some(x => x.id === pop.id)) closePop();   // 浮层开着、这条被别处删了
+}
+
+// ───────────────────────────── 前端卡里的划线：画 ─────────────────────────────
+
+/** 现在落在前端卡里的每一段：{id, floor, wrapper}（跳转 / 闪一下用；iframe 没建也有，按源码算的） */
+let frameEntries = [];
+/** iframe → {sig, ids}：上次发给它的列表的签名和里面的 id（没变不重发；点划线时只认这些 id） */
+const frameSent = new WeakMap();
+/** iframe → Map(id → 纵坐标)：桩画好后报上来的每条划线在 iframe 里的位置 */
+const frameSpots = new WeakMap();
+let pendingFlash = null;   // {id, until}：要闪的那条在 iframe 里还没画好（晚建），画好了再闪
+let pendingJump = null;    // {id, place, until}：Clippings 跳转时 iframe 还没画好，画好了再校正一次位置
+
+/** 划线颜色（当前主题的计算值）：iframe 读不到主页面的变量，发过去 */
+function hlColors() {
+    const cs = getComputedStyle($('#chat') ?? document.documentElement);
+    return { line: cs.getPropertyValue('--hl-line').trim(), flash: cs.getPropertyValue('--hl-flash-bg').trim() };
+}
+
+/** 一段划线（visibleHighlights 的一项）在这个前端卡里要画什么（types.js FrameMark）；不在这一块里 / 一个可见字都没有 = null */
+function markFor(fm, p) {
+    if (p.end <= fm.rawMin || p.start >= fm.rawMax) return null;
+    const note = p.note !== undefined && p.last;
+    // 整楼划线、跨楼时中间被整个盖住的前端卡：整块可见文字都画
+    if (p.whole || (p.start <= fm.rawMin && p.end >= fm.rawMax)) return { id: p.id, all: true, note };
+    const r = frameRawToVisible(fm, p.start, p.end);
+    const mk = r && frameMark(fm, r.vs, r.ve);
+    if (!mk || mk.text.length > FRAME_SEL_MAX) return null;
+    return { id: p.id, ...mk, note };
+}
+
+/** 第 floor 楼这个前端卡要画的全部（parts = 这一楼看得见的划线段） */
+function marksFor(wrapper, floor, parts, view) {
+    if (!parts.length) return [];
+    const v = view(floor);
+    const fm = v.err ? null : frameMapFor(v, wrapper);
+    if (!fm) return [];
+    return parts.map(p => markFor(fm, p)).filter(Boolean);
+}
+
+/** 发给 iframe（和上次一样就不发；force：桩刚准备好，有东西就发） */
+function sendMarks(iframe, marks, colors, force = false) {
+    const sig = JSON.stringify([marks, colors.line, colors.flash]);
+    const prev = frameSent.get(iframe);
+    if (!force && prev?.sig === sig) return;
+    frameSent.set(iframe, { sig, ids: new Set(marks.map(m => m.id)) });
+    if (!marks.length && !prev?.ids.size) return;   // 从没画过、现在也没有要画的：桩那边本来就是空的
+    postFrameHighlight(iframe, { kind: 'hl', marks, line: colors.line, flash: colors.flash });
+}
+
+/** 聊天区里每个前端卡：算出要画的、发给建好的 iframe */
+function paintFrames(shown, view) {
+    frameEntries = [];
+    const box = $('#chat');
+    const wrappers = box ? [...box.querySelectorAll('.mes_text .smalltalk-frontend')].filter(w => frontendInfoOf(w)) : [];
+    if (!wrappers.length) return;
+    const byFloor = new Map();
+    for (const p of shown) { if (!byFloor.has(p.floor)) byFloor.set(p.floor, []); byFloor.get(p.floor).push(p); }
+    let colors = null;
+    for (const w of wrappers) {
+        const floor = floorOfEl(w);
+        const marks = floor >= 0 ? marksFor(w, floor, byFloor.get(floor) ?? [], view) : [];
+        for (const m of marks) frameEntries.push({ id: m.id, floor, wrapper: w });
+        const iframe = frameOf(w);
+        if (iframe) sendMarks(iframe, marks, colors ??= hlColors());
+    }
+}
+
+/**
+ * 用户此刻是不是真的在这个 iframe 里操作（选字 / 点划线）。iframe 里卡的代码能随时伪造 hlsel / hlclick，
+ * 不能让它在用户没碰它的时候摆按钮、弹浮层、清主页面的选区。判据都由主页面自己看，不信 iframe 报的：
+ *   - 焦点在这个 iframe 上（用户点 / 触摸进 iframe，主页面的 activeElement 就是这个 iframe 元素；在主页面输入框里打字时不是）；
+ *   - 而且有「用户刚动过」的激活（navigator.userActivation：点进子框架的手势会传到主页面；iframe 自己调 focus() 没有手势，不算）。
+ * 不支持 userActivation 的浏览器只看焦点。
+ */
+function userInFrame(iframe) {
+    if (document.activeElement !== iframe) return false;
+    const ua = navigator.userActivation;
+    return ua ? ua.isActive : true;
+}
+
+/** 桩报的、iframe 视口里的坐标夹到这个 iframe 在页面上露出来的那块里（聊天区和窗口的交集）。返回页面坐标 */
+function clampToFrame(iframe, x, y) {
+    const r = iframe.getBoundingClientRect();
+    const box = $('#chat')?.getBoundingClientRect();
+    const left = Math.max(r.left, box?.left ?? 0, 0), right = Math.min(r.right, box?.right ?? innerWidth, innerWidth);
+    const top = Math.max(r.top, box?.top ?? 0, 0), bottom = Math.min(r.bottom, box?.bottom ?? innerHeight, innerHeight);
+    if (right < left || bottom < top) return null;   // 整个 iframe 都不在视野里
+    return { x: Math.min(Math.max(r.left + x, left), right), y: Math.min(Math.max(r.top + y, top), bottom) };
+}
+
+/** 桩发来的划线消息（render.js 已经核对过来源是这个 iframe 自己）。字段一律当不可信：限长、只当字符串 / 数字用 */
+function onFrameMessage(iframe, d) {
+    const floor = floorOfEl(iframe);
+    if (floor < 0) return;   // 不在聊天区里（Clippings 的原貌不建 iframe，别处的前端卡不管）
+    const num = v => (Number.isFinite(v) ? Math.max(-1e5, Math.min(1e5, v)) : 0);
+    const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+    switch (d.kind) {
+        case 'hlready': {
+            if (!supported()) return;
+            const wrapper = iframe.closest('.smalltalk-frontend');
+            const parts = visibleHighlights(currentHighlights(), chatDoc(state.chat), { floor });
+            const views = new Map();
+            sendMarks(iframe, marksFor(wrapper, floor, parts, f => { if (!views.has(f)) views.set(f, viewOf(f)); return views.get(f); }), hlColors(), true);
+            return;
+        }
+        case 'hlsel': {
+            const text = str(d.text, FRAME_SEL_MAX + 1);
+            if (!text) { if (current?.frame?.iframe === iframe && !pressing) hideBtn(); return; }
+            if (!userInFrame(iframe)) return;   // 用户没在这个 iframe 里动：不认（不摆按钮、不清主页面的选区）
+            const int = v => (Number.isInteger(v) && v >= 0 && v <= 1e6 ? v : -1);
+            const sel = { text, before: str(d.before, FRAME_CTX * 2), after: str(d.after, FRAME_CTX * 2),
+                nth: int(d.nth), count: int(d.count), sum: Number.isInteger(d.sum) ? d.sum : -1,
+                top: num(d.top), bottom: num(d.bottom), right: num(d.right) };
+            // 主页面这边的选区清掉（两个文档各有一份选区；留着的话主页面的按钮逻辑会以为还在选正文）
+            const ms = getSelection();
+            if (ms && !ms.isCollapsed) ms.removeAllRanges();
+            if (current?.frame && current.frame.iframe !== iframe) postFrameHighlight(current.frame.iframe, { kind: 'hlunselect' });
+            current = { frame: { iframe, sel }, epoch: persist.epoch };
+            placeFrameBtn();
+            return;
+        }
+        case 'hlclick': {
+            const id = str(d.id, 200);
+            if (!frameSent.get(iframe)?.ids.has(id) || getSelection()?.isCollapsed === false || !userInFrame(iframe)) return;
+            const at = clampToFrame(iframe, num(d.x), num(d.y));
+            // 由 iframe 触发的浮层不自动把焦点放进备注框（免得抢走别处的输入）：要写备注点一下框
+            if (at) openPop(id, at.x, at.y, { focus: false });
+            return;
+        }
+        case 'hlpainted': {
+            const ids = frameSent.get(iframe)?.ids;
+            if (!ids || !Array.isArray(d.spots)) return;
+            const spots = new Map();
+            for (const s of d.spots.slice(0, 500)) if (s && ids.has(s.id) && Number.isFinite(s.y)) spots.set(s.id, num(s.y));
+            frameSpots.set(iframe, spots);
+            if (pendingJump && Date.now() < pendingJump.until && spots.has(pendingJump.id)) { const j = pendingJump; pendingJump = null; j.place(); }
+            if (pendingFlash && Date.now() < pendingFlash.until && spots.has(pendingFlash.id)) {
+                postFrameHighlight(iframe, { kind: 'hlflash', id: pendingFlash.id });
+                pendingFlash = null;
+            }
+            return;
+        }
+    }
 }
 
 /** 防抖版：DOM 变了（搜索的 <mark>、流式结束……）后重建。流式输出中的楼层本来就不画，它的内容变动不触发 */
@@ -170,24 +350,35 @@ export function scrollToHighlight(id, row) {
         const hits = entries.filter(e => e.id === id && e.range.startContainer.isConnected);
         return hits.length ? hits.reduce((a, b) => (b.floor < a.floor ? b : a)) : null;
     };
-    if (id != null && !find() && supported()) repaintHighlights();   // 刚换过存档 / 重画过、还没重建：先重建一次
+    // 落在前端卡 iframe 里的（正文里没有这条的 Range）：按 iframe（还没建就是它的占位）的位置 + 桩报来的纵坐标
+    const findFrame = () => {
+        const hits = frameEntries.filter(e => e.id === id && e.wrapper.isConnected);
+        return hits.length ? hits.reduce((a, b) => (b.floor < a.floor ? b : a)) : null;
+    };
+    if (id != null && !find() && !findFrame() && supported()) repaintHighlights();   // 刚换过存档 / 重画过、还没重建：先重建一次
     let last = -1;
     const place = () => {
-        const e = find();
+        const e = find(), fe = e ? null : findFrame();
         const b = box.getBoundingClientRect();
         let target;
         if (e) {
             const rects = e.range.getClientRects();
             const r = rects.length ? rects[0] : e.range.getBoundingClientRect();
             target = box.scrollTop + (r.top - b.top) - box.clientHeight * 0.3;
+        } else if (fe) {
+            const iframe = frameOf(fe.wrapper);
+            const y = iframe ? frameSpots.get(iframe)?.get(id) ?? 0 : 0;
+            target = box.scrollTop + ((iframe ?? fe.wrapper).getBoundingClientRect().top + y - b.top) - box.clientHeight * 0.3;
         } else if (row?.isConnected) {
             target = box.scrollTop + (row.getBoundingClientRect().top - b.top) - 8;
         } else return false;
         box.scrollTop = Math.max(0, Math.min(target, box.scrollHeight - box.clientHeight));
         last = box.scrollTop;
-        return !!e;
+        return !!(e || fe);
     };
     const found = place();
+    // iframe 还没画好（晚建、刚建）：桩报上来位置后再校正一次（onFrameMessage 的 hlpainted）
+    pendingJump = id != null && !find() && findFrame() ? { id, place: () => { if (Math.abs(box.scrollTop - last) <= 2) place(); }, until: Date.now() + 5000 } : null;
     const until = Date.now() + 3000;
     const again = () => { if (Date.now() > until || Math.abs(box.scrollTop - last) > 2) return; place(); };
     requestAnimationFrame(() => requestAnimationFrame(again));
@@ -205,6 +396,15 @@ export function flashHighlight(id) {
     for (const e of hit) {
         e.range.startContainer.parentElement?.closest('.mes')?.classList.add('hl-flash-row');
         setTimeout(() => e.range.startContainer.parentElement?.closest('.mes')?.classList.remove('hl-flash-row'), 1700);
+    }
+    // 前端卡里的：让桩在 iframe 里闪；iframe 还没画好就等它画好（onFrameMessage 的 hlpainted）
+    for (const fe of frameEntries.filter(e => e.id === id && e.wrapper.isConnected)) {
+        const row = fe.wrapper.closest('.mes');
+        row?.classList.add('hl-flash-row');
+        setTimeout(() => row?.classList.remove('hl-flash-row'), 1700);
+        const iframe = frameOf(fe.wrapper);
+        if (iframe && frameSpots.get(iframe)?.has(id)) postFrameHighlight(iframe, { kind: 'hlflash', id });
+        else pendingFlash = { id, until: Date.now() + 5000 };
     }
     if (!supported() || !hit.length) return;
     CSS.highlights.set(NAME_FLASH, new Highlight(...hit.map(e => e.range)));
@@ -239,6 +439,12 @@ function hideBtn() {
     current = null;
 }
 
+/** 收起「前端卡里的选区」那个按钮，并让 iframe 里的选区也清掉（不然同样的字再选一次，桩以为没变、不再报） */
+function dropFrameSel() {
+    if (current?.frame) postFrameHighlight(current.frame.iframe, { kind: 'hlunselect' });
+    hideBtn();
+}
+
 /** 这个节点所在的 .mes_text（聊天区里的），没有 = null */
 const bodyOf = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest('#chat .mes_text') ?? null;
 
@@ -247,7 +453,10 @@ function updateBtn() {
     clearTimeout(selTimer);
     if (pressing) return;
     const sel = getSelection();
-    if (dragging || !sel || !sel.rangeCount || sel.isCollapsed) return void hideBtn();
+    const mainSel = sel && sel.rangeCount && !sel.isCollapsed;
+    // 选区在前端卡 iframe 里（主页面这边的选区本来就是空的）：按钮跟着 iframe 的位置走
+    if (!mainSel && current?.frame) return void placeFrameBtn();
+    if (dragging || !mainSel) return void hideBtn();
     const range = sel.getRangeAt(0);
     // 开头必须在聊天正文里；结尾可以在正文外面但还在聊天区里（三击选一段，结尾常落到下一个元素的开头，commitSelection 里会往回收）。
     // 一端在聊天区外面、或在楼层的名字 / 按钮上（开头落在那里）：不出按钮
@@ -255,10 +464,28 @@ function updateBtn() {
     if (!sel.toString().trim()) return void hideBtn();
     const rects = [...range.getClientRects()].filter(r => r.width > 0 || r.height > 0);
     if (!rects.length) return void hideBtn();
-    const b = ensureBtn();
+    ensureBtn();
     current = { range: range.cloneRange(), epoch: persist.epoch };
-    b.hidden = false;
     const last = rects[rects.length - 1], first = rects[0];
+    placeBtn(first.top, last.bottom, last.right);
+}
+
+/** 前端卡里的选区：按钮位置 = iframe 在页面上的位置 + 桩报来的选区矩形（iframe 视口里的坐标） */
+function placeFrameBtn() {
+    const f = current?.frame;
+    if (!f || !f.iframe.isConnected) return void hideBtn();
+    // 坐标夹到这个 iframe 露出来的那块里（报来的不可信，不能把按钮摆到页面任意位置、叠到别的按钮上）；整个 iframe 滚出视野就收起
+    const a = clampToFrame(f.iframe, f.sel.right, f.sel.top), b = clampToFrame(f.iframe, f.sel.right, f.sel.bottom);
+    if (!a || !b) return void hideBtn();
+    ensureBtn();
+    placeBtn(a.y, b.y, a.x);
+}
+
+/** 摆按钮（正文和前端卡共用）：选区下方（手机上再往下一截），下面放不下放上面；横向贴着选区末尾、不出屏幕 */
+function placeBtn(firstTop, lastBottom, lastRight) {
+    const b = ensureBtn();
+    b.hidden = false;
+    const first = { top: firstTop }, last = { bottom: lastBottom, right: lastRight };
     const touch = matchMedia('(pointer: coarse)').matches;
     const gap = touch ? 34 : 6;   // 手机：系统的拖动把手在选区末端下面，再让开一截
     const w = b.offsetWidth, hh = b.offsetHeight;
@@ -315,6 +542,7 @@ function commitSelection() {
     if (!cur || cur.epoch !== persist.epoch) { hideBtn(); return; }
     const why = chatWriteBlocked(cur.epoch, '划线');   // 只读标签页 / 正在生成 / 正在恢复备份 / 已停止保存：和别的写操作同一套拒绝条件
     if (why !== null) { if (why) toast(why, 'error'); return; }
+    if (cur.frame) return void commitFrameSelection(cur.frame);
     const a = endpoint(cur.range, false), b = endpoint(cur.range, true);
     for (const p of [a, b]) {
         if (p.err === 'frontend') return void toast(`这里划不了：第 ${p.floor} 楼的选区落在前端卡 / 样式里，对不回原文`, 'error');
@@ -328,6 +556,47 @@ function commitSelection() {
     const added = addChatHighlight({ from: r.from, to: r.to });
     getSelection().removeAllRanges();
     hideBtn();
+    if (!added) { toast('这一段已经划过了'); return; }
+    repaintHighlights();
+    if (!supported() && !commitSelection.warned) {
+        commitSelection.warned = true;
+        toast('已划线。这个浏览器不支持画高亮（需要较新的浏览器），划过的内容可以在手机里的 Clippings 看', 'ok');
+    }
+}
+
+const FRAME_FAIL = {
+    notfound: f => `这里划不了：第 ${f} 楼前端卡里选中的字是卡的脚本现生成的，原文里没有`,
+    ambiguous: f => `这里划不了：第 ${f} 楼前端卡里一模一样的字有好几处，分不清是哪一处，多选几个字再试`,
+    changed: f => `这里划不了：第 ${f} 楼前端卡里的字被卡的脚本改动过，分不清选中的是不是原文里写的那一处（脚本现生成的字划不了），换一段或多选几个字再试`,
+    empty: () => FAIL.empty(),
+    long: () => `这里划不了：一次最多划 ${FRAME_SEL_MAX} 个字`,
+    map: f => `这里划不了：第 ${f} 楼这个前端卡对不回原文（它不是原文里写着的代码块，可能是正则生成的）`,
+};
+
+/**
+ * 点「划线」、选区在前端卡 iframe 里：在这一块的可见文字里找选中的字（highlight.js locateInFrame）→ 原文区间 → 规整 → 核对 → 存。
+ * 拒绝条件和正文完全一样（上面已经过了 chatWriteBlocked；viewOf 的 busy / peek / dynamic 等），存走同一个 addChatHighlight。
+ */
+function commitFrameSelection({ iframe, sel }) {
+    const floor = iframe.isConnected ? floorOfEl(iframe) : -1;
+    if (floor < 0) { hideBtn(); return void toast(FAIL.empty(), 'error'); }
+    const view = viewOf(floor);
+    if (view.err) return void toast((BAD_FLOOR[view.err] ?? FAIL.empty)(floor), 'error');
+    const fm = frameMapFor(view, iframe.closest('.smalltalk-frontend'));
+    if (!fm) return void toast(FRAME_FAIL.map(floor), 'error');
+    const loc = locateInFrame(fm, sel);
+    if (!loc.ok) return void toast(FRAME_FAIL[loc.reason](floor), 'error');
+    const r = frameSelectionToRaw(fm, loc.vs, loc.ve);
+    if (!r.ok) return void toast(FRAME_FAIL.notfound(floor), 'error');
+    const raw = state.chat[floor].content;
+    const snapped = snapToFrameText(raw, r.start, r.end);   // 两端不切开标签 / 实体（对出来的本来就在字上，这里兜底）
+    if (!snapped) return void toast(FRAME_FAIL.notfound(floor), 'error');
+    const [start, end] = snapped;
+    // 核对：按位置从原文切出来、去标签，必须就是选中的那些字（显示正则改过字等对不上的情况在这里挡住，宁可不记也不划歪）
+    if (htmlReadable(raw.slice(start, end)) !== normWs(sel.text).t) return void toast(FRAME_FAIL.notfound(floor), 'error');
+    const swipe = chatDoc(state.chat).current(floor);
+    const added = addChatHighlight({ from: { floor, swipe, offset: start }, to: { floor, swipe, offset: end } });
+    dropFrameSel();
     if (!added) { toast('这一段已经划过了'); return; }
     repaintHighlights();
     if (!supported() && !commitSelection.warned) {
@@ -351,7 +620,7 @@ export function closePop(save = true) {
     p.el.remove();
 }
 
-function openPop(id, x, y) {
+function openPop(id, x, y, { focus = true } = {}) {
     closePop();
     const hl = currentHighlights().find(k => k.id === id);
     if (!hl) return;
@@ -390,7 +659,7 @@ function openPop(id, x, y) {
     const w = el.offsetWidth, hh = el.offsetHeight;
     el.style.left = `${Math.round(Math.min(Math.max(8, x - w / 2), innerWidth - w - 8))}px`;
     el.style.top = `${Math.round(y + 14 + hh > innerHeight - 8 ? Math.max(8, y - hh - 14) : y + 14)}px`;
-    if (!why) ta.focus({ preventScroll: true });
+    if (!why && focus) ta.focus({ preventScroll: true });
 }
 
 /** 点在聊天里：落在某条高亮的文字上（Range 的外框里）就开浮层。选着字的时候（选区非空）不算 */
@@ -424,7 +693,12 @@ export function bindHighlights() {
     addEventListener('resize', () => { if (btn && !btn.hidden) updateBtn(); });
     chat.addEventListener('click', onChatClick);
     // 点浮层外面关掉（备注有改动会自动保存）；Esc 关
-    document.addEventListener('pointerdown', e => { if (pop && !pop.el.contains(e.target)) closePop(); }, true);
+    document.addEventListener('pointerdown', e => {
+        if (pop && !pop.el.contains(e.target)) closePop();
+        // 前端卡里选着字、点了主页面别处（不是按钮）：收起按钮、清掉 iframe 里的选区
+        if (current?.frame && !(btn && btn.contains(e.target))) dropFrameSel();
+    }, true);
+    setFrameHighlightHandler(onFrameMessage);   // 前端卡 iframe 里的划线消息（render.js 过完来源校验后转来）
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && pop) { e.preventDefault(); closePop(); } });
     // 聊天 DOM 变了就重建高亮（renderChat 末尾已经直接调过一次；这里补搜索的 <mark>、前端卡挂载、切存档清空这类不经过它的变动）。
     // 流式输出中的那一楼不触发：每个片段都重建会拖慢长聊天

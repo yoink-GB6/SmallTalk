@@ -13,6 +13,7 @@
 //   3. RPC 桥：酒馆助手常用的全局函数 → postMessage 给宿主 → 等宿主回 result。
 //   4. 事件：eventOn 的回调留在 iframe 里，只把事件名告诉宿主；宿主推 {kind:'event'} 时在这里分发。
 //   5. TavernHelper 是 Proxy：读到没实现的名字会得到一个记录 unimplemented 并 resolve(undefined) 的异步函数。
+//   6. 划线（2026-12-14）：选中文字时把字、前后文、位置报给宿主；按宿主发来的列表用 CSS Custom Highlight 画下划线（不改 DOM）；点已划的字告诉宿主。
 
 /**
  * 不要在这里引用外部变量（见文件头）。
@@ -342,8 +343,259 @@ export function frameStubMain(BOOT) {
             setViewportHeight(d.height);
         } else if (d.kind === 'vars') {
             applyVars(d.vars);   // 变量副本的增量（见「变量：同步读本地副本」）
+        } else if (d.kind === 'hl') {
+            hlSet(d);            // 划线：要画哪些（见下面「6. 划线」）
+        } else if (d.kind === 'hlflash') {
+            hlFlash(d.id);
+        } else if (d.kind === 'hlunselect') {
+            try { W.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
+            hlLastSel = '';
         }
     });
+
+    // ───────── 6. 划线（2026-12-14；契约见 types.js「划线」一节的「前端卡里的划线」）─────────
+    // 宿主读不到这里的选区和文字，所以：选中文字时把「选中的字 + 前后文 + 第几处 + 整份文字的指纹 + 选区在视口里的位置」报上去
+    // （宿主在原文里找、存位置）；宿主把要画的划线（文字 + 前后文 + 第几处）发下来，这里找到对应的文字节点、用 CSS Custom Highlight 画下划线。
+    // 不改 DOM：画线是 CSS.highlights，样式放在 adoptedStyleSheets 里（不是 <style> 元素），卡的脚本读 innerHTML 看不到任何标记。
+    // 「可见文字」= document.body 里的文字节点按顺序连起来，跳过 HL_SKIP；空白折叠成一个空格并去掉首尾（同 highlight.js normWs，规则必须一模一样）。
+    // 卡的脚本后来改了 DOM（Vue 重渲染等）：MutationObserver 去抖后重画，每收到一次宿主的列表最多重试 HL_RETRY 次，之后不再盯。
+    var HL_SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, TITLE: 1, TEXTAREA: 1, IFRAME: 1, NOEMBED: 1, NOFRAMES: 1, XMP: 1 };
+    var HL_MAX_TEXT = 2000000, HL_SEL_MAX = 5000, HL_CTX = 48, HL_OCC_MAX = 2000, HL_RETRY = 5, HL_MARKS_MAX = 500;
+    var hlMarks = [], hlLine = '', hlFlashBg = '', hlPainted = [], hlSheet = null, hlBudget = 0, hlMo = null, hlMoTimer = 0;
+    var hlSelTimer = 0, hlDown = false, hlLastSel = '';
+    function hlWs(c) {
+        return c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a)
+            || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+    }
+    function hlHas() { return !!(W.CSS && CSS.highlights && typeof Highlight === 'function'); }
+    /** body 里的文字 → {nodes, starts, T, t（折叠后）, idx（t → T）, sum}；太长 / 没有 body = null */
+    function hlCollect() {
+        var body = document.body;
+        if (!body) return null;
+        var nodes = [], starts = [], parts = [], len = 0;
+        var w = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, { acceptNode: function (n) {
+            for (var e = n.parentNode; e && e !== body; e = e.parentNode) if (e.nodeType === 1 && HL_SKIP[String(e.nodeName).toUpperCase()]) return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
+        } });
+        while (w.nextNode()) {
+            var n = w.currentNode;
+            nodes.push(n); starts.push(len); parts.push(n.data); len += n.data.length;
+            if (len > HL_MAX_TEXT) return null;
+        }
+        var T = parts.join(''), out = [], idx = [], ws = -1;
+        for (var i = 0; i < T.length; i++) {
+            if (hlWs(T.charCodeAt(i))) { if (ws < 0) ws = i; continue; }
+            if (ws >= 0) { if (out.length) { idx.push(ws); out.push(' '); } ws = -1; }
+            idx.push(i); out.push(T[i]);
+        }
+        var t = out.join(''), h = 0x811c9dc5;
+        for (var j = 0; j < t.length; j++) { h ^= t.charCodeAt(j); h = Math.imul(h, 0x01000193) >>> 0; }
+        return { nodes: nodes, starts: starts, T: T, t: t, idx: idx, sum: h };
+    }
+    /** DOM 边界点 → T 的下标（同宿主 highlight-ui.js toVisibleIndex） */
+    function hlPoint(c, node, off) {
+        var i = c.nodes.indexOf(node);
+        if (i >= 0) return c.starts[i] + Math.min(off, node.data.length);
+        var at = document.createRange();
+        try { at.setStart(node, off); } catch (e) { return -1; }
+        at.collapse(true);
+        for (var k = 0; k < c.nodes.length; k++) {
+            var n = c.nodes[k];
+            if (at.comparePoint(n, n.data.length) < 0) continue;
+            return at.comparePoint(n, 0) < 0 ? c.starts[k] + n.data.length : c.starts[k];
+        }
+        return c.T.length;
+    }
+    /** T 的下标 → (节点, 偏移)。end：下标正好在两个节点交界时取前一个节点的末尾 */
+    function hlNodeAt(c, k, end) {
+        var lo = 0, hi = c.nodes.length - 1, ans = -1;
+        while (lo <= hi) { var m = (lo + hi) >> 1; if (end ? c.starts[m] < k : c.starts[m] <= k) { ans = m; lo = m + 1; } else hi = m - 1; }
+        if (ans < 0) return null;
+        return [c.nodes[ans], Math.min(k - c.starts[ans], c.nodes[ans].data.length)];
+    }
+    function hlRangeOf(c, ts, te) {
+        var a = hlNodeAt(c, ts, false), b = hlNodeAt(c, te, true);
+        if (!a || !b) return null;
+        try { var r = document.createRange(); r.setStart(a[0], a[1]); r.setEnd(b[0], b[1]); return r.collapsed ? null : r; } catch (e) { return null; }
+    }
+    function hlCount(t, s, at) {
+        var n = 0;
+        for (var p = t.indexOf(s); p >= 0 && p < at && n <= HL_OCC_MAX; p = t.indexOf(s, p + 1)) n++;
+        return n;
+    }
+    /** s 在 t 里一共几处（同 highlight.js countAll） */
+    function hlOcc(t, s) {
+        var n = 0;
+        for (var p = t.indexOf(s); p >= 0 && n <= HL_OCC_MAX; p = t.indexOf(s, p + 1)) n++;
+        return n;
+    }
+    /** 选区报给宿主（只报字和位置；宿主当不可信数据处理）。text 为空 = 选区没了 */
+    function hlReport() {
+        hlSelTimer = 0;
+        var msg = { kind: 'hlsel', text: '' };
+        try {
+            var sel = W.getSelection();
+            if (sel && sel.rangeCount && !sel.isCollapsed) {
+                var r = sel.getRangeAt(0), c = hlCollect();
+                if (c && c.t) {
+                    var s = hlPoint(c, r.startContainer, r.startOffset), e = hlPoint(c, r.endContainer, r.endOffset);
+                    // 折叠后的区间：第一个原下标 ≥ s 的字到最后一个原下标 < e 的字
+                    var ns = 0, ne = c.idx.length;
+                    while (ns < c.idx.length && c.idx[ns] < s) ns++;
+                    while (ne > 0 && c.idx[ne - 1] >= e) ne--;
+                    while (ns < ne && c.t[ns] === ' ') ns++;
+                    while (ne > ns && c.t[ne - 1] === ' ') ne--;
+                    var rects = Array.prototype.filter.call(r.getClientRects(), function (x) { return x.width > 0 || x.height > 0; });
+                    if (ns < ne && rects.length) {
+                        var text = c.t.slice(ns, ne), first = rects[0], last = rects[rects.length - 1];
+                        msg = { kind: 'hlsel', text: text.length > HL_SEL_MAX ? text.slice(0, HL_SEL_MAX + 1) : text,
+                            before: c.t.slice(Math.max(0, ns - HL_CTX), ns), after: c.t.slice(ne, ne + HL_CTX),
+                            nth: text.length > HL_SEL_MAX ? 0 : hlCount(c.t, text, ns), count: text.length > HL_SEL_MAX ? 0 : hlOcc(c.t, text), sum: c.sum,
+                            top: first.top, bottom: last.bottom, right: last.right };
+                    }
+                }
+            }
+        } catch (err) { msg = { kind: 'hlsel', text: '' }; }
+        var key = msg.text ? msg.text + '|' + msg.nth + '|' + Math.round(msg.top) + '|' + Math.round(msg.bottom) + '|' + Math.round(msg.right) : '';
+        if (key === hlLastSel) return;
+        hlLastSel = key;
+        try { post(msg); } catch (e) { /* ignore */ }
+    }
+    function hlSchedule() { if (hlSelTimer) clearTimeout(hlSelTimer); hlSelTimer = setTimeout(function () { if (!hlDown) hlReport(); }, 150); }
+    document.addEventListener('selectionchange', hlSchedule);
+    W.addEventListener('mousedown', function (e) { if (e.button === 0) hlDown = true; }, true);
+    // 松手（鼠标 / 手指）时无条件再报一次：宿主只认「用户刚在这个 iframe 里动过」时的报告，长按选字时松手之前那次可能被宿主当成没动过而不认
+    W.addEventListener('mouseup', function () { if (hlDown) { hlDown = false; hlLastSel = ''; hlSchedule(); } }, true);
+    W.addEventListener('touchend', function () { hlLastSel = ''; hlSchedule(); }, true);
+    /**
+     * 一条划线在这份文字里的位置（t 的下标）；找不到 / 分不清 = -1。和 highlight.js pickOccurrence 是同一套规矩（改一边要改另一边）：
+     * 指纹一样 → 按「第几处」（总处数也要对得上）；不一样 → 总处数必须相同，且前文或后文（紧挨着的 HL_CTX 个字）完全相同的恰好一处。
+     * 划错比不画糟：拿不准就不画。
+     */
+    function hlFind(c, m) {
+        var s = m.text, t = c.t, occ = [];
+        for (var p = t.indexOf(s); p >= 0; p = t.indexOf(s, p + 1)) { occ.push(p); if (occ.length > HL_OCC_MAX) return -1; }
+        if (!occ.length) return -1;
+        if (m.sum === c.sum) return m.nth >= 0 && m.nth < occ.length && (m.count < 0 || m.count === occ.length) ? occ[m.nth] : -1;
+        if (m.count !== occ.length) return -1;
+        var hit = -1;
+        for (var i = 0; i < occ.length; i++) {
+            var q = occ[i];
+            var bOk = m.before !== null && t.slice(Math.max(0, q - HL_CTX), q) === m.before;
+            var aOk = m.after !== null && t.slice(q + s.length, q + s.length + HL_CTX) === m.after;
+            if (!bOk && !aOk) continue;
+            if (hit >= 0) return -1;
+            hit = q;
+        }
+        return hit;
+    }
+    function hlColor(v) { v = String(v || ''); return /^[#\w\s(),.%\/-]{1,80}$/.test(v) ? v : ''; }
+    function hlStyle() {
+        if (typeof CSSStyleSheet !== 'function' || !('adoptedStyleSheets' in document)) return;
+        try {
+            if (!hlSheet) hlSheet = new CSSStyleSheet();
+            var line = hlLine || '#b4532a', flash = hlFlashBg || 'rgba(245,150,40,.75)';
+            hlSheet.replaceSync('::highlight(smalltalk-hl){text-decoration:underline solid ' + line + ';text-decoration-thickness:1.5px;text-underline-offset:3px}'
+                + '::highlight(smalltalk-hl-note){text-decoration:underline double ' + line + ';text-decoration-thickness:1.5px;text-underline-offset:3px}'
+                + '::highlight(smalltalk-hl-flash){background-color:' + flash + ';text-decoration:underline solid ' + line + ';text-decoration-thickness:3px}');
+            // 卡的脚本可能整个换掉 adoptedStyleSheets：每次都核对一下还在不在
+            if (document.adoptedStyleSheets.indexOf(hlSheet) < 0) document.adoptedStyleSheets = document.adoptedStyleSheets.concat([hlSheet]);
+        } catch (e) { /* 画不出样式就算了 */ }
+        hlSelectSheet();
+    }
+    // 前端卡里的字一律能选（同 style.css「聊天里的字一律能选」那条，改一边要改另一边）：卡的 user-select: none 只对可点的东西生效。
+    // 放 adoptedStyleSheets（不改 DOM）、@layer + !important（压过卡所有不在层里的 !important）
+    var hlSelSheet = null;
+    function hlSelectSheet() {
+        if (typeof CSSStyleSheet !== 'function' || !('adoptedStyleSheets' in document)) return;
+        try {
+            if (!hlSelSheet) {
+                var click = 'a,button,summary,input,textarea,select,option,label,[role="button"],[onclick],[tabindex],[draggable="true"]';
+                hlSelSheet = new CSSStyleSheet();
+                hlSelSheet.replaceSync('@layer smalltalk-text-select{body,body :not(:is(' + click + ',img,video,audio,canvas,svg),:is(' + click + ') *)'
+                    + '{-webkit-user-select:text!important;user-select:text!important}}');
+            }
+            if (document.adoptedStyleSheets.indexOf(hlSelSheet) < 0) document.adoptedStyleSheets = document.adoptedStyleSheets.concat([hlSelSheet]);
+        } catch (e) { /* 加不上就算了 */ }
+    }
+    hlSelectSheet();
+    function hlStop() { if (hlMo) { hlMo.disconnect(); hlMo = null; } if (hlMoTimer) { clearTimeout(hlMoTimer); hlMoTimer = 0; } }
+    function hlPaint() {
+        if (!hlHas()) return;
+        hlStop();
+        var c = hlMarks.length ? hlCollect() : null, all = new Highlight(), noted = new Highlight(), spots = [];
+        hlPainted = [];
+        for (var i = 0; i < hlMarks.length; i++) {
+            var m = hlMarks[i], r = null;
+            if (c && c.t) {
+                if (m.all) r = hlRangeOf(c, c.idx[0], c.idx[c.idx.length - 1] + 1);
+                else { var p = hlFind(c, m); if (p >= 0) r = hlRangeOf(c, c.idx[p], c.idx[p + m.text.length - 1] + 1); }
+            }
+            if (!r) continue;   // 找不到（卡的脚本改了字）：静默不画
+            all.add(r);
+            if (m.note) noted.add(r);
+            hlPainted.push({ id: m.id, range: r, len: m.all ? c.t.length : m.text.length });
+            var rc = r.getClientRects(), top = rc.length ? rc[0].top : r.getBoundingClientRect().top;
+            spots.push({ id: m.id, y: Math.round(top + (W.scrollY || 0)) });
+        }
+        CSS.highlights.set('smalltalk-hl', all);
+        CSS.highlights.set('smalltalk-hl-note', noted);
+        try { post({ kind: 'hlpainted', spots: spots }); } catch (e) { /* ignore */ }
+        // 有划线时盯一下 DOM：卡的脚本改了字（找不到的那几条可能晚点出现、画好的 Range 可能塌了）就去抖重画，次数有上限
+        if (hlMarks.length && hlBudget > 0 && typeof MutationObserver === 'function' && document.body) {
+            hlMo = new MutationObserver(function () {
+                if (hlMoTimer) clearTimeout(hlMoTimer);
+                hlMoTimer = setTimeout(function () { hlMoTimer = 0; hlBudget--; hlPaint(); }, 400);
+            });
+            hlMo.observe(document.body, { childList: true, subtree: true, characterData: true });
+        }
+    }
+    /** 宿主发来的「要画哪些」（整份替换）：只认形状对的、限条数和长度 */
+    function hlSet(d) {
+        var list = Array.isArray(d.marks) ? d.marks.slice(0, HL_MARKS_MAX) : [];
+        hlMarks = [];
+        for (var i = 0; i < list.length; i++) {
+            var m = list[i];
+            if (!m || typeof m.id !== 'string') continue;
+            if (m.all === true) { hlMarks.push({ id: m.id, all: true, note: m.note === true }); continue; }
+            if (typeof m.text !== 'string' || !m.text || m.text.length > HL_SEL_MAX) continue;
+            hlMarks.push({ id: m.id, text: m.text,
+                before: typeof m.before === 'string' ? m.before.slice(-HL_CTX * 2) : null, after: typeof m.after === 'string' ? m.after.slice(0, HL_CTX * 2) : null,
+                nth: typeof m.nth === 'number' ? m.nth : -1, count: typeof m.count === 'number' ? m.count : -1, sum: m.sum, note: m.note === true });
+        }
+        hlLine = hlColor(d.line); hlFlashBg = hlColor(d.flash);
+        hlBudget = HL_RETRY;
+        hlStyle();
+        hlPaint();
+    }
+    function hlFlash(id) {
+        if (!hlHas()) return;
+        var rs = [];
+        for (var i = 0; i < hlPainted.length; i++) if (hlPainted[i].id === id) rs.push(hlPainted[i].range);
+        if (!rs.length) return;
+        var f = new Highlight();
+        rs.forEach(function (r) { f.add(r); });
+        CSS.highlights.set('smalltalk-hl-flash', f);
+        setTimeout(function () { CSS.highlights.delete('smalltalk-hl-flash'); }, 1600);
+    }
+    // 点在已画的划线上（没在选字、没点在链接 / 按钮 / 表单上）：告诉宿主是哪条，宿主开和正文里一样的备注 / 删除浮层
+    W.addEventListener('click', function (e) {
+        if (!hlPainted.length) return;
+        var sel = W.getSelection();
+        if (sel && !sel.isCollapsed) return;
+        var t = e.target;
+        if (t && t.closest && t.closest('a, button, input, textarea, select, label, summary, iframe')) return;
+        var best = null;
+        for (var i = 0; i < hlPainted.length; i++) {
+            var rc = hlPainted[i].range.getClientRects(), hit = false;
+            for (var k = 0; k < rc.length && !hit; k++) hit = e.clientX >= rc[k].left - 1 && e.clientX <= rc[k].right + 1 && e.clientY >= rc[k].top - 1 && e.clientY <= rc[k].bottom + 1;
+            if (hit && (!best || hlPainted[i].len < best.len)) best = hlPainted[i];
+        }
+        if (best) { try { post({ kind: 'hlclick', id: best.id, x: e.clientX, y: e.clientY }); } catch (err) { /* ignore */ } }
+    }, true);
+    // 桩准备好了：宿主收到后把这一块要画的划线发过来（iframe 晚建、重建后都靠这一下）
+    function hlReady() { hlSelectSheet(); try { post({ kind: 'hlready' }); } catch (e) { /* ignore */ } }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hlReady); else hlReady();
 
     // ───────── 5. 全局 API ─────────
 

@@ -34,7 +34,7 @@
 
 import { readSwipes } from './chatfile.js';
 import { runRegexScripts } from './regex.js';
-import { isFrontend } from './render.js';
+import { isFrontend, isFullDocument } from './render.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = Number.isInteger;
@@ -457,7 +457,8 @@ export function highlightSigPart(raw, messages) {
 //   - 显示正则替换出来、又不是原样搬过去的字（状态栏的标签、模板文字、宏展开的值）；
 //   - markdown 生成的字：:smile: 变的 emoji、自动编号列表的序号（不在 textContent 里，本来也选不到）；
 //   - HTML 实体以外的转义差异、<br> 前后多出来的换行等空白（两端落在对不上的空白上时自动往里缩，见 trimUnmapped）；
-//   - 前端卡（iframe）里的内容：在另一个源的沙箱里，主页面读不到选区，可见文字里也不该收它（见 mapFloor 的说明）；
+//   - 前端卡（iframe）里的内容：在另一个源的沙箱里，主页面读不到选区，正文的可见文字里也不收它（见 mapFloor 的说明）；
+//     2026-12-14 起另走一条路（下面第三部分「前端卡（iframe）里的字」），原文里写着的字照样能划；正文和 iframe 跨着的选区不接；
 //   - 自动修复 markdown 开着时补上的 * 和 "；
 //   - 替换结果里带 {{random}} 这类每次都变的宏：每次渲染的文字不一样，第二段要拿同一次的 displayMap.text 去渲染或比对。
 // markdown 符号自动包进选区（expandMarkup）：两端外侧紧挨着的 * _ ~ ` （渲染后看不见的那些）在另一侧也找到配对时一起包进来，
@@ -629,6 +630,87 @@ function findBacktickRun(text, from, len) {
         i = r;
     }
     return -1;
+}
+
+// 前端卡围栏扫描（frontendFences，2026-12-14 新增的路径用）的扫描索引：上面那两个每次都从当前位置往后扫到结尾，没闭合的围栏、长度各不相同的
+// 反引号串一多就是平方（stripMarkup 还在用它们，那是老问题，这次不动）。这里先把整段文字过一遍记下「每一行能不能当闭合围栏（哪种字符、多长）」
+// 和「每一串反引号的位置和长度」，之后每次找只是二分 / 线段树，找到的结果和上面两个逐字相同（test/highlight-frame.test.mjs 里有新旧对拍）：
+//   - 闭合围栏 = 原来的 /^ {0,3}`{L,}[ \t]*$/gm 从 from 往后第一处：这种行只能从行首开始、不跨行，所以一次全局扫描能列全；
+//     「第一个位置 ≥ from、长度 ≥ L 的同种围栏行」用按位置排好的数组 + 长度的最大值线段树找；
+//   - 行内代码的结尾 = from 之后第一串长度恰好是 len 的反引号（from 总在一串反引号的末尾，所以列出的都是极长串，和原来逐个 indexOf 找到的一样）。
+const SCAN_CACHE = new Map();
+const SCAN_CACHE_MAX = 32;
+/** 同一段文字的扫描索引只建一次（前端卡对照、划线下发会对同一条消息反复问）；最多留 SCAN_CACHE_MAX 份，先进先出 */
+function scanIndex(text) {
+    let ix = SCAN_CACHE.get(text);
+    if (ix) return ix;
+    ix = buildScanIndex(text);
+    SCAN_CACHE.set(text, ix);
+    if (SCAN_CACHE.size > SCAN_CACHE_MAX) SCAN_CACHE.delete(SCAN_CACHE.keys().next().value);
+    return ix;
+}
+
+function buildScanIndex(text) {
+    const kinds = { '`': { pos: [], len: [], end: [] }, '~': { pos: [], len: [], end: [] } };
+    const re = /^ {0,3}(`+|~+)[ \t]*$/gm;
+    for (let m = re.exec(text); m; m = re.exec(text)) {
+        const k = kinds[m[1][0]];
+        let end = m.index + m[0].length;
+        if (text[end] === '\n') end++;
+        k.pos.push(m.index); k.len.push(m[1].length); k.end.push(end);
+    }
+    for (const k of Object.values(kinds)) k.tree = maxTree(k.len);
+    const runs = new Map();   // 长度 → 这种长度的反引号串的起点（升序）
+    for (let i = text.indexOf('`'); i >= 0; i = text.indexOf('`', i)) {
+        let r = i; while (r < text.length && text[r] === '`') r++;
+        const len = r - i;
+        if (!runs.has(len)) runs.set(len, []);
+        runs.get(len).push(i);
+        i = r;
+    }
+    return {
+        fenceClose(from, mark) {
+            const k = kinds[mark[0]];
+            const at = firstAtLeast(k.tree, lowerBound(k.pos, from), mark.length);
+            return at < 0 ? null : { start: k.pos[at], end: k.end[at] };
+        },
+        backtickRun(from, len) {
+            const list = runs.get(len);
+            if (!list) return -1;
+            const at = lowerBound(list, from);
+            return at < list.length ? list[at] : -1;
+        },
+    };
+}
+
+/** 升序数组里第一个 ≥ x 的下标（都小于 x = 长度） */
+function lowerBound(arr, x) {
+    let lo = 0, hi = arr.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < x) lo = m + 1; else hi = m; }
+    return lo;
+}
+
+/** 最大值线段树（叶子是 vals） */
+function maxTree(vals) {
+    let size = 1;
+    while (size < vals.length) size <<= 1;
+    const t = new Int32Array(2 * size);
+    for (let i = 0; i < vals.length; i++) t[size + i] = vals[i];
+    for (let i = size - 1; i > 0; i--) t[i] = Math.max(t[2 * i], t[2 * i + 1]);
+    return { t, size, n: vals.length };
+}
+
+/** 下标 ≥ from 里第一个值 ≥ L 的下标，没有 = -1（O(log n)） */
+function firstAtLeast(tree, from, L) {
+    if (from >= tree.n) return -1;
+    const go = (node, lo, hi) => {
+        if (hi <= from || tree.t[node] < L) return -1;
+        if (hi - lo === 1) return lo;
+        const mid = (lo + hi) >> 1;
+        const r = go(2 * node, lo, mid);
+        return r >= 0 ? r : go(2 * node + 1, mid, hi);
+    };
+    return go(1, 0, tree.size);
 }
 
 /**
@@ -843,4 +925,432 @@ export function rawToVisible(fm, rs, re) {
         else if (at >= re) break;
     }
     return first < 0 ? null : { start: first, end: last + 1 };
+}
+
+// ═══════════════════════════ 三、前端卡（iframe）里的字（2026-12-14） ═══════════════════════════
+//
+// 前端卡（render.js isFrontend 的代码块）画在没有同源权限的 sandbox iframe 里，主页面读不到 iframe 里的选区和文字节点，
+// 所以上面那套「可见文字 ↔ 原文」在 iframe 里用不上。可是这类块里的字很多原样写在原文里（世界书让模型输出的折叠栏、状态面板），
+// 用户要求「只要原文里有的字就能划」。办法（记法一个字都不变，仍是楼层 + 候选 + 原文位置）：
+//   1. 宿主知道每个 iframe 画的是哪段源码（render.js 记在包裹元素上的 code，就是渲染后 <pre> 的 textContent），
+//      先在显示文字（displayMap 的结果）里找到这个前端卡的围栏代码块（frontendFences），把源码和块的正文逐字对齐（alignTexts，
+//      showdown 只会改动 tab 之类的零星字符），于是源码的每个字 → 显示文字 → 原文位置（显示正则替换出来的字是 -1，和正文同一个思路）。
+//   2. 源码当 HTML 做一遍「可见文字」（htmlVisible：自己写的分词，只认标签 / 注释 / 实体，【不执行、不加载任何东西】，
+//      <script> / <style> / <title> 等里面的不算，只取 <body> 里的），每个可见字记下它来自源码的哪一段（实体 &amp; 是整段）。
+//   3. iframe 里的桩（frame-stub.js「划线」一节）只报「选中的字 + 前后各一小段 + 在第几处 + 整份文字的指纹」，宿主在第 2 步的可见文字里找：
+//      两边都先把空白折叠成一个空格（normWs）再比；指纹一样（卡的脚本没改过页面）就直接用「第几处」，不一样就按前后文挑，
+//      挑不出唯一的一处 = 不记（locateInFrame）。卡的脚本现生成的字在第 2 步里本来就没有 → 找不到 → 「原文里没有」。
+//   4. 画线反过来：原文区间 → 落在里面的可见字（frameRawToVisible）→ 文字 + 前后文 + 第几处（frameMark）发给桩，桩在自己的文档里找到、用 ::highlight 画。
+// 上限（卡作者 / 模型能放大的计算都要计步 + 设上限）：源码超过 FRAME_SRC_MAX 字不做；一次选中最多 FRAME_SEL_MAX 字；
+// 找「第几处」最多数 MAX_OCCURRENCES 处，再多就当分不清。
+
+/** 一次在前端卡里最多划多少字（规范化空白之后） */
+export const FRAME_SEL_MAX = 5000;
+/** 前后文各带多少字 */
+export const FRAME_CTX = 48;
+/** 前端卡源码超过这么长就不做对照（当「对不回去」） */
+export const FRAME_SRC_MAX = 400000;
+const MAX_OCCURRENCES = 2000;
+
+/** 和 JS 正则 \s 相同的一组空白（桩里有逐字相同的一份：两边折叠空白的规则必须一模一样） */
+export function isWsCode(c) {
+    return c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+}
+
+/**
+ * 空白折叠：每一串空白换成一个空格，去掉首尾空白。
+ * @returns {{t: string, idx: Int32Array, back: Int32Array}}  idx：t 的每个字 → s 的下标（折叠出来的空格对应那串空白的第一个）；
+ *   back：s 的每个字 → t 的下标（被去掉的首尾空白是 -1）
+ */
+export function normWs(s) {
+    const str = String(s ?? '');
+    const n = str.length;
+    const out = [], idx = [];
+    const back = new Int32Array(n).fill(-1);
+    let ws = -1;
+    for (let i = 0; i < n; i++) {
+        const c = str.charCodeAt(i);
+        if (isWsCode(c)) { if (ws < 0) ws = i; continue; }
+        if (ws >= 0) {
+            if (out.length) { idx.push(ws); out.push(' '); for (let k = ws; k < i; k++) back[k] = out.length - 1; }
+            ws = -1;
+        }
+        back[i] = out.length; idx.push(i); out.push(str[i]);
+    }
+    return { t: out.join(''), idx: Int32Array.from(idx), back };
+}
+
+/** 文字指纹（FNV-1a 32 位）。桩里有逐字相同的一份：两边指纹相同 = 卡的脚本没改过页面里的字，「第几处」可以直接用 */
+export function textSum(t) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h;
+}
+
+/** 前面有几处（不含 at 本身）：同一套数法，桩里也一样（indexOf 每次往后挪一格，允许重叠） */
+function countBefore(t, s, at) {
+    let n = 0;
+    for (let p = t.indexOf(s); p >= 0 && p < at && n <= MAX_OCCURRENCES; p = t.indexOf(s, p + 1)) n++;
+    return n;
+}
+
+/**
+ * 一段文字里所有「内容是完整网页的围栏代码块」（前端卡；判定同 render.js isFrontend）。扫描规则同 stripMarkup：
+ * 行首（前面最多 3 个空格）的 ``` / ~~~ 到同样的围栏为止；行内代码、HTML 注释、<style> / <script> 块里的不算。
+ * @returns {{start: number, end: number, bodyStart: number, bodyEnd: number}[]}  按出现顺序；body 是两道围栏之间的正文
+ */
+export function frontendFences(text) {
+    const s = String(text ?? '');
+    // 没有围栏字样的消息（绝大多数）直接返回：Clippings 对每条划线都会问
+    if (s.indexOf('```') < 0 && s.indexOf('~~~') < 0) return [];
+    const hit = FENCES_CACHE.get(s);
+    if (hit) return hit;
+    const out = scanFrontendFences(s);
+    Object.freeze(out);
+    FENCES_CACHE.set(s, out);
+    if (FENCES_CACHE.size > SCAN_CACHE_MAX) FENCES_CACHE.delete(FENCES_CACHE.keys().next().value);
+    return out;
+}
+const FENCES_CACHE = new Map();
+
+function scanFrontendFences(s) {
+    const out = [];
+    const n = s.length;
+    const ix = scanIndex(s);
+    let i = 0;
+    while (i < n) {
+        const c = s[i];
+        if ((c === '`' || c === '~') && atLineStart(s, i)) {
+            const fence = /^(`{3,}|~{3,})[^\n]*\n/.exec(s.slice(i, i + 200));
+            if (fence) {
+                const bodyStart = i + fence[0].length;
+                const close = ix.fenceClose(bodyStart, fence[1]);
+                if (close) {
+                    if (isFrontend(s.slice(bodyStart, close.start))) out.push(Object.freeze({ start: i, end: close.end, bodyStart, bodyEnd: close.start }));
+                    i = close.end;
+                    continue;
+                }
+            }
+        }
+        if (c === '`') {
+            let r = i; while (r < n && s[r] === '`') r++;
+            const end = ix.backtickRun(r, r - i);
+            i = end >= 0 ? end + (r - i) : r;
+            continue;
+        }
+        if (c === '<') {
+            if (s.startsWith('<!--', i)) { const e = s.indexOf('-->', i + 4); i = e < 0 ? n : e + 3; continue; }
+            const block = /^<(style|script)\b[^>]*>/i.exec(s.slice(i, i + 200));
+            if (block) {
+                const re = new RegExp(`</${block[1]}\\s*>`, 'ig'); re.lastIndex = i + block[0].length;
+                const m = re.exec(s);
+                i = m ? m.index + m[0].length : n;
+                continue;
+            }
+        }
+        i++;
+    }
+    return out;
+}
+
+// 常见的命名实体（浏览器认得更多；认不出的按字面算，对应的字在 iframe 里对不上 → 那几个字划不了，不会划错）
+const NAMED = {
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ensp: ' ', emsp: ' ', thinsp: ' ',
+    zwnj: '‌', zwj: '‍', lrm: '‎', rlm: '‏', shy: '­', copy: '©', reg: '®', trade: '™',
+    hellip: '…', mdash: '—', ndash: '–', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', sbquo: '‚', bdquo: '„',
+    laquo: '«', raquo: '»', lsaquo: '‹', rsaquo: '›', middot: '·', bull: '•', deg: '°', plusmn: '±', times: '×', divide: '÷',
+    para: '¶', sect: '§', cent: '¢', pound: '£', yen: '¥', euro: '€', frac12: '½', frac14: '¼', frac34: '¾',
+    sup1: '¹', sup2: '²', sup3: '³', hearts: '♥', spades: '♠', clubs: '♣', diams: '♦', star: '☆', starf: '★',
+    larr: '←', rarr: '→', uarr: '↑', darr: '↓', harr: '↔', iexcl: '¡', iquest: '¿', dagger: '†', Dagger: '‡', permil: '‰',
+    prime: '′', Prime: '″', micro: 'µ', not: '¬', ordf: 'ª', ordm: 'º', acute: '´', uml: '¨', macr: '¯', cedil: '¸',
+};
+/** 内容不算可见文字的元素（桩里的 HL_SKIP 是同一组）：脚本、样式、模板、标题、表单输入框、嵌套框架这类 */
+const HTML_SKIP = new Set(['script', 'style', 'noscript', 'template', 'title', 'textarea', 'iframe', 'noembed', 'noframes', 'xmp']);
+
+/**
+ * HTML 源码 → 可见文字（文字节点按顺序连起来的样子，同桩里 hlCollect 的拼法），以及每个可见字来自源码的哪一段 [from, to)。
+ * 自己写的分词（纯字符串扫描）：标签、注释、<!doctype>、HTML_SKIP 元素的内容都跳过，实体解码成字（区间是整段实体），别的字原样。
+ * 【不执行、不加载任何东西】。和浏览器解析器不完全一样（表格里放错位置的字会被浏览器挪走、少见的实体不认），差了的字两边对不上 → 划不了，不会划错。
+ * @param {string} code
+ * @param {{bodyOnly?: boolean, max?: number}} [opts]  bodyOnly：只要 <body> 里的（有 <body 标签就从它开始；没有但有 </head> 就从它之后；都没有 = 全部）
+ * @returns {{text: string, from: Int32Array, to: Int32Array}|null}  太长（超过 max）= null
+ */
+export function htmlVisible(code, { bodyOnly = false, max = FRAME_SRC_MAX } = {}) {
+    const s = String(code ?? '');
+    if (s.length > max) return null;
+    const n = s.length;
+    const out = [], from = [], to = [];
+    let bodyAt = -1, headEndAt = -1;
+    const push = (ch, a, b) => { for (let q = 0; q < ch.length; q++) { out.push(ch[q]); from.push(a); to.push(b); } };
+    /** 从 j（'<' 之后）读一个标签到 '>' 为止（引号里的 '>' 不算），返回 '>' 之后的位置 */
+    const tagEnd = j => {
+        let q = '';
+        for (let k = j; k < n; k++) {
+            const ch = s[k];
+            if (q) { if (ch === q) q = ''; continue; }
+            if ((ch === '"' || ch === "'") && /=\s*$/.test(s.slice(Math.max(j, k - 8), k))) { q = ch; continue; }
+            if (ch === '>') return k + 1;
+        }
+        return n;
+    };
+    let i = 0;
+    while (i < n) {
+        const c = s[i];
+        if (c === '<') {
+            if (s.startsWith('<!--', i)) { const e = s.indexOf('-->', i + 4); i = e < 0 ? n : e + 3; continue; }
+            if (s.startsWith('<![CDATA[', i)) {
+                const e = s.indexOf(']]>', i + 9), stop = e < 0 ? n : e;
+                for (let k = i + 9; k < stop; k++) push(s[k], k, k + 1);
+                i = e < 0 ? n : e + 3; continue;
+            }
+            const nx = s[i + 1] ?? '';
+            if (nx === '!' || nx === '?') { const e = s.indexOf('>', i + 2); i = e < 0 ? n : e + 1; continue; }
+            const close = nx === '/';
+            const nm = /^[A-Za-z][A-Za-z0-9:-]*/.exec(s.slice(i + (close ? 2 : 1), i + (close ? 2 : 1) + 40));
+            if (nm) {
+                const name = nm[0].toLowerCase();
+                const after = tagEnd(i + (close ? 2 : 1) + nm[0].length);
+                if (close) { if (name === 'head' && headEndAt < 0) headEndAt = out.length; i = after; continue; }
+                if (name === 'body' && bodyAt < 0) bodyAt = out.length;
+                if (HTML_SKIP.has(name) && !/\/\s*>$/.test(s.slice(Math.max(i, after - 3), after))) {
+                    const re = new RegExp(`</${name}[\\s/>]`, 'ig');
+                    re.lastIndex = after;
+                    const m = re.exec(s);
+                    i = m ? tagEnd(m.index + 2 + name.length) : n;
+                    continue;
+                }
+                i = after;
+                continue;
+            }
+            push('<', i, i + 1); i++; continue;
+        }
+        if (c === '&') {
+            const ent = /^&(?:#(\d{1,7});?|#[xX]([0-9a-fA-F]{1,6});?|([A-Za-z][A-Za-z0-9]{1,9});)/.exec(s.slice(i, i + 14));
+            if (ent) {
+                let ch = null;
+                if (ent[1] !== undefined || ent[2] !== undefined) {
+                    const cp = ent[1] !== undefined ? parseInt(ent[1], 10) : parseInt(ent[2], 16);
+                    ch = cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : '�';
+                } else if (Object.prototype.hasOwnProperty.call(NAMED, ent[3])) ch = NAMED[ent[3]];
+                if (ch !== null) { push(ch, i, i + ent[0].length); i += ent[0].length; continue; }
+            }
+        }
+        push(c, i, i + 1);
+        i++;
+    }
+    let cut = 0;
+    if (bodyOnly) cut = bodyAt >= 0 ? bodyAt : headEndAt >= 0 ? headEndAt : 0;
+    return { text: out.slice(cut).join(''), from: Int32Array.from(from.slice(cut)), to: Int32Array.from(to.slice(cut)) };
+}
+
+/** 一段 HTML 源码的可读文字：去标签、解实体、空白折叠。太长 / 解析不了就原样返回 */
+export function htmlReadable(code) {
+    const v = htmlVisible(code);
+    return v ? normWs(v.text).t : String(code ?? '');
+}
+
+/**
+ * 一个前端卡 iframe 的对照表（types.js FrameMap）：iframe 里的可见文字 ↔ 原文位置。
+ * @param {{text: string, src: Int32Array}} display  这一楼的显示文字和来源（displayMap / pipeline.js displayMapOf 的结果）
+ * @param {string} code      这个 iframe 实际画的源码（render.js frontendInfoOf(包裹).code）
+ * @param {number} ordinal   它是这一楼里第几个前端卡（0 起，同 mountMessage 的 frameIndex）
+ * @returns {import('./types.js').FrameMap|null}  这个前端卡不是原文里的围栏代码块（比如正则生成的）、源码太长、对不齐 = null
+ */
+export function frameMap(display, code, ordinal = 0) {
+    const text = String(display?.text ?? ''), src = display?.src;
+    const c = String(code ?? '');
+    if (!src || c.length > FRAME_SRC_MAX || !c.trim()) return null;
+    const fences = frontendFences(text);
+    if (!fences.length) return null;
+    const bodyOf = f => text.slice(f.bodyStart, f.bodyEnd);
+    // 去尾部空白用 trimEnd（线性）；原来的 replace(/\s+$/) 遇到一长串空白是平方
+    const cEnd = c.trimEnd();
+    const same = f => { const b = bodyOf(f); return b === c || b.trimEnd() === cEnd; };
+    const k = Math.max(0, ordinal | 0);
+    let fence = (fences[k] && same(fences[k])) ? fences[k] : fences.find(same) ?? null;
+    // 没有逐字相同的块：只在第 k 个块和源码只差空白 / 实体写法时（showdown 把 tab 换成空格、代码块里的 &amp; 渲染后成了 & 之类）才认它；
+    // 内容不一样 = 这个前端卡不是这一块（比如原文里先有一段不在围栏里的原始 HTML 网页，它也画成前端卡、占了第 0 个，后面的围栏块不能拿来顶替）
+    if (!fence && fences[k] && squashWs(decodeEnts(bodyOf(fences[k]))) === squashWs(decodeEnts(c))) fence = fences[k];
+    if (!fence) return null;
+    const { map, exact } = alignTexts(bodyOf(fence), c, { fallback: 'none' });
+    if (!exact) return null;
+    const codeRaw = new Int32Array(c.length).fill(-1);
+    let rawMin = -1, rawMax = -1;
+    for (let j = 0; j < c.length; j++) {
+        if (map[j] < 0) continue;
+        const at = src[fence.bodyStart + map[j]];
+        if (at < 0) continue;
+        codeRaw[j] = at;
+        if (rawMin < 0 || at < rawMin) rawMin = at;
+        if (at + 1 > rawMax) rawMax = at + 1;
+    }
+    if (rawMin < 0) return null;
+    // 只取 <body> 里的字（桩也只收 document.body 里的）。只对完整网页这么做：片段会被 render.js buildSrcdoc 整个包进我们自己的 <body>，
+    // 片段里哪怕写了 <body> 标签，前面的字也照样在 body 里（判定同 render.js isFullDocument）
+    const hv = htmlVisible(c, { bodyOnly: isFullDocument(c) });
+    if (!hv) return null;
+    const V = hv.text.length;
+    const rs = new Int32Array(V).fill(-1), re = new Int32Array(V).fill(-1);
+    // 对得上原文的可见字按顺序另记一份（mi：下标，mrs / mre：原文起止）；它们的原文位置是不是单调递增（mono）——是的话原文区间 → 可见字可以二分
+    const mi = [], mrs = [], mre = [];
+    let mono = true;
+    for (let k2 = 0; k2 < V; k2++) {
+        const a = codeRaw[hv.from[k2]], b = codeRaw[hv.to[k2] - 1];
+        if (a >= 0 && b >= a) {
+            rs[k2] = a; re[k2] = b + 1;
+            if (mi.length && (a < mrs[mrs.length - 1] || b + 1 < mre[mre.length - 1])) mono = false;
+            mi.push(k2); mrs.push(a); mre.push(b + 1);
+        }
+    }
+    const nw = normWs(hv.text);
+    return { visible: hv.text, norm: nw.t, idx: nw.idx, back: nw.back, sum: textSum(nw.t), rs, re, rawMin, rawMax,
+        mi: Int32Array.from(mi), mrs: Int32Array.from(mrs), mre: Int32Array.from(mre), mono };
+}
+
+/** 去掉所有空白（只用来比「两段只差空白」）。\s+ 不带锚点，线性 */
+const squashWs = s => s.replace(/\s+/g, '');
+/** 解实体（只用来比「两段只差实体写法」；认不出的命名实体原样留着）。正则没有嵌套量词，线性 */
+const decodeEnts = s => s.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,9}));/g, (m, d, x, nm) => {
+    if (nm !== undefined) return Object.prototype.hasOwnProperty.call(NAMED, nm) ? NAMED[nm] : m;
+    const cp = d !== undefined ? parseInt(d, 10) : parseInt(x, 16);
+    return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : m;
+});
+
+/**
+ * 桩报来的选区（不可信：只当字符串比较）→ 可见文字里的 [vs, ve)。
+ * @param {import('./types.js').FrameMap} fm
+ * @param {{text: string, before?: string, after?: string, nth?: number, sum?: number}} sel
+ * @returns {{ok: true, vs: number, ve: number} | {ok: false, reason: 'empty'|'long'|'notfound'|'ambiguous'}}
+ */
+export function locateInFrame(fm, sel) {
+    const raw = typeof sel?.text === 'string' ? sel.text : '';
+    if (raw.length > FRAME_SEL_MAX * 2) return { ok: false, reason: 'long' };
+    const s = normWs(raw).t;
+    if (!s) return { ok: false, reason: 'empty' };
+    if (s.length > FRAME_SEL_MAX) return { ok: false, reason: 'long' };
+    const at = pickOccurrence(fm.norm, s, sel, fm.sum);
+    if (typeof at === 'string') return { ok: false, reason: at };
+    return { ok: true, vs: fm.idx[at], ve: fm.idx[at + s.length - 1] + 1 };
+}
+
+/**
+ * 「另一边」（桩报来的选区 / 宿主发下去的划线）说的那段字 s 在我这份文字 t（都是空白折叠后的）里是哪一处。
+ * 规矩（2026-12-14 复核后收紧；【划错比拒绝糟得多】，拿不准一律拒绝）。桩里的 hlFind 是同一套，改这里要一起改：
+ *   - 两边指纹一样（sum，整份文字相同）：直接用「第几处」nth；另一边报的总处数 count 有的话也必须对得上。
+ *   - 指纹不一样（卡的脚本改过页面，可能现生成了同样的字）：
+ *     ① 两边这段字的总处数必须相同（iframe 里多出来的那几处多半是脚本生成的，分不清用户选的是哪处）；
+ *     ② 在我这边挑「前文（紧挨着的 FRAME_CTX 个字）完全相同，或者后文完全相同」的那几处，必须恰好一处。
+ *   前后文都是折叠后的原样切片（选在开头 / 结尾时就是短的、甚至空的，两边都短才算相同）。
+ * @param {string} t  我这边的文字
+ * @param {string} s  要找的字（已折叠、非空）
+ * @param {{nth?: unknown, count?: unknown, sum?: unknown, before?: unknown, after?: unknown}} m  另一边报来的（不可信）
+ * @param {number} sum  我这边 t 的指纹
+ * @returns {number|'notfound'|'ambiguous'|'changed'}  t 里的下标，或拒绝的原因
+ */
+export function pickOccurrence(t, s, m, sum) {
+    const occ = [];
+    for (let p = t.indexOf(s); p >= 0; p = t.indexOf(s, p + 1)) { occ.push(p); if (occ.length > MAX_OCCURRENCES) return 'ambiguous'; }
+    if (!occ.length) return 'notfound';
+    const count = Number.isInteger(m?.count) ? m.count : -1;
+    if (m?.sum === sum) {
+        if (Number.isInteger(m.nth) && m.nth >= 0 && m.nth < occ.length && (count < 0 || count === occ.length)) return occ[m.nth];
+        return 'ambiguous';
+    }
+    if (count !== occ.length) return 'changed';
+    const before = typeof m.before === 'string' ? m.before : null, after = typeof m.after === 'string' ? m.after : null;
+    let hit = -1;
+    for (const p of occ) {
+        const bOk = before !== null && t.slice(Math.max(0, p - FRAME_CTX), p) === before;
+        const aOk = after !== null && t.slice(p + s.length, p + s.length + FRAME_CTX) === after;
+        if (!bOk && !aOk) continue;
+        if (hit >= 0) return 'ambiguous';
+        hit = p;
+    }
+    return hit >= 0 ? hit : 'changed';
+}
+
+/** s 在 t 里一共几处（允许重叠，数到 MAX_OCCURRENCES + 1 为止）。桩里的 hlOcc 是同一套 */
+function countAll(t, s) {
+    let n = 0;
+    for (let p = t.indexOf(s); p >= 0 && n <= MAX_OCCURRENCES; p = t.indexOf(s, p + 1)) n++;
+    return n;
+}
+
+/**
+ * 可见文字的 [vs, ve) → 原文区间。两端的字都要对得上原文（正则替换出来的字是 -1 → 划不了）。实体的字取整段实体。
+ * @returns {{ok: true, start: number, end: number} | {ok: false, reason: 'empty'|'start'|'end'}}
+ */
+export function frameSelectionToRaw(fm, vs, ve) {
+    const v = fm.visible;
+    while (vs < ve && isWsCode(v.charCodeAt(vs))) vs++;
+    while (ve > vs && isWsCode(v.charCodeAt(ve - 1))) ve--;
+    if (vs >= ve) return { ok: false, reason: 'empty' };
+    if (fm.rs[vs] < 0) return { ok: false, reason: 'start' };
+    if (fm.re[ve - 1] < 0) return { ok: false, reason: 'end' };
+    if (fm.re[ve - 1] <= fm.rs[vs]) return { ok: false, reason: 'empty' };
+    return { ok: true, start: fm.rs[vs], end: fm.re[ve - 1] };
+}
+
+/** 原文区间 [rs, re) → 可见文字区间：整个落在区间里的第一个 / 最后一个可见字之间（中间对不上的包进去）。一个都没有 = null */
+export function frameRawToVisible(fm, rs, re) {
+    // 对得上原文的字原文位置单调递增（通常如此）：二分。每画一条线都会算，整块扫一遍在大前端卡 × 很多划线时太慢
+    if (fm.mono && fm.mrs) {
+        const a = lowerBound(fm.mrs, rs);                          // 第一个起点 ≥ rs 的
+        let lo = 0, hi = fm.mre.length;                           // 最后一个终点 ≤ re 的
+        while (lo < hi) { const m = (lo + hi) >> 1; if (fm.mre[m] <= re) lo = m + 1; else hi = m; }
+        const b = lo - 1;
+        return a < fm.mi.length && b >= a ? { vs: fm.mi[a], ve: fm.mi[b] + 1 } : null;
+    }
+    let first = -1, last = -1;
+    for (let k = 0; k < fm.rs.length; k++) {
+        if (fm.rs[k] >= rs && fm.re[k] <= re && fm.rs[k] >= 0) { if (first < 0) first = k; last = k; }
+    }
+    return first < 0 ? null : { vs: first, ve: last + 1 };
+}
+
+/**
+ * 可见文字的 [vs, ve) → 发给桩的「画哪段」（types.js FrameMark 去掉 id / note / all）：规范化后的文字、前后文、第几处、指纹。
+ * 全是空白 = null
+ */
+export function frameMark(fm, vs, ve) {
+    let ns = -1, ne = -1;
+    for (let k = vs; k < ve; k++) if (fm.back[k] >= 0) { ns = fm.back[k]; break; }
+    for (let k = ve - 1; k >= vs; k--) if (fm.back[k] >= 0) { ne = fm.back[k] + 1; break; }
+    if (ns < 0 || ne <= ns) return null;
+    const t = fm.norm;
+    while (ns < ne && t[ns] === ' ') ns++;
+    while (ne > ns && t[ne - 1] === ' ') ne--;
+    if (ns >= ne) return null;
+    const text = t.slice(ns, ne);
+    return { text, before: t.slice(Math.max(0, ns - FRAME_CTX), ns), after: t.slice(ne, ne + FRAME_CTX),
+        nth: countBefore(t, text, ns), count: countAll(t, text), sum: fm.sum };
+}
+
+/** 原文区间 [start, end) 整个落在哪个前端卡围栏块的正文里（按原文扫，不跑正则）：块的下标，不在 = -1 */
+export function frontendFenceAt(raw, start, end) {
+    const fs = frontendFences(raw);
+    return fs.findIndex(f => start >= f.bodyStart && end <= f.bodyEnd);
+}
+
+/**
+ * 区间规整（第 6 条）：落在前端卡源码里的原文区间，两端不切开标签 / 实体。起点在标签里 → 挪到后面第一个可见字；在实体中间 → 挪到实体开头；
+ * 终点同理往前 / 挪到实体末尾。不在前端卡块里的区间原样返回。块里一个可见字都不在区间里 = null。
+ * @returns {[number, number]|null}
+ */
+export function snapToFrameText(raw, start, end) {
+    const r = String(raw ?? '');
+    const k = frontendFenceAt(r, start, end);
+    if (k < 0) return [start, end];
+    const f = frontendFences(r)[k];
+    const hv = htmlVisible(r.slice(f.bodyStart, f.bodyEnd));
+    if (!hv) return null;
+    let s = -1, e = -1;
+    for (let j = 0; j < hv.from.length; j++) {
+        const a = hv.from[j] + f.bodyStart, b = hv.to[j] + f.bodyStart;
+        if (s < 0 && b > start) s = a;                    // 第一个在起点之后（或包着起点）的字：从它的开头算（实体整段）
+        if (a < end) e = b;                               // 最后一个在终点之前开始的字：到它的末尾（实体整段）
+    }
+    if (s < 0 || e <= s) return null;
+    return [s, e];
 }
