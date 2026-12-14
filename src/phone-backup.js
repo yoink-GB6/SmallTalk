@@ -580,6 +580,8 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
                 if (n.notice && Array.isArray(n.notice.cards)) n.notice = { ...n.notice, cards: n.notice.cards.map(c => (isNonEmptyStr(c) ? mapCard(c) : c)) };
                 // 拍一拍（2026-12-09）：from / to 里的卡 id 同样换算（'me' 不动）
                 if (n.pat) n.pat = { ...n.pat, from: n.pat.from === 'me' ? 'me' : mapCard(n.pat.from), to: n.pat.to === 'me' ? 'me' : mapCard(n.pat.to) };
+                // 引用（2026-12-15）：quote.id 是消息 id（恢复时消息 id 不变，照用）；群里被引用的是谁（quote.from，卡 id）同样换算
+                if (n.quote && isNonEmptyStr(n.quote.from)) n.quote = { ...n.quote, from: mapCard(n.quote.from) };
                 if (n.sticker && st.idMap.has(n.sticker)) n.sticker = st.idMap.get(n.sticker);
                 if (n.image) {
                     const img = photoData.get(n.image);

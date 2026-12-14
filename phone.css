@@ -1433,14 +1433,18 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 :root[data-theme="mivida"] .ph-chat-day span, :root[data-theme="mivida"] .ph-bub-sys { border-radius: 0; font-family: var(--mv-font-mono); letter-spacing: .06em; }
 
 /* 气泡：对方 = 印样上的一格（上下 4px 片边 + 齿孔），我 = 半透明片基 + 一道细高光。内边距上下各让 3px 给片边（宽度不变） */
+/* 气泡的片边单独一个颜色（2026-12-15 用户要的）：白天用浅褐，和灯箱的米色、胶卷黄挨着不扎眼（原来直接用 --mv-film 的近黑，对比太强）；
+   夜里照旧是 --mv-film 的黑。聊天气泡和转账 / 外卖卡片的片边用它，机身等别处的片边不变 */
+:root[data-theme="mivida"] #phone { --mv-bub-film: #b39a7c; }
+@media (prefers-color-scheme: dark) { :root[data-theme="mivida"] #phone { --mv-bub-film: var(--mv-film); } }
 :root[data-theme="mivida"] .ph-bub { border-radius: 0; }
 :root[data-theme="mivida"] .ph-bub-row.them .ph-bub:not(.ph-bub-sticker) {
-  border-color: var(--mv-film); padding-top: 9px; padding-bottom: 7px;
+  border-color: var(--mv-bub-film); padding-top: 9px; padding-bottom: 7px;
   background:
     linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px 1px / 9px 2px repeat-x,
     linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 1px) / 9px 2px repeat-x,
-    linear-gradient(var(--mv-film) 0 0) top / 100% 4px no-repeat,
-    linear-gradient(var(--mv-film) 0 0) bottom / 100% 4px no-repeat,
+    linear-gradient(var(--mv-bub-film) 0 0) top / 100% 4px no-repeat,
+    linear-gradient(var(--mv-bub-film) 0 0) bottom / 100% 4px no-repeat,
     color-mix(in srgb, var(--bot-bg), var(--bg) 30%);   /* 底色和"我"的气泡同一个配法：掺三成页面底色，显得半透（2026-12-12 用户要的）；片边和齿孔不变 */
 }
 :root[data-theme="mivida"] .ph-bub-row.them .ph-bub:not(.ph-bub-sticker, .ph-bub-photobox) > .ph-bub-meta:not(.ph-bub-meta-sp) { bottom: calc(7px + 3px); }
@@ -1992,53 +1996,177 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ph-chat-pay .ph-chat-dlg-input { flex: 1; min-width: 0; margin: 0; }
 .ph-transfer-kin { font-size: 11px; opacity: .8; }
 
-.ph-transfer { width: 200px; max-width: 100%; border-radius: 12px; overflow: hidden; background: #fff; color: #999; text-align: left; }
-.ph-transfer-top { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: #f79c1f; color: #fff; }
+/* 转账 / 外卖卡片的配色（2026-12-15）：全部走 --pay-* 变量，不再写死颜色（以前是微信橙 + 白底，五套主题一个样）。
+   默认值在这里，用的都是各主题已有的 --accent / --panel / --text / --line …，所以浅色 / 深色靠主题变量自己切，不用 prefers-color-scheme。
+   五套主题各自的覆盖在「外卖卡片」那一段后面（「转账 / 外卖卡片的主题」）。
+   变量：--pay-radius 圆角；--pay-border 整张卡的边框简写；--pay-shadow 阴影；--pay-blur 背后模糊（señorita 用）；--pay-card-bg 卡底；
+   --pay-head-bg / --pay-head-fg / --pay-head-edge 转账上半（金额条）的底、字、下边线；--pay-ico 图标色；--pay-font / --pay-font-style / --pay-amt-weight / --pay-amt-case 金额的字体、斜体、粗细、大小写；
+   --pay-done-bg / --pay-done-fg 已领取的金额条；--pay-foot-fg 页脚小字；--pay-foot-line 外卖页脚上边线；--pay-items-fg 外卖物品名；--pay-price-fg 外卖金额；
+   --pay-pic-bg / --pay-pic-fg / --pay-pic-border 外卖左图的底、前景、边；--pay-take-fg 外卖「可领取」页脚字色；--pay-star 时间药丸里的小星星。 */
+:root {
+  --pay-radius: var(--radius-message);
+  --pay-border: var(--border-width) solid var(--line);
+  --pay-shadow: none;
+  --pay-blur: none;
+  --pay-card-bg: var(--panel);
+  --pay-head-bg: var(--accent);
+  --pay-head-fg: var(--accent-text);
+  --pay-head-edge: 0 solid transparent;
+  --pay-ico: currentColor;
+  --pay-font: inherit;
+  --pay-font-style: normal;
+  --pay-amt-weight: 600;
+  --pay-amt-case: none;
+  --pay-done-bg: color-mix(in srgb, var(--accent) 20%, var(--panel));
+  --pay-done-fg: var(--text);
+  --pay-foot-fg: var(--dim);
+  --pay-foot-line: color-mix(in srgb, var(--line) 80%, transparent);
+  --pay-items-fg: var(--text);
+  --pay-price-fg: var(--accent);
+  --pay-pic-bg: var(--panel-2);
+  --pay-pic-fg: var(--accent);
+  --pay-pic-border: 0 solid transparent;
+  --pay-take-fg: var(--accent);
+  --pay-star: var(--accent);
+}
+.ph-transfer { width: 200px; max-width: 100%; box-sizing: border-box; border: var(--pay-border); border-radius: var(--pay-radius); overflow: hidden; background: var(--pay-card-bg); color: var(--pay-foot-fg); text-align: left; box-shadow: var(--pay-shadow); -webkit-backdrop-filter: var(--pay-blur); backdrop-filter: var(--pay-blur); }
+.ph-transfer-top { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--pay-head-bg); color: var(--pay-head-fg); border-bottom: var(--pay-head-edge); }
 .ph-transfer-ico { flex: none; display: grid; place-items: center; width: 34px; height: 34px; }
+.ph-transfer-top .ph-transfer-ico { color: var(--pay-ico); }
 .ph-transfer-ico svg { width: 34px; height: 34px; }
 .ph-transfer-txt { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
-.ph-transfer-amt { font-size: 18px; font-weight: 600; letter-spacing: .3px; }
+.ph-transfer-amt { font-family: var(--pay-font); font-style: var(--pay-font-style); text-transform: var(--pay-amt-case); font-size: 18px; font-weight: var(--pay-amt-weight); letter-spacing: .3px; }
 .ph-transfer-note { font-size: 12px; opacity: .92; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ph-transfer-foot { padding: 4px 12px 5px; font-size: 11px; color: #999; }
+.ph-transfer-foot { padding: 4px 12px 5px; font-size: 11px; color: var(--pay-foot-fg); }
 .ph-transfer.takeable { cursor: pointer; }
-.ph-transfer.received .ph-transfer-top { background: #f9d9a6; }
-@media (prefers-color-scheme: dark) {
-  .ph-transfer { background: #2b2b2b; }
-  .ph-transfer-top { background: #c47a12; }
-  .ph-transfer.received .ph-transfer-top { background: #6b5636; color: #e4d6bf; }
-  .ph-transfer-foot { color: #8a8a8a; }
-}
+.ph-transfer.received .ph-transfer-top { background: var(--pay-done-bg); color: var(--pay-done-fg); }
 .ph-bub.ph-bub-sticker.ph-bub-transfer > .ph-bub-meta {
-  right: 10px !important; bottom: 4px !important; padding: 0 !important; background: none !important; color: #999 !important; font-size: 10px !important;
+  right: 10px !important; bottom: 4px !important; padding: 0 !important; background: none !important; color: var(--pay-foot-fg) !important; font-size: 10px !important;
 }
-.ph-bub.ph-bub-sticker.ph-bub-transfer > .ph-bub-meta .ph-bub-star { color: #f79c1f; }
-.ph-bub.ph-bub-flash.ph-bub-transfer { border-radius: 12px !important; }
+.ph-bub.ph-bub-sticker.ph-bub-transfer > .ph-bub-meta .ph-bub-star { color: var(--pay-star); }
+.ph-bub.ph-bub-flash.ph-bub-transfer { border-radius: var(--pay-radius) !important; }
 
 /* 外卖卡片（2026-12-03，chat-room.js takeoutCard）：和转账同款的小卡片，五套主题同一套样式。气泡同样带 .ph-bub-sticker（去框）+ .ph-bub-transfer（时间药丸挪到页脚右侧，
    上面那几条规则已经管了 meta 的位置 / 颜色 / 闪烁圆角），这里只管卡片本身。上半：左图（搜到的图 / 默认「狐偷吃外卖」图标）+ 右边物品、金额、备注；页脚：状态行。 */
-.ph-takeout { width: 224px; max-width: 100%; border-radius: 12px; overflow: hidden; background: #fff; color: #999; text-align: left; }
+.ph-takeout { width: 224px; max-width: 100%; box-sizing: border-box; border: var(--pay-border); border-radius: var(--pay-radius); overflow: hidden; background: var(--pay-card-bg); color: var(--pay-foot-fg); text-align: left; box-shadow: var(--pay-shadow); -webkit-backdrop-filter: var(--pay-blur); backdrop-filter: var(--pay-blur); }
 .ph-takeout-top { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px 8px; }
-.ph-takeout-pic { flex: none; display: grid; place-items: center; width: 58px; height: 58px; border-radius: 8px; overflow: hidden; background: #e3f4f2; color: #1f9e95; }
+.ph-takeout-pic { flex: none; display: grid; place-items: center; width: 58px; height: 58px; box-sizing: border-box; border: var(--pay-pic-border); border-radius: min(8px, var(--pay-radius)); overflow: hidden; background: var(--pay-pic-bg); color: var(--pay-pic-fg); }
 .ph-takeout-pic .ph-transfer-ico { width: 46px; height: 46px; }
 .ph-takeout-pic .ph-transfer-ico svg { width: 46px; height: 46px; }
 .ph-takeout-img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .ph-takeout-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; line-height: 1.3; }
-.ph-takeout-items { font-size: 14px; font-weight: 600; color: #222; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
-.ph-takeout-amt { font-size: 13px; color: #e8590c; }
+.ph-takeout-items { font-size: 14px; font-weight: 600; color: var(--pay-items-fg); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
+.ph-takeout-amt { font-size: 13px; color: var(--pay-price-fg); font-family: var(--pay-font); font-style: var(--pay-font-style); }
 .ph-takeout-note { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ph-takeout-foot { padding: 5px 44px 6px 12px; font-size: 11px; color: #999; border-top: 1px solid rgba(128, 128, 128, .18); }
+.ph-takeout-foot { padding: 5px 44px 6px 12px; font-size: 11px; color: var(--pay-foot-fg); border-top: var(--border-width) solid var(--pay-foot-line); }
 .ph-takeout.takeable { cursor: pointer; }
-.ph-takeout.takeable .ph-takeout-foot { color: #1f9e95; font-weight: 600; }
+.ph-takeout.takeable .ph-takeout-foot { color: var(--pay-take-fg); font-weight: 600; }
 .ph-takeout.received .ph-takeout-top { opacity: .6; }
-@media (prefers-color-scheme: dark) {
-  .ph-takeout { background: #2b2b2b; }
-  .ph-takeout-pic { background: #24413e; color: #5fd0c6; }
-  .ph-takeout-items { color: #eee; }
-  .ph-takeout-amt { color: #ff9a57; }
-  .ph-takeout-foot { color: #8a8a8a; }
-  .ph-takeout.takeable .ph-takeout-foot { color: #5fd0c6; }
-}
 .ph-takeout-cod { font-style: normal; font-size: 10px; line-height: 1; margin-left: 6px; padding: 2px 5px; border-radius: var(--radius-small); border: var(--border-width) solid currentColor; vertical-align: 1px; }
+
+/* 转账 / 外卖卡片的主题（2026-12-15）：每套主题只覆盖 --pay-* 变量 + 少量造型规则，颜色取各主题已有的变量（深色版跟着主题变量自己换，不单写）。
+   默认主题不用写：上面 :root 里的默认值就是它（强调色金额条 + 面板色卡底）。 */
+/* Princesse：象牙白 / 纯黑底上一张细线框的"票据"：方角、发丝线、金额用衬线标题字、不填色；我发的卡左边一道金线（同它的气泡），可领取的卡框线变金 */
+:root[data-theme="princesse"] {
+  --pay-radius: 0;
+  --pay-border: var(--border-width) solid var(--pr-strong-line);
+  --pay-head-bg: transparent;
+  --pay-head-fg: var(--text);
+  --pay-head-edge: var(--border-width) solid var(--line);
+  --pay-ico: var(--pr-gold);
+  --pay-font: var(--pr-font-heading);
+  --pay-amt-weight: 400;
+  --pay-done-bg: transparent;
+  --pay-done-fg: var(--dim);
+  --pay-foot-line: var(--line);
+  --pay-price-fg: var(--text);
+  --pay-pic-bg: transparent;
+  --pay-pic-fg: var(--pr-gold);
+  --pay-pic-border: var(--border-width) solid var(--line);
+  --pay-take-fg: var(--text);
+  --pay-star: var(--pr-gold);
+}
+:root[data-theme="princesse"] .ph-bub-row.me :is(.ph-transfer, .ph-takeout) { box-shadow: inset 2px 0 0 var(--pr-gold); }
+:root[data-theme="princesse"] :is(.ph-transfer, .ph-takeout).takeable { border-color: var(--pr-gold); }
+:root[data-theme="princesse"] .ph-transfer-amt { letter-spacing: .06em; }
+:root[data-theme="princesse"] :is(.ph-transfer-foot, .ph-takeout-foot) { letter-spacing: .08em; }
+/* mi vida：一截胶片。卡的上下各一条深色片边带齿孔（画在边框那一圈里，同它「对方」的气泡），金额条是旧胶卷盒的黄 / 暗房的安全灯红，金额用等宽字像数码日期；
+   外卖的图像一张洗出来的相纸（白边 + 细线） */
+:root[data-theme="mivida"] {
+  --pay-radius: 0;
+  --pay-head-bg: var(--mv-fill);
+  --pay-head-fg: var(--mv-on-fill);
+  --pay-head-edge: var(--border-width) solid var(--mv-fill-edge);
+  --pay-font: var(--mv-font-mono);
+  --pay-amt-weight: 700;
+  --pay-done-bg: color-mix(in srgb, var(--mv-fill) 30%, var(--panel));
+  --pay-foot-line: var(--line);
+  --pay-price-fg: var(--mv-date);
+  --pay-pic-bg: var(--mv-paper-img);
+  --pay-pic-fg: var(--accent);
+  --pay-pic-border: var(--mv-paper-w) solid var(--mv-paper);
+  --pay-star: var(--mv-date);
+}
+:root[data-theme="mivida"] :is(.ph-transfer, .ph-takeout) {
+  /* 片边和聊天气泡用同一个颜色 --mv-bub-film（白天浅褐、夜里黑；2026-12-15 用户定的，和气泡统一） */
+  border: solid transparent; border-width: 6px 1px; border-left-color: var(--mv-bub-film); border-right-color: var(--mv-bub-film);
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px 2px / 9px 2px repeat-x,
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 4px) / 9px 2px repeat-x,
+    linear-gradient(var(--mv-bub-film) 0 0) top / 100% 6px no-repeat,
+    linear-gradient(var(--mv-bub-film) 0 0) bottom / 100% 6px no-repeat,
+    var(--panel);
+  background-origin: border-box;
+}
+:root[data-theme="mivida"] :is(.ph-transfer-foot, .ph-takeout-foot) { font-family: var(--mv-font-mono); font-size: 10.5px; }
+:root[data-theme="mivida"] .ph-takeout-pic { box-shadow: 0 0 0 1px var(--mv-paper-edge); }
+:root[data-theme="mivida"] .ph-takeout.takeable .ph-takeout-foot { color: var(--mv-date); }
+/* señorita：冷色磨砂玻璃（同它的整页玻璃：--se-glass-blur / --se-glass-edge），金额条只是玻璃上深一点的一层，金额用窄体斜字（同它的名字），玫红只给图标和「可领取」 */
+:root[data-theme="senorita"] {
+  --pay-card-bg: color-mix(in srgb, var(--panel) 84%, transparent);
+  --pay-border: var(--border-width) solid color-mix(in srgb, var(--text) 14%, transparent);
+  --pay-shadow: var(--se-glass-edge), 0 6px 16px rgb(15 23 38 / .1);
+  --pay-blur: var(--se-glass-blur);
+  --pay-head-bg: color-mix(in srgb, var(--text) 8%, transparent);
+  --pay-head-fg: var(--text);
+  --pay-head-edge: var(--border-width) solid color-mix(in srgb, var(--text) 12%, transparent);
+  --pay-ico: var(--accent);
+  --pay-font: var(--se-font-head);
+  --pay-font-style: italic;
+  --pay-amt-weight: 700;
+  --pay-done-bg: color-mix(in srgb, var(--text) 3%, transparent);
+  --pay-done-fg: var(--dim);
+  --pay-foot-fg: var(--dim);
+  --pay-foot-line: color-mix(in srgb, var(--text) 12%, transparent);
+  --pay-price-fg: var(--accent);
+  --pay-pic-bg: color-mix(in srgb, var(--text) 7%, transparent);
+  --pay-pic-border: var(--border-width) solid color-mix(in srgb, var(--text) 12%, transparent);
+  --pay-star: var(--accent);
+}
+:root[data-theme="senorita"] .ph-takeout-pic { border-radius: var(--radius-small); }
+:root[data-theme="senorita"] :is(.ph-transfer-foot, .ph-takeout-foot) { font-family: var(--se-font-mono); letter-spacing: .04em; }
+/* bubble gum：游戏机里的物品栏卡片：方角 + 2px 紫灰描边 + 一格硬阴影（同它的按钮），金额条是实心霓虹紫（深色里紫底深字），金额用等宽粗体；
+   已领取的金额条换成电光蓝的淡底，外卖金额用泡泡糖粉、可领取用电光蓝 */
+:root[data-theme="bubblegum"] {
+  --pay-radius: 0;
+  --pay-border: 2px solid var(--gum-btn-edge);
+  --pay-shadow: 3px 3px 0 var(--gum-shadow);
+  --pay-head-bg: var(--gum-fill);
+  --pay-head-fg: var(--gum-on-fill);
+  --pay-head-edge: 2px solid var(--gum-fill-edge);
+  --pay-font: var(--gum-font-mono);
+  --pay-amt-weight: 700;
+  --pay-done-bg: color-mix(in srgb, var(--gum-cyan) 20%, var(--panel));
+  --pay-foot-line: var(--gum-btn-edge);
+  --pay-price-fg: var(--gum-pink-text);
+  --pay-pic-bg: var(--panel-2);
+  --pay-pic-fg: var(--gum-cyan-text);
+  --pay-pic-border: 2px solid var(--gum-btn-edge);
+  --pay-take-fg: var(--gum-cyan-text);
+  --pay-star: var(--gum-pink);
+}
+:root[data-theme="bubblegum"] :is(.ph-transfer-foot, .ph-takeout-foot) { font-family: var(--gum-font-mono); font-size: 10.5px; }
+:root[data-theme="bubblegum"] .ph-takeout-pic { border-radius: 0; }
 
 /* 外卖下单表单（2026-12-03，chat-room.js askTakeout）。2026-12-12 起物品是【一个表格框】：表头「购买物品 / 单价 / 个数」只出现一次，每行三格，
    格子里的输入框去掉自己的框、铺满整格（框线由表格画，看着像一张表）；没有「＋」、没有合计。回车加行 / 跳格见 askTakeout。
@@ -2219,3 +2347,56 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .ep-vault { align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 /* 手写体欢迎页「Hyvä juttu.」已挪到启动遮盖上（style.css 开头 + index.html 的内联脚本），解锁之后不再有过渡页 */
 /* ═══ 保险箱段结束 ═══ */
+
+/* ═══ 引用消息（2026-12-15，chat-room.js「引用消息」一节、src/phone-quote.js） ═══
+   气泡里正文上方的引用块 .ph-quote、输入框上方的引用条 .ph-chat-quotebar、触屏左滑引用时气泡的跟手 / 弹回。
+   只用现成的变量（--accent / --text / --dim / --radius-control），五套主题下不写死颜色；关闭按钮是现成的 .ph-chat-icobtn。 */
+.ph-bub { touch-action: pan-y; }   /* 横向手势归我们（左滑引用），纵向照常滚动 */
+.ph-bub.ph-bub-pulling { transition: none; }
+.ph-bub.ph-bub-release { transition: transform .18s ease-out; }
+.ph-bub.ph-bub-armed { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }   /* 拖过阈值：松手就会引用 */
+.ph-quote { display: block; margin: 0 0 4px; padding: 3px 7px; min-width: 0; box-sizing: border-box; overflow: hidden; cursor: pointer;
+  border-left: 3px solid var(--accent); border-radius: calc(var(--radius-control) * .6);
+  background: color-mix(in srgb, var(--text) 7%, transparent); font-size: 12px; line-height: 1.35; }
+.ph-quote-name { display: block; font-weight: 600; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ph-quote-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; white-space: normal; overflow-wrap: anywhere; color: var(--dim); }
+.ph-chat-quotebar { display: flex; align-items: center; gap: 6px; margin: 0 2px 6px; padding: 4px 4px 4px 8px; min-width: 0;
+  border-left: 3px solid var(--accent); border-radius: calc(var(--radius-control) * .6); background: color-mix(in srgb, var(--text) 7%, transparent); font-size: 12px; line-height: 1.35; }
+.ph-chat-quotebar[hidden] { display: none; }
+.ph-chat-quotebody { flex: 1; min-width: 0; }
+.ph-chat-quotebar .ph-quote-text.ph-quote-line { -webkit-line-clamp: 1; line-clamp: 1; }
+#phone .ph-chat-quotebar button.ph-chat-icobtn { width: 28px; height: 28px; font-size: 18px; line-height: 1; }
+/* ═══ 引用消息段结束 ═══ */
+
+/* ═══ 连排的文字气泡（2026-12-15）═══
+   同一个人紧挨着的两个普通文字气泡（chat-room.js markStacks：下面那行 .ph-stk-up、上面那行 .ph-stk-dn）像一摞：竖向间距为 0，
+   相邻的两条边框重合成一条（下面的往上叠一个边框宽），相接处的角变直。表情 / 图片 / 转账 / 外卖不参与（它们不带 .ph-stk-*）。
+   放在文件最后：要压过各主题段里按位置 / 主题改圆角、底色的规则。 */
+.ph-bub-row.ph-stk-up { margin-top: calc(-6px - var(--border-width)); }   /* 6px = .ph-chat-msgs 的 gap；盖住 .cont 的 -4px */
+/* 一摞里的行高要等于气泡高：头像（32px）/ 头像占位在行里撑高会让接缝处多出空隙，把它们在行高里的占位清掉（头像照常画，只是不再撑高行） */
+.ph-bub-row:is(.ph-stk-up, .ph-stk-dn) > :not(.ph-bub) { margin-bottom: -32px; }
+:root .ph-bub-row.ph-stk-up > .ph-bub { border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
+:root .ph-bub-row.ph-stk-dn > .ph-bub { border-bottom-left-radius: 0 !important; border-bottom-right-radius: 0 !important; }
+/* mi vida：对方是胶片，上下各 4px 片边 + 齿孔。一摞里只留一条片边（上面那格的下片边），下面那格去掉自己的上片边和上排齿孔、内边距跟着少 4px */
+:root[data-theme="mivida"] .ph-bub-row.them.ph-stk-up .ph-bub:not(.ph-bub-sticker) {
+  padding-top: 5px;
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 1px) / 9px 2px repeat-x,
+    linear-gradient(var(--mv-bub-film) 0 0) bottom / 100% 4px no-repeat,
+    color-mix(in srgb, var(--bot-bg), var(--bg) 30%);
+}
+/* mi vida：我 = 片基。顶上那道高光（inset 0 1px）在相接处会画成第二条线，去掉 */
+:root[data-theme="mivida"] .ph-bub-row.me.ph-stk-up .ph-bub:not(.ph-bub-sticker) { box-shadow: none; }
+/* bubble gum：我 = 外 1px 紫线 + 内隔 2px 一道淡紫线（inset 阴影画的）。相接处只留外面那条边框：相接的那一侧不画里面那道线 */
+:root[data-theme="bubblegum"] .ph-bub-row.me.ph-stk-up .ph-bub:not(.ph-bub-sticker) {
+  box-shadow: inset 2px 0 0 0 var(--user-bg), inset -2px 0 0 0 var(--user-bg), inset 0 -2px 0 0 var(--user-bg),
+              inset 3px 0 0 0 var(--gum-me-inner), inset -3px 0 0 0 var(--gum-me-inner), inset 0 -3px 0 0 var(--gum-me-inner);
+}
+:root[data-theme="bubblegum"] .ph-bub-row.me.ph-stk-dn .ph-bub:not(.ph-bub-sticker) {
+  box-shadow: inset 2px 0 0 0 var(--user-bg), inset -2px 0 0 0 var(--user-bg), inset 0 2px 0 0 var(--user-bg),
+              inset 3px 0 0 0 var(--gum-me-inner), inset -3px 0 0 0 var(--gum-me-inner), inset 0 3px 0 0 var(--gum-me-inner);
+}
+:root[data-theme="bubblegum"] .ph-bub-row.me.ph-stk-up.ph-stk-dn .ph-bub:not(.ph-bub-sticker) {
+  box-shadow: inset 2px 0 0 0 var(--user-bg), inset -2px 0 0 0 var(--user-bg), inset 3px 0 0 0 var(--gum-me-inner), inset -3px 0 0 0 var(--gum-me-inner);
+}
+/* ═══ 连排的文字气泡段结束 ═══ */

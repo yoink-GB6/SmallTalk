@@ -48,6 +48,7 @@ import { effectiveWiSettings } from '../../worldinfo.js';
 import { entriesForCard } from '../../books.js';
 import { buildPhonePrompt, fixedRules } from '../../phone-prompt.js';
 import { splitReply } from '../../phone-reply.js';
+import { attachQuotes } from '../../phone-quote.js';
 import { cleanKinCard, kinPayNote } from '../../phone-transfer.js';
 import { normalizePat, patReplyNote } from '../../phone-pat.js';
 import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
@@ -523,7 +524,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         stickers = ctx.args.stickers; maxBubbles = g ? groupMaxBubbles(ctx.args.preset.maxBubbles) : ctx.args.preset.maxBubbles; charName = g ? '' : ctx.args.cards[0].name ?? '';
         const prompt = buildPhonePrompt(ctx.args);
         // 群聊：切气泡时按「名字：」认说话人（members），认不出的规则见 phone-reply.js splitReply
-        const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage, ...(ctx.args.webSources ? { webSources: ctx.args.webSources } : {}),
+        // quote：回复里的 [引用:…] 恒认，不看「引用消息」规则开关（开关只管第一条 system 里拼不拼 QUOTE_RULE；phone-quote.js；平时 / 重新生成 / 自动请求一样认——它只改显示，不花钱、不改别的状态）
+        const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage, quote: true, ...(ctx.args.webSources ? { webSources: ctx.args.webSources } : {}),
             // 群：认说话人时也认【以前在过这个群】的人（2026-12-03：演绎里刚被拉回来的人这批里就会说话；没被拉回来的，它的行在下面丢掉）。现成员在前（兜底归属只落在现成员上）
             ...(g ? { members: [...g.members.map(m => ({ id: m.id, label: m.label })), ...formerMembers(session).filter(id => g.labels.has(id)).map(id => ({ id, label: g.labels.get(id) }))],
                 lastSpeaker: ctx.lastSpeaker, userName: ctx.args.persona.name } : {}) };
@@ -566,6 +568,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
             : [];
         // 日历的标记：功能开着才认、才存（关着时 / 自动请求里 splitReply 已经把标记行去掉了，这里直接丢）。认不出的整条丢掉
         const calendarMarks = ctx.appoint ? split.appointments.map(b => parseCalendarMark(b, ctx.args.now)).filter(Boolean) : [];
+        // 引用：回复里 [引用:片段] 认出的，在【这次回复之前】的消息里找原消息（重新生成时不算要被换掉的那批）；找不到静默当普通消息（phone-quote.js attachQuotes）
+        attachQuotes(bubbles, withoutMessageIds(session, replaceIds).messages);
         await resolveWebImages(bubbles, phoneGen.abort.signal);   // [图片:关键词] 的行：搜图，把结果记进气泡（没有这种行 = 什么都不做）
         // 换头像的标记：只在平时的请求里、而且这次真的要写下气泡时才执行（一次回复只认第一个）
         const avatar = !auto && bubbles.length && presetRuleOn(preset, 'avatar') ? await resolveAvatar(pickAvatarAction(split.avatar, { webImage: ctx.args.webImage, ...(ctx.args.webSources ? { sources: ctx.args.webSources } : {}) }), session, phoneGen.abort.signal) : null;

@@ -56,6 +56,7 @@ import { openAssembly } from './chat-assembly.js';
 import { phoneNavChanged } from '../phone.js';   // 后退键：看大图开 / 关时让手机重算层（循环依赖：只在函数体里调用）
 import { fileToPhoneImage } from '../pick-image.js';
 import { MAX_PHOTOS_PER_SEND } from '../../../phone-photo.js';
+import { normalizeQuote, quoteOf } from '../../../phone-quote.js';   // 引用消息（2026-12-15）
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
@@ -78,6 +79,8 @@ const notices = new Map();
 const drafts = new Map();
 /** 选好了、还没发出去的图片（按会话分开，只在内存里）：{dataUrl, w, h}[]，按选择顺序，最多 MAX_PHOTOS_PER_SEND 张 */
 const pendingPhotos = new Map();
+/** 选好了、还没发出去的引用（只在内存里，一次只有一个）：{sid: 会话 id, q: {id, role, from?, text}}。换会话 / 离开会话清掉；发出带文字的消息后清掉 */
+let quoteDraft = null;
 /** 每个会话最近一次发送时的提示（比如「这个接口不能看图」）：画在输入框上面、手机壳里，点 × 关；下一次发送 / 重试时换掉。和失败提示（notices）分开：这不是错误 */
 const hints = new Map();
 /** 点了发送、到 startReply 把请求发出去之前的这一小段（要等用户消息落盘）：再点一次 / 再按 Enter 都不处理。
@@ -162,7 +165,8 @@ export function buildRoom(c) {
     el.hint = h('div', { class: 'ph-chat-notice ph-chat-hintbar', 'data-fk': 'chat-hint', role: 'status', hidden: true });
     el.why = h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-blocked', hidden: true });
     // 这个会话的回复在排队（2026-12-03）：一行小字，不 toast
-    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.attach, el.row, el.more, el.stickers);   // 面板（更多 / 表情页）在输入行下面，像键盘区
+    el.quote = h('div', { class: 'ph-chat-quotebar', 'data-fk': 'quote-bar', hidden: true });   // 引用条：输入框上面（startQuote 填、paintQuote 画）
+    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.quote, el.attach, el.row, el.more, el.stickers);   // 面板（更多 / 表情页）在输入行下面，像键盘区
     // 看大图的查看层：盖在聊天画面上（在手机壳里面），点一下或 Esc 关
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';   // 搜来的图是网上的地址：同样不带来源页、不带 cookie（本机的 data URL 不受影响）
@@ -221,6 +225,7 @@ export async function openRoom(id, { focus = null } = {}) {
     const why = await sessionLocked(s);
     if (n !== opening) return true;
     if (sid && sid !== id) roomLeft();
+    if (quoteDraft && quoteDraft.sid !== id) quoteDraft = null;
     sid = id;
     closeMore();
     locked = why;
@@ -247,6 +252,7 @@ function header(s) {
 export function roomLeft() {
     paceCancel({ redraw: false }); paceSeen = null;
     sid = null;
+    if (quoteDraft) { quoteDraft = null; paintQuote(); }   // 选好没发的引用：离开会话就清掉（只在内存里）
     clearTimeout(takeoutTimer); takeoutTimer = 0;   // 外卖到点重画的定时器（scheduleTakeoutTick）：离开会话就清掉
     focusNext = null;
     closeMore();
@@ -529,12 +535,16 @@ function bubbleRow(m, i, s, mine, pos) {
         'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
         ...(groupOn && !me ? { 'data-from': fromOf(s, m) } : {}),
     }, node, meta);
+    // 引用（PhoneMessage.quote，phone-quote.js）：文字气泡正文上方一小块；名字现算（不存），点它滚到原消息。表情 / 图片 / 转账 / 外卖气泡不画（用户只会挂在文字气泡上，角色那边 splitReply 也只挂文字）
+    const qt = !sticker && !photo ? normalizeQuote(m.quote) : null;
+    if (qt) bub.insertBefore(quoteBlock(qt, s), node);
     // 文字气泡：真正的时间 meta 绝对定位在右下角；同时在文字后面放一个看不见的「占位」（宽度和 meta 一样，靠 data-t 里的字撑开）。
     // 为什么不用 float：时间原来是 float:right 放在文字后面，气泡宽度（shrink-to-fit）取决于浏览器怎么算「文字后面跟着一个浮动」的最大宽度；
     // 有的 WebView 不把它算进去，结果一个字的气泡只有一个字宽，时间被挤成 00: / 15 两行。占位是普通行内元素，任何引擎都老老实实算进宽度，
     // 短气泡 = 一行（字 + 时间），长气泡 = 占位跟在最后一个字后面，放不下就整个落到下一行，真时间始终贴着右下角
     if (!sticker && !photo) bub.append(h('span', { class: `ph-bub-meta ph-bub-meta-sp${fav ? ' has-star' : ''}`, 'aria-hidden': 'true', 'data-t': clockText(m.at) }));
     onLongPress(bub, at => bubbleMenu(m.id, at));
+    attachQuoteSwipe(bub, m.id);
     if (groupOn && !me) {
         // 群聊：头像用这个成员的（私聊里的聊天头像 > 卡头像），一组里只有第一个气泡左边带头像（和私聊一样），不写名字
         const who = fromOf(s, m), nm = speakerName(s, m.from);
@@ -609,8 +619,34 @@ async function render({ bottom } = {}) {
     else if (stick) toBottom();
 }
 
+/**
+ * 连着的文字气泡「一摞」（2026-12-15）：同一个人紧挨着的两个普通文字气泡，上下只留一条分割边框（样式在 phone.css「连排的文字气泡」）。
+ * 给下面那一行加 ph-stk-up（和上一行连着）、上面那一行加 ph-stk-dn（和下一行连着）。
+ * 为什么在 JS 里算：生成中的气泡在 .ph-chat-live（display: contents）里，和已存的行在 DOM 里不是兄弟，CSS 的相邻选择器接不上；
+ * 「普通文字」= 不是表情 / 图片 / 转账 / 外卖（图片类气泡没有框）、不是「正在输入」。「.cont」已经保证同一个说话人、同一天；
+ * 中间隔了日期条 / 通知条 / 隐藏的失败图片行就不是相邻，不连。每次画完（render 和 paintLive）整体重算一遍，不留状态。
+ */
+function markStacks() {
+    const seq = [...el.msgs.children].flatMap(c => (c === el.live ? [...c.children] : [c]));
+    const plain = r => r.classList.contains('ph-bub-row') && !r.classList.contains('ph-img-fail') && (() => {
+        const b = r.querySelector(':scope > .ph-bub');
+        return !!b && !b.matches('.ph-bub-sticker, .ph-bub-photobox, .ph-bub-typing') && !b.querySelector('img');
+    })();
+    let prev = null;
+    for (const r of seq) {
+        r.classList?.remove('ph-stk-up', 'ph-stk-dn');
+        const ok = plain(r);
+        if (ok && prev && r.classList.contains('cont')) { r.classList.add('ph-stk-up'); prev.classList.add('ph-stk-dn'); }
+        prev = ok ? r : null;
+    }
+}
+
 /** 生成中的那几个气泡 + 「正在输入」（只在开着的正是生成中的那个会话时画） */
 function paintLive() {
+    paintLiveRows();
+    markStacks();
+}
+function paintLiveRows() {
     if (!live || live.sessionId !== sid) {
         const stick0 = nearBottom();
         el.live.replaceChildren(...paceTypingRows(sessionNow()));
@@ -683,6 +719,7 @@ function paintCompose() {
             el.why.textContent = blocked || '';
         }
     }
+    paintQuote();
     for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout]) b.disabled = !!blocked;
     if (blocked || locked) closeMore();
     el.send.disabled = !!blocked || (!locked && !!modelBlock());
@@ -747,7 +784,10 @@ async function sendAndReply() {
     closeMore();
     try {
         // 一行一个气泡；整行的「[表情:名字]」发成表情气泡；选了图片就在文字前面按顺序各加一个图片气泡（数据层，图和气泡一个事务）
-        if (text.trim() || photos.length) await sendUserText(id, text, photos.length ? { photos } : {});
+        // 引用：必须有正文文字才带（挂在文字气泡上，图片气泡不带）；没打字 = 引用条留着、和以前的空发一样。发成功才清（写失败时文字和引用一起还给用户）
+        const quote = text.trim() && quoteDraft?.sid === id ? quoteDraft.q : null;
+        if (text.trim() || photos.length) await sendUserText(id, text, { ...(photos.length ? { photos } : {}), ...(quote ? { quote } : {}) });
+        if (quote && quoteDraft?.q === quote) { quoteDraft = null; paintQuote(); }
     } catch (e) {
         if (sid === id && !el.ta.value) { el.ta.value = text; drafts.set(id, text); fitInput(); }   // 没写成：字和图都还给输入框
         if (photos.length && !pendingPhotos.has(id)) { pendingPhotos.set(id, photos); if (sid === id) paintAttach(); }
@@ -1531,6 +1571,95 @@ async function run(fn, done) {
     catch (e) { toast(e?.message ?? String(e), 'error'); return undefined; }
 }
 
+// ───────────────────────────── 引用消息（2026-12-15，phone-quote.js） ─────────────────────────────
+// 用户引用：触屏把气泡往左滑过阈值松手、或长按 / 右键菜单里的「引用」，都走 startQuote：记在内存里的 quoteDraft，输入框上方出引用条（quote-bar），输入框拿焦点。
+//   发送（sendAndReply）时挂在这次的文字气泡上；换会话 / 离开会话清掉。角色那边的引用在 phone-reply.js / phone-gen.js。
+// 显示：气泡里的 .ph-quote 和引用条里的名字都按【现在】的名字现算（存的只有 role / from 和当时的文字快照）；点气泡里的引用块 = 滚到原消息闪一下（找不到就什么都不做）。
+
+/** 引用里那个人的名字：我 = 手机个人资料里的网名（没有就「我」）；对方 = 私聊的备注 / 卡名，群里按成员的卡名（卡删了 = 已删除的角色） */
+function quoteName(q, s) {
+    if (q.role === 'user') return phoneMem.record?.profile?.name || '我';
+    return groupOn ? speakerName(s, q.from) : nameNow(s);
+}
+
+/** 气泡里正文上方的引用块 */
+function quoteBlock(q, s) {
+    return h('div', { class: 'ph-quote', 'data-fk': 'bub-quote', 'data-qid': q.id, role: 'button', tabindex: 0, title: '点一下回到原消息',
+        onclick: e => { e.stopPropagation(); jumpToQuoted(q.id); },
+        onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); jumpToQuoted(q.id); } } },
+        h('span', { class: 'ph-quote-name' }, quoteName(q, s)), h('span', { class: 'ph-quote-text' }, q.text));
+}
+
+/** 点引用块：原消息还在 = 滚到中间闪一下（和从收藏页跳进来同一个动作 flashBubble）；不在了 / 还没画出来 = 什么都不做 */
+function jumpToQuoted(mid) {
+    const i = indexOf(mid);
+    if (i >= 0) flashBubble(i);
+}
+
+/** 输入框上方的引用条：一行名字、一行截断的原文、右边一个关闭。没有引用 / 不是这个会话 / 发不了消息 = 藏起来 */
+function paintQuote() {
+    if (!el.quote) return;
+    const q = quoteDraft && quoteDraft.sid === sid && !locked ? quoteDraft.q : null;
+    el.quote.hidden = !q;
+    if (!q) { el.quote.replaceChildren(); return; }
+    el.quote.replaceChildren(
+        h('div', { class: 'ph-chat-quotebody' }, h('span', { class: 'ph-quote-name', 'data-fk': 'quote-name' }, quoteName(q, sessionNow())), h('span', { class: 'ph-quote-text ph-quote-line', 'data-fk': 'quote-text' }, q.text)),
+        h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'quote-cancel', 'aria-label': '不引用了', title: '不引用了', onclick: () => { quoteDraft = null; paintQuote(); } }, '×'));
+}
+
+/** 选中一条消息引用：记下来、画引用条、输入框拿焦点。系统行 / 发不了消息的不引用 */
+function startQuote(mid) {
+    if (!sid || locked || phoneWriteBlocked()) return;
+    const i = indexOf(mid);
+    const q = i >= 0 ? quoteOf(sessionNow().messages[i]) : null;
+    if (!q) return;
+    quoteDraft = { sid, q };
+    paintQuote();
+    if (!el.ta.disabled) el.ta.focus({ preventScroll: true });
+}
+
+/**
+ * 触屏左滑引用：把气泡往左拖，拖过 QUOTE_SWIPE_PX 松手 = 引用它，气泡跟手移动、松手弹回。
+ * 判定同 card-swipe.js：动了 8px 才判断方向，横向（向左）≥ 纵向的 2 倍才算滑动并捕获手指；否则让给浏览器纵向滚动（CSS .ph-bub 是 touch-action: pan-y，不挡滚动）。
+ * 只认触屏（鼠标 / 笔走菜单）；和长按菜单不打架：onLongPress 在手指动超过 10px 时自己取消计时；松手那一下的 click（点图片看大图、点转账卡）在捕获阶段吞掉。
+ */
+const QUOTE_SWIPE_START = 8, QUOTE_SWIPE_RATIO = 2, QUOTE_SWIPE_PX = 56, QUOTE_SWIPE_MAX = 84;
+function attachQuoteSwipe(bub, mid) {
+    let g = null;   // {id, x0, y0, mode: ''|'swipe'|'scroll', x}
+    let eatUntil = 0;
+    bub.addEventListener('pointerdown', e => {
+        if (e.pointerType !== 'touch' || !e.isPrimary) return;
+        g = { id: e.pointerId, x0: e.clientX, y0: e.clientY, mode: '', x: 0 };
+    });
+    bub.addEventListener('pointermove', e => {
+        if (!g || e.pointerId !== g.id) return;
+        const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+        if (!g.mode) {
+            if (Math.abs(dx) < QUOTE_SWIPE_START && Math.abs(dy) < QUOTE_SWIPE_START) return;
+            if (dx < 0 && -dx >= QUOTE_SWIPE_RATIO * Math.abs(dy)) { g.mode = 'swipe'; bub.classList.add('ph-bub-pulling'); try { bub.setPointerCapture(e.pointerId); } catch { /* 捕获不了也能滑 */ } }
+            else { g.mode = 'scroll'; return; }
+        }
+        if (g.mode !== 'swipe') return;
+        g.x = Math.max(-QUOTE_SWIPE_MAX, Math.min(0, dx));
+        bub.style.transform = g.x ? `translateX(${g.x}px)` : '';
+        bub.classList.toggle('ph-bub-armed', -g.x >= QUOTE_SWIPE_PX);
+    });
+    const finish = e => {
+        if (!g || e.pointerId !== g.id) return;
+        const was = g; g = null;
+        if (was.mode !== 'swipe') return;
+        eatUntil = performance.now() + 400;
+        bub.classList.remove('ph-bub-pulling', 'ph-bub-armed');
+        bub.classList.add('ph-bub-release');   // 弹回去带一点动画
+        bub.style.transform = '';
+        setTimeout(() => bub.classList.remove('ph-bub-release'), 220);
+        if (e.type === 'pointerup' && -was.x >= QUOTE_SWIPE_PX) startQuote(mid);
+    };
+    bub.addEventListener('pointerup', finish);
+    bub.addEventListener('pointercancel', finish);
+    bub.addEventListener('click', e => { if (performance.now() < eatUntil) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+}
+
 function bubbleMenu(mid, at) {
     const s = sessionNow();
     const i = indexOf(mid);
@@ -1544,6 +1673,8 @@ function bubbleMenu(mid, at) {
     const photo = !!m.image;
     const noText = photo || !!m.webimg;   // 搜来的图（webimg）同样没有复制 / 编辑：原文只是「[图片:关键词]」
     popupMenu(at, [
+        // 引用（2026-12-15，phone-quote.js）：和触屏左滑同一个入口 startQuote；系统行（群通知、扣款、拍一拍）本来就没有菜单。卡删了 / 只读时不能发消息，置灰
+        { label: '引用', fk: 'msg-quote', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能发消息' : ''), onclick: () => { if (gone() >= 0) startQuote(mid); } },
         noText ? null : { label: '复制', fk: 'bub-copy', onclick: async () => toast((await copyText(m.content)) ? '已复制' : '复制失败', '') },
         noText ? null : { label: '编辑', fk: 'bub-edit', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能编辑' : ''),
             onclick: async () => {

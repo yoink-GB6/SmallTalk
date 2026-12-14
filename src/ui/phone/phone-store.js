@@ -47,6 +47,7 @@ import { presetBody, cleanPresetName, uniquePresetName, presetFile, presetFileNa
 import { userParts } from '../../phone-reply.js';
 import { parseTransfer, markLatestReceived, cleanReceived } from '../../phone-transfer.js';
 import { parseTakeout, takeoutDelivered, markEarliestTakeoutReceived } from '../../phone-takeout.js';
+import { normalizeQuote } from '../../phone-quote.js';
 import { cleanStickerUrl } from '../../phone-data.js';
 import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
@@ -676,11 +677,15 @@ function withPatSuffix(s, sfx) {
  * @param {{photos?: {dataUrl: string, w?: number, h?: number}[], photo?: {dataUrl: string, w?: number, h?: number}}} [o]
  * @returns {Promise<Object>} 写完的会话
  */
-export async function sendUserText(id, text, { photos, photo, payBy } = {}) {
+export async function sendUserText(id, text, { photos, photo, payBy, quote } = {}) {
+    // quote（2026-12-15，phone-quote.js）：引用的那条消息 {id, role, from?, text}。只挂在这次发出的【第一个普通文字气泡】上（表情 / 转账 / 外卖 / 图片气泡不带）；
+    //   没有文字气泡（只发了图 / 表情）= 不带。形状不对（normalizeQuote）= 当没引用
     // payBy（2026-12-09，亲属卡）：用了谁的亲属卡（卡主的卡 id）。只记在这次写进去的转账气泡上（转账弹框发的就是一行转账），别的气泡不带
     await requireUnlocked(id);
     let parts = userParts(text, phoneMem.record?.stickers ?? []);
     if (typeof payBy === 'string' && payBy) parts = parts.map(p => (!p.sticker && !p.image && parseTransfer(p.content) ? { ...p, payBy } : p));
+    const qt = normalizeQuote(quote);
+    if (qt) { const k = parts.findIndex(p => !p.sticker && !p.image && !parseTransfer(p.content) && !parseTakeout(p.content)); if (k >= 0) parts = parts.map((p, i) => (i === k ? { ...p, quote: qt } : p)); }
     const list = Array.isArray(photos) ? photos : photo ? [photo] : [];
     if (list.length > MAX_PHOTOS_PER_SEND) throw new Error(`一次最多发 ${MAX_PHOTOS_PER_SEND} 张图片`);
     const imgs = list.map(x => normalizeImage({ id: uid(), dataUrl: x?.dataUrl, w: x?.w, h: x?.h }));

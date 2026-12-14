@@ -3209,6 +3209,7 @@ export {};
 //
 // ■ F4. 拍一拍（2026-12-09，彩蛋；纯函数在 phone-pat.js）
 //   PhoneMessage.pat?       {from: 'me'|卡id, to: 'me'|卡id, suffix?: string}，恰好一边是 'me'；只在 role 'system' 上认，坏了 = 普通灰字。content = 写入那一刻的显示文字（给旧页面）。
+//   PhoneMessage.quote?     {id: string, role: 'user'|'assistant', from?: string, text: string}（2026-12-15，引用消息，见下面「补记：引用消息」）。只在 user / assistant 的文字气泡上；读入清洗 phone-quote.js normalizeQuote，形状不对 = 丢掉 quote、消息留着。
 //     显示：居中的小灰条（.ph-bub-sys.ph-bub-notice.ph-bub-pat，data-fk bub-pat:<i>），文字按现在的名字现拼（patText：「你拍了拍 小雨的脑袋」/「小雨 拍了拍你的肩膀」）。
 //     发给模型：历史里一行「[拍一拍通知] 阿明拍了拍你的脑袋」（patPromptLine；同群通知，当 system 行、相邻的合成一条、算进保留气泡数）；没有拍一拍时历史逐字节不变。目录的「最后一条」算它。
 //     恢复备份：from / to 里的卡 id 跟着换算。
@@ -3619,3 +3620,20 @@ export {};
 // 仍不支持（遇到 = 那块没算成 / 条目拿走不发）：define、execute、activewi 一类、injectPrompt 一类、getqr、渲染侧的 [RENDER:…] / @@render_* / @@iframe / @@message_formatting、
 //   @INJECT（扩展默认关）、[InitialVariables] / @@initial_variables、@@preload / @@only_preload / @@dont_preload、消息渲染时的模板。接缝：KNOWN_UNSUPPORTED、UNSUPPORTED_DECORATORS。
 // 预览（「拼装」页那份，pipeline.js refreshPreview）：拼装页看得见时停顿 300 ms 再拼、打开时补拼；看不见时打字不拼，别的变化只在「世界书」页开着或有上下文上限时拼；不拼时照样在 150 ms 后重画右侧当前页签（只省拼装、不省重画）。
+//
+// ═══ 补记：引用消息（2026-12-15；纯逻辑 src/phone-quote.js，界面 chat-room.js「引用消息」一节，样式 phone.css 末尾；私聊群聊同一套）═══
+//   PhoneMessage.quote? = {id, role: 'user'|'assistant', from?, text}：id = 被引用那条消息的 id；role / from（群里 assistant 才有，卡 id）= 被引用的是谁说的；
+//     text = 原文快照（空白压成一个空格，按码点截到 QUOTE_TEXT_MAX = 80；表情气泡 = 「[表情:名字]」，图片 / 搜来的图 = 「[图片]」，转账 = 「[转账]」，外卖 = 「[外卖]」）。没有引用不写字段。
+//     被引用的原消息之后被删 / 改：引用条照旧显示快照，不联动。名字不存：界面按现在的名字现算（我 = 手机个人资料的网名，没有就「我」；对方 = 备注 / 卡名，群里按 from 的卡名）。
+//     读入清洗 normalizeQuote（phone-data.js normalizeMessages）：形状不对 = 丢掉 quote、消息本身留着；system 行上的不认。跟着消息进备份 / 镜像，不需要别的逻辑。
+//   用户引用：触屏把气泡往左滑过 56px 松手、或长按 / 右键菜单「引用」（data-fk msg-quote）→ 内存里的 quoteDraft，输入框上方引用条（data-fk quote-bar / quote-cancel）。
+//     发送时 sendUserText(id, text, {quote}) 挂在这次发出的【第一个普通文字气泡】上（表情 / 转账 / 外卖 / 图片气泡不带）；没打字点发送 = 和空发一样，引用条留着；发成功才清。
+//     换会话 / 离开会话清掉，不落盘。系统行（群通知、扣款、拍一拍）没有菜单也不能滑，所以引用不了。气泡里正文上方画 .ph-quote（名字 + 两行截断文字），点它 = 滚到原消息闪一下（找不到就什么都不做）。
+//   角色引用：固定规则 QUOTE_RULE（phone-prompt.js fixedRules 的 quoteRule，排在 patRule 后面，平时 / 自动请求都拼，私聊群聊同一版），跟 PhoneRecord.rules.quote 走（默认开，
+//     ALL_RULE_IDS / RULE_IDS 多了 'quote'，Me →「聊天设置」→「规则」多一行 rule-quote）。标记：一行开头 [引用:原文片段]（全角括号 / 冒号也认）后面接正文。
+//     splitReply(text, {quote: true}) 只认【气泡开头】：去掉标记，片段（≤ 80 字）记在这行第一个普通文字气泡的 quoteQ 上；一行只有标记 = 挂到同一批里同一个说话人的下一个文字气泡，没有就丢；
+//     quote 选项不给 / false = 不认（纯函数的默认），但 phone-gen.js 恒传 true：「引用消息」开关【只管教不教模型】（拼不拼 QUOTE_RULE），规则关着回复里的标记照解析。phone-gen.js 回复结束后调 attachQuotes(bubbles, 这次回复之前的消息（重新生成时不含要被换掉的那批）)：
+//     从新到旧最多看 QUOTE_SCAN_MAX = 500 条 user / assistant 消息，第一条「原文包含片段」（忽略空白差异）的 = 原消息，quote 取它的快照；找不到 = 静默当普通消息。quoteQ 一律去掉。
+//     它只改显示、不花钱、不改别的状态，所以平时 / 重新生成 / 自动请求里都解析。
+//   发给模型的历史：不看规则开关（关着也一样），带 quote 的消息（谁发的都一样）写成「[引用:快照]正文」（群里角色行 =「名字：[引用:快照]正文」，快照里的「]」换成全角「］」）；
+//     没有 quote 的消息 = 请求和没有这个功能时逐字节一样（规则开着时第一条 system 多一条规则文字是预期的；规则关着 = 只是第一条 system 里不拼 QUOTE_RULE）。「拼装」预览走同一条路；收藏（phoneDoc）不含引用。

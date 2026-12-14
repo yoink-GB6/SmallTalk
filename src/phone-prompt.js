@@ -39,6 +39,7 @@ import { TIME_GAP_MIN, gapLineText, replyGapMs, replyGapText } from './phone-pac
 import { modelCtxCap } from './openai-shared.js';
 import { PAT_RULE, GROUP_PAT_RULE, normalizePat, patPromptLine } from './phone-pat.js';
 import { prepareWorldEntries, stripTemplate, stripChatTemplates } from './prompt-template.js';
+import { QUOTE_RULE, quoteHistoryPrefix } from './phone-quote.js';
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -64,7 +65,9 @@ export function fixedRules({ appoint, webImage, group = false, rules = null }) {
         ...(group && on('member') ? { memberRule: MEMBER_RULE } : {}),
         ...(on('moment') ? { momentRule: group ? GROUP_MOMENT_CHAT_RULE : MOMENT_CHAT_RULE } : {}),
         // 拍一拍（2026-12-09，phone-pat.js）：不跟任何开关、无条件拼（彩蛋；「规则」页不单列）。私聊群聊各一版，平时 / 自动都拼（执行只在平时的请求和重新生成里，phone-gen.js）
-        patRule: group ? GROUP_PAT_RULE : PAT_RULE };
+        patRule: group ? GROUP_PAT_RULE : PAT_RULE,
+        // 引用消息（2026-12-15，phone-quote.js）：私聊群聊同一版文字，排在最后（前面几条的位置不动），平时 / 自动请求都拼；跟 rules.quote 走，但开关只管「教不教」：关了 = 只是不拼这条规则，历史里带引用的消息照写、回复里的标记照解析
+        ...(on('quote') ? { quoteRule: QUOTE_RULE } : {}) };
 }
 
 /** 「对方正在听歌」进请求时的长度上限（按码点）：歌名、歌手各 80，当前那句歌词 100（歌词文件是用户导入的，一行可能很长） */
@@ -176,6 +179,9 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
         }
         const st = m.sticker ? byId.get(m.sticker) : null;
         let raw = st ? stickerToken(st.name) : takeoutHistoryText(transferHistoryText(m.content, m.received), m.received);   // 已领取的转账带「（已收款）」，已确认的外卖带「（已收到）」
+        // 引用（2026-12-15，PhoneMessage.quote）：带引用的消息写成「[引用:快照片段]正文」，和教给模型的输出格式一样（群里角色行 = 「名字：[引用:片段]正文」，名字在下面加）。
+        // 不看「引用消息」规则开关（用户定的：开关只管教不教模型，即拼不拼 QUOTE_RULE）；没有 quote 的消息 = 空串，请求逐字节不变
+        raw = quoteHistoryPrefix(m) + raw;
         // 用亲属卡付的转账（PhoneMessage.payBy）：2026-12-12 起【不进历史】——收款方只知道收到了一笔用户的转账，不知道是谁的卡（phone-transfer.js「亲属卡支付对两头都是遮住的」）。
         // 以前这里会加「（用X的亲属卡支付）」，已有会话的历史文字因此变短一截（内容纠正，提示缓存会断一次）
         // 群聊：成员说的每一行写成「名字：内容」（和要它输出的格式一样，示范比说明管用）；用户的照旧
@@ -331,7 +337,7 @@ export function buildPhonePrompt(args) {
             if (args.webImage) out.push(webImageRule(args.webSources));
             // 固定规则（fixedRules，平时的请求和自动请求都传、顺序固定）：日历 appointRule → 换头像 avatarRule → 转账 transferRule → 外卖 takeoutRule → 群成员变动 memberRule（只有群）→ 朋友圈 momentRule
             // 2026-12-09：最后再接拍一拍 patRule
-            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule']) if (typeof args[key] === 'string' && args[key]) out.push(args[key]);
+            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule', 'quoteRule']) if (typeof args[key] === 'string' && args[key]) out.push(args[key]);
             // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
             if (stickers.length) {
                 const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;

@@ -22,6 +22,7 @@ import { parseTakeout } from './phone-takeout.js';
 import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, normalizeNotice } from './phone-group.js';
 import { normalizePat, cleanPatSuffix } from './phone-pat.js';
 import { cleanRpChat } from './phone-link.js';
+import { normalizeQuote } from './phone-quote.js';
 export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -154,7 +155,7 @@ export const STICKER_HINT = '可以发表情包：单独一行写 [表情:名字
  * RULE_IDS：程序规则那六条；ALL_RULE_IDS：再加表情（sticker）和两个网络开关（webImage / webPage），一共九个，全在 PhoneRecord.rules 上。
  * 旧数据（开关在 'default' 预设上：stickers / webImage / webPage 为 false、rules.<id> 为 false、更旧的 rules.sticker）读入时搬过来，见 legacyRulesFrom。
  */
-export const RULE_IDS = Object.freeze(['transfer', 'takeout', 'appoint', 'avatar', 'moment', 'member']);
+export const RULE_IDS = Object.freeze(['transfer', 'takeout', 'appoint', 'avatar', 'moment', 'member', 'quote']);   // 2026-12-15 加了 quote（引用消息）
 export const ALL_RULE_IDS = Object.freeze(['sticker', ...RULE_IDS, 'webImage', 'webPage']);
 /** 这条规则开着吗。holder = PhoneRecord（看它的 rules；没有 rules / 没写这一项 = 开） */
 export const ruleOn = (holder, id) => holder?.rules?.[id] !== false;
@@ -870,7 +871,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -920,6 +921,8 @@ export function normalizeMessages(list) {
         if (m.role === 'system' && m.kinpay === true) e.kinpay = true;
         // 拍一拍（2026-12-09，phone-pat.js）：只认 system 行上的 {from, to, suffix?}（恰好一边是 'me'）；坏了 = 丢掉这个字段（这一行退回普通灰字）
         if (m.role === 'system') { const pt = normalizePat(m.pat); if (pt) e.pat = pt; }
+        // 引用（2026-12-15，phone-quote.js）：只认 user / assistant 气泡上的 {id, role, from?, text}；形状不对 = 丢掉这个字段、消息本身留着
+        if (m.role !== 'system' && m.quote !== undefined) { const qt = normalizeQuote(m.quote); if (qt) e.quote = qt; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -1227,6 +1230,8 @@ export function makeBubbles(role, parts, { newId, now, gen, from, auto = false }
         // 说话人：群聊里每个气泡各自的（splitReply 切出来的 p.from，2026-11-30），没有就用统一给的 from；私聊两样都没有 = 不写
         const f = role === 'assistant' && isNonEmptyStr(p.from) ? p.from : from;
         if (f) m.from = f;
+        // 引用（phone-quote.js）：splitReply 找到原消息的 / 用户引用的，规范化后才写
+        if (p.quote) { const qt = normalizeQuote(p.quote); if (qt) m.quote = qt; }
         return m;
     });
 }

@@ -15,6 +15,7 @@ import { CALENDAR_RULE } from '../../../phone-calendar.js';
 import { avatarRule, groupAvatarRule } from '../../../phone-avatar.js';
 import { MOMENT_CHAT_RULE, GROUP_MOMENT_CHAT_RULE } from '../../../phone-moments.js';
 import { MEMBER_RULE } from '../../../phone-group.js';
+import { QUOTE_RULE } from '../../../phone-quote.js';
 import { webImageRule } from '../../../phone-web.js';
 import { autoSettings, autoKindOn, normalizeAutoSettings, usageToday, AUTO_DAILY_MIN, AUTO_DAILY_MAX, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX } from '../../../phone-auto.js';
 import { momentsSettingsNow, setMomentsSettings } from '../moments-store.js';
@@ -135,6 +136,7 @@ export function makeBackground() {
         { id: 'avatar', name: '换头像', hint: '对方可以按你的要求换自己的聊天头像。', text: rec => avatarRule(ruleOn(rec, 'webImage')) + '\n\n群聊里是这一版：\n' + groupAvatarRule(ruleOn(rec, 'webImage')) },
         { id: 'moment', name: '朋友圈点赞评论', hint: '你在聊天里让对方去点赞 / 评论朋友圈时，对方可以照做。', text: () => MOMENT_CHAT_RULE + '\n\n群聊里是这一版：\n' + GROUP_MOMENT_CHAT_RULE },
         { id: 'member', name: '出入群（仅群聊）', hint: '群里的成员可以在剧情里踢人、退群、拉人、申请进群。', text: () => MEMBER_RULE },
+        { id: 'quote', name: '引用消息', hint: '告诉对方可以针对之前的某句话引用着回复。关掉后不再告诉对方这种写法，但聊天里的引用照常显示、也照常发给对方。', text: () => QUOTE_RULE },
         { id: 'webimage', key: 'webImage', name: '让对方可以发网上的图片', hint: '开着时，对方想分享图片会单独写一行 [图片:关键词]，浏览器会拿关键词去搜一张图来显示（会让第三方的网页转文字服务知道关键词）。',
             text: () => webImageRule() + '\n\n（发送时会按你加的图片搜索接口补上可用的来源。）' },
         { id: 'webpage', key: 'webPage', name: '发链接时让对方看网页内容', hint: '开着时，你发的网址（一次最多前 2 个）会发给第三方的网页转文字服务，抓到的正文只在这一次请求里给对方看。这一条没有给对方的规则文字。',

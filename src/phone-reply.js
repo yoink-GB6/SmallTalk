@@ -21,6 +21,7 @@ import { isTimeGapLine } from './phone-pace.js';
 import { parseTransfer, stripReceiptToken, isReceiptTokenPrefix, stripKinToken, isKinTokenPrefix } from './phone-transfer.js';
 import { parseTakeout, stripTakeoutReceiptToken, isTakeoutReceiptTokenPrefix } from './phone-takeout.js';
 import { stripPatToken, isPatTokenPrefix, isPatEchoLine } from './phone-pat.js';
+import { parseQuoteMark } from './phone-quote.js';
 
 /** 一行里的表情标记：[表情:名字] 或 [表情：名字]（全角冒号）。名字里不能有 ] 和换行 */
 export const STICKER_TOKEN = /\[表情[:：]\s*([^\]\n]*?)\s*\]/g;
@@ -144,7 +145,7 @@ export function userParts(text, stickers, opts) {
  * @param {{maxBubbles?: number, stickers?: {id: string, name: string}[], charName?: string, partial?: boolean, webImage?: boolean, webSources?: {code: string, kind: string}[]}} [opts]
  * @returns {{bubbles: {content: string, sticker?: string, webq?: string, webvia?: string}[], pending: string, appointments: string[], avatar: {kind: string, arg: string}[]}}
  */
-export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '', partial = false, webImage = false, webSources = BUILTIN_SOURCES, members = null, lastSpeaker = null, userName = '' } = {}) {
+export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '', partial = false, webImage = false, webSources = BUILTIN_SOURCES, members = null, lastSpeaker = null, userName = '', quote = false } = {}) {
     const body = stripWrappers(text);
     const lines = body.split(LINE_SPLIT);
     // 流式中：最后一段还没遇到换行 = 没写完，单独放进 pending（它可能是半个表情标记，先不切）
@@ -164,6 +165,7 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     const group = Array.isArray(members) && members.length ? members : null;
     const fallback = group ? (group.some(m => m.id === lastSpeaker) ? lastSpeaker : group[0].id) : null;
     let cur = null;
+    let carryQ = null;   // 单独一行的引用标记，等着挂到下一个气泡上：{q: 片段, who: 说话人（群里）}
     for (const line0 of lines) {
         let raw0 = line0;
         if (group) {
@@ -199,16 +201,33 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
             for (const m of mt.marks) memberMarks.push({ ...m, from: cur ?? fallback, index: n0 });
             raw = mt.line;
         }
-        const line = cleanLine(raw, charName);
+        let line = cleanLine(raw, charName);
+        // 引用（2026-12-15，phone-quote.js）：quote 选项开着时，一行【开头】的 [引用:原文片段] 认出来、从正文里去掉，片段记成这行第一个文字气泡的 quoteQ
+        // （找原消息、写成 quote 是 phone-gen.js attachQuotes 的事：这里是纯切分，不看会话）。一行只有标记没有正文 = 记下来、挂到同一批里同一个说话人的下一个气泡上，没有就丢。
+        // 选项 quote 不给 / false 时不认（标记原样留在文字里）；phone-gen.js 恒传 true（「引用消息」规则开关只管教不教模型，不管解析）
+        let qfrag = '';
+        if (quote) {
+            const qm = parseQuoteMark(line);
+            if (qm) {
+                qfrag = qm.frag; line = qm.rest;
+                if (!line) { carryQ = { q: qfrag, who: group ? (cur ?? fallback) : null }; continue; }
+            }
+        }
         if (!line || isTagLine(line)) continue;
         // 朋友圈（2026-11-29）：历史里有「[朋友圈] ……」这种事件行，模型偶尔会照抄一行到聊天回复里——这种行不是聊天，不变成气泡
         if (isMomentEchoLine(line) || isGroupEchoLine(line) || isTimeGapLine(line) || line.startsWith('[群通知]') || isPatEchoLine(line)) continue;   // 拍一拍那一行（「[拍一拍通知] …」，2026-12-09）同理   // 群消息事件行（「[群聊 …] …」，2026-11-30）、历史里的时间分隔行（「—— 过了 5 小时 ——」，2026-12-03）同理
+        // 这一行要挂的引用：自己开头写的 > 上一行单独写的标记（同一个说话人才接）；用过 / 这一行不是文字气泡（转账、外卖、搜图、纯表情）= 丢掉
+        const wantQ = qfrag || (carryQ && carryQ.who === (group ? (cur ?? fallback) : null) ? carryQ.q : '');
+        carryQ = null;
         const tm = parseTransfer(line);   // 转账：整行恰好是 [转账:金额 备注] → 一个气泡，content 原样（画成卡片是界面的事，phone-transfer.js）
         if (tm) { bubbles.push({ content: line }); if (group) bubbles[bubbles.length - 1].from = cur ?? fallback; continue; }
         if (parseTakeout(line)) { bubbles.push({ content: line }); if (group) bubbles[bubbles.length - 1].from = cur ?? fallback; continue; }   // 外卖：同转账，content 原样（phone-takeout.js）
         const wm = webImage ? parseWebImageMark(line, webSources) : null;
         if (wm) bubbles.push({ content: webImageToken(wm.q, wm.via), webq: wm.q, ...(wm.via ? { webvia: wm.via } : {}) });
-        else bubbles.push(...splitStickers(line, stickers));
+        else {
+            bubbles.push(...splitStickers(line, stickers));
+            if (wantQ) { const first = bubbles.slice(n0).find(b => !b.sticker); if (first) first.quoteQ = wantQ; }
+        }
         if (group) for (let i = n0; i < bubbles.length; i++) bubbles[i].from = cur ?? fallback;
     }
     // 第 5 步：不硬卡 maxBubbles（模型常多一两条，丢了反而怪）；太多了才把多出来的并进最后一个
