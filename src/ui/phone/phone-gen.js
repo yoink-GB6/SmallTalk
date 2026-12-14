@@ -382,8 +382,11 @@ export async function phonePromptFor(session, { auto = null } = {}) {
         const events = await momentEventsFor(cardId, persona.name);
         if (events.length) args.momentEvents = events;
         // 群消息（2026-11-30）：它所在的群里聊了什么，并进私聊的时间线（和私聊自己的气泡分开计数）；没有群 = 不放，请求逐字节不变
-        const gev = await groupEventsFor(cardId, persona.name);
-        if (gev.length) args.groupEvents = gev;
+        // 「群聊记忆」关了（session.groupMem === false）= 不带
+        if (session.groupMem !== false) {
+            const gev = await groupEventsFor(cardId, persona.name);
+            if (gev.length) args.groupEvents = gev;
+        }
     }
     // 用户正在听什么（Music 的 nowPlaying()）：只给用户亲手触发的请求（平时发送 / 重新生成 / 「拼装」），自动请求不带。动态 import 放在函数体里
     // （UI 模块顶层不能调兄弟模块；音乐模块本身没有加载副作用）；取不到就当没在听

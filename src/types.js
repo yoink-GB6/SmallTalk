@@ -3196,6 +3196,7 @@ export {};
 //     下拉里只列卡主私聊还在、卡没删的；群聊里也能选，通知仍去卡主的私聊。外卖下单不加亲属卡。
 //
 // ■ F3. 关联存档（2026-12-09，纯函数在 phone-link.js）
+//   PhoneSession.groupMem?  false = 这个私聊的「群聊记忆」关了（会话菜单 room-groupmem；私聊请求不并入这个角色所在群的群消息）。只有严格 false 才写，默认开 = 不写；群会话上一律不写；随会话进整体备份。
 //   PhoneSession.rpChat?    string（这张卡的一个 RP 存档 id）。只在私聊上认非空字符串（≤ 200 字），群 / 坏了 = 没关联；默认不写。随会话进整体备份。
 //     入口：会话菜单「关联存档」（room-link → chat-link-dialog）、「添加朋友」页（friend-link）；列表从存档目录 'index:<cardId>' 读名字（phone-store.js rpChatChoices），不读整份存档。
 //     关联后：每次请求（平时 + 自动）的【最后一条 system】里、预设的后置条目之后、时间那句之前带一段 RP 记忆（buildPhonePrompt args.rpMemory = linkedMemoryNote）：

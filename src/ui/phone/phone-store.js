@@ -597,6 +597,8 @@ export function setSessionOptions(id, patch) {
         if ('title' in patch) { const t = String(patch.title ?? '').trim(); if (t) next.title = t; else delete next.title; }
         if ('pinned' in patch) { if (patch.pinned) next.pinned = true; else delete next.pinned; }
         if ('autoMsg' in patch) { if (patch.autoMsg === false) next.autoMsg = false; else delete next.autoMsg; }
+        // 群聊记忆（私聊开关）：false = 关（写 false）；true = 开（删字段）；群会话上忽略（不写）
+        if ('groupMem' in patch) { if (patch.groupMem === false && isPrivateChat(s)) next.groupMem = false; else delete next.groupMem; }
         // 关联的 RP 存档（2026-12-09，phone-link.js）：存档 id = 关联；null / '' = 不关联（删字段）。只有私聊有，群聊上一律不写
         if ('rpChat' in patch) { const v = cleanRpChat(patch.rpChat); if (v && isPrivateChat(s)) next.rpChat = v; else delete next.rpChat; }
         return JSON.stringify(next) === JSON.stringify(s) ? s : next;

@@ -1634,6 +1634,12 @@ function roomMenu(btn) {
         // 关联存档（2026-12-09，phone-link.js；只有私聊）：这个好友关联这张卡的哪个 RP 存档；关联后每次请求带上那个存档已有的记忆摘要
         grp ? null : { label: s.rpChat ? '关联存档：已关联' : '关联存档', fk: 'room-link', disabled: !!blocked, why: blocked,
             onclick: () => openLinkPicker(id) },
+        // 群聊记忆（只有私聊）：开 = 私聊请求里并入这个角色所在群的群消息（默认）；关 = 不带
+        grp ? null : { label: s.groupMem === false ? '群聊记忆：关' : '群聊记忆：开', fk: 'room-groupmem', disabled: !!blocked, why: blocked,
+            onclick: async () => {
+                const on = s.groupMem === false;
+                await run(() => setSessionOptions(id, { groupMem: on }));
+            } },
         // 聊天预设（2026-12-05，预设库）：这个会话用哪套；私聊群聊一样。面板里可以直接展开编辑选中的那套、「应用于全局」
         { label: `聊天预设：${presetLibrary(phoneMem.record).find(p => p.id === effectivePresetId(phoneMem.record, s.presetId))?.name ?? ''}`, fk: 'chat-preset',
             onclick: () => openPresetPanel(id) },

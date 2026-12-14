@@ -373,7 +373,7 @@ export const STORE_KEYS = {
     phonechat: {
         key: 'phonechat:<sessionId>', what: '一个手机会话（PhoneSession）：引用的卡 cards（数组，单聊一张；一张卡只有一个会话，恢复时容忍多个）、好友验证消息 intro（每次发送都进提示）、聊天预设 presetId（2026-12-05：这个会话单独选的那套；不写 = 跟全局默认；\'default\' 也是明确的选择；指向的那套不在了 = 当作没写、读入时不清）、'
             + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true；转账气泡上可选的 received = 转账已领取的时间（毫秒），随会话进备份）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
-            + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、日历的「已处理到」handledUntil（2026-11-30，当前状态，见 phoneCalHandled 那一行）、'
+            + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、私聊的「群聊记忆」开关 groupMem（只在关掉时写 false、群上不写，随会话进备份）、日历的「已处理到」handledUntil（2026-11-30，当前状态，见 phoneCalHandled 那一行）、'
             + '亲属卡 kinCard（2026-12-09，types.js F2：这个角色把亲属卡绑给了用户 = 绑定时间，只在私聊上、默认不写，随会话进备份）及消息上的 payBy（用了谁的亲属卡，卡 id）/ kinpay（扣款通知行），都是内容，跟着会话走；'
             + '关联的 RP 存档 rpChat（2026-12-09，types.js F3：这张卡的一个存档 id，只在私聊上、默认不写；恢复时按 planBackupImport 的 maps.chats 换算成导入后的存档 id（映射不到就去掉），指向的存档不在了发请求时当作没关联并清掉；'
             + '关联后那个存档已有的记忆摘要会进这个会话每次请求的最后一条 system）、拍一拍（types.js F4：消息上的 pat = {from, to, suffix?}，卡 id 恢复时换算；会话上的 patSuffix = 角色自己的后缀），都是内容，跟着会话走；'

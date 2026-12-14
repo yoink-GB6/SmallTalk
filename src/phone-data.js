@@ -934,7 +934,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'patSuffix']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /** 好友验证消息最长几个字（按码点） */
@@ -1011,6 +1011,8 @@ export function normalizeSession(s) {
     // 发请求时当作没关联、顺手清掉（phone-gen.js linkedMemoryFor）
     const rc = cleanRpChat(s.rpChat);
     if (rc && !group) out.rpChat = rc;
+    // 群聊记忆（私聊上的开关）：只有严格 false 才写（= 关，私聊请求不带群消息）；默认开 = 不写；群上一律不写
+    if (s.groupMem === false && !group) out.groupMem = false;
     // 角色自己的拍一拍后缀（2026-12-09，phone-pat.js）：角色用 [拍一拍后缀:…] 设的；只在私聊上
     const ps = cleanPatSuffix(s.patSuffix);
     if (ps && !group) out.patSuffix = ps;
