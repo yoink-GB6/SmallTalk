@@ -812,7 +812,7 @@ html[data-boot-cover][data-boot-fade] body::before, html[data-boot-cover][data-b
     repeating-linear-gradient(0deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top right / 3px 100% no-repeat,
     linear-gradient(var(--mv-pk-fold) 0 0) 0 2px / 100% 1px no-repeat,
     linear-gradient(var(--mv-pk-fold) 0 0) 0 calc(100% - 2px) / 100% 1px no-repeat,
-    radial-gradient(circle closest-side, var(--mv-pk-dome) 0 calc(68% - 1.5px), var(--mv-pk-ring-hi) calc(68% - 1.5px) 68%, var(--mv-pk-ring-lo) 68% calc(68% + 1.5px), transparent calc(68% + 1.5px)) no-repeat,
+    radial-gradient(circle closest-side, var(--mv-pk-dome) 0 calc(68% - 3px), var(--mv-pk-ring-lo) calc(68% - 2px), var(--mv-pk-ring-hi) 68%, var(--mv-pk-ring-lo) calc(68% + 2px), transparent calc(68% + 3px)) no-repeat,   /* 圈 = 圆管弯成的环：沿宽度方向 暗 → 亮 → 暗 连续过渡（2026-12-15 用户要的；原来是里亮外暗两条硬色带，像方截面） */
     linear-gradient(118deg, transparent 0 30%, var(--mv-pk-sheen) 42%, transparent 54%) no-repeat,
     repeating-linear-gradient(0deg, var(--mv-pk-foil) 0 1px, transparent 1px 2px),
     repeating-linear-gradient(101deg, transparent 0 11px, var(--mv-pk-foil) 11px 12px, transparent 12px 29px),

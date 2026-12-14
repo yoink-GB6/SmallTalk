@@ -1402,11 +1402,14 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 }
 :root[data-theme="mivida"] .ph-tile-plate::before {
   content: ''; position: absolute; left: 17%; right: 17%; top: calc(17% - 6px); aspect-ratio: 1; box-sizing: border-box; border-radius: 50%; pointer-events: none;
-  border: 5px solid color-mix(in srgb, var(--panel) 82%, var(--mv-ring-hi));
-  background: radial-gradient(circle closest-side, var(--mv-ring-dome) 0 60%, transparent 100%);
-  box-shadow:
-    -1px -1px 1.5px var(--mv-ring-hi), 1.5px 2px 3px var(--mv-ring-lo), 0 0 0 1px var(--mv-ring-lo),
-    inset 1.5px 2px 3px var(--mv-ring-lo), inset -1px -1px 1.5px var(--mv-ring-hi);
+  /* 圈 = 一根圆管弯成的环（2026-12-15 用户要的：截面是圆的，不是四棱柱围成的圈）。原来是一条平色的 5px 边框 + 里外各一组阴影，看着像方截面的垫圈；
+     现在不要边框，圈身用径向渐变画：沿圈的宽度方向 两侧暗（--mv-ring-lo）→ 中间亮（--mv-ring-hi）→ 两侧暗，连续过渡，就是圆管的明暗。
+     高光那一层的圆心往左上偏 1px、暗的那一层往右下偏 1px，左上受光、右下背光；外面只留一圈晕开的投影，不画硬线 */
+  background:
+    radial-gradient(circle closest-side at calc(50% - 1px) calc(50% - 1px), transparent calc(100% - 8px), var(--mv-ring-hi) calc(100% - 5px), transparent calc(100% - 2px)),
+    radial-gradient(circle closest-side at calc(50% + 1px) calc(50% + 1px), transparent calc(100% - 10px), var(--mv-ring-lo) calc(100% - 8px), transparent calc(100% - 5px), transparent calc(100% - 4px), var(--mv-ring-lo) calc(100% - 1.5px), transparent 100%),
+    radial-gradient(circle closest-side, var(--mv-ring-dome) 0 55%, transparent calc(100% - 9px));
+  box-shadow: 2px 3px 7px -1px var(--mv-ring-lo), -1.5px -1.5px 5px -1px var(--mv-ring-hi);
 }
 :root[data-theme="mivida"] .ph-tile-name {
   position: absolute; left: 4px; right: 4px; bottom: 7px; z-index: 2; max-width: none; text-align: center; color: var(--text); pointer-events: none;
