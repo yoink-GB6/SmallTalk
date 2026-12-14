@@ -40,12 +40,14 @@ export function makeFavorites(nav) {
             const friend = g.group ? groupDisplayName({ title: g.title, gname: g.gname, cards: g.cards }, id => names.get(id)) : g.title || names.get(g.cardId) || '（还不是好友）';
             return h('section', { class: 'ph-me-fav-group', 'data-session': g.sessionId },
                 h('h3', { class: 'ph-me-fav-head' }, `${friend} · ${g.items.length}`),
-                g.items.map(it => itemRow(g, it, friend)));
+                g.items.map(it => itemRow(g, it, friend, names)));
         }));
         applyBlocked(el);
     }
 
-    function itemRow(g, it, friend) {
+    // names（卡 id → 卡名）要从 render 传进来：它是 render 里的局部变量。以前这里直接用了 names，只在「群聊里角色说的话」那一种收藏上才会求值，
+    // 一求值就 ReferenceError，整页画不出来（2026-12-15 用户报的"收藏点开是黑的"：只要收藏过一条群里角色的消息就中）
+    function itemRow(g, it, friend, names) {
         const text = h('div', { class: 'ph-me-fav-text' }, it.text);
         if (it.sticker) {
             // 表情气泡：原文是「[表情:名字]」，先显示文字，图读到了再放上缩略图（图丢了就只剩文字）

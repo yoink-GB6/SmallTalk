@@ -34,7 +34,13 @@ let lastDownTouch = false;   // 最近一次按下是不是手指（安卓长按
 /** 最近一次按下是手指（触屏长按）：卡头的右键菜单不该出 */
 export const recentTouch = () => lastDownTouch;
 
-const cardOf = head => head.closest('.arch-card');
+// 存档行也用这一套（2026-12-15）：存档行的头部（.arch-chat > header）左滑露出「删除」、右滑露出「改名」。
+// 所以"这一行的容器"不能再用 closest('.arch-card')（存档行在卡里面，会找到外面那张卡）：就是头部的父节点（卡头 → .arch-card，存档行 → .arch-chat）。
+// 两侧的按钮按位置认：停在右边、左滑露出的 = .arch-swipe-new（卡）/ .arch-swipe-end（存档行）；停在左边、右滑露出的 = .arch-swipe-del / .arch-swipe-start。
+// cur 是模块里唯一的一个，所以卡和存档行合起来同一时间也只有一行滑开着。
+const SEL_END = '.arch-swipe-new, .arch-swipe-end';
+const SEL_START = '.arch-swipe-del, .arch-swipe-start';
+const cardOf = head => head.parentElement;
 
 function paint(head, x) {
     head.style.transform = x ? `translateX(${x}px)` : '';
@@ -86,8 +92,8 @@ export function attachCardSwipe(head) {
             if (Math.abs(dx) < START_PX && Math.abs(dy) < START_PX) return;
             if (Math.abs(dx) < AXIS_RATIO * Math.abs(dy)) { g.mode = 'scroll'; return; }   // 纵向：让给浏览器滚动
             g.mode = 'swipe';
-            g.wNew = head.querySelector('.arch-swipe-new')?.offsetWidth || 0;
-            g.wDel = head.querySelector('.arch-swipe-del')?.offsetWidth || 0;
+            g.wNew = head.querySelector(SEL_END)?.offsetWidth || 0;
+            g.wDel = head.querySelector(SEL_START)?.offsetWidth || 0;
             if (cur && cur.head !== head) closeCardSwipe();
             cur = { head, x: g.base, wNew: g.wNew, wDel: g.wDel, dragging: true };
             head.classList.add('arch-swiping');

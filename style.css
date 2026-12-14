@@ -1988,7 +1988,7 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
    有鼠标的设备改成在卡头上右键弹菜单（tab-archive.js contextmenu），按钮留在 DOM 里只给脚本 .click() 用；提示文字也跟着设备换。
    两个按钮仍在头部里，绝对定位到头部盒子左右两侧的外面，卡片 overflow:hidden 把它们藏住，头部平移多少就露出多少；
    平时 visibility:hidden（不占键盘焦点，也不会被当成看得见），卡上有 data-swipe 时才可见（收起时延迟到动画走完再藏） */
-.arch-swipe-new, .arch-swipe-del, .arch-hint-touch { display: none; }
+.arch-swipe-act, .arch-row-hid, .arch-hint-touch { display: none; }   /* .arch-swipe-act = 卡头和存档行滑动才露出的按钮；.arch-row-hid = 存档行的「导出」，只留在 DOM 里给右键菜单之外的脚本点 */
 .import-menu-item.danger { color: var(--bad); }
 @media not all and (hover: hover) and (pointer: fine) {
   .arch-hint-mouse { display: none; }
@@ -1999,7 +1999,7 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
   .arch-card > header.arch-head > .arch-swipe-act { display: flex; align-items: center; justify-content: center; position: absolute; top: 0; bottom: 0; width: 84px; margin: 0; padding: 0; box-sizing: border-box; border-radius: 0; visibility: hidden; transition: visibility 0s linear .2s; }
   .arch-card > header.arch-head > .arch-swipe-new { left: 100%; }
   .arch-card > header.arch-head > .arch-swipe-del { right: 100%; }
-  .arch-card[data-swipe] > header.arch-head > .arch-swipe-act { visibility: visible; transition-delay: 0s; }
+  .arch-card[data-swipe] > header.arch-head > .arch-swipe-act { visibility: visible; transition-delay: 0s; }   /* 下面是存档行的同一套（2026-12-15）：左滑露出右边的「删除」（.arch-swipe-end）、右滑露出左边的「改名」（.arch-swipe-start） */ #tab-archive .arch-chat { overflow: hidden; overflow: clip; } .arch-chat > header { position: relative; touch-action: pan-y; transition: transform .2s ease; } .arch-chat > header:is(.arch-swiping, .arch-swipe-instant) { transition: none; } .arch-chat > header > .arch-swipe-act { display: flex; align-items: center; justify-content: center; position: absolute; top: 0; bottom: 0; width: 72px; margin: 0; padding: 0; box-sizing: border-box; border-radius: 0; visibility: hidden; transition: visibility 0s linear .2s; } .arch-chat > header > .arch-swipe-end { left: 100%; } .arch-chat > header > .arch-swipe-start { right: 100%; } .arch-chat[data-swipe] > header > .arch-swipe-act { visibility: visible; transition-delay: 0s; }
 }
 .arch-chat.current { border-color: var(--accent); }
 

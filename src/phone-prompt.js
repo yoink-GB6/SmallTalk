@@ -152,9 +152,11 @@ export function withCharAvatar(description, desc) {
 export function historyMessages(messages, n, { stickers, userName, charName, speakerLabel = null, extraEvents = null, gaps = false }) {
     const byId = new Map(stickers.map(s => [s.id, s]));
     const list = (Array.isArray(messages) ? messages : []).filter(m => m.role === 'user' || m.role === 'assistant' || m.role === 'moment');
-    let recent = n > 0 ? list.slice(-n) : [];
+    // n === null = 预设里「带上最近多少条」没填 = 全部带上（2026-12-15）；0 仍是一条都不带。预算丢楼（contextTokens）是另一道保险丝，照旧管
+    const all = n === null;
+    let recent = all ? list.slice() : n > 0 ? list.slice(-n) : [];
     // 群消息（2026-11-30，types.js「群聊」：成员私聊时知道群里聊了什么）：和私聊自己的气泡【分开计数】——私聊照旧取最后 n 条，群消息另取最后 n 条，再按时间并进来
-    if (Array.isArray(extraEvents) && extraEvents.length && n > 0) recent = mergeTimeline(recent, extraEvents.slice(-n));
+    if (Array.isArray(extraEvents) && extraEvents.length && (all || n > 0)) recent = mergeTimeline(recent, all ? extraEvents : extraEvents.slice(-n));
     // 时间分隔（2026-12-03，gaps = 预设开着 timeHint）：相邻两个气泡（user / assistant）隔了 ≥ 1 小时，中间插一行「—— 过了 5 小时 · 12月3日 星期三 21:05 ——」，
     // 当 system 行（和朋友圈事件一样，相邻的合成一条）。只由两个气泡自己的时间决定，发过一次之后不再变（提示缓存）；不算进「保留气泡数」（先取最后 n 条再插）
     if (gaps) {
@@ -353,7 +355,7 @@ export function buildPhonePrompt(args) {
         // 性子和习惯在群里原样（改造前就是这样：群里是多个角色，不过宏）
         if (group && b.id === 'traits') return [b.content.trim()];
         // 我们自己的占位符 {{maxBubbles}} 先换掉，再交给宏（宏不认识它）。2026-12-08 起所有条目都认它（以前只有 format 认）
-        return [squeezeBlankLines(sub(b.content.replaceAll('{{maxBubbles}}', String(maxB))))];
+        return [squeezeBlankLines(sub(b.content.replaceAll('{{maxBubbles}}', maxB === null ? '不限' : String(maxB))))];
     }
     const histAt = blocks.findIndex(b => b.marker === 'history');
     const parts = blocks.slice(0, histAt).flatMap(blockParts);

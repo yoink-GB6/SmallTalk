@@ -1636,13 +1636,16 @@ function attachQuoteSwipe(bub, mid) {
         const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
         if (!g.mode) {
             if (Math.abs(dx) < QUOTE_SWIPE_START && Math.abs(dy) < QUOTE_SWIPE_START) return;
-            if (dx < 0 && -dx >= QUOTE_SWIPE_RATIO * Math.abs(dy)) { g.mode = 'swipe'; bub.classList.add('ph-bub-pulling'); try { bub.setPointerCapture(e.pointerId); } catch { /* 捕获不了也能滑 */ } }
+            // 向左 = 引用；向右 = 收藏 / 取消收藏（菜单里那一项置灰——只读 / 被占用——时右滑不跟手也不触发）
+            if (Math.abs(dx) >= QUOTE_SWIPE_RATIO * Math.abs(dy) && (dx < 0 || (dx > 0 && !phoneWriteBlocked()))) { g.mode = 'swipe'; bub.classList.add('ph-bub-pulling'); try { bub.setPointerCapture(e.pointerId); } catch { /* 捕获不了也能滑 */ } }
             else { g.mode = 'scroll'; return; }
         }
         if (g.mode !== 'swipe') return;
-        g.x = Math.max(-QUOTE_SWIPE_MAX, Math.min(0, dx));
+        // 方向在起手那一刻定死（g.dir），之后反向拖只回到 0、不会跨到另一边
+        if (!g.dir) g.dir = dx < 0 ? -1 : 1;
+        g.x = g.dir < 0 ? Math.max(-QUOTE_SWIPE_MAX, Math.min(0, dx)) : Math.min(QUOTE_SWIPE_MAX, Math.max(0, dx));
         bub.style.transform = g.x ? `translateX(${g.x}px)` : '';
-        bub.classList.toggle('ph-bub-armed', -g.x >= QUOTE_SWIPE_PX);
+        bub.classList.toggle('ph-bub-armed', Math.abs(g.x) >= QUOTE_SWIPE_PX);
     });
     const finish = e => {
         if (!g || e.pointerId !== g.id) return;
@@ -1653,11 +1656,20 @@ function attachQuoteSwipe(bub, mid) {
         bub.classList.add('ph-bub-release');   // 弹回去带一点动画
         bub.style.transform = '';
         setTimeout(() => bub.classList.remove('ph-bub-release'), 220);
-        if (e.type === 'pointerup' && -was.x >= QUOTE_SWIPE_PX) startQuote(mid);
+        if (e.type !== 'pointerup' || Math.abs(was.x) < QUOTE_SWIPE_PX) return;
+        if (was.dir < 0) startQuote(mid);
+        else if (!phoneWriteBlocked()) toggleFav(mid);
     };
     bub.addEventListener('pointerup', finish);
     bub.addEventListener('pointercancel', finish);
     bub.addEventListener('click', e => { if (performance.now() < eatUntil) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+}
+
+/** 收藏 / 取消收藏这一条：菜单里的「收藏」和触屏右滑共用这一个入口（行为、提示都一样） */
+function toggleFav(mid) {
+    const id = sid, j = indexOf(mid);
+    if (j < 0) { toast('这条消息已经不在了'); return; }
+    run(async () => { const r = await toggleBubbleFavorite(id, j); toast(r.on ? '已收藏（在「Me」→「收藏」里看）' : '已取消收藏'); });
 }
 
 function bubbleMenu(mid, at) {
@@ -1685,7 +1697,7 @@ function bubbleMenu(mid, at) {
                 run(() => editBubble(id, j, text));
             } },
         { label: fav ? '取消收藏' : '收藏', fk: 'bub-fav', disabled: !!blocked, why: blocked,
-            onclick: () => { const j = gone(); if (j >= 0) run(async () => { const r = await toggleBubbleFavorite(id, j); toast(r.on ? '已收藏（在「Me」→「收藏」里看）' : '已取消收藏'); }); } },
+            onclick: () => toggleFav(mid) },
         fav ? { label: fav.note ? '改备注' : '备注', fk: 'bub-note', disabled: !!blocked, why: blocked,
             onclick: async () => {
                 const text = await askText({ title: '收藏的备注', value: fav.note ?? '', hint: '只给自己看，不发给 TA。', rows: 3 });

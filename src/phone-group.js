@@ -29,8 +29,8 @@ export const GROUP_SPANS_MAX = 20;
 export const GROUP_EVENT_TEXT_MAX = 300;
 /** 群消息事件行的开头（「[群聊 周末小队] 阿明：好啊」）；私聊回复里模型照抄这种行时丢掉（phone-reply.js） */
 export const GROUP_EVENT_PREFIX = '[群聊';
-/** 群里一次回复最多几条：预设的 maxBubbles × 2，但不超过 12（预设 maxBubbles 的上限）——几个人一起说，比一个人多一些 */
-export const groupMaxBubbles = maxBubbles => Math.min(12, Math.max(1, (Number(maxBubbles) || 5) * 2));
+/** 群里一次回复最多几条：预设的 maxBubbles × 2——几个人一起说，比一个人多一些。2026-12-15 起不再封顶 12（预设的 maxBubbles 上限也放开了）；null（预设没填 = 不限）原样返回 null */
+export const groupMaxBubbles = maxBubbles => maxBubbles === null ? null : Math.max(1, (Number(maxBubbles) || 5) * 2);
 
 // ═══════════════════════════ 规范化 ═══════════════════════════
 
@@ -285,7 +285,7 @@ export const groupAvatarLine = desc => `现在的群头像：${desc}`;
  */
 export function groupFormatText(max, example, userName) {
     return `像真人在群里发消息那样回：口语、简短、自然。每条消息单独占一行，开头写说话人的名字和冒号，比如「${example}：好啊」。`
-        + `这一轮谁有话谁说，不用每个人都说，一个人也可以连着发几条；发几条看这次想说多少，很多时候几条就够，所有人加起来最多 ${max} 条，不必发满，也不要为了凑数把一句话拆开。`
+        + `这一轮谁有话谁说，不用每个人都说，一个人也可以连着发几条；发几条看这次想说多少，很多时候几条就够，${max === null ? '条数不限' : `所有人加起来最多 ${max} 条`}，不必发满，也不要为了凑数把一句话拆开。`
         + '发表情、发图片这类单独一行的标记，前面也照样写说话人的名字。\n'
         + `不写动作、神态、心理描写和旁白，不加引号，不替${userName}说话。\n`
         + '只输出聊天消息本身：不要状态栏，不要 <details>、<summary> 之类的任何标签，不要代码块、反引号、标题、列表、格式说明或任何聊天之外的内容，即使角色设定里要求了这些格式也不要。';

@@ -65,9 +65,11 @@ export const DEFAULT_PRESET_NAME = '默认聊天预设';
 
 /** 数字字段的范围和默认值（规范化时夹到范围内）。改默认值改这里，DEFAULT_CHAT_PRESET 跟着变 */
 export const PRESET_NUMBERS = Object.freeze({
-    maxBubbles: Object.freeze({ min: 1, max: 12, def: 5 }),
-    // 默认 300 个气泡（用户定的：短消息字很少，40 太短）
-    history: Object.freeze({ min: 0, max: 2000, def: 300 }),
+    // 2026-12-15：maxBubbles 放开上限（999 只是防手滑的保险值，界面不提）；maxBubbles / history 允许 null =「没填」（不限 / 全部）。
+    // null 和缺字段不同：缺字段（旧数据、别家导入）= 默认值；null 是用户特意清空的，原样保留
+    maxBubbles: Object.freeze({ min: 1, max: 999, def: 5, nullable: true }),
+    // 默认 300 个气泡（用户定的：短消息字很少，40 太短）。0 = 一条都不带（和 null = 全部带上不是一回事）
+    history: Object.freeze({ min: 0, max: 2000, def: 300, nullable: true }),
     // 总长度上限只当保险丝用（2026-11-29 用户定的：它不该和「保留气泡数」一起管；界面上没有它的输入框）。
     // 原来的默认 16000 太小：角色卡 + 世界书一大，历史就被挤得只剩最后一两条（对方的回话只剩最新一条）
     contextTokens: Object.freeze({ min: 1000, max: 2000000, def: 200000 }),
@@ -345,7 +347,8 @@ export const PRESET_BODY_KEYS = Object.freeze(['blocks', 'maxBubbles', 'history'
 export const PRESET_LEGACY_TEXT_KEYS = Object.freeze(['system', 'traits', 'format']);
 
 /** 数字字段：不是有限数 = 默认值；有小数的取整；超范围夹回来 */
-function clampInt(v, { min, max, def }) {
+function clampInt(v, { min, max, def, nullable }) {
+    if (v === null && nullable) return null;
     if (typeof v !== 'number' || !Number.isFinite(v)) return def;
     return Math.min(max, Math.max(min, Math.round(v)));
 }

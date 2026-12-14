@@ -151,15 +151,18 @@ export function makePresetEditor(id) {
     }
 
     // ── 整数 ──
-    function intField(key, label, hint) {
+    // 2026-12-15：允许清空——清空保存成 null（= 不限 / 全部），重开仍是空的，placeholder 说明空着是什么意思；界面上不写范围
+    function intField(key, label, hint, emptyHint) {
         const r = PRESET_NUMBERS[key];
-        const input = h('input', { type: 'number', class: 'ph-me-input', min: r.min, max: r.max, step: 1, 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
+        const input = h('input', { type: 'number', class: 'ph-me-input', min: r.min, step: 1, placeholder: emptyHint, 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
         input.addEventListener('change', () => {
-            if (input.value.trim() === '') return sync([key]);   // 清空 = 不改，退回原值
-            save({ [key]: Number(input.value) }, [key]);
+            const v = input.value.trim();
+            if (v === '') return save({ [key]: null }, [key]);
+            if (!Number.isFinite(Number(v))) return sync([key]);   // 写了不是数字的东西 = 不改，退回原值
+            save({ [key]: Number(v) }, [key]);
         });
-        fields[key] = { sync: (p, force) => { if (force || document.activeElement !== input) input.value = String(p[key]); } };
-        return h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, label), input, h('span', { class: 'ph-me-hint' }, `${hint}（${r.min}–${r.max}）`));
+        fields[key] = { sync: (p, force) => { if (force || document.activeElement !== input) input.value = p[key] === null || p[key] === undefined ? '' : String(p[key]); } };
+        return h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, label), input, h('span', { class: 'ph-me-hint' }, hint));
     }
 
     // ── 开关 ──
@@ -173,16 +176,17 @@ export function makePresetEditor(id) {
     // ── 「每次带上最近的气泡数」（history）：data-fk 沿用 Me 首页时的 'me-history' ──
     function historyField() {
         const r = PRESET_NUMBERS.history;
-        const input = h('input', { type: 'number', class: 'ph-me-input ph-me-histnum', min: r.min, max: r.max, step: 1, 'aria-label': '每次带上最近的气泡数', 'data-w': '', 'data-fk': 'me-history' });
+        const input = h('input', { type: 'number', class: 'ph-me-input ph-me-histnum', min: r.min, step: 1, placeholder: '全部', 'aria-label': '每次带上最近的气泡数', 'data-w': '', 'data-fk': 'me-history' });
         input.addEventListener('change', () => {
             const v = input.value.trim();
-            if (v === '' || !Number.isFinite(Number(v))) return sync(['history']);   // 清空 = 不改，退回原值
+            if (v === '') return save({ history: null }, ['history']);   // 清空 = 全部带上（null；0 才是一条都不带）
+            if (!Number.isFinite(Number(v))) return sync(['history']);
             save({ history: Number(v) }, ['history']);
         });
         input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
-        fields.history = { sync: (p, force) => { if (force || document.activeElement !== input) input.value = String(p.history); } };
+        fields.history = { sync: (p, force) => { if (force || document.activeElement !== input) input.value = p.history === null || p.history === undefined ? '' : String(p.history); } };
         return h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每次带上最近的气泡数'), input,
-            h('span', { class: 'ph-me-hint' }, '发给对方的最近聊天条数，越多越费额度；不会删除聊天记录。'));
+            h('span', { class: 'ph-me-hint' }, '发给对方的最近聊天条数，空着 = 全部；越多越费额度，不会删除聊天记录。'));
     }
 
     // ── 采样参数（params 是整个对象一起换，所以先拷现在的、改一项、整个交过去；留空 = 去掉这一项） ──
@@ -203,7 +207,7 @@ export function makePresetEditor(id) {
     const el = h('div', { class: 'ph-me-preset-editor', 'data-fk': 'me-preset-editor', 'data-id': id },
         blocksField(),
         // 总长度上限（contextTokens）没有输入框（2026-11-29 用户定的）：它只是个很大的保险丝，和上面的「气泡数」不该一起管
-        h('div', { class: 'ph-me-group' }, intField('maxBubbles', '一次最多几条', '对方一次最多回几条短消息')),
+        h('div', { class: 'ph-me-group' }, intField('maxBubbles', '一次最多几条', '对方一次最多回几条短消息。', '不限')),
         boolField('timeHint', '带上现在的时间', '在最后加一句现在是几月几日几点（放在最后，不会让接口的缓存失效）。'),
         h('div', { class: 'ph-me-group' }, historyField()),
         h('div', { class: 'ph-me-group' }, PARAMS_MAIN.map(paramField)),

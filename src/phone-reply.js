@@ -231,8 +231,9 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         if (group) for (let i = n0; i < bubbles.length; i++) bubbles[i].from = cur ?? fallback;
     }
     // 第 5 步：不硬卡 maxBubbles（模型常多一两条，丢了反而怪）；太多了才把多出来的并进最后一个
+    // maxBubbles === null = 预设里「一次最多几条」没填 = 不限：不并（max_tokens 才是真正的上限）
     const cap = Math.max((Number(maxBubbles) || 0) * 2, MIN_HARD_CAP);
-    if (bubbles.length > cap) {
+    if (maxBubbles !== null && bubbles.length > cap) {
         const extra = bubbles.splice(cap - 1);
         // 群聊里并起来的那个气泡算【最后一个被并进去的行的说话人】（2026-11-30 复核后；以前算第一个——几个人的话塞进一个人的气泡，换人说话的最后一段更接近「现在谁在说」）
         bubbles.push({ content: extra.map(b => b.content).join('\n'), ...(group ? { from: extra[extra.length - 1].from } : {}) });   // 并起来的那个不再是表情气泡

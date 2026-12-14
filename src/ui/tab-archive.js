@@ -549,6 +549,10 @@ function chatRow(c, x, ro) {
         if (pickedChats.has(key)) pickedChats.delete(key); else pickedChats.set(key, { cardId: c.id, chatId: x.id, name: x.name });
         draw();
     };
+    // 改名 / 导出 / 删除三条入口（滑动露出的按钮、右键菜单、留给脚本的隐藏按钮）共用。删除 = 和选择模式里只勾这一个存档再点「删除」同一条路（deleteThese，照样弹确认）
+    const goRen = () => { resetCardSwipe(); closeImportMenu(); act(() => renameChat(c.id, x.id)); };
+    const goExp = () => { closeImportMenu(); exportChat(c.id, x.id); };
+    const goDel = () => { resetCardSwipe(); closeImportMenu(); deleteThese([], [{ cardId: c.id, chatId: x.id, name: x.name }], false); };
     const head = h('header', { class: batch ? `batch-row${on ? ' batch-picked' : ''}` : null },
         batch ? h('input', { type: 'checkbox', class: 'arch-pick-chat', 'data-fk': `pickchat:${x.id}`, checked: on, disabled: batchBusy || byCard,
             title: byCard ? `整张卡「${c.name}」已经勾上了：会连这个存档一起删` : `选中存档「${x.name}」`, 'aria-label': `选中存档「${x.name}」`,
@@ -561,8 +565,24 @@ function chatRow(c, x, ro) {
             h('span', { class: 'arch-text' }, h('span', { class: 'arch-name', title: timeText(x.updatedAt) }, x.name))),
         // 「当前」小标记去掉了（同卡那一行）：靠 .current 的边框、aria-current 和 title（「当前存档：…」）认
         h('span', { class: 'dim arch-count', 'data-fk': `count:${x.id}`, title: '楼层数' }, `${x.count ?? 0} 楼`),
-        actionBtn('改名', '给这个存档改名', `ren:${x.id}`, ro, () => act(() => renameChat(c.id, x.id))),
-        actionBtn('导出', '导出为酒馆的聊天记录（.jsonl）', `exp:${x.id}`, ro, () => exportChat(c.id, x.id)));
+        // 行里只剩靠右的楼数（2026-12-15 用户定的）。改名 / 删除 / 导出三个按钮都不在行里显示（style.css），和卡头那两个一个做法：
+        // 触屏右滑露出「改名」、左滑露出「删除」（card-swipe.js，和卡共用"同时只有一行滑开"）；鼠标右键出菜单（下面的 contextmenu）；
+        // 导出触屏上走「选择 → 勾 → 导出」。DOM 里留着原来的 data-fk，脚本 .click()（测试）照旧能点
+        actionBtn('改名', '给这个存档改名', `ren:${x.id}`, ro, goRen, 'ghost arch-swipe-act arch-swipe-start'),
+        actionBtn('删除', `删除存档「${x.name}」`, `chat-swipe-del:${x.id}`, ro, goDel, 'btn danger arch-swipe-act arch-swipe-end'),
+        actionBtn('导出', '导出为酒馆的聊天记录（.jsonl）', `exp:${x.id}`, ro, goExp, 'ghost arch-row-hid'));
+    if (!batch) attachCardSwipe(head);   // 要在下面的点击监听之前挂（同卡头）；选择模式里不滑
+    head.addEventListener('contextmenu', e => {
+        if (batch || e.pointerType === 'touch' || recentTouch()) return;
+        if (e.target.closest?.('select, input, textarea, a')) return;
+        e.preventDefault();
+        const tip = ro ? RO_TIP : '';
+        openImportMenu(head, [
+            { label: '改名', fk: `ctx-ren:${x.id}`, title: tip || '给这个存档改名', disabled: ro, onSelect: goRen },
+            { label: '导出', fk: `ctx-exp:${x.id}`, title: tip || '导出为酒馆的聊天记录（.jsonl）', disabled: ro, onSelect: goExp },
+            { label: '删除', fk: `ctx-chatdel:${x.id}`, title: tip || `删除存档「${x.name}」`, disabled: ro, danger: true, onSelect: goDel }],
+        { at: { x: e.clientX, y: e.clientY } });
+    });
     // 行尾的 ✕ 去掉了（用户定的：删除只能经「选择 → 勾 → 删除」，防误触）。
     // 选择模式下点存档行（空白处或名字）= 勾选 / 取消，不切换存档；同卡头，用捕获阶段拦住名字按钮自己的 onclick。改名、导出照常
     head.addEventListener('click', e => {
