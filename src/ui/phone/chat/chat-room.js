@@ -32,6 +32,7 @@
 import { h, toast } from '../../dom.js';
 import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩放 / 拖动 / 单击关 / 双击放大），和朋友圈共用
 import { icon, iconSvg } from '../icons.js';
+import { haptic } from '../../haptics.js';   // 叶子模块：发送键 / 拍一拍的震动反馈
 import {
     phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, appendKinNotice, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset, patFriend, rpChatChoices,
@@ -505,7 +506,7 @@ async function doPat(cardId) {
     if (!s?.cards?.includes(cardId)) return;   // 群里已经退群的人：拍不到
     const why = phoneWriteBlocked();
     if (why) { toast(why); return; }
-    try { await patFriend(id, cardId); if (sid === id) render({ bottom: true }); }   // 新的通知条在最底下：滚过去
+    try { await patFriend(id, cardId); haptic('pat'); if (sid === id) render({ bottom: true }); }   // 新的通知条在最底下：滚过去；拍一拍记下来的这一刻震两下
     catch (e) { toast(e?.message ?? String(e), 'error'); return; }
     schedulePatSend(id);
 }
@@ -768,6 +769,7 @@ async function doSend() {
     if (selfPending && !el.ta.value.trim() && !(pendingPhotos.get(sid)?.length)) return;
     if (modelBlock()) { paintCompose(); return; }   // 手机用的模型没配好：Enter 也不发（文字留在框里），提示行上有去选模型的按钮
     paceCancel();
+    haptic('tap');   // 上面的拦截都过了 = 这次点击确实会发出东西（空着点且 TA 已在回的那种直接 return 了，不震）
     sending = true;
     sendingId = sid;
     try { await sendAndReply(); } finally { sending = false; sendingId = null; pumpQueue(); }   // 没写成时：队首若是这个会话，刚才被挡着，现在可以发了

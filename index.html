@@ -281,6 +281,13 @@ addEventListener('unhandledrejection',function(e){
           <input type="checkbox" id="perf-hud"> 显示性能数字
         </label>
         <div class="dim misc-note">排查卡顿、白屏用：默认关。开着时还会记下离开页面那一刻的数字，下次打开时显示「上次离开时」。只是这台设备上的偏好，不进备份。</div>
+        <div id="haptics-row" hidden>
+          <div class="section-title" id="misc-haptics">震动反馈</div>
+          <label class="inline" title="发送、拎起桌面图标、下拉刷新拉到位、拍一拍时手机轻轻震一下">
+            <input type="checkbox" id="haptics-toggle" data-fk="haptics-toggle" checked> 震动反馈
+          </label>
+          <div class="dim misc-note">默认开着。只有支持震动的手机浏览器才会出现这一行。只是这台设备上的偏好，不进备份。</div>
+        </div>
         <div id="misc-rest-misc" class="misc-rest"></div>
       </section>
       <!-- 「关于 Juttu」页（2026-12-15 由原来的「安装到主屏幕」「清空所有数据」两页合成）：三块都由 tab-misc.js 的 renderAboutPage 画进下面这个容器 -->

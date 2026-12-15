@@ -4,7 +4,9 @@
 // 点按和长按不受影响（没有移动 / 移动不到 8px 就不算拉）。调用方要给滚动容器加 overscroll-behavior-y: contain（phone.css）。
 // 桌面：在顶部继续往上滚滚轮，累计到阈值也触发一次（滚轮没有「松手」，所以不接管滚动，只是计量）。
 // 提示条状态 data-state：hidden / pull（下拉中）/ ready（松手就刷新）/ sync（刷新中）。提示条自己由调用方建（class 'badge dim ph-ptr'）并挂进 .ph-view。
-export const PULL_AT = 56;          // 提示条最多跟着下来这么远（滚轮那条路也按它换算）
+import { haptic } from '../haptics.js';   // 叶子模块：拉到位震一下
+
+export const PULL_AT = 56;         // 提示条最多跟着下来这么远（滚轮那条路也按它换算）
 export const PULL_DIST = 70;        // 手指实际向下移动这么多（px）才算拉够；提示条跟着走 0.6 倍
 export const DEAD = 8;              // 死区：移动不到这么多不画提示条、松手也不触发
 export const WHEEL_AT = 140;        // 滚轮累计这么多（deltaY 之和）触发
@@ -54,7 +56,11 @@ export function bindPullRefresh(sc, { ptr, blocked = () => false, busy = () => f
         t.dy = dy;
         if (dy < DEAD) { if (t.on) { t.on = false; set('hidden'); } return; }
         t.on = true;
-        set(dy >= PULL_DIST ? 'ready' : 'pull', dy * 0.6);
+        // 第一次越过触发阈值那一刻震一下；t.ready 记着「现在在阈值以上」，退回阈值以下再拉过去才可以再震，停在上面继续拖不连震
+        const over = dy >= PULL_DIST;
+        if (over && !t.ready) haptic('reach');
+        t.ready = over;
+        set(over ? 'ready' : 'pull', dy * 0.6);
     }, { passive: false });
     const end = () => {
         const was = t; t = null;

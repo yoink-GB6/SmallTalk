@@ -18,6 +18,8 @@
 !/favicon.svg
 !/manifest.webmanifest
 !/passkey-probe.html
+# 更新日志（用户手写，「关于 Juttu」页展开时 fetch 它）
+!/changelog.md
 !/src/
 !/vendor/
 !/icons/

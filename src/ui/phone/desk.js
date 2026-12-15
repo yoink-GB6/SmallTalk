@@ -30,6 +30,7 @@
 //   · 都是 aria-hidden / 不拦点击、不可聚焦；别的主题什么都不加。
 
 import { h } from '../dom.js';
+import { haptic } from '../haptics.js';   // 叶子模块（只依赖浏览器接口），拎起图标时震一下
 import { gridSize, parseStore, layoutFor, visibleLayout, sameLayout, moveApp, applyVisibleMove, deskPanels, joinsH, visualOrder, MIN_COLS, MIN_ROWS } from '../../phone-desk.js';
 
 export const DESK_KEY = 'smalltalk.deskLayout';
@@ -226,6 +227,7 @@ function startDrag() {
     const rect = p.tile.getBoundingClientRect();
     drag = { id: p.id, tile: p.tile, pid: p.pid, dx: p.x - rect.left, dy: p.y - rect.top, cell: visible[p.id], preview: visible };
     swallowClick = true;
+    haptic('lift');   // 真正拎起的这一刻震一下（startDrag 每次长按只会进来一次）
     try { p.tile.setPointerCapture(p.pid); } catch { /* 指针已经抬起等：下面的事件照样从 window 收 */ }
     grid.classList.add('ph-desk-dragging');
     p.tile.classList.add('ph-desk-lifted');

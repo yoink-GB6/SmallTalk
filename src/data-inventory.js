@@ -618,6 +618,11 @@ export const LOCAL_STORAGE_PREFS = {
             + '追加的名字和 <think> / <thinking> 同等对待（开头折叠、不发回模型）；手机聊天也认。行为偏好，不进备份，恢复备份时不动',
         where: 'src/reasoning.js THINK_TAGS_KEY / thinkTags / normalizeThinkTags；输入框在 src/ui/tab-misc.js initSplitThink', default: '空（只认内置两组）',
     },
+    'smalltalk.haptics': {
+        what: '「杂项」页「震动反馈」（2026-12-15）：只在关掉时写 "0"（默认开，不存这个键；再打开就删键）。开着时发送键、桌面长按拎起图标、下拉刷新拉到位、拍一拍会 navigator.vibrate 一下。'
+            + '浏览器没有这个接口（电脑、iPhone）时设置里不出现这一行。设备偏好，不进备份，恢复备份时不动；不发给模型、脚本读不到、镜像不写',
+        where: 'src/ui/haptics.js HAPTICS_KEY；勾选框在 src/ui/tab-misc.js initHapticsBox', default: '开',
+    },
     'smalltalk.perfHud': {
         what: '「杂项」页「显示性能数字」（2026-12-11，诊断用）：开着是 "1"（默认不存）。开着时屏幕角上常驻一小块数字（楼层数、前端卡 iframe 已长好 / 总数、JS 堆、最近 10 秒最长的长任务）。'
             + '设备偏好，不进备份，恢复备份时不动',

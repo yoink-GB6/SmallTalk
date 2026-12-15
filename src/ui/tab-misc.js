@@ -21,9 +21,11 @@ import { backupSection, exportAll } from './backup.js';   // 「整体备份」�
 import { forgetDir } from './backup-dest.js';   // 「清空所有数据」时连记住的备份文件夹一起忘掉（只在函数体里调用）
 import { stopMirrorNow } from './mirror.js';   // 「清空所有数据」时先断开镜像（只在函数体里调用）
 import { tavernSection } from './tavern-ui.js'; // 「和酒馆整体互通」一节（酒馆整体备份 zip 的导入 / 导出成酒馆目录结构；逻辑都在 tavern-ui.js）
+import { changelogSection } from './changelog-ui.js';   // 「更新日志」折叠块（只在 renderAboutPage 里调用，函数体内用，不碰循环依赖）
 import { pwaSection, versionSection } from './pwa-ui.js';       // 「安装到主屏幕」（只在网页版显示）和「版本与更新」两块（逻辑在 pwa-ui.js / src/pwa.js）
 import { renderProviderTab } from './tab-provider.js';   // 「接口」页（和 tab-provider.js 有循环依赖：这里只在函数体里调用）
 import { renderStylePage } from './phone/wallpaper-pages.js';   // 「样式」页的锁屏 / 桌面壁纸两段（只依赖 phone-store，没有循环）
+import { hapticsSupported, hapticsOn, setHaptics, haptic } from './haptics.js';   // 「震动反馈」开关（叶子模块）
 import { perfHudOn, setPerfHud } from './perf-hud.js';   // 「显示性能数字」开关（诊断用，默认关）
 
 // ───────────────────────────── 手机 Settings（原「杂项」页） ─────────────────────────────
@@ -44,6 +46,16 @@ export function initShowFloor() {
     });
     initSplitThink();   // 同一页的另一个设备偏好开关，跟着一起接线（app.js 只调 initShowFloor）
     initPerfHudBox();   // 同上：「显示性能数字」
+    initHapticsBox();   // 同上：「震动反馈」
+}
+
+/** 「震动反馈」勾选框（#haptics-toggle，静态，默认开）：浏览器没有 vibrate（电脑、iPhone）时整块（#haptics-row）保持隐藏。读写在 haptics.js */
+function initHapticsBox() {
+    const box = $('#haptics-toggle'), row = $('#haptics-row');
+    if (!box || !row || !hapticsSupported()) return;
+    row.hidden = false;
+    box.checked = hapticsOn();
+    box.addEventListener('change', () => { setHaptics(box.checked); if (box.checked) haptic('tap'); });   // 打开的那一下顺手震一次，让人立刻感觉到
 }
 
 /** 「显示性能数字」勾选框（#perf-hud，静态，默认关）：读写和文字块都在 perf-hud.js；文字块本身由 app.js 启动最后的 initPerfHud 按开关建 */
@@ -118,6 +130,7 @@ function renderAboutPage() {
     $('#misc-rest-about').replaceChildren(
         pwaSection(),                                   // 安装到主屏幕（本地版自己藏起来，连同它末尾那条分隔线）
         versionSection(),                               // 版本与更新
+        changelogSection(),                             // 更新日志（默认折叠，展开才去取 changelog.md）
         h('hr', { class: 'about-sep about-sep-big' }),  // 间距大得多的分隔线：把"清空数据"隔得远一点，免得手滑
         resetBox);
     renderResetBlock(resetBox);

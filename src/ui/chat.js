@@ -20,6 +20,7 @@ import { renderAll } from './shell.js';
 import { chatChanged } from './chat-search.js';
 import { repaintHighlights } from './highlight-ui.js';   // 循环依赖：只在函数体里调用
 import { emitTavernEvent, emitStreamToken, flushStreamToken } from './script-host.js';   // 循环依赖：只在函数体里调用
+import { haptic } from './haptics.js';   // 叶子模块：发送键的震动反馈
 import { mvuGreeting, mvuGenerationStarted, mvuMessageSent, mvuMessageReceived, mvuEdited, mvuSettling } from './mvu-sync.js';
 import { wiEntriesForSend, emitWorldInfoActivated } from './worldbook-host.js';   // 世界书事件（只在函数体里调用）   // MVU 变量（不发请求，只在本地算；只在函数体里调用）
 // 酒馆事件（第 3 期）：事件名、参数、顺序照酒馆 1.19.0 public/script.js（行号是那个版本的）；都经 emitTavernEvent 发给脚本沙箱和消息前端卡，
@@ -671,7 +672,7 @@ export async function send() {
         toast(persist.stopped ? STOPPED_TEXT : '这个标签页是只读的（见页面顶上的说明）：这里发不了消息，也开不了新存档', 'error');
         return;
     }
-    const text = $('#send_textarea').value.trim();
+    const text = $('#send_textarea').value.trim(); haptic('tap');   // 上面的拦截都过了 = 这次点击确实会发（生成中发送键是藏起来的，点「停止」走 app.js 另一条路、不震）
     // 酒馆 Generate('normal')：第一件事就发 GENERATION_STARTED（~4299），然后 sendMessageAsUser 把用户消息放进聊天、
     // 发 MESSAGE_SENT(楼层号)、画出来、发 USER_MESSAGE_RENDERED(楼层号)（~5917）
     emitGenerationStarted('normal');

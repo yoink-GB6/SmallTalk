@@ -619,6 +619,8 @@ export {};
 //   外置记忆：memory.js turnCleaner 先 promptContent 再跑正则；「回复太短直接当摘要」按去掉后的正文算；已有摘要不重压。【另】压缩模型自己的输出（逐轮 / 合并段）一律先 reasoning.js dropLeadingThinking 去掉开头思考、不看开关；只剩思考（没闭合或去掉后为空）= 这一轮失败，不存摘要（2026-12-10）。
 // 开关：localStorage['smalltalk.splitThink']，只在关掉时写 '0'（默认开；酒馆的 auto_parse 默认关）。关掉 = 三处都按原文，和以前一模一样。
 //   行为开关（当前选择类）：不进备份，data-inventory.js LOCAL_STORAGE_PREFS 登记。
+// 震动反馈（2026-12-15）：localStorage['smalltalk.haptics']，只在关掉时写 '0'（默认开，不存键；再打开 = 删键）。src/ui/haptics.js 是叶子模块（haptic(kind) / hapticsOn / setHaptics / hapticsSupported），时长表 HAPTIC_MS 在文件顶部；
+//   设备偏好（data-inventory.js LOCAL_STORAGE_PREFS 登记）：不进备份、恢复不动、不发给模型、镜像不写；navigator.vibrate 不存在时设置里不出现开关、haptic() 什么都不做。
 // 用户追加的标签名：localStorage['smalltalk.thinkTags']（规范化的逗号分隔字符串，空 = 不存键；reasoning.js thinkTags / normalizeThinkTags：
 //   只收字母数字下划线连字符中日韩文字、1–32 字、不分大小写去重、不含 think / thinking、最多 12 个）。追加的名字和内置两组走同一套规则，RP 和手机都认，也不进备份。
 // 手机（Chat / 朋友圈 / 头像描述）：一律去掉、从不显示（reasoning.js stripThinking：上面的规则 + 正文里别处成对的也去掉），不受开关管。
@@ -3647,3 +3649,12 @@ export {};
 //     latest 已是最新；update 有新版等着（getPwaState().updateReady 已为真、已发 change）；offline 没连上 / update() 抛错 / 新版没装成 / 超过 20 秒；
 //     unsupported 没有离线缓存可查（本地版、浏览器不支持、这个网址没有 sw.js）。已有 waiting 的新版直接返回 update。不固定 sleep：盯着 installing 的 statechange。
 //   有新版 = 红点（setSettingsBadge('about', updateReady)：菜单行、桌面 Settings 图标、顶栏手机图标）+ 「关于」页里的「更新」按钮（data-fk=pwa-update）；原来的顶部更新横条 #pwa-update-banner 和 body.pwa-has-update 已删。
+//
+// ── 补记：更新日志（「关于 Juttu」页，2026-12-15）──
+//   文件：项目根 changelog.md（用户发版时手写；进 .gitignore 白名单、scripts/pack-common.mjs PAGE_FILES，所以网页版 / 离线缓存清单 / zip 都带；本地版服务按静态文件直接给）。
+//   写法：「## 标题」= 一个日期块（约定 2026.12.15，不强求）；标题下每个非空行 = 一条内容（纯文字）；「//」开头的行是注释；第一个标题之前的内容不显示。
+//   src/changelog.js  parseChangelog(text) → Array<{date: string, lines: string[]}>
+//     按标题字符串从大到小；同名标题合并（保持文件里的先后）；没有内容行的标题丢掉；输入截到 200 KB / 5000 行 / 每行 2000 字；非字符串 → []，不抛错。
+//   src/ui/changelog-ui.js  changelogSection() → HTMLElement（tab-misc.js renderAboutPage 挂在 versionSection() 后）
+//     <details> 默认折叠；不展开不取文件，第一次展开 fetch('changelog.md') 一次并记在内存；每页 5 个日期，多于一页才有翻页；
+//     空 / 取失败 → 只显示「不告诉你」；展开状态和页码在模块变量里，重画不丢。data-fk：about-log、about-log-list、about-log-day、about-log-prev / -next / -page、about-log-empty。
