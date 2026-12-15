@@ -25,6 +25,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { ROOT, DIST, PAGE_FILES, PAGE_DIRS, assertInsideDist, copyWhitelist, countFiles } from './pack-common.mjs';
 import { writeSw } from './sw-build.mjs';
 import { loadEsbuild, bundleWeb, BUNDLE_DIR } from './bundle-web.mjs';
@@ -37,6 +38,25 @@ const NO_BUNDLE = process.argv.includes('--no-bundle') || process.env.SMALLTALK_
 const REQUIRE_BUNDLE = process.env.SMALLTALK_BUNDLE === 'require';
 const SOURCEMAP_DIR = (process.argv.includes('--sourcemap') || process.env.SMALLTALK_SOURCEMAP === '1') ? OUT + '-sourcemaps' : null;
 if (SOURCEMAP_DIR) assertInsideDist(SOURCEMAP_DIR);
+
+// 给用户看的版本号（手机 Settings →「关于 Juttu」那一行）：「提交日期 · 7 位短哈希」，如 2026.12.15 · 830597f。
+// 先问 git（本地打包、Cloudflare 的构建机都有仓库）；git 用不了就用 Cloudflare 给的环境变量 CF_PAGES_COMMIT_SHA + 构建当天的日期；
+// 都没有就返回 null，页面里不写这个 meta（界面按"本地版"处理，不出检查按钮）。
+function versionLabel() {
+  try {
+    const out = execFileSync('git', ['log', '-1', '--format=%cd|%h', '--date=format:%Y.%m.%d'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const m = /^(\d{4}\.\d{2}\.\d{2})\|([0-9a-f]{7,})$/.exec(out);
+    if (m) return `${m[1]} · ${m[2].slice(0, 7)}`;
+  } catch { /* git 不可用：看环境变量 */ }
+  const sha = (process.env.CF_PAGES_COMMIT_SHA || '').trim();
+  if (/^[0-9a-f]{7,}$/i.test(sha)) {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())} · ${sha.slice(0, 7).toLowerCase()}`;
+  }
+  return null;
+}
+const VERSION_META = versionLabel() ? [`<meta name="juttu-version" content="${versionLabel()}">`] : [];
 
 // 第 1 步：清空并重建 dist/web（先断言它确实在 dist/ 里，再删）
 fs.mkdirSync(DIST, { recursive: true });
@@ -88,7 +108,7 @@ if (mode === 'bundle') {
     if (!html.includes('</head>')) throw new Error('index.html 里没有 </head>');
     // 入口改指向合并后的文件；启动路径上的几个文件列进 modulepreload（理由同下面旧打法那段：网慢时别让浏览器一层层发现依赖）
     const links = [`<!-- 由 scripts/pack-web.mjs 生成：合并后启动时要加载的 ${r.preload.length} 个文件（入口 + 分块），让浏览器一开始就并行去取 -->`,
-      '<meta name="juttu-build" content="bundle">',
+      '<meta name="juttu-build" content="bundle">', ...VERSION_META,
       ...r.preload.map((rel) => `<link rel="modulepreload" href="${rel}">`)].join(nl);
     fs.writeFileSync(idxPath, html.replace(TAG, `<script type="module" src="${r.entry}"></script>`).replace('</head>', links + nl + '</head>'), 'utf8');
   } catch (e) {
@@ -154,7 +174,7 @@ if (mode === 'legacy') {
   const nl = html.includes('\r\n') ? '\r\n' : '\n';
   if (!html.includes('</head>')) throw new Error('modulepreload：index.html 里没有 </head>');
   const links = [`<!-- 由 scripts/pack-web.mjs 生成：页面会加载的全部 ES 模块（${mods.length} 个），让浏览器一开始就并行去取（理由见 pack-web.mjs） -->`,
-    '<meta name="juttu-build" content="legacy">',
+    '<meta name="juttu-build" content="legacy">', ...VERSION_META,
     ...mods.map(rel => `<link rel="modulepreload" href="${rel}">`)].join(nl);
   fs.writeFileSync(idxPath, html.replace('</head>', links + nl + '</head>'), 'utf8');
   console.log(`modulepreload：${mods.length} 个模块`);

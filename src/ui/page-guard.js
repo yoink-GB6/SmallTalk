@@ -32,7 +32,7 @@
 //   顶栏 / 聊天区 / 输入区是不是看得见、有正常大小；页面上有没有来路不明的大块遮挡（不是快照时就有的、不是我们建的、position fixed / absolute、
 //   盖住视口四分之一以上、看得见且挡点击或不透明）。查出问题同样交给调用方刷新页面。
 //
-// 「我们自己会改的」（运行中合法改动，不能当成脚本的撤掉）：body 的 panel-collapsed / drawer-open / pwa-has-update（drawer.js、pwa-ui.js），
+// 「我们自己会改的」（运行中合法改动，不能当成脚本的撤掉）：body 的 panel-collapsed / drawer-open（drawer.js），
 //   html 的 data-theme（theme.js）、主题装饰图那几个属性和变量（themes.js decoPick）、data-hide-floor（tab-misc.js）、data-vault-locked（vault-boot.js）、
 //   data-boot-cover（phone.js）、行内的 --topbar-h（drawer.js）；顶栏的 --topbar-bg / data-topbar-tone（topbar-tint.js）、data-theme-linked
 //   （theme-link.js；它写的变量在 restorePage 之前已经由 stopThemeLink 撤掉）。新加这类东西时要记得加进下面的名单
@@ -45,7 +45,7 @@
 import { isOwnNode } from './dom.js';
 import { THEMES } from '../themes.js';
 
-const OWN_CLASSES = new Set(['panel-collapsed', 'drawer-open', 'pwa-has-update']);
+const OWN_CLASSES = new Set(['panel-collapsed', 'drawer-open']);
 const DECO_ATTRS = THEMES.flatMap(t => [t.decoPick?.fitAttr, t.decoPick?.posAttr, t.decoPick?.rawAttr]).filter(x => typeof x === 'string');
 const OWN_ATTRS = new Set(['data-theme', 'data-hide-floor', 'data-vault-locked', 'data-boot-cover', 'data-boot-splash', 'data-boot-fade', 'data-boot-finish', ...DECO_ATTRS]);
 const OWN_PROPS = new Set(['--topbar-h', '--splash-from', '--splash-ty', '--splash-dur',...THEMES.map(t => t.decoPick?.cssVar).filter(Boolean)]);

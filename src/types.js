@@ -3638,3 +3638,12 @@ export {};
 //     它只改显示、不花钱、不改别的状态，所以平时 / 重新生成 / 自动请求里都解析。
 //   发给模型的历史：不看规则开关（关着也一样），带 quote 的消息（谁发的都一样）写成「[引用:快照]正文」（群里角色行 =「名字：[引用:快照]正文」，快照里的「]」换成全角「］」）；
 //     没有 quote 的消息 = 请求和没有这个功能时逐字节一样（规则开着时第一条 system 多一条规则文字是预期的；规则关着 = 只是第一条 system 里不拼 QUOTE_RULE）。「拼装」预览走同一条路；收藏（phoneDoc）不含引用。
+
+// ───────────────────────────── 补记：关于 Juttu 页 / 手动检查更新（2026-12-15）
+//   手机 Settings 的「安装到主屏幕」和「清空所有数据」两页合成一页 SETTINGS_PAGES 的 id=about「关于 Juttu」（本地版、网页版都有），从上到下：安装到主屏幕（只网页版）/ 版本与更新 / 清空所有数据。
+//   版本号：打包时 scripts/pack-web.mjs 往页面写 <meta name="juttu-version" content="2026.12.15 · 830597f">（提交日期 · 7 位短哈希；git 不可用时用 CF_PAGES_COMMIT_SHA + 构建当天；都没有就不写）。
+//     没有这个 meta（本地版直接跑源码）= 界面显示「版本：本地版」且不出「检查更新」按钮。
+//   src/pwa.js checkForUpdate(): Promise<'latest'|'update'|'offline'|'unsupported'>
+//     latest 已是最新；update 有新版等着（getPwaState().updateReady 已为真、已发 change）；offline 没连上 / update() 抛错 / 新版没装成 / 超过 20 秒；
+//     unsupported 没有离线缓存可查（本地版、浏览器不支持、这个网址没有 sw.js）。已有 waiting 的新版直接返回 update。不固定 sleep：盯着 installing 的 statechange。
+//   有新版 = 红点（setSettingsBadge('about', updateReady)：菜单行、桌面 Settings 图标、顶栏手机图标）+ 「关于」页里的「更新」按钮（data-fk=pwa-update）；原来的顶部更新横条 #pwa-update-banner 和 body.pwa-has-update 已删。

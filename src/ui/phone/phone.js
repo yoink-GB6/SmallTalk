@@ -260,7 +260,7 @@ export function setAppBadge(appId, on = true) {
     if (root) syncBadges();
 }
 
-/** 显示 / 隐藏 Settings 的某个菜单项（只有网页版才有「安装到主屏幕」：pwa-ui.js 探测完后端种类再调它） */
+/** 显示 / 隐藏 Settings 的某个菜单项（给 SETTINGS_PAGES 里带 only 的项用；现在没有哪一项带 only，保留着以后用） */
 export function setSettingsItemHidden(pageId, hidden) {
     const row = root?.querySelector(`.ph-menu-row[data-page="${pageId}"]`);
     if (row) row.hidden = !!hidden;
@@ -279,7 +279,7 @@ export function openSettings(sectionSelector) {
     const body = root.querySelector('.ph-view[data-view="settings"] .ph-app-body');
     const misc = body?.querySelector('#tab-misc');
     // 先弄清目标在哪一页。动态内容（备份、变量……）平时只在进了那一页才画，所以找不到时让 app.js 把各页都画一遍再找；
-    // 对应菜单项被藏起来的页（本地版的「安装到主屏幕」）当作没有这一页，停在菜单
+    // 对应菜单项被藏起来的页当作没有这一页，停在菜单
     const pageOf = () => {
         const id = (sectionSelector && misc?.querySelector(sectionSelector))?.closest('.ph-set-page')?.dataset.page ?? null;
         return id && !root.querySelector(`.ph-menu-row[data-page="${id}"]`)?.hidden ? id : null;

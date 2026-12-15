@@ -1,6 +1,7 @@
 // 手机 Settings 里的内容（原来右侧检查器的「杂项」页，搬进了手机，节点是 index.html 的 #tab-misc）。
 // Settings 现在是两级菜单，内容按下一页分开（页的 id 见 apps.js 的 SETTINGS_PAGES）：
-//   misc 页（杂项）：手动模式（静态）+ 变量 + 前端卡日志；  backup 页（备份）：整体备份、酒馆互通；  reset 页：清空所有数据；  install 页：安装到主屏幕（只有网页版）；
+//   misc 页（杂项）：手动模式（静态）+ 变量 + 前端卡日志；  backup 页（备份）：整体备份、酒馆互通；
+//   about 页（关于 Juttu，2026-12-15 由原来的 install「安装到主屏幕」和 reset「清空所有数据」两页合成）：安装到主屏幕（只有网页版）/ 版本与更新 / 清空所有数据；
 //   provider 页（接口）：从右侧面板搬来的一页，渲染函数在 tab-provider.js，这里只负责「进这一页时调它」（「预设」页 2026-12-03 搬回了右侧面板，由 shell.js 的 renderInspector 画）；
 //   style 页的主题下拉框、手动模式勾选框、几个「以后在这里」的占位都是 index.html 里的静态内容，这里不画。
 // 「手动模式」勾选框是 index.html 里的常驻控件（事件在 src/app.js，值由 shell.js 的 renderTopbar 同步）。
@@ -20,7 +21,7 @@ import { backupSection, exportAll } from './backup.js';   // 「整体备份」�
 import { forgetDir } from './backup-dest.js';   // 「清空所有数据」时连记住的备份文件夹一起忘掉（只在函数体里调用）
 import { stopMirrorNow } from './mirror.js';   // 「清空所有数据」时先断开镜像（只在函数体里调用）
 import { tavernSection } from './tavern-ui.js'; // 「和酒馆整体互通」一节（酒馆整体备份 zip 的导入 / 导出成酒馆目录结构；逻辑都在 tavern-ui.js）
-import { pwaSection } from './pwa-ui.js';       // 「安装到主屏幕」一节（只在网页版显示；逻辑在 pwa-ui.js / src/pwa.js）
+import { pwaSection, versionSection } from './pwa-ui.js';       // 「安装到主屏幕」（只在网页版显示）和「版本与更新」两块（逻辑在 pwa-ui.js / src/pwa.js）
 import { renderProviderTab } from './tab-provider.js';   // 「接口」页（和 tab-provider.js 有循环依赖：这里只在函数体里调用）
 import { renderStylePage } from './phone/wallpaper-pages.js';   // 「样式」页的锁屏 / 桌面壁纸两段（只依赖 phone-store，没有循环）
 import { perfHudOn, setPerfHud } from './perf-hud.js';   // 「显示性能数字」开关（诊断用，默认关）
@@ -95,8 +96,7 @@ function initSplitThink() {
 export function renderMiscTab(page = 'all', force = false) {
     if (page === 'misc' || page === 'all') renderMiscPage();
     if (page === 'backup' || page === 'all') renderBackupPage();
-    if (page === 'reset' || page === 'all') renderResetPage();
-    if (page === 'install' || page === 'all') $('#misc-rest-install').replaceChildren(pwaSection());
+    if (page === 'about' || page === 'all') renderAboutPage();
     if (page === 'provider') renderProviderTab(force);
     if (page === 'style' || page === 'all') renderStylePage();   // 主题块是静态的（theme.js 画）；这里画锁屏 / 桌面两段壁纸
 }
@@ -113,8 +113,17 @@ function renderBackupPage() {
  * 本地版服务端的接口配置（~/.smalltalk/config.json，页面碰不到），网页版的离线缓存（只有程序文件，没有数据）。
  * 接口那一句按后端种类写（和 resetAll 确认框里的判断一样）；读到之前先不写那一句，读到了再补上。
  */
-function renderResetPage() {
-    const box = $('#misc-rest-reset');
+function renderAboutPage() {
+    const resetBox = h('div', { class: 'about-reset' });
+    $('#misc-rest-about').replaceChildren(
+        pwaSection(),                                   // 安装到主屏幕（本地版自己藏起来，连同它末尾那条分隔线）
+        versionSection(),                               // 版本与更新
+        h('hr', { class: 'about-sep about-sep-big' }),  // 间距大得多的分隔线：把"清空数据"隔得远一点，免得手滑
+        resetBox);
+    renderResetBlock(resetBox);
+}
+
+function renderResetBlock(box) {
     const epLine = h('li', { 'data-fk': 'reset-endpoints' });
     box.replaceChildren(
         h('div', { class: 'section-title' }, '数据'),

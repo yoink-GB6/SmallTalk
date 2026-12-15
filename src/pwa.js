@@ -206,6 +206,48 @@ export async function initPwa() {
     });
 }
 
+const CHECK_LIMIT_MS = 20000;   // 手动检查最多等这么久（装新版要下载整个程序，慢网络可能很久；超了按"没连上"报）
+
+/**
+ * 手动检查有没有新版本（「关于 Juttu」页的「检查更新」按钮）。
+ * 做法：让浏览器现在就去比对 sw.js（registration.update()）；变了就会在后台装新版，装好后进入 waiting，
+ * 这时 watch() 里已经挂好的 statechange 监听会把 updateReady 置真并发 change（所以界面的「更新」按钮和红点是自动出来的，这里只管回答"查到了什么"）。
+ * 为什么不是固定等几秒：update() 的 Promise 在新版开始安装时就 resolve 了，装完还要一会儿；这里盯着 installing 的 statechange 等到它装好 / 失败，
+ * 再加一个总上限兜底。
+ * @returns {Promise<'latest'|'update'|'offline'|'unsupported'>}
+ *   latest = 已经是最新；update = 有新版等着（updateReady 为真）；offline = 没连上 / 超时 / 新版没装成；unsupported = 没有离线缓存可查（本地版、浏览器不支持、这个网址没有 sw.js）
+ */
+export function checkForUpdate() {
+    if (st.backend !== 'direct' || !swSupported || !registration) return Promise.resolve('unsupported');
+    const controlled = () => !!navigator.serviceWorker.controller;
+    // 已经有等待中的新版（自动发现过的）：直接说有。updateReady 理应早就是真，这里兜一下
+    if (registration.waiting && controlled()) {
+        if (!st.updateReady) markUpdate(registration.waiting);
+        return Promise.resolve('update');
+    }
+    return new Promise((resolve) => {
+        let done = false;
+        const finish = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
+        const timer = setTimeout(() => finish('offline'), CHECK_LIMIT_MS);
+        // 等一个正在安装的 worker 装好：装好（installed / 已被激活）= 有新版；失败（redundant）= 没装成
+        const waitInstall = (w) => {
+            const judge = () => {
+                if (w.state === 'installed' || w.state === 'activated') {
+                    if (controlled() && w.state === 'installed') { if (!st.updateReady) markUpdate(w); finish('update'); }
+                    else finish('latest');   // 没人管着这个页面 = 第一次安装，不算"更新"
+                } else if (w.state === 'redundant') finish('offline');
+            };
+            w.addEventListener('statechange', judge);
+            judge();
+        };
+        registration.update().then(() => {
+            if (registration.waiting && controlled()) { if (!st.updateReady) markUpdate(registration.waiting); finish('update'); return; }
+            if (registration.installing) waitInstall(registration.installing);
+            else finish('latest');
+        }, () => finish('offline'));
+    });
+}
+
 /**
  * 切换到等待中的新版本（界面在确认可以重载之后调用）。真正的重载发生在 controllerchange 里，所有标签页都一样。
  * @returns {boolean} false = 没有等待中的新版本

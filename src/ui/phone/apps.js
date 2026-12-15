@@ -31,15 +31,14 @@ export const APPS = [
 /**
  * Settings 的菜单项（也就是它的「下一页」）。id 要和 index.html 里 #tab-misc 下各 section.ph-set-page 的 data-page 一一对应。
  * 加一页：这里加一项 + index.html 里加一个同 data-page 的 section（动态内容放进它里面的 .misc-rest，并在 tab-misc.js 的 renderMiscTab 里登记）。
- * only: 'web' = 只有网页版才显示（本地版没有「安装到主屏幕」）；是否显示由 pwa-ui.js 通过 setSettingsItemHidden 决定，默认先藏着，免得本地版闪一下。
+ * only: 'web' = 只有网页版才显示，由 setSettingsItemHidden 决定、默认先藏着（现在没有哪一项用它了：「关于 Juttu」两个版本都有，里面的「安装到主屏幕」那一块自己按后端显隐）。
  */
 export const SETTINGS_PAGES = [
     { id: 'style', name: '样式' },         // 主题块 + 锁屏壁纸 + 桌面壁纸（原来是「锁屏壁纸」「桌面」「风格」三页，2026-12-14 合并）
-    { id: 'install', name: '安装到主屏幕', only: 'web' },
     { id: 'provider', name: '接口' },      // 原来右侧面板的「接口」页（index.html 的 #tab-provider）
     { id: 'backup', name: '备份' },        // 整体备份 + 和酒馆整体互通
     { id: 'misc', name: '杂项' },          // 手动模式、变量、前端卡日志
-    { id: 'reset', name: '清空所有数据' },
+    { id: 'about', name: '关于 Juttu' },    // 安装到主屏幕（只网页版）/ 版本与更新 / 清空所有数据（2026-12-15 由原来的「安装到主屏幕」「清空所有数据」两页合成）
 ];
 
 /** 空白应用画面里的那句话（简短自然就行，以后换成真内容时整段删掉） */

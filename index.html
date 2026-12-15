@@ -245,9 +245,6 @@ addEventListener('unhandledrejection',function(e){
         </div>
         <div id="misc-rest-style" class="misc-rest"></div>
       </section>
-      <section class="ph-set-page" data-page="install" hidden>
-        <div id="misc-rest-install" class="misc-rest"></div>
-      </section>
       <!-- 「接口」页：原来右侧面板的 #tab-provider 整个搬到这里（id 和里面的 #chat-model / #provider-panel 都没变；
            去掉了 class="tab"，现在是 Settings 的一个下一页）。内容由 tab-provider.js 的 renderProviderTab 画 -->
       <section id="tab-provider" class="ph-set-page" data-page="provider" hidden>
@@ -286,8 +283,9 @@ addEventListener('unhandledrejection',function(e){
         <div class="dim misc-note">排查卡顿、白屏用：默认关。开着时还会记下离开页面那一刻的数字，下次打开时显示「上次离开时」。只是这台设备上的偏好，不进备份。</div>
         <div id="misc-rest-misc" class="misc-rest"></div>
       </section>
-      <section class="ph-set-page" data-page="reset" hidden>
-        <div id="misc-rest-reset" class="misc-rest"></div>
+      <!-- 「关于 Juttu」页（2026-12-15 由原来的「安装到主屏幕」「清空所有数据」两页合成）：三块都由 tab-misc.js 的 renderAboutPage 画进下面这个容器 -->
+      <section class="ph-set-page" data-page="about" hidden>
+        <div id="misc-rest-about" class="misc-rest"></div>
       </section>
     </div>
   </section>

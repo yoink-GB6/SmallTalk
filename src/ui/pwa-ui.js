@@ -1,5 +1,7 @@
-// 手机 Settings 的「安装到主屏幕」一节 + "有新版本"的常驻提示。状态和浏览器接口都在 src/pwa.js，这里只画界面、守住数据。
-// 只在网页版（direct 后端）显示；本地版这一节是空的、隐藏的。
+// 手机 Settings「关于 Juttu」页里的两块：「安装到主屏幕」（pwaSection）和「版本与更新」（versionSection）。
+// 状态和浏览器接口都在 src/pwa.js，这里只画界面、守住数据。
+// 「安装到主屏幕」只在网页版（direct 后端）显示；本地版那一块是空的、隐藏的。「版本与更新」两种版本都有（本地版只显示「版本：本地版」，没有检查按钮）。
+// 有新版本时不再有顶部横条：关于页的按钮变成「更新」，同时 setSettingsBadge('about') 亮红点（菜单行 / 桌面 Settings 图标 / 顶栏手机图标）。
 //
 // 重载（切换到新版本）时数据是怎么保住的——确认过的事实：
 //   - 所有改动都先进 state，再由 save()（state.js，400 ms 防抖）排进写入链；flushNow()（state.js）立刻把还在防抖里的改动
@@ -17,9 +19,9 @@
 import { $, h, toast } from './dom.js';
 import { ui, persist, flushNow } from './state.js';
 import { installHelpNodes, IPHONE_FIRST_NOTE, initFirstRunGuide } from './first-run-guide.js';
-import { setSettingsItemHidden } from './phone/phone.js';
+import { setSettingsBadge } from './phone/phone.js';
 import { markStealOnNextBoot, clearStealMark } from './writer-takeover.js';   // 更新后的新页面把写入权顶过来（它只导入 dom.js）
-import { pwaEvents, getPwaState, initPwa, setBeforeReload, applyUpdate, promptInstall, requestPersist } from '../pwa.js';
+import { pwaEvents, getPwaState, initPwa, setBeforeReload, applyUpdate, promptInstall, requestPersist, checkForUpdate } from '../pwa.js';
 
 const DRAFT_KEY = 'smalltalk-update-draft';   // sessionStorage 里暂存输入框内容的键
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -59,7 +61,7 @@ function restoreDraft() {
     }
 }
 
-/** 用户点"更新到新版本"（手机 Settings 的按钮或常驻提示） */
+/** 用户点"更新"（「关于 Juttu」页的按钮） */
 async function startUpdate() {
     const why = reloadBlocker();
     if (why) { toast(why, 'error'); return; }
@@ -73,19 +75,58 @@ async function startUpdate() {
     // 成功的话接下来会收到 controllerchange → prepareReload → 重载（src/pwa.js）
 }
 
-// ───────────────────────────── 常驻提示 ─────────────────────────────
+// ───────────────────────────── 版本与更新 ─────────────────────────────
 
-let banner = null;
-function paintBanner(s) {
-    if (!banner) return;
-    const show = s.updateReady;
-    banner.hidden = !show;
-    banner.disabled = s.updating;
-    banner.textContent = s.updating ? '正在更新…' : '有新版本，点这里更新';
-    document.body.classList.toggle('pwa-has-update', show);
+/** 打包时写进页面的版本号（scripts/pack-web.mjs 的 juttu-version meta）；本地版直接跑源码，没有它 */
+function pageVersion() {
+    return document.querySelector('meta[name="juttu-version"]')?.getAttribute('content')?.trim() || '';
 }
 
-// ───────────────────────────── 手机 Settings 那一节 ─────────────────────────────
+const CHECK_TEXT = {
+    latest: '已是最新版本',
+    update: '有新版本',
+    offline: '没连上，稍后再试',
+    unsupported: '这个浏览器没启用离线缓存，刷新页面就是最新版',
+};
+let checking = false;    // 正在手动检查（按钮禁用）
+let checkMsg = '';       // 上一次检查的结果文字（留在状态行下面，重画时不丢）
+
+/** 给 tab-misc.js 用：「版本与更新」这一块的容器（同步返回，状态变了自己重画） */
+export function versionSection() {
+    const box = h('div', { class: 'about-version', 'data-fk': 'about-version-box' });
+    paintVersion(box, getPwaState());
+    return box;
+}
+
+function paintVersion(box, s) {
+    const ver = pageVersion();
+    const web = !!ver && s.backend === 'direct';   // 能检查更新：网页版（有版本号 + 直连后端）
+    const lines = [
+        h('div', { class: 'section-title' }, '版本与更新'),
+        h('div', { class: 'row' },
+            h('span', { 'data-fk': 'about-version' }, ver ? `版本 ${ver}` : '版本：本地版'),
+            !web ? null
+            : s.updateReady ? h('button', { class: 'btn primary', 'data-fk': 'pwa-update', disabled: s.updating, onclick: startUpdate },
+                s.updating ? '正在更新…' : '更新')
+            : h('button', { class: 'btn', 'data-fk': 'about-check', disabled: checking, onclick: onCheck },
+                checking ? '正在检查…' : '检查更新')),
+    ];
+    if (web && checkMsg) lines.push(h('div', { class: 'dim pwa-desc', 'data-fk': 'about-check-result' }, checkMsg));
+    box.replaceChildren(...lines);
+}
+
+async function onCheck() {
+    if (checking) return;
+    checking = true; checkMsg = '';
+    repaint();
+    let r = 'offline';
+    try { r = await checkForUpdate(); } catch { /* 按没连上算 */ }
+    checking = false;
+    checkMsg = CHECK_TEXT[r] ?? '';
+    repaint();
+}
+
+// ───────────────────────────── 「安装到主屏幕」那一块 ─────────────────────────────
 
 /** 给 tab-misc.js 用：返回这一节的容器（同步返回，内容按当前状态画；状态变了自己重画） */
 export function pwaSection() {
@@ -126,15 +167,13 @@ function paintSection(box, s) {
         s.persisted === false ? h('button', { 'data-fk': 'pwa-persist', onclick: onPersist }, '请浏览器保留数据') : null));
     if (askResult) lines.push(h('div', { class: 'dim pwa-desc', 'data-fk': 'pwa-persist-result' }, askResult));
 
-    // 离线缓存 / 版本
-    const swText = s.sw === 'ready' ? `已就绪${s.version ? `（版本 ${s.version}）` : ''}`
+    // 离线缓存状态（只说状态，不显示内部版本哈希；「更新」按钮在下面「版本与更新」那一块）
+    const swText = s.sw === 'ready' ? '已就绪'
         : s.sw === 'pending' ? '正在准备…'
         : s.sw === 'failed' ? `没准备好：${s.swReason}`
         : `未启用${s.swReason ? `（${s.swReason}）` : ''}`;
-    lines.push(h('div', { class: 'row', 'data-fk': 'pwa-version' },
-        h('span', null, '离线缓存：' + swText),
-        s.updateReady ? h('button', { class: 'primary', 'data-fk': 'pwa-update', disabled: s.updating, onclick: startUpdate },
-            s.updating ? '正在更新…' : '更新到新版本' + (s.newVersion ? `（${s.newVersion}）` : '')) : null));
+    lines.push(h('div', { class: 'row', 'data-fk': 'pwa-version' }, h('span', null, '离线缓存：' + swText)));
+    lines.push(h('hr', { class: 'about-sep' }));   // 这块和下面「版本与更新」之间的分隔线；跟着这一块一起显隐（本地版这块不出现，分隔线也不要）
     box.replaceChildren(...lines);
 }
 
@@ -147,13 +186,14 @@ async function onPersist() {
     await requestPersist();   // 结果记在状态里，'change' 事件会把这一节重画出来
 }
 
-/** 状态变了：重画常驻提示，以及手机 Settings 里这一节（如果它正挂在页面上） */
+/** 状态变了：重画「关于 Juttu」页里的两块（如果它们正挂在页面上），并按"有没有新版本"亮 / 灭红点 */
 function repaint() {
     const s = getPwaState();
-    paintBanner(s);
     const box = document.querySelector('[data-fk="pwa-section"]');
     if (box) paintSection(box, s);
-    setSettingsItemHidden('install', s.backend !== 'direct');   // Settings 菜单里「安装到主屏幕」这一项只有网页版才有（探测完前先藏着）
+    const vbox = document.querySelector('[data-fk="about-version-box"]');
+    if (vbox) paintVersion(vbox, s);
+    try { setSettingsBadge('about', !!s.updateReady); } catch { /* 手机还没建好 */ }
 }
 
 // ───────────────────────────── 启动 ─────────────────────────────
@@ -161,9 +201,6 @@ function repaint() {
 /** app.js 启动流程里调用一次（不用 await：不挡页面启动） */
 export function initPwaUi() {
     restoreDraft();
-    banner = h('button', { id: 'pwa-update-banner', type: 'button', class: 'pwa-update-banner', 'data-fk': 'pwa-update-banner', hidden: true, onclick: startUpdate },
-        '有新版本，点这里更新');
-    document.body.append(banner);
     pwaEvents?.addEventListener('change', repaint);
     setBeforeReload(prepareReload);
     initFirstRunGuide();   // 首次打开的小指引（只在网页版、没装 / 没持久时弹；自己订阅 pwaEvents）
