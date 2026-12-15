@@ -33,7 +33,7 @@ import { markTurnEdited, invalidateAfterDelete, isHidden, setHidden } from '../m
 import { resolveMessageId } from '../frame-args.js';
 import { parseSlash } from '../slash-parse.js';
 import { varOps } from '../vars-ops.js';
-import { messageVarsOf, setMessageVars } from '../script-sync.js';
+import { messageVarsOf, setMessageVars, mirrorMessage, shadowOf, sameMessage, chatReadFactory } from '../script-sync.js';
 import { cardScripts, flattenScripts, cardCharacterVars } from '../scripts.js';
 import { restoreActive } from './backup.js';   // 循环依赖：只在函数体里调用
 import { mvuWanted, mvuMacros, mvuEdited } from './mvu-sync.js';   // 同上
@@ -63,10 +63,20 @@ export function frameVarsSnapshot(messageId) {
     for (const i of want) if (Number.isInteger(i) && i >= 0 && i < len) msgs[i] = messageVarsOf(state.chat[i]);
     return { len, lastVisible: lastVisibleIndex(), ...scopeTables(), msgs };
 }
+/**
+ * 建 iframe 那一刻的聊天副本（2026-12-15；frame-stub.js getChatMessages 同步读它）：每楼 frameChatItem，整份都带
+ * （酒馆助手 getChatMessages 能读任意楼；正文本来就在 getContextSnapshot 的 chat 里，render.js 有了这份就不再发那份，桩自己拼回去）。
+ * 影子：第一个建的前端卡取快照时记下（这时没有别的前端卡，或者它们的快照都更早、影子之后的改动都会推给它们），之后 flushFrameVars 按楼比
+ */
+let chatShadow = null;
+export function frameChatSnapshot() {
+    if (!chatShadow) chatShadow = shadowOf(state.chat);
+    return state.chat.map(frameChatItem);
+}
 /** 算出和上次推的差别并推给所有已建好的前端卡（没有前端卡时只把影子作废：下次有了再从头比） */
 export function flushFrameVars() {
     frameQueued = false;
-    if (!liveFrameCount()) { frameShadow = null; return; }
+    if (!liveFrameCount()) { frameShadow = null; chatShadow = null; return; }
     const t = scopeTables();
     const json = { chat: JSON.stringify(t.chat), global: JSON.stringify(t.global), character: JSON.stringify(t.character) };
     const refs = state.chat.map(m => messageVarsOf(m));
@@ -85,6 +95,16 @@ export function flushFrameVars() {
     }
     if (Object.keys(msgs).length) out.msgs = msgs;
     frameShadow = { len: refs.length, lastVisible: lv, json, refs };
+    // 聊天副本（getChatMessages 同步读的那份）：和影子比，变了的楼整楼推（按楼号给绝对值，不推相对的 splice：
+    // 推送在 iframe 还没起来时会丢，丢一次只是那几楼旧，不会让后面整份错位）。楼数变少靠上面的 len 截掉
+    if (chatShadow) {
+        const items = {};
+        let n = 0;
+        for (let i = 0; i < state.chat.length; i++) if (!sameMessage(chatShadow[i], state.chat[i])) { items[i] = frameChatItem(state.chat[i], i); n++; }
+        if (chatShadow.length !== state.chat.length && out.len === undefined) { out.len = state.chat.length; any = true; }
+        if (n) { out.chatMsgs = items; any = true; }
+        if (n || chatShadow.length !== state.chat.length) chatShadow = shadowOf(state.chat);
+    } else chatShadow = shadowOf(state.chat);
     if (any) { try { pushFrameVars(out); } catch (e) { console.error(e); } }
 }
 let frameQueued = false;
@@ -97,36 +117,32 @@ export function queueFrameVars() {
 
 // ───────────────────────────── 前端卡 iframe 的宿主侧 ─────────────────────────────
 
-/** 酒馆助手 getChatMessages 的返回形状。is_hidden 就是酒馆的 is_system（我们的 ChatMessage.hidden）；data = 这一楼当前候选的楼层变量 */
-export const toTavernMessage = (msg, i) => ({
-    message_id: i, name: msg.name, role: msg.role, is_hidden: isHidden(msg), message: msg.content, data: structuredClone(messageVarsOf(msg)), extra: {},
-});
-
 /**
- * getChatMessages 的筛选（酒馆助手 JS-Slash-Runner 的 GetChatMessagesOption：
- *   role?: 'all'|'system'|'assistant'|'user'，默认 'all'；hide_state?: 'all'|'hidden'|'unhidden'，默认 'all'——
- *   也就是默认【包含】隐藏的楼，每条带 is_hidden）。include_swipes 没实现（照旧只给当前候选）。
- * option 不是对象（比如旧代码里被追加进来的楼层号）当作没给。
+ * 宿主侧的 getChatMessages（RPC；前端卡没有聊天副本时的退路、测试直接调）：和两个桩里的同步版同一份逻辑（script-sync.js chatReadFactory），
+ * 只把范围里的楼转成副本形状（mirrorMessage：is_hidden 就是酒馆的 is_system；data = 这一楼当前候选的楼层变量）
  */
-function filterTavern(list, option) {
-    const o = option && typeof option === 'object' ? option : {};
-    const role = ['system', 'assistant', 'user'].includes(o.role) ? o.role : null;
-    const hs = o.hide_state === 'hidden' || o.hide_state === 'unhidden' ? o.hide_state : 'all';
-    return list.filter(m => (!role || m.role === role) && (hs === 'all' || m.is_hidden === (hs === 'hidden')));
+function hostChatMessages(range, option) {
+    const view = new Array(state.chat.length);
+    for (const i of parseRange(range)) view[i] = mirrorMessage(state.chat[i], i);
+    return chatRead.getChatMessages(view, range, option, (i, m) => structuredClone(m.data ?? {}), v => structuredClone(v));
 }
 
-/** "0-3" / 5 / "-1" / "0-{{lastMessageId}}" → 楼层号数组 */
+/**
+ * 前端卡的聊天副本里的一楼（2026-12-15）：mirrorMessage 去掉 data（楼层变量走变量副本 MV.msgs，只带一部分楼）；
+ * 只有一个候选时不带 swipes、多个候选时当前那一格写 null（桩里用 message 补回），免得同一段正文在 srcdoc 里出现两遍
+ */
+function frameChatItem(msg, i) {
+    const { data, ...rest } = mirrorMessage(msg, i);
+    if (data && Object.keys(data).length) rest.hasData = true;   // 楼层变量不在变量副本里时，桩据此分清「本来就空」和「没带」
+    if (rest.swipes.length <= 1) delete rest.swipes;
+    else rest.swipes = rest.swipes.map((s, k) => (k === rest.swipe_id ? null : s));
+    return rest;
+}
+
+/** "0-3" / 5 / "-1" / "0-{{lastMessageId}}" → 楼层号数组（规则只有一份：script-sync.js chatReadFactory，两个桩内联的也是它） */
+const chatRead = chatReadFactory();
 export function parseRange(range) {
-    const last = state.chat.length - 1;
-    const norm = n => (n < 0 ? last + 1 + n : n);
-    const text = String(range ?? `0-${last}`).replaceAll('{{lastMessageId}}', String(last));
-    const m = text.match(/^\s*(-?\d+)\s*(?:-\s*(-?\d+))?\s*$/);
-    if (!m) return [];
-    const a = norm(Number(m[1]));
-    const b = m[2] === undefined ? a : norm(Number(m[2]));
-    const out = [];
-    for (let i = Math.max(0, Math.min(a, b)); i <= Math.min(last, Math.max(a, b)); i++) out.push(i);
-    return out;
+    return chatRead.parseRange(range, state.chat.length);
 }
 
 /** 给测试和旧代码直接调用 hostMethods 时用的上下文：一个不知道在哪一楼的前端卡 */
@@ -337,7 +353,7 @@ const vclone = v => structuredClone(v ?? {});
 // 每个方法：(ctx, ...卡传来的参数)。卡传来的参数什么都可能是，一律校验。
 
 const hostImpl = {
-    getChatMessages: (ctx, range, option) => filterTavern(parseRange(range).map(i => toTavernMessage(state.chat[i], i)), option),
+    getChatMessages: (ctx, range, option) => hostChatMessages(range, option),
     setChatMessages: (ctx, updates) => {
         if (writeBlocked(ctx, 'setChatMessages')) return;
         // 先把楼层号校验、换算好（不合法的整条跳过），后面只用换算后的下标
@@ -445,8 +461,8 @@ const hostImpl = {
     substitudeMacros: (ctx, text) => substitute(String(text ?? ''), macroContext(state.chat, structuredClone(state.variables))),
     // name：不给 / 'current' / 这张卡的名字 → 这张卡；别的名字（别的卡）→ null（我们只给当前卡）
     getCharData: (ctx, name) => (name === undefined || name === null || name === 'current' || name === card().name ? structuredClone(card().raw) : null),
-    /** 建前端卡 iframe 时（render.js buildFrame）：这一刻的变量副本 + 这张卡用不用 MVU（用就给 iframe 一个 Mvu 对象）。不在任何白名单里，卡调不到 */
-    getFrameData: (ctx) => ({ vars: frameVarsSnapshot(ctx?.messageId ?? -1), mvu: !!mvuWanted() }),
+    /** 建前端卡 iframe 时（render.js buildFrame）：这一刻的变量副本 + 聊天副本 + 这张卡用不用 MVU（用就给 iframe 一个 Mvu 对象）。不在任何白名单里，卡调不到 */
+    getFrameData: (ctx) => ({ vars: frameVarsSnapshot(ctx?.messageId ?? -1), chat: frameChatSnapshot(), mvu: !!mvuWanted() }),
     /**
      * 前端卡里的 Mvu.parseMessage(text, old)：在 old 的副本上跑一遍 MVU 的更新（同一份 mvu.js；前端卡里没有监听器，和真 MVU 在
      * 没有守卫脚本时的结果一样），返回新数据，不写楼层。宏照 MVU 先替换（变量用副本，{{setvar}} 不生效）

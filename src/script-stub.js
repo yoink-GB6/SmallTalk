@@ -30,7 +30,7 @@
 
 import { FRAME_LIBS, frameLibTag, embedJson } from './render.js';
 import { varOpsFactory } from './vars-ops.js';
-import { chatSyncFactory } from './script-sync.js';
+import { chatSyncFactory, chatReadFactory } from './script-sync.js';
 import { STORAGE_LIMIT } from './cardvars.js';
 import { mvuFactory } from './mvu.js';
 import { mvuFormatsFactory } from './mvu-formats.js';
@@ -38,7 +38,7 @@ import { remoteImports, isMvuUrl } from './mvu-detect.js';
 
 /**
  * @param {{frameId: string, unimplemented: Record<string, string>, versions: {helper: string, tavern: string}}} BOOT
- * @param {{varOps: ReturnType<import('./vars-ops.js').varOpsFactory>, sync: ReturnType<import('./script-sync.js').chatSyncFactory>}} LIB
+ * @param {{varOps: ReturnType<import('./vars-ops.js').varOpsFactory>, sync: ReturnType<import('./script-sync.js').chatSyncFactory>, read: ReturnType<import('./script-sync.js').chatReadFactory>}} LIB
  */
 export function scriptStubMain(BOOT, LIB) {
     'use strict';
@@ -699,33 +699,10 @@ export function scriptStubMain(BOOT, LIB) {
     // ───────── 同步读 ─────────
 
     function clone(v) { return v === undefined ? undefined : structuredClone(v); }
-    function parseRange(range) {
-        var last = M.chat.length - 1;
-        var norm = function (n) { return n < 0 ? last + 1 + n : n; };
-        var text = String(range === undefined || range === null ? '0-' + last : range).split('{{lastMessageId}}').join(String(last));
-        var m = /^\s*(-?\d+)\s*(?:-\s*(-?\d+))?\s*$/.exec(text);
-        if (!m) return [];
-        var a = norm(Number(m[1])), b = m[2] === undefined ? a : norm(Number(m[2]));
-        var out = [];
-        for (var i = Math.max(0, Math.min(a, b)); i <= Math.min(last, Math.max(a, b)); i++) out.push(i);
-        return out;
-    }
+    // 范围写法、筛选、include_swipes 的形状都在 script-sync.js chatReadFactory（LIB.read；前端卡里是同一份源码）
     function getChatMessages(range, option) {
         fresh();
-        var o = option && typeof option === 'object' ? option : {};
-        var role = ['system', 'assistant', 'user'].indexOf(o.role) >= 0 ? o.role : null;
-        var hs = o.hide_state === 'hidden' || o.hide_state === 'unhidden' ? o.hide_state : 'all';
-        return parseRange(range).map(function (i) {
-            var m = M.chat[i];
-            if (o.include_swipes === true) {
-                // 酒馆助手的 ChatMessageSwiped（2026-12 补）：所有候选的正文。swipes_data 只有当前候选那一格是真的（副本里只带当前候选的楼层变量），别的格是 {}
-                var sw = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.slice() : [m.message];
-                var sid = Math.min(Math.max(0, m.swipe_id | 0), sw.length - 1);
-                return { message_id: i, name: m.name, role: m.role, is_hidden: m.is_hidden, swipe_id: sid, swipes: sw,
-                    swipes_data: sw.map(function (x, k) { return k === sid ? clone(m.data || {}) : {}; }), swipes_info: sw.map(function () { return {}; }) };
-            }
-            return { message_id: i, name: m.name, role: m.role, is_hidden: m.is_hidden, message: m.message, data: clone(m.data || {}), extra: clone(m.extra || {}) };
-        }).filter(function (m) { return (!role || m.role === role) && (hs === 'all' || m.is_hidden === (hs === 'hidden')); });
+        return LIB.read.getChatMessages(M.chat, range, option, function (i, m) { return clone(m.data || {}); }, clone);
     }
     function resolveMessageId(id, len) {
         var n;
@@ -1539,7 +1516,7 @@ export function buildScriptSrcdoc({ frameId, assetBase, colorScheme = 'light', t
     const scheme = colorScheme === 'dark' ? 'dark' : 'light';
     // 这张卡用 MVU：把 mvu.js / mvu-formats.js 的自包含工厂内联进来（约 80 KB；只有用 MVU 的卡的沙箱才带），沙箱里的更新流程和宿主同一份代码
     const mvuLib = mvu === true ? `, mvu: (${mvuFactory.toString()})((${mvuFormatsFactory.toString()})())` : '';
-    const lib = `{varOps: (${varOpsFactory.toString()})(), sync: (${chatSyncFactory.toString()})()${mvuLib}}`;
+    const lib = `{varOps: (${varOpsFactory.toString()})(), sync: (${chatSyncFactory.toString()})(), read: (${chatReadFactory.toString()})()${mvuLib}}`;
     const stub = `<script data-smalltalk-script-stub>(${scriptStubMain.toString()})(${embedJson(boot)}, ${lib});</script>`;
     // z / YAML / klona：只在这张卡启用的脚本代码里看起来用到时才加（render.js FRAME_LIBS 的 when，规则在 mvu-detect.js LIB_WHEN）
     // 只要有任何（不是 MVU 本体的）远程 import，三个都加（2026-12 复核）：远程模块里用全局 YAML / klona / z 时，它的代码不在卡里、看不出来；

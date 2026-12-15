@@ -21,6 +21,7 @@ import { frameStubMain, BRIDGED_API, LOCAL_API, UNIMPLEMENTED_API } from './fram
 import { randomToken } from './bytes.js';
 import { LIB_RULES, frameLibNames, frameLibsAllOn, inlineLibTag, loadFrameLibs } from './frame-libs.js';   // 前端卡用到哪些库（规则都在那里）、内联
 import { gateOpen, onGateOpen } from './vault-state.js';   // 保险箱的闸门（纯模块，不 import 任何东西）
+import { chatReadFactory } from './script-sync.js';   // getChatMessages 的范围和筛选（自包含工厂，内联进前端卡的桩）
 
 // 闸门打开时（保险箱封存了）补建被挡住的前端卡：不在 #chat 里的（root 为 null）直接建；在 #chat 里的重新交给观察器——
 // observe 会立刻回调一次当前的相交状态，近的就建，远的照旧等滚到附近。明文模式下闸门从不关，这里永远不会被调用
@@ -568,7 +569,7 @@ export const FRAME_API = Object.freeze({
     local: LOCAL_API,
     unimplemented: UNIMPLEMENTED_API,
     host: Object.freeze([
-        { name: 'getContextSnapshot', args: '[]', returns: '可 JSON 化的对象，iframe 里 SillyTavern.getContext() 原样返回它的浅拷贝（挂载时取一次，之后不更新）。建议含 name1, name2, characterId, chatId, chat 等。返回 undefined / 抛错则为 {}' },
+        { name: 'getContextSnapshot', args: '[]', returns: '可 JSON 化的对象，iframe 里 SillyTavern.getContext() 原样返回它的浅拷贝（挂载时取一次，之后不更新）。建议含 name1, name2, characterId, chatId, chat 等。返回 undefined / 抛错则为 {}。getFrameData 给了聊天副本（chat 数组）时，这里的 chat 不发给 iframe，桩用副本现拼（会跟着更新）' },
     ]),
 });
 
@@ -645,13 +646,16 @@ export function buildSrcdoc(code, { messageId, frameId, frameIndex = 0, context 
         context,
         // 变量副本和「这张卡用 MVU」（2026-12；宿主 ui/frame-host.js getFrameData 给，见 frame-stub.js「变量：同步读本地副本」）
         vars: frameData && typeof frameData.vars === 'object' ? frameData.vars : null,
+        // 聊天副本（2026-12-15，getChatMessages / getLastMessageId 同步读；ui/frame-host.js frameChatSnapshot）。没有 = 那两个退回 RPC（返回 Promise）
+        chat: Array.isArray(frameData?.chat) ? frameData.chat : null,
         mvu: frameData?.mvu === true,
         viewportHeight: Number(viewportHeight) || 0,
         maxHeight: Number(maxHeight) || 4000,
         bridged: [...BRIDGED_NAMES],
         unimplemented: [...UNIMPLEMENTED_API],
     };
-    const stub = `<script ${STUB_MARKER}>(${frameStubMain.toString()})(${embedJson(boot)});</script>`;
+    // 第二个参数：和脚本沙箱同一份的自包含工厂（script-sync.js chatReadFactory：getChatMessages 的范围和筛选）
+    const stub = `<script ${STUB_MARKER}>(${frameStubMain.toString()})(${embedJson(boot)}, {read: (${chatReadFactory.toString()})()});</script>`;
     // 库：libNames 是调用方算好的（frameLibNames，和取文本用的同一份），没给就现算；libTexts 里有文本的内联，没有的退回外链
     const names = libNames ?? frameLibNames(code, FRAME_LIBS, { all: frameLibsAllOn() });
     const libs = FRAME_LIBS.filter((l) => names.includes(l.name))
@@ -1159,9 +1163,15 @@ function buildFrame(placeholder, code, { messageId, host, frameIndex }) {
     // iframe 自己不再发库请求（sandbox iframe 是 opaque origin，用不上缓存，以前每个 iframe 都真的重新下载）；没取到的退回外链
     const libNames = frameLibNames(code, FRAME_LIBS, { all: frameLibsAllOn() });
     const libsP = loadFrameLibs(libNames, { libs: FRAME_LIBS, base: defaultAssetBase(), code, onFail: (msg) => log('error', msg) }).catch(() => ({}));
-    Promise.all([ask('getContextSnapshot'), ask('getFrameData'), libsP])
+    // 先等库、再取快照（2026-12-15）：快照到设 srcdoc 之间推来的增量会丢（iframe 还没起来），库最多要等 3 秒，所以快照取得越晚越好
+    libsP.then((libTexts) => Promise.all([ask('getContextSnapshot'), ask('getFrameData')]).then(([context, frameData]) => [context, frameData, libTexts]))
         .then(([context, frameData, libTexts]) => {
             if (rec.disposed) return;
+            // 有聊天副本（frameData.chat，getChatMessages 同步读它）时上下文快照里的 chat 不再发一遍：桩用副本拼回 SillyTavern.getContext().chat
+            if (Array.isArray(frameData?.chat) && context && typeof context === 'object' && Array.isArray(context.chat)) {
+                context = { ...context };
+                delete context.chat;
+            }
             iframe.srcdoc = buildSrcdoc(code, {
                 messageId, frameId, frameIndex, context: context ?? null,
                 viewportHeight: win.innerHeight, maxHeight: options.maxFrameHeight,

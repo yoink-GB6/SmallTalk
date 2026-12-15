@@ -1,7 +1,7 @@
 // 前端卡 iframe 里运行的桩（stub）。
 //
 // frameStubMain 是一个**自包含**函数：render.js 用 frameStubMain.toString() 把它的源码原样内联进
-// srcdoc（`(源码)(BOOT)`），所以函数体里不能引用本模块的任何变量，也不能出现字面的 `</script` 或 `<!--`
+// srcdoc（`(源码)(BOOT, LIB)`，LIB 是同样内联进来的自包含工厂），所以函数体里不能引用本模块的任何变量，也不能出现字面的 `</script` 或 `<!--`
 // （测试会检查）。这样 iframe 不需要从我们的服务器 fetch 任何文件——srcdoc + 沙箱下它的 origin 是 opaque 的。
 //
 // 它做的事：
@@ -19,8 +19,9 @@
  * 不要在这里引用外部变量（见文件头）。
  * @param {{frameId: string, messageId: number, frameIndex: number, context: any, viewportHeight: number,
  *          maxHeight: number, bridged: string[], unimplemented: string[]}} BOOT
+ * @param {{read: ReturnType<import('./script-sync.js').chatReadFactory>}} [LIB]  render.js 内联进来的自包含工厂（和脚本沙箱同一份）
  */
-export function frameStubMain(BOOT) {
+export function frameStubMain(BOOT, LIB) {
     'use strict';
     var W = window;
     // parent 是 [Replaceable] 属性，卡可以把它改掉；先抓住真正的父窗口。
@@ -651,12 +652,27 @@ export function frameStubMain(BOOT) {
         chat: V0.chat || {}, global: V0.global || {}, character: V0.character || {}, msgs: Object.create(null) };
     function takeMsgs(m) { if (m && typeof m === 'object') Object.keys(m).forEach(function (k) { if (/^\d+$/.test(k)) MV.msgs[k] = m[k]; }); }
     takeMsgs(V0.msgs);
+    // 聊天副本（2026-12-15）：getChatMessages / getLastMessageId 在酒馆助手里也是同步的（状态栏常写 `getChatMessages(getCurrentMessageId())[0].message`）。
+    // 宿主建 iframe 时给整份（BOOT.chat，ui/frame-host.js frameChatSnapshot：每楼 {message_id, name, role, is_hidden, message, extra, swipe_id, swipes?}，
+    // 不带 data——楼层变量用上面的 MV.msgs），之后哪一楼变了就随 {kind:'vars'} 推那一楼（chatMsgs: {楼号: 一楼}），楼数变少靠 len 截掉。
+    // 没有 BOOT.chat（宿主没给）时这两个函数照旧走 RPC、返回 Promise。
+    var FC = Array.isArray(BOOT.chat) ? [] : null;
+    function takeChatItem(i, m) {
+        if (!m || typeof m !== 'object') return;
+        var sw = Array.isArray(m.swipes) && m.swipes.length > 1 ? m.swipes.map(function (s, k) { return k === m.swipe_id ? m.message : s; }) : [m.message];
+        FC[i] = { message_id: i, name: m.name, role: m.role, is_hidden: m.is_hidden === true, message: m.message, extra: m.extra || {}, swipe_id: m.swipe_id | 0, swipes: sw, hasData: m.hasData === true };
+    }
+    if (FC) BOOT.chat.forEach(function (m, i) { takeChatItem(i, m); });
     function applyVars(o) {
         if (!o || typeof o !== 'object') return;
-        if (typeof o.len === 'number') { MV.len = o.len; Object.keys(MV.msgs).forEach(function (k) { if (Number(k) >= o.len) delete MV.msgs[k]; }); }
+        if (typeof o.len === 'number') {
+            MV.len = o.len; Object.keys(MV.msgs).forEach(function (k) { if (Number(k) >= o.len) delete MV.msgs[k]; });
+            if (FC && FC.length > o.len) FC.length = o.len;
+        }
         if (typeof o.lastVisible === 'number') MV.lastVisible = o.lastVisible;
         ['chat', 'global', 'character'].forEach(function (k) { if (o[k] && typeof o[k] === 'object') MV[k] = o[k]; });
         takeMsgs(o.msgs);
+        if (FC && o.chatMsgs && typeof o.chatMsgs === 'object') Object.keys(o.chatMsgs).forEach(function (k) { if (/^\d+$/.test(k)) takeChatItem(Number(k), o.chatMsgs[k]); });
     }
     var mvSaid = Object.create(null);
     function vclone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
@@ -714,6 +730,21 @@ export function frameStubMain(BOOT) {
         var done = function (next) { next = next === undefined ? cur : next; impl.replaceVariables(next, option); return next; };
         return r && typeof r.then === 'function' ? r.then(done) : done(r);
     };
+
+    // getChatMessages / getLastMessageId：同步读上面的聊天副本（范围写法、筛选、include_swipes 的形状在 LIB.read，和脚本沙箱同一份源码）。
+    // data = 这一楼当前候选的楼层变量，取自变量副本：不在副本里的楼（只带第 0 楼、本楼、最近几楼和之后变过的楼）读到 {}，记一次日志
+    // （日志每个 iframe 只记一次：读整段聊天时一楼一条会刷屏）
+    var fcSaid = false;
+    function chatDataOf(i, m) {
+        if (MV.msgs[i] !== undefined) return vclone(MV.msgs[i] || {});
+        if (!m.hasData) return {};   // 这一楼本来就没有楼层变量
+        if (!fcSaid) { fcSaid = true; hostLog('unimplemented', 'getChatMessages：第 ' + i + ' 楼等较早楼层的楼层变量（data）不在前端卡的副本里（Juttu 只同步给前端卡第 0 楼、本楼和最近几楼），读到的是 {}'); }
+        return {};
+    }
+    if (FC && LIB && LIB.read) {
+        impl.getChatMessages = function (range, option) { return LIB.read.getChatMessages(FC, range, option, chatDataOf, vclone); };
+        impl.getLastMessageId = function () { return FC.length - 1; };
+    }
 
     // ───────── 全局等待 / MVU（2026-12）─────────
     impl.initializeGlobal = function (name, value) { name = String(name); define(name, value); fireLocal('global_' + name + '_initialized', []); };
@@ -834,10 +865,23 @@ export function frameStubMain(BOOT) {
     });
 
     var context = BOOT.context && typeof BOOT.context === 'object' ? BOOT.context : {};
-    function getContext() { return Object.assign({}, context, { saveChat: saveChat, saveChatConditional: saveChat }); }
+    // 有聊天副本时宿主不再在 context 里重复发 chat（render.js），这里用副本拼回同样的形状（ui/frame-host.js getContextSnapshot 的 chat），
+    // 每次读都按副本现拼，所以和副本一样会跟着更新（以前是建 iframe 那一刻的快照）
+    var ctxChatLive = FC && !Array.isArray(context.chat);
+    function ctxChat() {
+        var out = [];
+        FC.forEach(function (m, i) { if (m) out.push({ name: m.name, is_user: m.role === 'user', is_system: m.is_hidden, mes: m.message, message_id: i }); });
+        return out;
+    }
+    function getContext() {
+        var c = Object.assign({}, context, { saveChat: saveChat, saveChatConditional: saveChat });
+        if (ctxChatLive) c.chat = ctxChat();
+        return c;
+    }
     // saveChat / saveChatConditional：Juttu 每次改动都自动存盘，没有「手动存一下聊天文件」这回事；MVU 生态的脚本改完楼层会调它，给个立刻完成的 Promise
     var saveChat = function () { return Promise.resolve(); };
     var SillyTavern = Object.assign({}, context, { getContext: getContext, saveChat: saveChat, saveChatConditional: saveChat });
+    if (ctxChatLive) { try { Object.defineProperty(SillyTavern, 'chat', { get: ctxChat, enumerable: true, configurable: true }); } catch (e) { /* ignore */ } }
 
     function define(name, value) {
         try {
@@ -860,12 +904,12 @@ export function frameStubMain(BOOT) {
  * 参数 / 返回值必须能被结构化克隆（不能含函数）。形状沿用酒馆助手（JS-Slash-Runner）的签名。
  */
 export const BRIDGED_API = Object.freeze([
-    { name: 'getChatMessages', args: '[range: number|string, option?: {role?, hide_state?, include_swipes?}]', returns: '酒馆助手 ChatMessage[]：{message_id, name, role, is_hidden, message, data, extra}' },
+    { name: 'getChatMessages', args: '[range: number|string, option?: {role?, hide_state?, include_swipes?}]', returns: '酒馆助手 ChatMessage[]：{message_id, name, role, is_hidden, message, data, extra}（include_swipes: ChatMessageSwiped）。2026-12-15 起前端卡里同步读本地聊天副本（同酒馆助手）；宿主方法留着（没有副本时的退路）' },
     { name: 'setChatMessages', args: '[messages: {message_id, message?, name?, role?, is_hidden?, data?}[], option?: {refresh?}]', returns: 'void' },
     { name: 'setChatMessage', args: '[field_values: {message?, data?} | string, message_id: number, option?: {swipe_id?, refresh?}]', returns: 'void（旧 API）' },
     { name: 'createChatMessages', args: '[messages: {role, message, name?, is_hidden?, data?}[], option?: {insert_at?, refresh?}]', returns: 'void' },
     { name: 'deleteChatMessages', args: '[message_ids: number[], option?: {refresh?}]', returns: 'void' },
-    { name: 'getLastMessageId', args: '[]', returns: 'number（酒馆助手里是同步的，这里是 Promise）' },
+    { name: 'getLastMessageId', args: '[]', returns: 'number。2026-12-15 起前端卡里同步读聊天副本（同酒馆助手）；没有副本时退回这个 RPC（Promise）' },
     { name: 'getVariables', args: '[option?: {type?: "chat"|"global"|"message"|"character", message_id?}]', returns: 'Record<string, any>。2026-12 起前端卡里同步读本地副本（同酒馆助手），不再走这个 RPC；宿主方法留着（脚本 / 旧调用）。作用域见 ui/frame-host.js 文件头' },
     { name: 'replaceVariables', args: '[variables: object, option?]', returns: 'void' },
     { name: 'insertOrAssignVariables', args: '[variables: object, option?]', returns: '新表（深合并，数组整体替换）' },
@@ -884,6 +928,7 @@ export const BRIDGED_API = Object.freeze([
 /** iframe 内本地实现、不经过宿主的 API。 */
 export const LOCAL_API = Object.freeze([
     'getCurrentMessageId', 'getIframeName', 'getMessageId', 'errorCatched', 'updateVariablesWith', 'getVariables', 'getAllVariables',
+    'getChatMessages', 'getLastMessageId',
     'initializeGlobal', 'waitGlobalInitialized', 'Mvu', 'window.parent（= iframe 自己）',
     'triggerSlashWithResult', 'eventOn', 'eventOnButton', 'eventMakeLast', 'eventMakeFirst', 'eventOnce',
     'eventRemoveListener', 'eventClearEvent', 'eventClearListener', 'eventClearAll', 'eventEmitAndWait',

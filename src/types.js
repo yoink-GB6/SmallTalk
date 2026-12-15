@@ -3544,6 +3544,13 @@ export {};
 //   · 前端卡的变量副本（ui/frame-host.js「前端卡的变量副本」）：getVariables / getAllVariables / Mvu.getMvuData 在前端卡里同步读；建 iframe 时给一份
 //     （render.js buildFrame → getFrameData：{vars: {len, lastVisible, chat, global, character, msgs: {楼号: 楼层变量}}, mvu}），之后推增量 {kind:'vars', vars}。
 //     楼层变量只带第 0 楼、本楼、最后 12 楼和之后变过的楼，别的楼读到 {}。
+//   · 前端卡的聊天副本（2026-12-15）：getChatMessages / getLastMessageId 在前端卡里也同步返回（同酒馆助手；以前是 Promise，
+//     `getChatMessages(id)[0].message` 这种不 await 的写法会报错）。getFrameData 多给 chat: 每楼 {message_id, name, role, is_hidden, message, extra,
+//     swipe_id, swipes?, hasData?}（ui/frame-host.js frameChatItem：不带 data；只有一个候选时没有 swipes，多个时当前那格是 null，桩用 message 补回；
+//     hasData = 这一楼当前候选有楼层变量）。有了它 render.js 不再在 getContextSnapshot 的 chat 里重复发正文，桩用副本现拼 SillyTavern.getContext().chat
+//     （所以它也会跟着更新了）。增量随 {kind:'vars'} 走：vars.chatMsgs = {楼号: 一楼}（按楼的绝对值，不是 splice），楼数变少靠 vars.len 截。
+//     data 取自上面的变量副本（不在副本里且 hasData 的楼读到 {}，每个 iframe 记一次日志）。范围写法 / 筛选 / include_swipes 形状只有一份：
+//     script-sync.js chatReadFactory（自包含，两个桩都内联它，宿主 RPC 的 getChatMessages 也用它）。没有 chat（宿主没给）时两者退回 RPC。
 //   · parent 遮蔽：脚本沙箱和前端卡里 window.parent（裸写的 parent）= iframe 自己；top 换不了（不可伪造）。直通模式不遮蔽。安全边界不变（没有 allow-same-origin）。
 //   · 复核后（2026-12-11）：updateVariables 有墙钟预算（opts.budgetMs，默认 1500；recomputeFrom 整串 ctx.chainBudgetMs 默认 3000），数学 / 解析都有上限；
 //     「这张卡用 MVU」只看卡自己的书和脚本（mvu-detect.js cardUsesMvu），全局书不算；greetingInit 在副本上算、没算成不动原来的；

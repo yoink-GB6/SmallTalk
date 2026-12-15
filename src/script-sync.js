@@ -101,6 +101,8 @@ function same(fp, msg) {
 
 /** 一份聊天的影子（全量推之后记下） */
 export const shadowOf = chat => chat.map(fingerprint);
+/** 影子里的这一楼和现在的这一楼一样吗（前端卡的聊天副本按楼比，ui/frame-host.js flushFrameVars） */
+export const sameMessage = (fp, msg) => !!fp && same(fp, msg);
 
 /**
  * 上次推出去的影子 vs 现在的聊天 → 补丁。shadow 为 null（还没推过 / 换了存档）→ 全量 {op:'chat'}。
@@ -151,3 +153,52 @@ export function chatSyncFactory() {
 }
 
 export const { applyOps } = chatSyncFactory();
+
+/**
+ * 酒馆助手 getChatMessages 的同步读（自包含，见文件头；2026-12-15）。脚本沙箱（script-stub.js，LIB.read）和前端卡（frame-stub.js，LIB.read）
+ * 内联同一份源码，宿主（ui/frame-host.js parseRange）也用它的 parseRange——范围写法和筛选只有这一处。
+ *   parseRange(range, len)：数字 / 负数（从末尾数，-1 = 最后一楼）/ 'a-b'（两端都可以是负数，反着写也行）/ '0-{{lastMessageId}}' / 不给 = 全部
+ *     → 楼层号数组；认不出的写法 = []；越界的部分截掉。
+ *   getChatMessages(chat, range, option, dataOf, clone)：chat = 副本数组（mirrorMessage 的形状，swipes 是完整的候选正文），
+ *     dataOf(i, m) → 这一楼当前候选的楼层变量（已经拷贝过的新对象），clone = 深拷贝。
+ *     option：role?: 'all'|'system'|'assistant'|'user'（默认 all）；hide_state?: 'all'|'hidden'|'unhidden'（默认 all，即包含隐藏的楼）；
+ *     include_swipes?: true → 酒馆助手的 ChatMessageSwiped {message_id, name, role, is_hidden, swipe_id, swipes, swipes_data, swipes_info}
+ *     （swipes_data 只有当前候选那一格是真的，副本里只带当前候选的楼层变量；别的格是 {}）。
+ *     option 不是对象（旧代码里被追加进来的楼层号）当作没给。副本里缺的楼（前端卡丢了一次推送留下的空洞）跳过。
+ */
+export function chatReadFactory() {
+    function parseRange(range, len) {
+        var last = len - 1;
+        var norm = function (n) { return n < 0 ? last + 1 + n : n; };
+        var text = String(range === undefined || range === null ? '0-' + last : range).split('{{lastMessageId}}').join(String(last));
+        var m = /^\s*(-?\d+)\s*(?:-\s*(-?\d+))?\s*$/.exec(text);
+        if (!m) return [];
+        var a = norm(Number(m[1])), b = m[2] === undefined ? a : norm(Number(m[2]));
+        var out = [];
+        for (var i = Math.max(0, Math.min(a, b)); i <= Math.min(last, Math.max(a, b)); i++) out.push(i);
+        return out;
+    }
+    function getChatMessages(chat, range, option, dataOf, clone) {
+        var o = option && typeof option === 'object' ? option : {};
+        var role = ['system', 'assistant', 'user'].indexOf(o.role) >= 0 ? o.role : null;
+        var hs = o.hide_state === 'hidden' || o.hide_state === 'unhidden' ? o.hide_state : 'all';
+        var out = [];
+        parseRange(range, chat.length).forEach(function (i) {
+            var m = chat[i];
+            if (!m || typeof m !== 'object') return;
+            if (role && m.role !== role) return;
+            if (hs !== 'all' && m.is_hidden !== (hs === 'hidden')) return;
+            if (o.include_swipes === true) {
+                var sw = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.slice() : [m.message];
+                var sid = Math.min(Math.max(0, m.swipe_id | 0), sw.length - 1);
+                var cur = dataOf(i, m);
+                out.push({ message_id: i, name: m.name, role: m.role, is_hidden: m.is_hidden, swipe_id: sid, swipes: sw,
+                    swipes_data: sw.map(function (x, k) { return k === sid ? cur : {}; }), swipes_info: sw.map(function () { return {}; }) });
+                return;
+            }
+            out.push({ message_id: i, name: m.name, role: m.role, is_hidden: m.is_hidden, message: m.message, data: dataOf(i, m), extra: clone(m.extra || {}) });
+        });
+        return out;
+    }
+    return { parseRange: parseRange, getChatMessages: getChatMessages };
+}
