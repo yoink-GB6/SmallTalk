@@ -1,17 +1,18 @@
 // 更新日志文件（项目根 changelog.md）的解析。纯函数，不碰 DOM、不取文件（取文件在 ui/changelog-ui.js）。
 // 格式（用户每次发版手写，所以越傻瓜越好）：
 //   "## 标题"  → 一个日期块（约定写 2026.12.15，但不强求格式，标题原样显示）
-//   标题下每个非空行 → 一条内容（纯文字）
+//   标题下每个非空行 → 一条内容（纯文字）；标题下面什么都没有 → 一条「不告诉你」（blank: true）
 //   "//" 开头的行 → 注释，不显示；第一个标题之前的内容不显示；空行忽略
 // 契约见 types.js「补记：更新日志」。
 
+export const BLANK_TEXT = '不告诉你';   // 用户定的文案，一字不改：标题下留空、或整份日志取不到时都显示它（只此一处定义）
 export const CHANGELOG_MAX_CHARS = 200 * 1024;   // 输入先截到 200 KB：文件是自己写的，但别让坏文件拖慢页面
 export const CHANGELOG_MAX_LINES = 5000;
 export const CHANGELOG_MAX_LINE_LEN = 2000;
 
 /**
  * @param {unknown} text
- * @returns {Array<{date: string, lines: string[]}>} 按标题字符串从大到小；同名标题合并（保持文件里的先后）；没有内容行的标题丢掉。坏输入返回 []，不抛错。
+ * @returns {Array<{date: string, lines: string[], blank?: true}>} 按标题字符串从大到小；同名标题合并（保持文件里的先后）；没有内容行的标题 = {date, lines: [], blank: true}（显示成「不告诉你」）。坏输入返回 []，不抛错。
  */
 export function parseChangelog(text) {
     if (typeof text !== 'string') return [];
@@ -28,7 +29,8 @@ export function parseChangelog(text) {
         }
         if (cur) cur.push(line.slice(0, CHANGELOG_MAX_LINE_LEN));
     }
-    return [...groups].filter(([, lines]) => lines.length)
-        .map(([date, lines]) => ({ date, lines }))
+    // 没有内容行的标题不丢：留空 = 一条「不告诉你」（lines 为空、blank: true，文案由界面用 BLANK_TEXT 填）
+    return [...groups]
+        .map(([date, lines]) => lines.length ? { date, lines } : { date, lines: [], blank: true })
         .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));   // 按字符串（不是本地化排序），结果可预期
 }

@@ -23,6 +23,7 @@ import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, n
 import { normalizePat, cleanPatSuffix } from './phone-pat.js';
 import { cleanRpChat } from './phone-link.js';
 import { normalizeQuote } from './phone-quote.js';
+import { normalizeForward, FORWARD_TOKEN, forwardFavText } from './phone-forward.js';
 export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -874,7 +875,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote', 'forward']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -926,6 +927,8 @@ export function normalizeMessages(list) {
         if (m.role === 'system') { const pt = normalizePat(m.pat); if (pt) e.pat = pt; }
         // 引用（2026-12-15，phone-quote.js）：只认 user / assistant 气泡上的 {id, role, from?, text}；形状不对 = 丢掉这个字段、消息本身留着
         if (m.role !== 'system' && m.quote !== undefined) { const qt = normalizeQuote(m.quote); if (qt) e.quote = qt; }
+        // 转发的聊天记录（2026-12-15，phone-forward.js）：只认用户消息上的 {from, items}；形状不对 = 丢掉这个字段、消息本身留着（会话照常打开，只是那条显示成空气泡）
+        if (m.role === 'user' && m.forward !== undefined) { const fw = normalizeForward(m.forward); if (fw) e.forward = fw; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -1136,6 +1139,7 @@ export const PREVIEW_MAX = 40;
 /** 列表上那一行的预览：表情气泡 = 「[表情]」；图片气泡 = 「[图片]」；其余压成一行、最多 PREVIEW_MAX 字（按码点） */
 export function previewOf(m) {
     if (!m) return '';
+    if (m.forward) return FORWARD_TOKEN;   // 转发的聊天记录（2026-12-15）：content 是空串，列表 / 通知上显示「[聊天记录]」
     if (m.image || m.webimg) return PHOTO_TOKEN;
     { const t = parseTransfer(m.content); if (t) return `[转账] ¥${t.text}`; }
     if (parseTakeout(m.content)) return '[外卖]';
@@ -1235,6 +1239,8 @@ export function makeBubbles(role, parts, { newId, now, gen, from, auto = false }
         if (f) m.from = f;
         // 引用（phone-quote.js）：splitReply 找到原消息的 / 用户引用的，规范化后才写
         if (p.quote) { const qt = normalizeQuote(p.quote); if (qt) m.quote = qt; }
+        // 转发的聊天记录（phone-forward.js）：只给用户气泡；规范化后才写
+        if (p.forward && role === 'user') { const fw = normalizeForward(p.forward); if (fw) m.forward = fw; }
         return m;
     });
 }
@@ -1258,7 +1264,8 @@ export function editMessage(session, i, content, { now }) {
     const m = session.messages[i];
     // 图片气泡不能编辑（2026-11-29）：它的 content 只是「[图片]」这个占位，改了字图也还在，没有意义；界面上没有这个入口
     // 角色搜图的气泡（webimg）同理：原文是「[图片:关键词]」，图是按它搜来的
-    if (!m || !isStr(content) || m.content === content || m.image || m.webimg) return { session, changed: false };
+    // 转发的聊天记录（2026-12-15）同理：它是定格的快照，content 是空串，没有可编辑的正文（界面菜单里也没有「编辑」）
+    if (!m || !isStr(content) || m.content === content || m.image || m.webimg || m.forward) return { session, changed: false };
     const { sticker: _s, ...rest } = m;
     const next = [...session.messages];
     next[i] = { ...rest, content };
@@ -1307,7 +1314,8 @@ export function favoriteItems(session) {
         .map(h => {
             const m = msgs[h.from.floor];
             // 角色搜图的气泡：收藏页显示「[图片]」（和预览一致；现搜不存，没有缩略图可画）
-            const it = { id: h.id, index: h.from.floor, text: m.webimg ? PHOTO_TOKEN : m.content, role: m.role, at: m.at, favAt: h.at ?? 0 };
+            // 转发的聊天记录（2026-12-15）：content 是空串，收藏页显示「[聊天记录] <来源> 的聊天记录」（phone-forward.js forwardFavText）
+            const it = { id: h.id, index: h.from.floor, text: m.forward ? forwardFavText(m.forward) : m.webimg ? PHOTO_TOKEN : m.content, role: m.role, at: m.at, favAt: h.at ?? 0 };
             if (m.sticker) it.sticker = m.sticker;
             if (m.image) it.image = m.image;   // 图片气泡（收藏页画缩略图用）
             if (m.from) it.from = m.from;      // 群聊里是谁说的（2026-11-30；私聊的气泡没有 from）

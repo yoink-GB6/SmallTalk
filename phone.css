@@ -850,7 +850,6 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ph-chat-hintbar { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
 .ph-me-fav-meta { margin-top: 2px; font-size: var(--font-size-sm); color: var(--dim); }
 .ph-me-fav-note { margin-top: 4px; font-size: var(--font-size-sm); color: var(--accent); overflow-wrap: anywhere; }
-.ph-me-fav-ops { display: flex; gap: 8px; margin-top: 6px; justify-content: flex-end; }
 .ph-me-fav-item > .ph-me-input { width: 100%; margin-top: 6px; }
 
 /* 聊天背景：预览一小块聊天画面 */
@@ -2403,3 +2402,60 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
   box-shadow: inset 2px 0 0 0 var(--user-bg), inset -2px 0 0 0 var(--user-bg), inset 3px 0 0 0 var(--gum-me-inner), inset -3px 0 0 0 var(--gum-me-inner);
 }
 /* ═══ 连排的文字气泡段结束 ═══ */
+
+/* ═══ 多选、转发、截图（2026-12-15，chat-room.js「多选、转发、截图」一节、src/phone-forward.js） ═══
+   多选：每条气泡行左边让出一格放勾选框（原生 <input type=checkbox>，勾上的颜色吃各主题的 accent-color / bubble gum 的勾选框规则，同 Music 的 .mu-check），
+   输入区换成底栏 .ph-chat-selbar（按钮是公共的 .btn）。
+   「聊天记录」卡片 .ph-fwd：和转账 / 外卖卡片是一家——同一套 --pay-* 变量（卡底、边框、圆角、阴影、磨砂、页脚线和小字），五套主题的味道自动带上；
+   各主题只补转账 / 外卖那段里写在 :is(.ph-transfer, .ph-takeout) 上的造型（Princesse 的金线、mi vida 的片边齿孔、页脚字体）。
+   截图展示页 .ph-chat-shot：盖在聊天室上、自己不画底色，透出聊天室原来的背景（壁纸 / 各主题的装饰）；标题栏藏起来。 */
+.ph-chat-msgs.ph-selecting .ph-bub-row.ph-sel-row { position: relative; padding-left: 28px; cursor: pointer; }
+.ph-chat-msgs.ph-selecting .ph-bub { user-select: none; -webkit-user-select: none; }
+.ph-sel-check { position: absolute; left: 2px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; margin: 0; pointer-events: none; accent-color: var(--accent); }
+.ph-chat-selbar { flex: none; display: flex; gap: 8px; padding: 8px 10px; background: var(--panel); border-top: var(--border-width) solid var(--line); }
+.ph-chat-selbar > .btn { flex: 1; min-width: 0; }
+:root[data-theme="senorita"] #phone .ph-chat-selbar { background-color: rgb(244 248 255 / .88); -webkit-backdrop-filter: var(--se-glass-blur); backdrop-filter: var(--se-glass-blur); }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="senorita"] #phone .ph-chat-selbar { background-color: rgb(10 16 36 / .82); }
+}
+/* 「聊天记录」卡片：标题（来源）、前 3 行「名字：内容」（每行一行省略）、页脚「聊天记录」；时间药丸由转账那段规则落在页脚右侧（气泡带 .ph-bub-transfer） */
+.ph-fwd { width: 224px; max-width: 100%; box-sizing: border-box; border: var(--pay-border); border-radius: var(--pay-radius); overflow: hidden; background: var(--pay-card-bg); color: var(--pay-foot-fg);
+  text-align: left; box-shadow: var(--pay-shadow); -webkit-backdrop-filter: var(--pay-blur); backdrop-filter: var(--pay-blur); cursor: pointer; }
+.ph-fwd-top { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 9px 12px 8px; }
+.ph-fwd-title { font-size: 14px; font-weight: 600; line-height: 1.3; color: var(--pay-items-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-fwd-lines { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ph-fwd-line { font-size: 12px; line-height: 1.4; color: var(--pay-foot-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-fwd-foot { padding: 5px 44px 6px 12px; font-size: 11px; color: var(--pay-foot-fg); border-top: var(--border-width) solid var(--pay-foot-line); }
+.ph-bub.ph-bub-flash.ph-bub-fwd { border-radius: var(--pay-radius) !important; }
+/* Princesse：我发的卡左边一道金线、标题用衬线标题字、页脚字距（同它的转账 / 外卖票据） */
+:root[data-theme="princesse"] .ph-bub-row.me .ph-fwd { box-shadow: inset 2px 0 0 var(--pr-gold); }
+:root[data-theme="princesse"] .ph-fwd-foot { letter-spacing: .08em; }
+:root[data-theme="princesse"] .ph-fwd-title { font-family: var(--pr-font-heading); font-weight: 400; letter-spacing: .04em; }
+/* mi vida：一截胶片，上下片边 + 齿孔（和转账 / 外卖卡片同一段画法，片边色 --mv-bub-film 白天浅褐、夜里黑） */
+:root[data-theme="mivida"] .ph-fwd {
+  border: solid transparent; border-width: 6px 1px; border-left-color: var(--mv-bub-film); border-right-color: var(--mv-bub-film);
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px 2px / 9px 2px repeat-x,
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 4px) / 9px 2px repeat-x,
+    linear-gradient(var(--mv-bub-film) 0 0) top / 100% 6px no-repeat,
+    linear-gradient(var(--mv-bub-film) 0 0) bottom / 100% 6px no-repeat,
+    var(--panel);
+  background-origin: border-box;
+}
+:root[data-theme="mivida"] .ph-fwd-foot { font-family: var(--mv-font-mono); font-size: 10.5px; }
+:root[data-theme="senorita"] .ph-fwd-foot { font-family: var(--se-font-mono); letter-spacing: .04em; }
+:root[data-theme="bubblegum"] .ph-fwd-foot { font-family: var(--gum-font-mono); font-size: 10.5px; }
+/* 点开的详情（页内弹框，挂在 <body> 上）：一条一块「名字 / 内容」，内容照原样换行，整列可滚动 */
+.ph-fwd-list { display: flex; flex-direction: column; gap: 8px; max-height: 55vh; overflow-y: auto; font-size: 14px; }
+.ph-fwd-item { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; border-bottom: var(--border-width) solid color-mix(in srgb, var(--line) 70%, transparent); }
+.ph-fwd-item:last-child { padding-bottom: 0; border-bottom: 0; }
+.ph-fwd-name { font-size: 12px; color: var(--dim); }
+.ph-fwd-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+/* 截图展示页：盖住聊天室，原来的消息区 / 输入区只是看不见（visibility，不挪 DOM），底下聊天室的背景照常露出来 */
+.ph-chat-room > .ph-chat-shot { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; cursor: pointer; }
+.ph-chat-room > .ph-chat-shot:focus { outline: none; }
+.ph-chat-room.ph-shooting > :not(.ph-chat-shot) { visibility: hidden; }
+.ph-chat-app[data-shot] > .ph-app-head { display: none !important; }
+.ph-shot-tip { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 3px 12px; border-radius: var(--radius-pill); font-size: 12px; color: var(--dim);
+  background: color-mix(in srgb, var(--panel) 85%, transparent); white-space: nowrap; pointer-events: none; }
+/* ═══ 多选、转发、截图段结束 ═══ */

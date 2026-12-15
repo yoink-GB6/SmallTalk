@@ -8,6 +8,7 @@
 
 import { entriesForCard } from './books.js';
 import { isGroupChat, isPrivateChat } from './phone-kind.js';
+import { FORWARD_TOKEN } from './phone-forward.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -345,7 +346,8 @@ export function groupEvents(groups, viewer, { userName, names = new Map(), group
             if (!inSpans(spans, m.at)) continue;
             const from = m.from || g.cards[0];
             const who = m.role === 'user' ? (userName || '对方') : from === viewer ? '我' : (names.get(from) || '一位群成员');
-            const text = Array.from(String(m.content ?? '').replace(/\s+/g, ' ').trim()).slice(0, GROUP_EVENT_TEXT_MAX).join('');
+            // 转发的聊天记录（2026-12-15，PhoneMessage.forward）：content 是空串，事件行里只写占位「[聊天记录]」（不展开：一行一件事，展开的全文只在群自己的请求里）
+            const text = m.forward ? FORWARD_TOKEN : Array.from(String(m.content ?? '').replace(/\s+/g, ' ').trim()).slice(0, GROUP_EVENT_TEXT_MAX).join('');
             if (!text) continue;
             out.push({ at: Number.isFinite(m.at) ? m.at : 0, k: k++, text: `${GROUP_EVENT_PREFIX}${gname ? ` ${gname}` : ''}] ${who}：${text}` });
         }

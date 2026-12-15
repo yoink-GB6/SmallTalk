@@ -27,7 +27,7 @@ import { isPhoneOpen, phoneView, openPhoneApp, onPhoneShown, onAppHome, onAppLay
 import { buildMePage, renderMePage, openMeSub } from './me.js';
 import { buildChatList, renderChatList } from './chat-list.js';
 import { findActive, exitFind } from './chat-find.js';
-import { buildRoom, openRoom, roomSessionId, roomShown, roomLeft } from './chat-room.js';
+import { buildRoom, openRoom, roomSessionId, roomShown, roomLeft, roomLayers } from './chat-room.js';
 import { cardInfo, menuBelow } from './chat-ui.js';
 import { buildMoments, momentsShown, momentsLeft, momentsComposing, startCompose, leaveCompose, momentsBlocked } from './moments.js';
 import { momentsUnreadCount, onMomentsChange } from '../moments-store.js';
@@ -63,9 +63,12 @@ function paintChrome() {
     el.right.replaceChildren();
     let backLabel = '返回桌面';
     if (inRoom && roomHead) {
-        el.title.append(h('span', { class: 'ph-chat-head-who' }, roomHead.avatar, h('span', { class: 'ph-chat-head-name' }, roomHead.name)));
-        const more = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-more', 'aria-label': '更多', title: '更多', onclick: () => roomHead.onMenu(more) }, icon('chat-more'));
-        el.right.append(more);
+        // roomHead.fk：标题上的名字要带的 data-fk（多选时是「已选 N 条」= sel-count）；onMenu 为空 = 不出右上角「⋯」（多选时没有会话菜单，2026-12-15）
+        el.title.append(h('span', { class: 'ph-chat-head-who' }, roomHead.avatar, h('span', { class: 'ph-chat-head-name', ...(roomHead.fk ? { 'data-fk': roomHead.fk } : {}) }, roomHead.name)));
+        if (roomHead.onMenu) {
+            const more = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-more', 'aria-label': '更多', title: '更多', onclick: () => roomHead.onMenu(more) }, icon('chat-more'));
+            el.right.append(more);
+        }
         backLabel = '返回聊天列表';
     } else if (tab === 'me') {
         el.title.textContent = meHeader.title || 'Me';
@@ -114,9 +117,10 @@ function paintChrome() {
 function chatLayers() {
     // 会话列表上的搜索状态（chat-find.js）算一层，在会话那层的下面：从结果进会话、后退回来搜索词还在，再后退才退出搜索
     const find = tab === 'chats' && findActive() ? [{ id: 'find', close: exitFind }] : [];
+    // 会话里的多选 / 截图展示页（2026-12-15，chat-room.js roomLayers）：在会话那层上面各算一层，后退先关截图、再退出多选、再回列表
+    if (inRoom) return [...find, { id: 'room:' + (roomSessionId() ?? ''), close: onBack }, ...roomLayers()];
     let id = null;
-    if (inRoom) id = 'room:' + (roomSessionId() ?? '');
-    else if (tab === 'moments' && momentsComposing()) id = 'compose';
+    if (tab === 'moments' && momentsComposing()) id = 'compose';
     else if (tab === 'calendar' && calendarEditing()) id = 'cal-edit';
     else if (tab === 'me' && meHeader.onBack) id = 'me:' + meHeader.title;
     return id ? [...find, { id, close: onBack }] : find;

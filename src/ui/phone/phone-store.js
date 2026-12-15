@@ -48,6 +48,7 @@ import { userParts } from '../../phone-reply.js';
 import { parseTransfer, markLatestReceived, cleanReceived } from '../../phone-transfer.js';
 import { parseTakeout, takeoutDelivered, markEarliestTakeoutReceived } from '../../phone-takeout.js';
 import { normalizeQuote } from '../../phone-quote.js';
+import { normalizeForward } from '../../phone-forward.js';   // 转发聊天记录（2026-12-15）
 import { cleanStickerUrl } from '../../phone-data.js';
 import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
@@ -697,6 +698,23 @@ export async function sendUserText(id, text, { photos, photo, payBy, quote } = {
     // makeBubbles 不认 payBy：建完再按下标补上（parts 和气泡一一对应）
     const build = s => { const b = makeBubbles('user', parts, { newId: uid, now: paceFloor(s, now.getTime()) }); return b.map((m, i) => (parts[i].payBy ? { ...m, payBy: parts[i].payBy } : m)); };
     return updateSession(id, s => markRead(appendMessages(s, build(s), { now, newId: uid })), { newImages: imgs });
+}
+
+/**
+ * 用户把别的会话里选中的几条转发到这个会话（2026-12-15，phone-forward.js「转发聊天记录」）：写【一条】用户消息，content 是空串，带 forward 快照。
+ * 写入口和平时发消息一样：卡删了的会话不让发（requireUnlocked）、只读 / 停止保存 / 正在恢复被闸门挡（updateSession 里的 guard）；时间不早于会话最后一条 + 1 秒（paceFloor）。
+ * 不顺手标已读：目标会话可能不是用户正开着的那个，里面没看过的回复不该因为转发了一条就算看过了（sendUserText 标已读是因为那个会话就开在眼前）。
+ * 让对方回（花额度）是界面接着调 startReply 的事，和平时发消息一样，这里只管写。
+ * @param {string} id   目标会话
+ * @param {{from: string, items: {role: string, name: string, text: string}[]}} forward
+ * @returns {Promise<Object>} 写完的会话
+ */
+export async function sendForward(id, forward) {
+    await requireUnlocked(id);
+    const fw = normalizeForward(forward);
+    if (!fw) throw new Error('没有可以转发的消息');
+    const now = new Date();
+    return updateSession(id, s => appendMessages(s, makeBubbles('user', [{ content: '', forward: fw }], { newId: uid, now: paceFloor(s, now.getTime()) }), { now, newId: uid }));
 }
 
 /** 用户从表情面板发一个表情 */

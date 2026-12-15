@@ -5,12 +5,16 @@
 // 其余气泡（文字、转账 / 外卖卡片的文字部分、图片气泡的说明）按 content 原文搜。
 // 返回的摘录只是字符串片段 {before, hit, after}，界面用拆节点的方式显示，不拼 HTML。
 
-export const FIND_LIMIT = 200;    // 结果条数上限
+import { forwardSearchText } from './phone-forward.js';
+
+export const FIND_LIMIT = 200;   // 结果条数上限
 const CONTEXT = 18;                // 命中前后各留多少字
 
 /** 一条消息里用来被搜的文字；不搜的（system）= '' */
 export function searchableText(m) {
     if (!m || m.role === 'system' || typeof m.content !== 'string') return '';
+    // 转发的聊天记录（2026-12-15）：content 是空串，按快照里的来源和每条「名字：内容」搜（phone-forward.js forwardSearchText，线性）
+    if (m.forward) return forwardSearchText(m.forward);
     const sk = /^\[表情[:：]\s*(.+?)\s*\]$/.exec(m.content.trim());
     return sk ? sk[1] : m.content;
 }

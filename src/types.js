@@ -3213,6 +3213,7 @@ export {};
 // ■ F4. 拍一拍（2026-12-09，彩蛋；纯函数在 phone-pat.js）
 //   PhoneMessage.pat?       {from: 'me'|卡id, to: 'me'|卡id, suffix?: string}，恰好一边是 'me'；只在 role 'system' 上认，坏了 = 普通灰字。content = 写入那一刻的显示文字（给旧页面）。
 //   PhoneMessage.quote?     {id: string, role: 'user'|'assistant', from?: string, text: string}（2026-12-15，引用消息，见下面「补记：引用消息」）。只在 user / assistant 的文字气泡上；读入清洗 phone-quote.js normalizeQuote，形状不对 = 丢掉 quote、消息留着。
+//   PhoneMessage.forward?   {from: string, items: {role: 'user'|'char', name: string, text: string}[]}（2026-12-15，转发聊天记录，见下面「补记：转发聊天记录」）。只在 user 消息上（content 是空串）；读入清洗 phone-forward.js normalizeForward，形状不对 = 丢掉 forward、消息留着。
 //     显示：居中的小灰条（.ph-bub-sys.ph-bub-notice.ph-bub-pat，data-fk bub-pat:<i>），文字按现在的名字现拼（patText：「你拍了拍 小雨的脑袋」/「小雨 拍了拍你的肩膀」）。
 //     发给模型：历史里一行「[拍一拍通知] 阿明拍了拍你的脑袋」（patPromptLine；同群通知，当 system 行、相邻的合成一条、算进保留气泡数）；没有拍一拍时历史逐字节不变。目录的「最后一条」算它。
 //     恢复备份：from / to 里的卡 id 跟着换算。
@@ -3641,6 +3642,36 @@ export {};
 //   发给模型的历史：不看规则开关（关着也一样），带 quote 的消息（谁发的都一样）写成「[引用:快照]正文」（群里角色行 =「名字：[引用:快照]正文」，快照里的「]」换成全角「］」）；
 //     没有 quote 的消息 = 请求和没有这个功能时逐字节一样（规则开着时第一条 system 多一条规则文字是预期的；规则关着 = 只是第一条 system 里不拼 QUOTE_RULE）。「拼装」预览走同一条路；收藏（phoneDoc）不含引用。
 
+// ═══ 补记：转发聊天记录（2026-12-15；纯逻辑 src/phone-forward.js，界面 chat-room.js「多选、转发、截图」一节，样式 phone.css 末尾；私聊群聊同一套）═══
+//   PhoneMessage.forward? = {from: string, items: Array<{role: 'user'|'char', name: string, text: string}>}，只在 role 'user' 的消息上，那条消息的 content = ''（正文为空）。
+//     from = 来源会话【当时】的显示名（私聊 = 对方的备注 / 卡名，群 = 群名 / 没群名时成员名字拼起来，chat-ui.js chatName 那套）。
+//     items = 选中的消息按【原聊天里的先后】（会话数组顺序，不是勾选顺序），只有 user / assistant（日期条、通知条不能选）：
+//       role：'user' = 我说的，'char' = 对方 / 群成员说的；name = 当时显示的名字（我 = 那个会话的「我的姓名」→ 手机网名 →「我」；对方 = 私聊的备注 / 卡名，群里 = 成员卡名）；
+//       text = 文字气泡的原文（带引用的只取正文，引用块不带）；非文字按种类给占位：图片 / 搜来的图「[图片]」、表情「[表情:名字]」（取不到名字「[表情]」）、
+//       转账「[转账 ¥金额]」、外卖「[外卖]」、被转发的转发卡片「[聊天记录]」。图片本身不跟着转发。
+//     存快照、不联动：原消息之后删了改了，转发卡片不变；名字也是当时的。默认不写字段（不是转发的消息上没有 forward）。
+//     读入清洗 normalizeForward（phone-data.js normalizeMessages）：不是对象 / from 不是字符串 / items 不是非空数组 / 任一成员不是对象、role 不认识、name 或 text 不是字符串
+//       = 整个 forward 丢掉、消息本身留着（会话照常打开，那条画成空的）。system / assistant 上的不认。不设条数上限（用户定的），所有处理对 items 都是一次线性扫描。
+//   写：多选里点「转发」→ 选一个别的会话（私聊或群，不含当前这个；角色卡删了的不列）→ phone-store.js sendForward(目标, forward) 写【一条】用户消息
+//     （时间同发消息：不早于最后一条 + 1 秒；不顺手标已读）→ chat-room.js startReply(目标)：和用户平时发一条消息完全一样（忙就排进 replyQueue、执行隐藏标记、不算自动请求、
+//     不计每日次数、没有总超时；目标没开着 → 回复到了算未读、弹顶部通知）。只读 / 停止保存 / 正在恢复：toast 原因，不写不发。卡删了的目标：requireUnlocked 拒绝。
+//   发给模型（历史里这条用户消息的内容），【只由 forwardPromptText 一个函数生成】，平时请求、自动请求、「拼装」预览都经 phone-prompt.js historyMessages 走它，逐字节一致：
+//       [转发的聊天记录｜来自：<from>]
+//       <name>：<text>
+//       ……（每个条目一行；条目里的换行压成一个空格；from 里的「]」换成全角「］」）
+//       [转发结束]
+//     和相邻的用户消息一样按「相邻同角色合成一条」并进历史。不加新的固定规则、不教模型转发；模型回复里类似的标记不做任何解析。图片不发给模型，只有占位文字。
+//   其余消费方（都按「这是一条转发」处理，不读 content）：
+//     会话列表预览 / 顶部通知 / 未读预览 previewOf =「[聊天记录]」；引用这条 quoteSnapshotText =「[聊天记录]」；收藏页 favoriteItems text =「[聊天记录] <from> 的聊天记录」（forwardFavText）；
+//     聊天搜索 searchableText = forwardSearchText（来源 + 每条「名字：内容」）；「你上一批回复发出时对方又发了这些」= 「[聊天记录]」；
+//     群消息并进成员私聊（phone-group.js groupEvents）= 一行「… 我：[聊天记录]」占位（不展开全文：事件行一行一件事）；关联存档是 RP → 手机方向，不涉及。
+//     菜单：没有「编辑」（editMessage 对 forward 不改），「复制」= forwardCopyText（标题一行 + 每条「名字：内容」）；删除 / 收藏 / 引用照常。
+//     备份 / 恢复 / 镜像：字段跟着会话整份走，里面只有名字和文字、没有卡 id，恢复不用换算；会话判重的签名（phone-backup.js sessionSig，role / content / at / from）不看 forward。
+//   界面：卡片 data-fk msg-fwd（标题 fwd-title、预览行 fwd-line ×≤3、页脚「聊天记录」），点开 = 页内弹框 chat-forward-detail（fwd-list / fwd-item，关闭 chat-detail-close）。
+//   多选（只在内存）：菜单 msg-multi；勾选框 sel-check:<下标>；标题 sel-count「已选 N 条」；底栏 sel-forward / sel-shot / sel-cancel；选人弹框 chat-forward-dialog（fwd-target:<会话 id>、fwd-cancel）。
+//     后退键层：chat-app.js chatLayers 在 'room:<id>' 后面接 chat-room.js roomLayers() = ['select', 'shot']。
+//   截图（不生成图片，只拼装展示）：data-fk shot-view（里面 shot-msgs，气泡同一个 bubbleRow 画）、提示 shot-tip（1.5 秒后藏起来）；不发请求、不写存储；点一下 / 后退 / Esc 退出并退出多选。
+
 // ───────────────────────────── 补记：关于 Juttu 页 / 手动检查更新（2026-12-15）
 //   手机 Settings 的「安装到主屏幕」和「清空所有数据」两页合成一页 SETTINGS_PAGES 的 id=about「关于 Juttu」（本地版、网页版都有），从上到下：安装到主屏幕（只网页版）/ 版本与更新 / 清空所有数据。
 //   版本号：打包时 scripts/pack-web.mjs 往页面写 <meta name="juttu-version" content="2026.12.15 · 830597f">（提交日期 · 7 位短哈希；git 不可用时用 CF_PAGES_COMMIT_SHA + 构建当天；都没有就不写）。
@@ -3652,9 +3683,9 @@ export {};
 //
 // ── 补记：更新日志（「关于 Juttu」页，2026-12-15）──
 //   文件：项目根 changelog.md（用户发版时手写；进 .gitignore 白名单、scripts/pack-common.mjs PAGE_FILES，所以网页版 / 离线缓存清单 / zip 都带；本地版服务按静态文件直接给）。
-//   写法：「## 标题」= 一个日期块（约定 2026.12.15，不强求）；标题下每个非空行 = 一条内容（纯文字）；「//」开头的行是注释；第一个标题之前的内容不显示。
-//   src/changelog.js  parseChangelog(text) → Array<{date: string, lines: string[]}>
-//     按标题字符串从大到小；同名标题合并（保持文件里的先后）；没有内容行的标题丢掉；输入截到 200 KB / 5000 行 / 每行 2000 字；非字符串 → []，不抛错。
+//   写法：「## 标题」= 一个日期块（约定 2026.12.15，不强求）；标题下每个非空行 = 一条内容（纯文字）；标题下面没有任何内容行 = 留空，显示「不告诉你」；「//」开头的行是注释；第一个标题之前的内容不显示。
+//   src/changelog.js  parseChangelog(text) → Array<{date: string, lines: string[], blank?: true}>；导出 BLANK_TEXT = '不告诉你'（唯一定义处，界面共用）
+//     按标题字符串从大到小；同名标题合并（保持文件里的先后）；没有内容行（含只有注释）的标题 = {date, lines: [], blank: true}（界面当一条 BLANK_TEXT 画）；输入截到 200 KB / 5000 行 / 每行 2000 字；非字符串 → []，不抛错。
 //   src/ui/changelog-ui.js  changelogSection() → HTMLElement（tab-misc.js renderAboutPage 挂在 versionSection() 后）
-//     <details> 默认折叠；不展开不取文件，第一次展开 fetch('changelog.md') 一次并记在内存；每页 5 个日期，多于一页才有翻页；
-//     空 / 取失败 → 只显示「不告诉你」；展开状态和页码在模块变量里，重画不丢。data-fk：about-log、about-log-list、about-log-day、about-log-prev / -next / -page、about-log-empty。
+//     <details> 默认折叠；不展开不取文件，第一次展开 fetch('changelog.md') 一次并记在内存；摊平成一条一行「内容 ——日期」（日期那截是 span.dim；留空的日期 = 「不告诉你 ——日期」），每页 10 条（一个日期下几行算几条、留空算 1 条），多于一页才有翻页；
+//     一个标题都没有 / 取失败 → 只显示一句「不告诉你」（about-log-empty，没有翻页）；展开状态和页码在模块变量里，重画不丢。data-fk：about-log、about-log-list、about-log-item、about-log-prev / -next / -page、about-log-empty。

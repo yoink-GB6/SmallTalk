@@ -35,14 +35,14 @@ import { icon, iconSvg } from '../icons.js';
 import { haptic } from '../../haptics.js';   // 叶子模块：发送键 / 拍一拍的震动反馈
 import {
     phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, appendKinNotice, editBubble, deleteBubble, truncateBubbles,
-    toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset, patFriend, rpChatChoices,
+    toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset, patFriend, rpChatChoices, sendForward,
 } from '../phone-store.js';
 import { normalizePat, patText } from '../../../phone-pat.js';
 import { onDoubleTap } from '../../double-tap.js';   // 双击对方头像 = 拍一拍（叶子模块）
 import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预设」面板里的编辑器（和 Me 里同一个）
 import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail, linkedMemoryFor } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
-import { cleanStickerUrl, favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
+import { cleanStickerUrl, favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, sortIndex, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
 import { askChoice } from '../../dialog.js';   // 转账 / 外卖详情：只有一个「关闭」的页内弹框（叶子模块）
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
@@ -58,6 +58,7 @@ import { phoneNavChanged } from '../phone.js';   // 后退键：看大图开 / �
 import { fileToPhoneImage } from '../pick-image.js';
 import { MAX_PHOTOS_PER_SEND } from '../../../phone-photo.js';
 import { normalizeQuote, quoteOf } from '../../../phone-quote.js';   // 引用消息（2026-12-15）
+import { buildForward, normalizeForward, forwardTitle, forwardPreviewLines, forwardCopyText } from '../../../phone-forward.js';   // 多选 → 转发（2026-12-15）
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
@@ -82,6 +83,12 @@ const drafts = new Map();
 const pendingPhotos = new Map();
 /** 选好了、还没发出去的引用（只在内存里，一次只有一个）：{sid: 会话 id, q: {id, role, from?, text}}。换会话 / 离开会话清掉；发出带文字的消息后清掉 */
 let quoteDraft = null;
+/** 多选（2026-12-15，「多选、转发、截图」一节）：null = 没在多选；{sid: 会话 id, ids: Set<消息 id>}。只在内存里：离开会话 / 取消 / 后退 / 转发或截图完了就清掉，不落盘 */
+let select = null;
+/** 截图展示页开着（多选里点「截图」）；shotStatic：正在给展示页画气泡（这时不加勾选圈、不触发外卖配图的那一次搜图） */
+let shotOpen = false, shotStatic = false, shotTipTimer = 0;
+/** 最近一次画聊天室时自己的头像（展示页复用，免得再 await 一次） */
+let myAvNow = '';
 /** 每个会话最近一次发送时的提示（比如「这个接口不能看图」）：画在输入框上面、手机壳里，点 × 关；下一次发送 / 重试时换掉。和失败提示（notices）分开：这不是错误 */
 const hints = new Map();
 /** 点了发送、到 startReply 把请求发出去之前的这一小段（要等用户消息落盘）：再点一次 / 再按 Enter 都不处理。
@@ -175,7 +182,17 @@ export function buildRoom(c) {
     el.viewer = h('div', { class: 'ph-photo-view', 'data-fk': 'chat-photo-view', role: 'dialog', 'aria-label': '查看图片（点一下关闭）', tabindex: -1, hidden: true,
         onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeViewer(); } } }, el.viewImg);
     el.zoom = attachImageZoom(el.viewer, el.viewImg, { onClose: closeViewer });   // 点击不直接绑 onclick：单击要等一下看是不是双击（见 image-zoom.js）
-    el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose, el.viewer);
+    // 多选（2026-12-15）：进了多选，输入区整块藏起来，换成这一条底栏（按钮都是公共的 .btn，样子跟各主题走）
+    el.selbar = h('div', { class: 'ph-chat-selbar', 'data-fk': 'sel-bar', hidden: true },
+        h('button', { type: 'button', class: 'btn primary', 'data-fk': 'sel-forward', onclick: () => doForward() }, '转发'),
+        h('button', { type: 'button', class: 'btn', 'data-fk': 'sel-shot', onclick: () => openShot() }, '截图'),
+        h('button', { type: 'button', class: 'btn', 'data-fk': 'sel-cancel', onclick: () => exitSelect() }, '取消'));
+    // 截图展示页：盖住整个聊天室（标题栏也藏，见 openShot），只有选中的气泡；背景透出聊天室自己的背景（壁纸 / 主题装饰）
+    el.shot = h('div', { class: 'ph-chat-shot', 'data-fk': 'shot-view', role: 'dialog', 'aria-label': '截图用的展示页（点一下退出）', tabindex: -1, hidden: true,
+        onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeShot(); } } });
+    el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose, el.selbar, el.viewer, el.shot);
+    blockWhileSelecting(el.msgs, toggleRowAt);
+    blockWhileSelecting(el.shot, () => closeShot(), () => shotOpen);
 
     el.ta.addEventListener('input', () => { fitInput(); if (sid) drafts.set(sid, el.ta.value); });
     // 回车一律是换行（电脑和手机一样，和 RP 的输入框一致），发送只靠发送按钮，没有快捷键
@@ -244,6 +261,8 @@ export async function openRoom(id, { focus = null } = {}) {
 
 /** 标题栏要显示的东西（对方头像 + 名字 + 「⋯」） */
 function header(s) {
+    // 多选中（2026-12-15）：标题换成「已选 N 条」（data-fk sel-count），右上角不出「⋯」
+    if (select && select.sid === sid) { lastHeadName = `已选 ${select.ids.size} 条`; return { avatar: null, name: lastHeadName, fk: 'sel-count', onMenu: null }; }
     // 标题栏只显示名字，不放头像（用户定的）。群聊：群名 +（人数，含我自己）
     lastHeadName = isGroupChat(s) ? `${nameNow(s)}（${s.cards.length + 1}）` : nameNow(s);
     return { avatar: null, name: lastHeadName, onMenu: roomMenu };
@@ -252,6 +271,9 @@ function header(s) {
 /** 离开聊天画面（回列表、切栏、换会话）。生成照常在后台进行 */
 export function roomLeft() {
     paceCancel({ redraw: false }); paceSeen = null;
+    // 多选 / 截图展示页（2026-12-15）：离开会话就结束（只在内存里）。这里不重画：画面马上就换走了
+    if (shotOpen) closeShot({ andSelect: false, quiet: true });
+    select = null;
     sid = null;
     if (quoteDraft) { quoteDraft = null; paintQuote(); }   // 选好没发的引用：离开会话就清掉（只在内存里）
     clearTimeout(takeoutTimer); takeoutTimer = 0;   // 外卖到点重画的定时器（scheduleTakeoutTick）：离开会话就清掉
@@ -432,6 +454,8 @@ function webImageContent(m, onFail) {
 
 /** 气泡里的内容：图片 = 缩略图，搜来的图 = 网上的缩略图，表情 = 图，认不出的表情 = 灰字，其余 = 原文 */
 function bubbleContent(m, onFail) {   // onFail：图没拿到 / 加载失败时调用（整行不显示）
+    // 转发的聊天记录（2026-12-15）：一张「聊天记录」小卡片。和转账 / 外卖一样不带气泡框（sticker: true），时间药丸挪到页脚右侧（transfer: true）
+    if (m.forward) return { node: forwardCard(m), sticker: true, transfer: true, forward: true };
     if (m.image) return photoContent(m, onFail);
     if (m.webimg) return webImageContent(m, onFail);
     const tr = parseTransfer(m.content);
@@ -527,13 +551,13 @@ function bubbleRow(m, i, s, mine, pos) {
     const me = m.role === 'user';
     const fav = favoriteAt(s, i);
     const hider = failHider();
-    const { node, sticker, photo, transfer, takeout } = bubbleContent(m, hider.fail);
+    const { node, sticker, photo, transfer, takeout, forward } = bubbleContent(m, hider.fail);
     const meta = h('span', { class: 'ph-bub-meta' },
         fav ? h('span', { class: 'ph-bub-star', 'data-fk': 'bub-star', title: fav.note ? `已收藏：${fav.note}` : '已收藏', 'aria-label': '已收藏' }, icon('chat-star')) : null,
         h('time', null, clockText(m.at)));
     const bub = h('div', {
-        class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${transfer ? ' ph-bub-transfer' : ''}${takeout ? ' ph-bub-takeout' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${fading.has(m.id) ? ' ph-bub-in' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
-        'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
+        class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${transfer ? ' ph-bub-transfer' : ''}${takeout ? ' ph-bub-takeout' : ''}${forward ? ' ph-bub-fwd' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${fading.has(m.id) ? ' ph-bub-in' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
+        'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${forward ? forwardTitle(m.forward) : m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
         ...(groupOn && !me ? { 'data-from': fromOf(s, m) } : {}),
     }, node, meta);
     // 引用（PhoneMessage.quote，phone-quote.js）：文字气泡正文上方一小块；名字现算（不存），点它滚到原消息。表情 / 图片 / 转账 / 外卖气泡不画（用户只会挂在文字气泡上，角色那边 splitReply 也只挂文字）
@@ -552,11 +576,22 @@ function bubbleRow(m, i, s, mine, pos) {
         const av = !pos.first ? avatarGap() : patTarget(namedAvatar(memberAv.get(who) ?? '', nm), who);
         const grow = h('div', { class: `ph-bub-row them${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
         hider.attach(grow);
-        return grow;
+        return withSelectCheck(grow, m, i);
     }
     const av = !pos.first ? avatarGap() : me ? mine() : patTarget(avatarEl(locked ? '' : themAv, nameNow(s)), s.cards[0]);
     const row = h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
     hider.attach(row);
+    return withSelectCheck(row, m, i);
+}
+
+/**
+ * 多选中（2026-12-15）：这一行前面放一个勾选框（原生 <input type=checkbox>，样子吃各主题对勾选框的现成规则，和 Music 选歌的 .mu-check 一样不接鼠标——
+ * 点哪儿都由 blockWhileSelecting 在外层统一接住、切换勾选）。只有气泡行才有（日期条、通知条走不到这里）；给截图展示页画的时候不加
+ */
+function withSelectCheck(row, m, i) {
+    if (!select || select.sid !== sid || shotStatic) return row;
+    row.classList.add('ph-sel-row');
+    row.prepend(h('input', { type: 'checkbox', class: 'ph-sel-check', 'data-fk': `sel-check:${i}`, tabindex: -1, 'aria-label': '选中这条', checked: select.ids.has(m.id) }));
     return row;
 }
 
@@ -581,7 +616,13 @@ async function render({ bottom } = {}) {
     if (n !== drawing || sid !== id) return;
     if (!s) return;
     themAv = tav;
+    myAvNow = myAv;
     groupOn = grp;
+    // 多选：勾着的消息已经不在了（被删 / 重新生成换掉 / 清空）就从勾选里去掉（按 id 建一次集合，线性）
+    if (select && select.sid === id) {
+        const have = new Set(s.messages.map(m => m.id));
+        for (const x of [...select.ids]) if (!have.has(x)) select.ids.delete(x);
+    }
     memberAv.clear();
     for (const [k, v] of avs) memberAv.set(k, v);
     const stick = bottom ?? nearBottom();
@@ -607,12 +648,14 @@ async function render({ bottom } = {}) {
     // 排着重新生成时照出、可点（再点 = 什么都不做）
     const mineBusyHere = isPhoneBusy() && phoneGen.sessionId === id;
     const plainQueuedHere = replyQueue.has(id) && !replyQueue.item(id)?.regenerate;
-    if (!locked && !mineBusyHere && !plainQueuedHere && !paceHidden.size && lastBatch(s.messages).length) {
+    // 多选中不出 ↻（这时点什么都是在勾选）
+    if (!select && !locked && !mineBusyHere && !plainQueuedHere && !paceHidden.size && lastBatch(s.messages).length) {
         nodes.push(h('div', { class: 'ph-bub-regen-row' },
             h('button', { type: 'button', class: 'ph-bub-regen', 'data-fk': 'chat-regen', title: '重新生成（替换最后这一批回复）', 'aria-label': '重新生成',
                 disabled: !!phoneWriteBlocked(), onclick: () => startReply(id, { regenerate: true }) }, icon('chat-regen'))));
     }
     el.msgs.replaceChildren(...nodes, el.live);
+    el.msgs.classList.toggle('ph-selecting', !!select);
     paintLive();
     paintCompose();
     scheduleTakeoutTick(s);
@@ -627,8 +670,8 @@ async function render({ bottom } = {}) {
  * 「普通文字」= 不是表情 / 图片 / 转账 / 外卖（图片类气泡没有框）、不是「正在输入」。「.cont」已经保证同一个说话人、同一天；
  * 中间隔了日期条 / 通知条 / 隐藏的失败图片行就不是相邻，不连。每次画完（render 和 paintLive）整体重算一遍，不留状态。
  */
-function markStacks() {
-    const seq = [...el.msgs.children].flatMap(c => (c === el.live ? [...c.children] : [c]));
+function markStacks(box = el.msgs) {   // box：截图展示页（openShot）也用同一套规则排它自己的那几条
+    const seq = [...box.children].flatMap(c => (c === el.live ? [...c.children] : [c]));
     const plain = r => r.classList.contains('ph-bub-row') && !r.classList.contains('ph-img-fail') && (() => {
         const b = r.querySelector(':scope > .ph-bub');
         return !!b && !b.matches('.ph-bub-sticker, .ph-bub-photobox, .ph-bub-typing') && !b.querySelector('img');
@@ -721,6 +764,7 @@ function paintCompose() {
         }
     }
     paintQuote();
+    paintSelbar();
     for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout]) b.disabled = !!blocked;
     if (blocked || locked) closeMore();
     el.send.disabled = !!blocked || (!locked && !!modelBlock());
@@ -1461,7 +1505,8 @@ function takeoutCard(tk, m) {
             if (done === undefined) break;
         }
         // 这条消息的「那一次」（2026-12-12）：没做过就做（搜 + 记 pic / picNone），做过 / 正在做就等同一个结果；只读 / 锁着 = 不搜
-        takeoutPicOnce(sid, m).then(hit => { if (hit && pic.isConnected) pic.replaceChildren(takeoutImg(hit)); });
+        // 截图展示页画的（shotStatic）不做：那一页不发任何请求、不写存储（聊天室里画过一遍，这一次早就开始了，缓存有就用缓存）
+        if (!shotStatic) takeoutPicOnce(sid, m).then(hit => { if (hit && pic.isConnected) pic.replaceChildren(takeoutImg(hit)); });
     }
     let downAt = 0;
     const card = h('div', { class: `ph-takeout${state === 'received' ? ' received' : ''}${canTake ? ' takeable' : ''}`, 'data-fk': 'bub-takeout', 'data-state': state, 'data-items': tk.items, ...(tk.text ? { 'data-amount': tk.text } : {}),
@@ -1674,6 +1719,224 @@ function toggleFav(mid) {
     run(async () => { const r = await toggleBubbleFavorite(id, j); toast(r.on ? '已收藏（在「Me」→「收藏」里看）' : '已取消收藏'); });
 }
 
+// ───────────────────────────── 多选、转发、截图（2026-12-15，phone-forward.js；docs/NOTES.md「手机：多选、转发、截图」） ─────────────────────────────
+// 进多选：长按 / 右键菜单里的「多选」（msg-multi），长按的那条先勾上。多选只在内存里（select），不落盘。
+//   这期间点气泡任何地方 = 勾 / 取消（blockWhileSelecting 在 .ph-chat-msgs 上用【捕获阶段】先接住指针 / 点击事件并拦下，
+//   所以气泡自己的长按菜单、左右滑、双击拍一拍、点图看大图、点卡片看详情、点引用块跳转一个都收不到——不用去每个处理函数里加「多选中就算了」）；
+//   输入区整块换成底栏「转发 / 截图 / 取消」，标题换成「已选 N 条」。日期条、通知条没有勾选框、点了也不算。不设条数上限（用户定的）。
+// 退出：取消、后退键（chat-app.js chatLayers 里 roomLayers 给的一层，后退 = exitSelect，不 pushState）、离开会话（roomLeft）、转发 / 截图完了。
+// 转发：选一个别的会话 → 那里写【一条】用户消息（content 空串 + forward 快照，phone-store.js sendForward）→ 和平时发消息完全一样地 startReply（忙就排队、
+//   不是自动请求、不算每日次数；目标会话没开着时回复到了算未读、弹顶部通知）。只读 / 停止保存 / 正在恢复：toast 原因，不写不发。
+// 截图（用户定的「只拼装展示」，不生成图片）：盖一层干净的展示页，只有选中的气泡（同一个 bubbleRow 画，样子一模一样）+ 聊天室原来的背景；
+//   不发请求、不写存储；底部「截屏后点一下退出」1.5 秒后自己消失；点任意处 / 后退键退出（连多选一起退）。
+
+/**
+ * 在一块区域上【捕获阶段】拦下指针、触摸、点击、双击、右键事件：active() 为真时这些事件到不了里面的元素（它们自己的处理函数都不会跑），
+ * 点击交给 onTap(e)。不 preventDefault 指针 / 触摸事件，所以手指上下拖照样滚动；右键 preventDefault（不出浏览器自己的菜单）。
+ */
+function blockWhileSelecting(box, onTap, active = () => !!select && !shotOpen) {
+    for (const t of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'dblclick', 'contextmenu']) {
+        box.addEventListener(t, e => {
+            if (!active()) return;
+            e.stopPropagation();
+            if (t === 'contextmenu' || t === 'dblclick') e.preventDefault();
+        }, true);
+    }
+    box.addEventListener('click', e => {
+        if (!active()) return;
+        e.stopPropagation(); e.preventDefault();
+        onTap(e);
+    }, true);
+    // 键盘：气泡能拿焦点（tabindex 0），回车 / 空格 = 点一下
+    box.addEventListener('keydown', e => {
+        if (!active() || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.stopPropagation(); e.preventDefault();
+        onTap(e);
+    }, true);
+}
+
+/** 多选里点了消息区的某处：点在一条气泡行上 = 切换它的勾选；点在日期条 / 通知条 / 空白 = 什么都不做 */
+function toggleRowAt(e) {
+    const row = e.target?.closest?.('.ph-bub-row[data-i]');
+    const mid = row && el.msgs.contains(row) ? row.querySelector(':scope > .ph-bub')?.dataset.id : null;
+    if (!mid || !select) return;
+    if (select.ids.has(mid)) select.ids.delete(mid); else select.ids.add(mid);
+    const box = row.querySelector(':scope > .ph-sel-check');
+    if (box) box.checked = select.ids.has(mid);   // 只改这一个勾选框，不整页重画
+    paintSelbar();
+}
+
+/** 进多选（菜单「多选」）：mid 那条先勾上 */
+function enterSelect(mid) {
+    if (!sid || indexOf(mid) < 0) return;
+    closeMore();
+    closeViewer();
+    select = { sid, ids: new Set([mid]) };
+    render();
+    ctx.setRoomHeader(header(sessionNow()));   // 标题换成「已选 1 条」；paintChrome 里会调 phoneNavChanged（多了一层）
+}
+
+/** 退出多选（取消、后退、转发 / 截图完了）。不在多选 = 什么都不做 */
+function exitSelect() {
+    if (!select) return;
+    if (shotOpen) closeShot({ andSelect: false, quiet: true });
+    select = null;
+    if (sid) { render(); ctx.setRoomHeader(header(sessionNow())); }
+    phoneNavChanged();
+}
+
+/** 后退键：会话那层上面的几层（chat-app.js chatLayers 接在 'room:<id>' 后面）。从下到上：多选、截图展示页 */
+export function roomLayers() {
+    const out = [];
+    if (select && select.sid === sid) out.push({ id: 'select', close: () => exitSelect() });
+    if (shotOpen) out.push({ id: 'shot', close: () => closeShot() });
+    return out;
+}
+
+/** 底栏和标题跟着勾选数变：一个都没勾时「转发」「截图」灰掉。不在多选 = 输入区回来、底栏藏起来 */
+function paintSelbar() {
+    if (!el.selbar) return;
+    const on = !!select && select.sid === sid;
+    el.compose.hidden = on;
+    el.selbar.hidden = !on;
+    el.msgs.classList.toggle('ph-selecting', on);
+    if (!on) return;
+    const none = !select.ids.size;
+    for (const fk of ['sel-forward', 'sel-shot']) el.selbar.querySelector(`[data-fk="${fk}"]`).disabled = none;
+    if (lastHeadName !== `已选 ${select.ids.size} 条`) ctx.setRoomHeader(header(sessionNow()));
+}
+
+/** 转发里一条消息的说话人名字（照引用 / 转账详情取名的办法）：我 = 这个会话里的「我的姓名」→ 手机网名 →「我」；对方 = 私聊的备注 / 卡名，群里是那个成员的卡名 */
+function forwardName(m, s) {
+    if (m.role === 'user') return payerName(s);
+    return groupOn ? speakerName(s, m.from) : nameNow(s);
+}
+
+/**
+ * 能转发到的会话：除了当前这个之外的所有私聊和群（按会话列表的顺序），角色卡已经删了（只能看、不能发）的不列。
+ * 名字、头像和会话列表里一样（chat-ui.js chatName / chatAvatarUrl）。
+ * @returns {Promise<{id: string, name: string, avatar: string}[]>}
+ */
+async function forwardTargets(curId) {
+    const cards = await cardInfo().catch(() => cardInfoCached());
+    const out = [];
+    for (const [id, e] of sortIndex(phoneMem.index)) {
+        if (id === curId) continue;
+        const s = await getSession(id).catch(() => null);
+        if (!s || await sessionLocked(s).catch(() => 'x')) continue;
+        out.push({ id, name: chatName(e, cards), avatar: await chatAvatarUrl(e, cards).catch(() => '') });
+    }
+    return out;
+}
+
+/** 选人的页内弹框（和「添加朋友」同一套 .ph-chat-picks / .ph-chat-pick 列表）：点一个就是它，不再二次确认；取消 / 点外面 / 后退 = null */
+function askForwardTarget(targets) {
+    const { overlay, panel, close, result } = openDialog('chat-forward-dialog', '转发给…');
+    const cancel = h('button', { type: 'button', 'data-fk': 'fwd-cancel', onclick: () => close(null) }, '取消');
+    const rows = targets.map(t => h('button', { type: 'button', class: 'ph-chat-pick', 'data-fk': `fwd-target:${t.id}`, onclick: () => close(t.id) },
+        avatarEl(t.avatar, t.name), h('span', null, t.name)));
+    panel.append(h('div', { class: 'bk-body imp-body ph-chat-add' }, h('div', { class: 'ph-chat-picks', 'data-fk': 'fwd-targets', 'aria-label': '转发给谁' }, rows)),
+        h('div', { class: 'bk-foot' }, cancel));
+    document.body.append(overlay);
+    (rows[0] ?? cancel).focus();
+    return result;
+}
+
+let forwarding = false;
+/** 点「转发」 */
+async function doForward() {
+    if (!select || select.sid !== sid || !select.ids.size || forwarding || sending) return;
+    const why = phoneWriteBlocked();   // 只读标签页 / 停止保存 / 正在恢复：说清原因，什么都不写、不发
+    if (why) { toast(why); return; }
+    if (modelBlock()) { toast('手机用的模型还没配好，转发过去 TA 也回不了。先在 Me 里给手机选个模型吧。'); return; }
+    const s = sessionNow();
+    if (!s) return;
+    const fwd = buildForward(s.messages, select.ids, { from: nameNow(s), nameOf: m => forwardName(m, s), stickerName: m => stickerFor(m)?.name ?? null });
+    if (!fwd) { toast('选中的消息已经不在了'); return; }
+    forwarding = true;
+    try {
+        const targets = await forwardTargets(sid);
+        if (!targets.length) { toast('没有别的会话可以转发：先加个好友或者建个群吧'); return; }
+        const to = await askForwardTarget(targets);
+        if (!to) return;
+        const why2 = phoneWriteBlocked();
+        if (why2) { toast(why2); return; }
+        sending = true;
+        sendingId = to;   // 写进去之前，排着的那个会话的回复先别发（同 doSend）
+        try {
+            try { await sendForward(to, fwd); } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+            sendingId = null;
+            startReply(to);   // 和平时发消息一样：手机空着就发、忙就排队；不是自动请求
+        } finally { sending = false; sendingId = null; pumpQueue(); }
+        exitSelect();
+        toast('已转发');
+    } finally { forwarding = false; }
+}
+
+/** 目标会话里的「聊天记录」卡片：标题「<来源> 的聊天记录」、前 3 行预览、页脚「聊天记录」；点一下看全部（只认短按，同转账卡片） */
+function forwardCard(m) {
+    const fw = m.forward;
+    let downAt = 0;
+    const card = h('div', { class: 'ph-fwd', 'data-fk': 'msg-fwd', role: 'button', 'aria-label': `${forwardTitle(fw)}，点开看全部` },
+        h('div', { class: 'ph-fwd-top' },
+            h('b', { class: 'ph-fwd-title', 'data-fk': 'fwd-title' }, forwardTitle(fw)),
+            h('div', { class: 'ph-fwd-lines' }, ...forwardPreviewLines(fw, 3).map(t => h('span', { class: 'ph-fwd-line', 'data-fk': 'fwd-line' }, t)))),
+        h('div', { class: 'ph-fwd-foot' }, '聊天记录'));
+    card.addEventListener('pointerdown', () => { downAt = Date.now(); });
+    card.addEventListener('click', () => { if (downAt && Date.now() - downAt > 450) return; openForwardDetail(fw); });
+    return card;
+}
+
+/** 点卡片：页内弹框列出全部条目（可滚动，一个「关闭」，后退键 / Esc / 点外面也关）。全部当纯文字画（h() 放的是文本节点） */
+function openForwardDetail(fw) {
+    const f = normalizeForward(fw);
+    if (!f) return;
+    askChoice({ fk: 'chat-forward-detail', title: forwardTitle(f), panelClass: 'ph-chat-dlg ph-detail-dlg ph-fwd-dlg',
+        body: [h('div', { class: 'ph-fwd-list', 'data-fk': 'fwd-list' }, ...f.items.map(it =>
+            h('div', { class: `ph-fwd-item ${it.role}`, 'data-fk': 'fwd-item' }, h('span', { class: 'ph-fwd-name' }, it.name), h('span', { class: 'ph-fwd-text' }, it.text))))],
+        buttons: [{ text: '关闭', value: null, fk: 'chat-detail-close' }] });
+}
+
+/** 点「截图」：盖上展示页（只有勾着的那几条，按时间先后），藏掉标题栏；提示 1.5 秒后自己消失 */
+function openShot() {
+    if (!select || select.sid !== sid || !select.ids.size || shotOpen) return;
+    const s = sessionNow();
+    if (!s) return;
+    const picked = s.messages.filter(m => select.ids.has(m.id) && m.role !== 'system');
+    if (!picked.length) return;
+    const at = new Map(s.messages.map((m, i) => [m.id, i]));   // 消息 id → 在会话里的下标（气泡的 data-i 照旧用会话里的下标），一次建好、不逐条 indexOf
+    const mine = () => avatarEl(myAvNow, '我', { me: true });
+    let rows;
+    shotStatic = true;
+    try { rows = picked.map((m, j) => bubbleRow(m, at.get(m.id), s, mine, groupPos(picked, j, false))); }
+    finally { shotStatic = false; }
+    const list = h('div', { class: 'ph-chat-msgs ph-shot-msgs', 'data-fk': 'shot-msgs' }, ...rows);
+    const tip = h('div', { class: 'ph-shot-tip', 'data-fk': 'shot-tip', role: 'status' }, '截屏后点一下退出');
+    el.shot.replaceChildren(list, tip);
+    el.shot.hidden = false;
+    shotOpen = true;
+    el.pane.classList.add('ph-shooting');
+    el.pane.closest('.ph-chat-app')?.setAttribute('data-shot', '1');   // 标题栏藏起来（phone.css「多选、转发、截图」）
+    markStacks(list);
+    clearTimeout(shotTipTimer);
+    shotTipTimer = setTimeout(() => { tip.hidden = true; }, 1500);   // 自己消失，免得被截进去
+    el.shot.focus({ preventScroll: true });
+    phoneNavChanged();
+}
+
+/** 关掉展示页。andSelect：连多选一起退出（点一下 / 后退键退出时）；quiet：不通知层变化（离开会话时由别处统一重算） */
+function closeShot({ andSelect = true, quiet = false } = {}) {
+    if (!shotOpen) return;
+    shotOpen = false;
+    clearTimeout(shotTipTimer); shotTipTimer = 0;
+    el.shot.hidden = true;
+    el.shot.replaceChildren();
+    el.pane.classList.remove('ph-shooting');
+    el.pane.closest('.ph-chat-app')?.removeAttribute('data-shot');
+    if (andSelect) exitSelect();
+    else if (!quiet) phoneNavChanged();
+}
+
 function bubbleMenu(mid, at) {
     const s = sessionNow();
     const i = indexOf(mid);
@@ -1685,10 +1948,14 @@ function bubbleMenu(mid, at) {
     const gone = () => { const j = indexOf(mid); if (j < 0 || sid !== id) toast('这条消息已经不在了'); return j; };
     // 图片气泡：没有「复制」「编辑」（原文只是「[图片]」这个占位）；删除时图片跟着删（数据层）
     const photo = !!m.image;
-    const noText = photo || !!m.webimg;   // 搜来的图（webimg）同样没有复制 / 编辑：原文只是「[图片:关键词]」
+    const fwd = !!m.forward;   // 转发的聊天记录（2026-12-15）：没有「编辑」（定格的快照）；「复制」复制全部条目的纯文字
+    const noText = photo || !!m.webimg || fwd;   // 搜来的图（webimg）同样没有复制 / 编辑：原文只是「[图片:关键词]」
     popupMenu(at, [
         // 引用（2026-12-15，phone-quote.js）：和触屏左滑同一个入口 startQuote；系统行（群通知、扣款、拍一拍）本来就没有菜单。卡删了 / 只读时不能发消息，置灰
         { label: '引用', fk: 'msg-quote', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能发消息' : ''), onclick: () => { if (gone() >= 0) startQuote(mid); } },
+        // 多选（2026-12-15）：进多选、这一条先勾上。只读 / 卡删了也能多选（能截图；转发到时候再拦）
+        { label: '多选', fk: 'msg-multi', onclick: () => { if (gone() >= 0) enterSelect(mid); } },
+        fwd ? { label: '复制', fk: 'bub-copy', onclick: async () => toast((await copyText(forwardCopyText(m.forward))) ? '已复制' : '复制失败', '') } : null,
         noText ? null : { label: '复制', fk: 'bub-copy', onclick: async () => toast((await copyText(m.content)) ? '已复制' : '复制失败', '') },
         noText ? null : { label: '编辑', fk: 'bub-edit', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能编辑' : ''),
             onclick: async () => {

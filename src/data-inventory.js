@@ -375,6 +375,8 @@ export const STORE_KEYS = {
             + '消息（一个气泡一条，带时间、同一次生成的 gen、表情 id、主动发来的标 auto: true；转账气泡上可选的 received = 转账已领取的时间（毫秒），随会话进备份）、收藏 favorites（整条收藏，只记位置）、已读到哪 readAt、标题、置顶、'
             + '这个好友的主动消息开关 autoMsg（只在关掉时写 false）、私聊的「群聊记忆」开关 groupMem（只在关掉时写 false、群上不写，随会话进备份）、日历的「已处理到」handledUntil（2026-11-30，当前状态，见 phoneCalHandled 那一行）、'
             + '亲属卡 kinCard（2026-12-09，types.js F2：这个角色把亲属卡绑给了用户 = 绑定时间，只在私聊上、默认不写，随会话进备份）及消息上的 payBy（用了谁的亲属卡，卡 id）/ kinpay（扣款通知行），都是内容，跟着会话走；消息上的 quote（2026-12-15，引用消息：{id, role, from?, text} 快照，不联动、不存名字，读入时 phone-quote.js normalizeQuote 清洗，形状不对丢掉 quote、消息留着）同样是内容，随消息进备份 / 镜像；'
+            + '用户消息上的 forward（2026-12-15，转发聊天记录，types.js「补记：转发聊天记录」：{from, items: [{role, name, text}]} 快照，那条消息 content 为空串；只有名字和文字、没有卡 id，恢复时不用换算；'
+            + '读入时 phone-forward.js normalizeForward 清洗，形状不对丢掉 forward、消息留着）同样是内容，随消息进备份 / 镜像；'
             + '关联的 RP 存档 rpChat（2026-12-09，types.js F3：这张卡的一个存档 id，只在私聊上、默认不写；恢复时按 planBackupImport 的 maps.chats 换算成导入后的存档 id（映射不到就去掉），指向的存档不在了发请求时当作没关联并清掉；'
             + '关联后那个存档已有的记忆摘要会进这个会话每次请求的最后一条 system）、拍一拍（types.js F4：消息上的 pat = {from, to, suffix?}，卡 id 恢复时换算；会话上的 patSuffix = 角色自己的后缀），都是内容，跟着会话走；'
             + '旧版本的 appointments（2026-11-29 偷偷存的约定）读到时留着，第一次读日历时迁进 phonecal、从会话上去掉（新代码不再写它）',

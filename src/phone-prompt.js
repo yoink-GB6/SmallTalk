@@ -40,6 +40,7 @@ import { modelCtxCap } from './openai-shared.js';
 import { PAT_RULE, GROUP_PAT_RULE, normalizePat, patPromptLine } from './phone-pat.js';
 import { prepareWorldEntries, stripTemplate, stripChatTemplates } from './prompt-template.js';
 import { QUOTE_RULE, quoteHistoryPrefix } from './phone-quote.js';
+import { forwardPromptText, FORWARD_TOKEN } from './phone-forward.js';
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -91,7 +92,7 @@ export function lateMessagesNote(messages, freshMsgs) {
     const before = new Set(list.slice(0, lastReply));
     const late = freshMsgs.filter(m => before.has(m));
     if (!late.length) return '';
-    const one = m => (typeof m.image === 'string' && m.image ? '[图片]' : (() => { const t = String(m.content ?? '').replace(/\s+/g, ' ').trim(); return Array.from(t).length > LATE_MSG_MAX ? clip(t, LATE_MSG_MAX) + '……' : t; })());
+    const one = m => (m.forward ? FORWARD_TOKEN : typeof m.image === 'string' && m.image ? '[图片]' : (() => { const t = String(m.content ?? '').replace(/\s+/g, ' ').trim(); return Array.from(t).length > LATE_MSG_MAX ? clip(t, LATE_MSG_MAX) + '……' : t; })());
     const shown = late.slice(-LATE_MSG_LIST).map(m => `「${one(m)}」`);
     const more = late.length > LATE_MSG_LIST ? `（前面还有 ${late.length - LATE_MSG_LIST} 条没列）` : '';
     return `你上一批回复发出时，对方又发了这些你当时没看到的消息：${more}${shown.join('、')}。现在回应它们。`;
@@ -181,6 +182,9 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
         }
         const st = m.sticker ? byId.get(m.sticker) : null;
         let raw = st ? stickerToken(st.name) : takeoutHistoryText(transferHistoryText(m.content, m.received), m.received);   // 已领取的转账带「（已收款）」，已确认的外卖带「（已收到）」
+        // 转发的聊天记录（2026-12-15，PhoneMessage.forward）：content 是空串，历史里换成 phone-forward.js forwardPromptText 那一段（平时 / 自动请求 / 拼装预览都走这里，逐字节一致）。
+        // 没有 forward 的消息 = 原样，请求逐字节不变
+        if (m.forward) raw = forwardPromptText(m.forward) || raw;
         // 引用（2026-12-15，PhoneMessage.quote）：带引用的消息写成「[引用:快照片段]正文」，和教给模型的输出格式一样（群里角色行 = 「名字：[引用:片段]正文」，名字在下面加）。
         // 不看「引用消息」规则开关（用户定的：开关只管教不教模型，即拼不拼 QUOTE_RULE）；没有 quote 的消息 = 空串，请求逐字节不变
         raw = quoteHistoryPrefix(m) + raw;
