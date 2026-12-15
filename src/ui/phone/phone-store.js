@@ -975,6 +975,37 @@ export const truncateBubbles = (id, i) => updateSession(id, s => truncateFrom(s,
  */
 export const clearSessionMessages = id => updateSession(id, s => clearMessages(s, { now: new Date() }).session);
 
+/**
+ * 换 / 去掉这个会话自己的聊天背景（2026-12-15，types.js「按会话的聊天背景」；私聊群聊一样）。照聊天头像的路数：
+ *   img = {dataUrl, w, h}（界面已经按 imagePlan 处理好，和 Me 里的默认聊天背景同一套）→ 新图写成新的一条 phoneimg:，会话 chatBg 指过去；
+ *   img = null → 去掉 chatBg。旧图不用在这里删：photoIdsOf 把 chatBg.img 算作这个会话引用的图，updateSession 在同一个事务里把不再被引用的删掉。
+ * 会话不在 = 返回 null；没有可去掉的 = 不写。不动 updatedAt（换背景不该把会话顶到列表最前）。
+ */
+export async function setSessionBg(id, img) {
+    if (!img) return updateSession(id, s => { if (!s.chatBg) return s; const { chatBg: _b, ...rest } = s; return rest; });
+    const nid = uid();
+    const image = normalizeImage({ id: nid, dataUrl: img.dataUrl, w: img.w, h: img.h });
+    if (!image) throw new Error('只能用 PNG、JPEG、WebP、GIF 图片');
+    return updateSession(id, s => ({ ...s, chatBg: { img: nid } }), { newImages: [image] });
+}
+
+/**
+ * 角色卡的头像原图（data URL；没有 / 读不到 = ''）。只读，给「用角色卡的图当聊天背景」用——卡目录里的头像是列表用的小图，当背景太糊，所以读卡自己的那张。
+ * 当前正在 RP 里的卡用内存里的（可能有还没存盘的新头像），和 chat-ui.js cardInfo 同一个规矩。
+ */
+export async function cardAvatarData(cardId) {
+    if (!cardId) return '';
+    const av = cardId === persist.cardId && state.avatar ? state.avatar : (await store.get(cardKey(cardId)).catch(() => null))?.avatar;
+    return typeof av === 'string' && av.startsWith('data:image/') ? av : '';
+}
+
+/** 这个会话自己的聊天背景图（PhoneImage）；没设 / 图不在了 / 坏了 = null（调用方回落到默认背景）。只读 */
+export async function sessionBgImage(id) {
+    await ensurePhoneLoaded();
+    const s = phoneMem.sessions.get(id) ?? await getSession(id);
+    return getImage(s?.chatBg?.img).catch(() => null);
+}
+
 // 「重新生成」以前在发请求之前就把最后一批删了（prepareRegenerate），请求失败时旧回复和收藏就没了（2026-11-29 复核实测）。
 // 现在改成写回时一起替换：phone-gen.js 记下 regenerateIds，appendReply 的 replaceIds。
 

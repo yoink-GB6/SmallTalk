@@ -2010,7 +2010,7 @@ export {};
  * @property {number} contextTokens 这次请求的上下文上限（估算 token，tokens.js），给回复留 params.max_tokens（没有就留 400）。整数 1000–2000000，默认 200000（2026-11-29 从 16000 调大，当保险丝用，界面上没有输入框；
  *                              存下来的值等于旧默认 16000 的读入时按新默认处理）。
  *                                  超了从最老的气泡开始丢（只影响这一次发送）；系统提示本身就超了 → 只发系统提示和最新的一条用户消息，并在界面上提示
- * @property {boolean} timeHint     在最后加一句「现在是几月几日 星期几 几点几分」（默认 true）。放在【最后】而不是系统提示里：放前面会让接口的前缀缓存每分钟断一次
+ * @property {boolean} timeHint     在最后加一句「现在是几月几日 星期几 几点几分」（默认 true）。放在【最后】而不是系统提示里：放前面会让接口的前缀缓存每分钟断一次。2026-12-15 起含义扩成「跟随现实时间」的总开关（字段名不变），见末尾「补记：跟随现实时间」
  * @property {{temperature?: number, top_p?: number, frequency_penalty?: number, presence_penalty?: number, max_tokens?: number, top_k?: number, min_p?: number, repetition_penalty?: number}} params
  *                                  采样参数，原样当 generate 的 params（openai-shared.js pickParams 白名单，命令行类接口忽略）。默认 {temperature: 0.9, max_tokens: 400}
  *   以后加的（这一步不做，读到就原样保留）：proactive（主动消息的开关 / 每日上限 / 间隔）、moments（朋友圈每日上限）、group（拉群时的格式说明）、
@@ -2107,6 +2107,7 @@ export {};
  * @property {Highlight[]} [favorites]   收藏（见下面「收藏」）。一条都没有时不写
  * @property {true} [pinned]         置顶（会话列表排在最前）。只在置顶时写
  * @property {{img: string, desc?: string}} [chatAvatar]   角色在手机 Chat 里的聊天头像（2026-11-29，见文件末尾「头像」）
+ * @property {{img: string}} [chatBg]   这个会话自己的聊天背景（2026-12-15，见文件末尾「补记：按会话的聊天背景」）
  * @property {number} [avatarSeen]  「对方刚换了头像」已经告知到哪一次（= PhoneProfile.avatarAt；见「头像」C）
  * 「只能看」（引用的卡被删了，用户定的）：不落盘，每次按「现在存储里有哪些卡」现算（phone-data.js sessionCardsMissing、phone-store.js sessionLocked）。
  *   卡从备份里回来了（同一个 id），会话自己就又能聊了。
@@ -2226,7 +2227,7 @@ export {};
  *      深度按第 2 步合并之后的消息数；深度超过历史条数的放在历史最前面）；扫描深度数的也是合并之后的条数；示例对话（5 / 6）丢掉；outlet（7）只给宏 {{outlet::名字}} 用。
  *   4. 第一条 system = substitute(preset.system)（压空行） + 世界书那一段（有才加，前面空一行） + traits（有才加，2026-12-03）+ format（{{maxBubbles}} 换好） + 表情提示（固定常量 STICKER_HINT；rules.sticker 开着且 stickers 不空才加，{{stickers}} 换好）+ 各条固定规则（fixedRules，受 PhoneRecord.rules 管）。
  *   5. 历史（含第 3 步插进去的 @深度 条目）。
- *   6. 最后一条 system（timeHint 为真或有 extras 时才有）：「现在是 2026年11月28日 星期六 21:03。」+ extras 每项一行「label：text」。
+ *   6. 最后一条 system（timeHint 为真或有 extras 时才有）：「现在是 2026年11月28日 星期六 21:03。」+ extras 每项一行「label：text」。（timeHint 关着时一律没有时间，见末尾「补记：跟随现实时间」）
  *      时间按 now 的本地时间写，自己拼字符串，不靠宏。
  *   7. 上限：contextTokens − （params.max_tokens ?? 400）。第 1、6 条必须发；历史从最老的开始丢，丢到放得下。每个 @深度条目挂在「它后面紧挨着的那条历史」上（在所有历史之后的挂最后一条），那条历史没发它也不发，它的 token 算在那条历史头上；没有历史时照发、算必需内容。
  *      放不下必需内容 → overflow = true，只发第 1 条 + 最新的一条历史 + 第 6 条。
@@ -2522,6 +2523,7 @@ export {};
 //   留着只为看懂旧数据（会话上的 appointments 第一次读日历时迁走）。
 //   - 功能开着（总开关开 + 这个好友的开关开）时，每次平时的请求：系统提示里「怎么回」/ 搜图规则之后拼一段固定的规则（phone-auto.js APPOINT_RULE：每次一样的字、一样的位置，不破坏前缀缓存；不写进聊天预设正文），
 //     并且最后那条 system 里一定有「现在是……」（即使预设关了 timeHint：角色要靠它算日期）。关着时都不拼，请求和以前逐字节一致。
+//     【2026-12-15 改：预设关了 timeHint（跟随现实时间）= 约定当关着算，规则不拼、「现在是……」也不带；见末尾「补记：跟随现实时间」】
 //   - 标记行：角色在回复末尾单独写一行 [约定:2026-11-30 08:00 叫对方起床]（半角 / 全角冒号都认；日期也认 2026/11/30、2026年11月30日；时间 24 小时制 H:MM）。
 //     切气泡时（phone-reply.js splitReply）【不管开关】，任何一行里的 [约定:…]（含写到一半、没有右括号的）一律去掉、不显示成气泡、不进「正在输入」。
 //     功能开着时，回复写回的【同一次】写入里把认得出的那几条存进 PhoneSession.appointments（phone-auto.js parseAppointment / addAppointments）。
@@ -3138,7 +3140,7 @@ export {};
 //   string，默认 DEFAULT_TRAITS 三段：按设定判断自己懂多少（不全知全能）/ 有自己的脾气和底线（要求不必有求必应）/ 留意时间（隔了多久、聊天记录里的「—— 过了多久 · 日期时间 ——」分隔行不是消息）。
 //   拼法（phone-prompt.js）：紧跟在开头那段 system 后面；私聊过宏（{{char}} 等）、群聊原样（群里是多个角色，所以默认文字不写 {{char}} / {{user}}，说「你」和「对方」）；空串 = 用户清空了，尊重，不拼；缺 / 不是字符串 = 默认。
 //   system 的默认回到只有框架；LEGACY_SYSTEMS 里是以前出过厂的三版原文，存下来的 system 恰好等于其中之一 = 没改过，读入时换成新默认（traits 另拿默认）；LEGACY_FORMATS 同理（format 改成「按需发、别每次发满」的说法）。
-//   分工（用户定的）：角色的性子 / 习惯归预设（用户看得见、改得了）；写约定、换头像这类「程序调用」的标记才归固定规则（fixedRules）。TIME_RULE / WILL_RULE 已删。`timeHint` 只管历史里的时间分隔行和最后一条 system 里的「现在是…」「这次对方隔了多久才回」。
+//   分工（用户定的）：角色的性子 / 习惯归预设（用户看得见、改得了）；写约定、换头像这类「程序调用」的标记才归固定规则（fixedRules）。TIME_RULE / WILL_RULE 已删。`timeHint` 只管历史里的时间分隔行和最后一条 system 里的「现在是…」「这次对方隔了多久才回」（2026-12-15 起管得更多，见末尾「补记：跟随现实时间」）。
 //
 // ■ D. PhoneSession.myName（「我的姓名」，2026-12-03；私聊群聊一样）
 //   string，去首尾空白、最长 MY_NAME_MAX（30）字；空 = 不写；非字符串 = 没有（phone-data.js cleanMyName）。随会话进备份（SESSION_KNOWN，不新增存储键）。
@@ -3280,7 +3282,7 @@ export {};
 //   - 时间单调：所有写入口（phone-store.js sendUserText / sendUserSticker / appendReply / 群通知）新气泡的时间 = max(现在, 会话最后一条 + 1 秒)（phone-pace.js paceFloor）。
 //     会话最后一条已经比真实时间超前 ≥ 5 分钟：新一批不错开、各贴着最后一条 +1 秒；超前 > 15 分钟当时钟异常、不跟。所以【气泡的 at 可能比真实时间超前几分钟】。只影响新写入的气泡，旧数据不动，不新增字段。
 //   - 读 at 的地方：主动消息「距最后一条 ≥ 4 小时」只会更晚轮到；每日次数按真实时钟；日历的「已处理到」按会话 updatedAt（真实写入时刻）封顶（phone-calendar.js realCap），超前的那几分钟里到点的事不会被悄悄算成已提过。
-//   - 时间观念：预设 timeHint 开着时，历史里隔 ≥ 1 小时插一行分隔「—— 过了多久 · 日期时间 ——」（只由气泡时间决定，不破缓存）；最后一条 system 带「现在是…」和「这次对方隔了多久才回」。
+//   - 时间观念：预设 timeHint 开着时，历史里隔 ≥ 1 小时插一行分隔「—— 过了多久 · 日期时间 ——」（只由气泡时间决定，不破缓存）；最后一条 system 带「现在是…」和「这次对方隔了多久才回」。关着时见末尾「补记：跟随现实时间」。
 //   - 回复气泡「逐条冒出来」是纯显示（chat-room.js pace*，localStorage smalltalk.noBubblePace=1 关掉），不改存储、请求和时间戳。
 //
 // ■ M. 备份顶层的 selection（src/backup-selection.js；2026-12-03）
@@ -3642,6 +3644,13 @@ export {};
 //   发给模型的历史：不看规则开关（关着也一样），带 quote 的消息（谁发的都一样）写成「[引用:快照]正文」（群里角色行 =「名字：[引用:快照]正文」，快照里的「]」换成全角「］」）；
 //     没有 quote 的消息 = 请求和没有这个功能时逐字节一样（规则开着时第一条 system 多一条规则文字是预期的；规则关着 = 只是第一条 system 里不拼 QUOTE_RULE）。「拼装」预览走同一条路；收藏（phoneDoc）不含引用。
 
+// ═══ 补记：聊天室只画最近一段（2026-12-15；chat-room.js ROOM_WINDOW / ROOM_STEP / loadMore / ensureDrawn，样式 phone.css `.ph-chat-more`）═══
+//   render() 只画「画出来的」消息（过滤掉重新生成时被换掉的、逐条冒出来还藏着的之后）里的最后 winN 条：进会话 / 离开会话复位成 ROOM_WINDOW（80）；同一会话里的普通重画保持当前值。
+//   只管显示：存储、getSession、发给模型的历史、select.ids（按「会话里还有没有」清，不按画没画）、转发 / 截图（从会话数据取）都不受影响。窗口第一条一定当一组的开头（带头像），前面一定带日期条。
+//   往上翻：scroll 到离顶 ≤ 200px 且上面还有 = 自动补 ROOM_STEP（80）条（loadMore，防重入，按 offsetTop 记住第一条可见气泡、画完挪回原处）；顶上的 `data-fk="room-more"` 占位不是按钮，补完 / 短会话没有。
+//   不在底部时来了新消息，winN 跟着加（窗口起点不动）；贴着底部时窗口随新消息往后滑。
+//   跳到某条消息（点引用条 jumpToQuoted；openRoom 带 focus = 收藏页 / 搜索命中 / 通知）：先保证它画出来——ensureDrawn(消息 id) / render 里按 focus 把 winN 加大到「它到末尾的条数 + ROOM_CONTEXT（20）」，再 flashBubble。消息已经不存在 = 什么都不做。
+
 // ═══ 补记：转发聊天记录（2026-12-15；纯逻辑 src/phone-forward.js，界面 chat-room.js「多选、转发、截图」一节，样式 phone.css 末尾；私聊群聊同一套）═══
 //   PhoneMessage.forward? = {from: string, items: Array<{role: 'user'|'char', name: string, text: string}>}，只在 role 'user' 的消息上，那条消息的 content = ''（正文为空）。
 //     from = 来源会话【当时】的显示名（私聊 = 对方的备注 / 卡名，群 = 群名 / 没群名时成员名字拼起来，chat-ui.js chatName 那套）。
@@ -3687,5 +3696,48 @@ export {};
 //   src/changelog.js  parseChangelog(text) → Array<{date: string, lines: string[], blank?: true}>；导出 BLANK_TEXT = '不告诉你'（唯一定义处，界面共用）
 //     按标题字符串从大到小；同名标题合并（保持文件里的先后）；没有内容行（含只有注释）的标题 = {date, lines: [], blank: true}（界面当一条 BLANK_TEXT 画）；输入截到 200 KB / 5000 行 / 每行 2000 字；非字符串 → []，不抛错。
 //   src/ui/changelog-ui.js  changelogSection() → HTMLElement（tab-misc.js renderAboutPage 挂在 versionSection() 后）
-//     <details> 默认折叠；不展开不取文件，第一次展开 fetch('changelog.md') 一次并记在内存；摊平成一条一行「内容 ——日期」（日期那截是 span.dim；留空的日期 = 「不告诉你 ——日期」），每页 10 条（一个日期下几行算几条、留空算 1 条），多于一页才有翻页；
-//     一个标题都没有 / 取失败 → 只显示一句「不告诉你」（about-log-empty，没有翻页）；展开状态和页码在模块变量里，重画不丢。data-fk：about-log、about-log-list、about-log-item、about-log-prev / -next / -page、about-log-empty。
+//     <details> 默认折叠；不展开不取文件，第一次展开 fetch('changelog.md') 一次并记在内存；内容画在带边框的框里（about-log-list，框样式同记忆页 .mem-box，有 max-height、超出滚动），按日期成组 about-log-day：组内每条一行靠左 about-log-item，组尾一行「——日期」靠右 about-log-date（class dim；留空的日期 = 组内一条「不告诉你」+ 日期行）；每页最多 10 条内容行（留空算 1 条），按日期装页、不把同一个日期拆到两页，单个日期自己超过 10 条就独占一页；多于一页才有翻页（about-log-pager，在框外）；
+//     一个标题都没有 / 取失败 → 只显示一句「不告诉你」（about-log-empty，没有翻页）；展开状态和页码在模块变量里，重画不丢。data-fk：about-log、about-log-list、about-log-day、about-log-item、about-log-date、about-log-pager、about-log-prev / -next / -page、about-log-empty。
+
+// ═══ 补记：跟随现实时间（timeHint 的新含义，2026-12-15；判断 src/phone-data.js followsRealTime，拼装 src/phone-prompt.js，自动请求 src/ui/phone/phone-gen.js sessionAutoBlocked，界面 chat-room.js / chat-list.js / chat-find.js / me-preset.js，样式 phone.css 末尾）═══
+//   冲突以这里为准。推翻的旧说法：ChatPreset.timeHint「只是在最后加一句现在是…」、补记 C「timeHint 只管历史分隔行和最后一条 system 里的时间」、
+//   「主动消息、约定」一节「约定开着时最后那条 system 一定有现在是……（即使预设关了 timeHint）」、phone-prompt.js 旧注释「有日程时也带」。
+//   字段：ChatPreset.timeHint 名字、默认（true）、存储 / 导入导出 / 备份都不变。界面上改叫「跟随现实时间」（me-preset.js，data-fk 仍是 me-preset-timeHint）。
+//   「关着」= 会话实际用的那套预设（解析链同 resolvePreset）存着 timeHint === false：followsRealTime(record, session) → false（session 可以是会话或目录条目，只看 presetId）。
+//     跟着预设走：用同一套的会话一起变。私聊群聊完全一样，没有特例。
+//   关着时发给模型的（buildPhonePrompt 纯函数自己按 preset.timeHint 判断，不看调用方传了什么）：
+//     - 不带最后那条 system 里的「现在是…」和「这次对方隔了多久才回」；历史里不插时间分隔行。
+//     - args.forceTime、args.calendarNote 一律无效：不带「现在是…」，也不带日程那段（日程写的是绝对时间，没有「现在」就没意义）。
+//     - 不教约定规则（第一条 system 里不拼 appointRule）。phone-gen.js 把「约定开着」（ruleOn / appoint）算成假的，所以回复里的 [约定:…] 照「记日程」规则开关关着时处理：
+//       splitReply 照旧把这一行去掉、不显示，也不存进日历（不当普通文字显示）。平时 / 自动请求一致，前缀照旧逐字节相同。
+//     - 拉人后接话的说明（phone-group.js memberChangeNote）不写「现在是…」那句（timeText 传 ''）。
+//     - 别的固定规则、预设条目正文（包括「留意时间」这种用户自己的文字）、历史内容一概不变。
+//   关着时自动的（花额度的规矩不变，这是「多一种不发的理由」，不是新路径）：
+//     - 主动消息、日历到点对这个会话不自己发。理由只写在一处：phone-gen.js sessionAutoBlocked(kind, session)（kind 为 'proactive' / 'calendar' 时看 followsRealTime；
+//       原因字符串 AUTO_TIME_OFF），phoneAutoBlocked({kind, session}) 也会查它。
+//     - 调度（ui/phone/phone-auto.js）在挑人之前（proactiveCandidates / dueSessions 的输入）就把这样的会话筛掉，挑完发之前按现读的会话再查一次；
+//       所以不计数（autoUsage）、不推「已处理到」（handledUntil）、不写任何东西，也不占每次检查的名额。phoneReply 占手机前再查一次（只会更保守）。
+//     - 朋友圈（'moments'）、头像描述、拉人后接话、拍一拍、转账、外卖、引用、转发都不受影响。
+//     - 重新变回「跟随」时不补发：会让会话变回跟随的四个地方（勾上开关、会话换预设、换全局默认、删预设 / 默认预设恢复出厂）在改之前先调
+//       ui/phone/phone-auto.js catchUpBeforeFollow(改完后的 record, 改完后的条目?)，把这些会话的 handledUntil 推到现在（同 me-background.js 打开「日历到点」）。
+//       主动消息不用推：它本来就按「最后一条隔了 4 小时」和每天次数上限走。没管到的：恢复备份 / 导入带来的预设变化（最坏每个好友补发一次日历到点）。
+//   关着时界面上（只改显示，消息的 at 照旧记录、排序照旧；phone-pace.js 的错开照旧算）：
+//     - 聊天室（chat-room.js）：根节点 .ph-chat-room 打 .ph-notime → phone.css 藏掉气泡 / 转账 / 外卖 / 转发卡片右下角的 <time>（收藏星标留着）；日期条（.ph-chat-day）不画；
+//       截图展示页在根节点里一起生效；转账 / 外卖详情弹框不写「转账时间」「收款时间」「下单时间」；外卖「配送中，预计 HH:MM 送达」只写「配送中」；读屏的 aria-label 不念时间。
+//       通知条（出入群、拍一拍、亲属卡扣款）照旧显示。
+//     - Chats 列表（chat-list.js）和 Chats 搜索命中行（chat-find.js）：这个会话那一行右边的时间格子留空（排序不变）。
+//     - 不动的：日历应用里已有的事项、Me 的收藏页（那里的时间照旧）、朋友圈。
+//   开着（默认）：所有请求体、存储、界面和改之前完全一样（test/phone-notime.test.mjs、browser-tests/phone-notime-ui.mjs）。
+
+// ═══ 补记：按会话的聊天背景（2026-12-15；数据 phone-data.js normalizeChatBg，存取 ui/phone/phone-store.js setSessionBg / sessionBgImage，界面 chat-room.js「聊天背景」一节 + chat/bg-common.js，样式 phone.css）═══
+//   PhoneSession.chatBg?  {img: 图片 id}   这个会话自己的聊天背景，图存在 'phoneimg:<id>'（和壁纸、聊天头像同一类，不新增存储键种类）。默认不写。私聊群聊一样。
+//     取图顺序（用户定的）：会话自己的 chatBg → Me →「聊天设置」里那张默认图（PhoneRecord.wallpaper.chat）→ 主题自带的背景。不自动用角色卡的图。
+//     「用角色卡的图」只是把卡头像【复制一份】存成 chatBg（存副本不是引用：以后卡换图 / 删卡，背景不变）；群聊没有这个入口。
+//   读入容错：不是对象 / img 不是非空字符串 = 当没设；img 指向的图不在 / 坏了 = 显示时当没设，回落到默认（不在读档时清别的数据、不让会话打不开）。
+//   谁引用谁删：phone-photo.js photoIdsOf 把 chatBg.img 算进这个会话引用的图 → 换图 / 恢复默认 / 删好友（删群）时旧图在同一个事务里删掉（和 chatAvatar 同一条路）。
+//     清空聊天记录只清消息，不动 chatBg（clearMessages 不碰它）。
+//   备份 / 恢复 / 镜像 / 存储占用：和 chatAvatar 完全一样——【内容】，跟着会话进备份，图进 phone.photos（同一个勾），恢复时换新 id、备份里没带图 = 去掉 chatBg；
+//     本机已经有的会话恢复时不动它的背景。镜像里图写进同一个「图片/」目录；会话背景图和壁纸同一类，镜像文件夹最外层的 .nomedia 一样保护它们不进手机相册。
+//   不发给模型，脚本读不到。
+//   显示：聊天室根节点（.ph-chat-room）自己设 --ph-room-bg（blob 地址）和 data-room-bg="1"，CSS 取 var(--ph-room-bg, var(--ph-wall-chat, none))；
+//     不去改 #phone 上全局的 --ph-wall-chat（那是 Me 里默认图的，Me 的预览也在用）。主题自带的「没设背景时的场景」规则带 :not([data-room-bg])。

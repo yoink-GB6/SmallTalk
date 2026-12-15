@@ -2269,6 +2269,10 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 /* 「关于 Juttu」页（tab-misc.js renderAboutPage）：三块之间的分隔线。普通的一条；清空数据前面那条上下留白是它的三四倍 */
 .about-sep { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
 .about-sep-big { margin: 52px 0; }
+/* 更新日志（src/ui/changelog-ui.js）：框同记忆页 .mem-box（边框 / 圆角 / 底色同一套变量）；最大高度约 10 行内容 + 日期行的余量（12 行），超出在框里滚动 */
+.about-log-list { border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); padding: 8px 10px; margin: 8px 0; line-height: 1.5; max-height: calc(12 * 1.5em + 16px); overflow-y: auto; }
+.about-log-day + .about-log-day { margin-top: 10px; }
+.about-log-date { text-align: right; }
 
 /* ───── 便签（src/ui/tab-notes.js）───── */
 /* 条目沿用「预设」页的 .plist / .pitem；这里只补便签特有的几处 */

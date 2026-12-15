@@ -375,16 +375,16 @@
 }
 /* 聊天背景（没设聊天背景图时）：浅色是象牙白的渐变 + 右下角一枝更淡的山茶花；深色是纯黑 + 顶上一点金色的光 + 右下角一只更淡的酒杯线描。
    画在 .ph-chat-room 的背景和 ::before 上（不滚动、不随气泡重绘）；bottom 让出输入栏的高度。设了聊天背景图（data-wall-chat）就整段不生效。 */
-:root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-chat-room { background: linear-gradient(170deg, var(--panel-2), var(--bg)); }
-:root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-chat-room::before {
+:root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg]) { background: linear-gradient(170deg, var(--panel-2), var(--bg)); }
+:root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg])::before {
   content: ""; position: absolute; z-index: 0; right: 4px; bottom: 58px; width: 58%; height: 30%; pointer-events: none;
   background: var(--pr-deco-fill); opacity: .055; transform: scaleX(-1);   /* 翻过来：花朝画面里面伸 */
   -webkit-mask: var(--pr-deco-image) left bottom / contain no-repeat; mask: var(--pr-deco-image) left bottom / contain no-repeat;
 }
 :root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-me-bgprev { background-image: linear-gradient(170deg, var(--panel-2), var(--bg)); }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-chat-room { background: radial-gradient(110% 40% at 85% 0%, rgb(210 190 142 / .1), transparent 62%), #000; }
-  :root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-chat-room::before { opacity: .09; transform: none; width: 50%; height: 34%; -webkit-mask-position: right bottom; mask-position: right bottom; }
+  :root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg]) { background: radial-gradient(110% 40% at 85% 0%, rgb(210 190 142 / .1), transparent 62%), #000; }
+  :root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg])::before { opacity: .09; transform: none; width: 50%; height: 34%; -webkit-mask-position: right bottom; mask-position: right bottom; }
   :root[data-theme="princesse"] #phone:not([data-wall-chat]) .ph-me-bgprev { background-image: radial-gradient(110% 40% at 85% 0%, rgb(210 190 142 / .1), transparent 62%); }
 }
 
@@ -533,14 +533,16 @@
 /* 聊天画面：背景是聊天壁纸（wallpaper.js 设的 --ph-wall-chat，没有就是主题底色）；深色模式下盖一层黑纱压暗一点，浅色用原图 */
 .ph-chat-room {
   display: flex; flex-direction: column; overflow: hidden; position: relative;
-  background: var(--bg) var(--ph-wall-chat, none) center / cover no-repeat;
+  background: var(--bg) var(--ph-room-bg, var(--ph-wall-chat, none)) center / cover no-repeat;   /* --ph-room-bg = 这个会话自己的背景（chat-room.js 设在这个节点上），没有才用默认的 */
 }
 .ph-chat-room > * { position: relative; z-index: 1; }
 @media (prefers-color-scheme: dark) {
-  #phone[data-wall-chat="1"] .ph-chat-room::before { content: ""; position: absolute; inset: 0; z-index: 0; background: rgb(0 0 0 / .32); pointer-events: none; }
+  #phone[data-wall-chat="1"] .ph-chat-room::before, .ph-chat-room[data-room-bg]::before { content: ""; position: absolute; inset: 0; z-index: 0; background: rgb(0 0 0 / .32); pointer-events: none; }
 }
 .ph-chat-msgs { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 6px; }
 .ph-chat-live { display: contents; }
+/* 只画最近一段时顶上的小占位（往上翻自动加载，不是按钮）：几乎看不见的一点省略号 */
+.ph-chat-more { align-self: center; flex: none; font-size: 11px; line-height: 1; opacity: .35; padding: 2px 0; }
 .ph-chat-day, .ph-bub-sys { align-self: center; margin: 6px 0 2px; text-align: center; }
 .ph-chat-day span, .ph-bub-sys {
   display: inline-block; padding: 2px 10px; border-radius: var(--radius-pill); font-size: 11px; color: var(--dim);
@@ -1356,7 +1358,7 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 }
 /* 聊天背景（没设聊天背景图时）：浅色是乳白 + 极淡的片基格线（比锁屏更淡、没有片条）；深色是近黑 + 顶上一点安全灯的暗红。
    画在 .ph-chat-room 自己的背景上（不滚动、不随气泡重绘）。设了聊天背景图（data-wall-chat）就不生效。 */
-:root[data-theme="mivida"] #phone:not([data-wall-chat]) :is(.ph-chat-room, .ph-me-bgprev) {
+:root[data-theme="mivida"] #phone:not([data-wall-chat]) :is(.ph-chat-room:not([data-room-bg]), .ph-me-bgprev) {
   background:
     radial-gradient(100% 50% at 50% 30%, rgb(255 255 255 / .7), transparent 70%),
     repeating-linear-gradient(0deg, rgb(28 26 21 / .022) 0 1px, transparent 1px 48px),
@@ -1364,7 +1366,7 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
     var(--bg);
 }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="mivida"] #phone:not([data-wall-chat]) :is(.ph-chat-room, .ph-me-bgprev) { background: radial-gradient(120% 34% at 50% -6%, rgb(190 40 25 / .2), transparent 62%), var(--bg); }
+  :root[data-theme="mivida"] #phone:not([data-wall-chat]) :is(.ph-chat-room:not([data-room-bg]), .ph-me-bgprev) { background: radial-gradient(120% 34% at 50% -6%, rgb(190 40 25 / .2), transparent 62%), var(--bg); }
 }
 
 /* 锁屏：橙色数码日期样子的大钟 */
@@ -1597,23 +1599,23 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
    不放星星、不放信号灯，免得和气泡抢。画在 .ph-chat-room 自己的背景和 ::before 上（它不滚动；滚动的是里面的 .ph-chat-msgs），不随气泡重绘。
    气泡、日期 / 系统提示的小胶囊都有自己的底色；直接压在背景上的只有「重新生成」按钮，浅色下换成浅色。
    设了聊天背景图（data-wall-chat）就整段不生效，用 Chat 段里的规则。 */
-:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room {
+:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg]) {
   background:
     linear-gradient(rgb(4 9 32 / .38), rgb(4 9 32 / .38)),   /* 压暗星体，免得和气泡抢 */
     url("themes/senorita/planet.svg") 50% -172.8% / auto 120% no-repeat,
     linear-gradient(180deg, #050b2e 0%, #0a1a78 36%, #1233b8 72%, #2552da 100%);
 }
-:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room::before {
+:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg])::before {
   content: ""; position: absolute; z-index: 0; left: -14%; bottom: 0; width: 160%; aspect-ratio: 1080 / 372; pointer-events: none;
   background: url("themes/senorita/ridge-day.svg") 0 0 / 100% 100% no-repeat; opacity: .85;
 }
 :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-me-bgprev { background-image: linear-gradient(180deg, #050b2e 0%, #0a1a78 36%, #1233b8 72%, #2552da 100%); }   /* Me →「聊天设置」里的预览 */
-:root[data-theme="senorita"] #phone:not([data-wall-chat]) button.ph-bub-regen { color: #c9d8ff; }
-:root[data-theme="senorita"] #phone:not([data-wall-chat]) :is(.ph-chat-day span, .ph-bub-sys) { background: #f4f8ff; }   /* 小胶囊直接压在深蓝的场景上：给实色（手机里的 --panel 第十八轮起是半透明玻璃，不能用） */
-@media (prefers-color-scheme: dark) { :root[data-theme="senorita"] #phone:not([data-wall-chat]) :is(.ph-chat-day span, .ph-bub-sys) { background: #0b111f; } }
+:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg]) button.ph-bub-regen { color: #c9d8ff; }
+:root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg]) :is(.ph-chat-day span, .ph-bub-sys) { background: #f4f8ff; }   /* 小胶囊直接压在深蓝的场景上：给实色（手机里的 --panel 第十八轮起是半透明玻璃，不能用） */
+@media (prefers-color-scheme: dark) { :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg]) :is(.ph-chat-day span, .ph-bub-sys) { background: #0b111f; } }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room { background: linear-gradient(180deg, #02040f 0%, #06104a 36%, #0c2496 72%, #1a3bc6 100%); }   /* 夜晚没有星体 */
-  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room::before { background-image: url("themes/senorita/ridge-night.svg"); }
+  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg]) { background: linear-gradient(180deg, #02040f 0%, #06104a 36%, #0c2496 72%, #1a3bc6 100%); }   /* 夜晚没有星体 */
+  :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg])::before { background-image: url("themes/senorita/ridge-night.svg"); }
   :root[data-theme="senorita"] #phone:not([data-wall-chat]) .ph-me-bgprev { background-image: linear-gradient(180deg, #02040f 0%, #06104a 36%, #0c2496 72%, #1a3bc6 100%); }
 }
 
@@ -1833,12 +1835,12 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 }
 /* 聊天背景（Chat 的聊天画面，没设聊天背景图时）：同一个构图淡化得多——干净的底色，只在底部留很淡的一段网格和一条地平线。
    画在 .ph-chat-room 自己的背景和 ::before 上（它不滚动；滚动的是里面的 .ph-chat-msgs），不随气泡重绘。设了聊天背景图（data-wall-chat）就整段不生效。 */
-:root[data-theme="bubblegum"] #phone:not([data-wall-chat]) .ph-chat-room {
+:root[data-theme="bubblegum"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg]) {
   background:
     linear-gradient(color-mix(in srgb, var(--gum-horizon-line) 40%, transparent) 0 0) 0 68% / 100% 1px no-repeat,
     linear-gradient(180deg, var(--bg) 0%, var(--bg) 68%, color-mix(in srgb, var(--accent) 6%, var(--bg)) 100%);
 }
-:root[data-theme="bubblegum"] #phone:not([data-wall-chat]) .ph-chat-room::before {
+:root[data-theme="bubblegum"] #phone:not([data-wall-chat]) .ph-chat-room:not([data-room-bg])::before {
   content: ""; position: absolute; z-index: 0; left: 0; right: 0; bottom: 0; top: 68%; pointer-events: none;
   background: var(--gum-grid); opacity: .12;
   -webkit-mask: url("themes/bubblegum/grid.svg") 0 0 / 100% 100% no-repeat, linear-gradient(transparent 0, #000 30%);
@@ -2459,3 +2461,17 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .ph-shot-tip { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 3px 12px; border-radius: var(--radius-pill); font-size: 12px; color: var(--dim);
   background: color-mix(in srgb, var(--panel) 85%, transparent); white-space: nowrap; pointer-events: none; }
 /* ═══ 多选、转发、截图段结束 ═══ */
+
+/* ═══ 跟随现实时间关着（2026-12-15，types.js「补记：跟随现实时间」）═══
+   chat-room.js 给聊天室根节点（.ph-chat-room）打 .ph-notime：这个会话用的聊天预设关了「跟随现实时间」。只藏显示，气泡数据不动。
+   - 气泡 / 转账 / 外卖 / 转发卡片右下角的 <time> 藏掉；收藏的星标（.ph-bub-star）还在，所以只藏 <time>，不藏整块 meta；
+   - 整块 meta 里只剩时间的（没收藏）整个不显示：表情 / 图片 / 卡片上它是带底色的小药丸，空了会剩一个小色块；
+   - 文字气泡右下角那个看不见的「占位」（.ph-bub-meta-sp，见 chat-room.js bubbleRow：靠 data-t 里的字撑出时间的宽度）：
+     没收藏 = 不要了；收藏着 = 只留星标的位置（去掉字，padding 还在）。
+   截图展示页（.ph-chat-shot）在 .ph-chat-room 里面，一起生效。日期条由 JS 不画，这里不用管；通知条（.ph-bub-sys）照旧。
+   用 !important：表情 / 图片 / 卡片那几条 meta 规则自己带 !important（见上面「表情和图片不带框」「转账卡片」） */
+.ph-chat-room.ph-notime .ph-bub-meta time { display: none !important; }
+.ph-chat-room.ph-notime .ph-bub-meta:not(.ph-bub-meta-sp):not(:has(.ph-bub-star)) { display: none !important; }
+.ph-chat-room.ph-notime .ph-bub-meta-sp:not(.has-star) { display: none !important; }
+.ph-chat-room.ph-notime .ph-bub-meta-sp.has-star::before { content: none; }
+/* ═══ 跟随现实时间关着段结束 ═══ */

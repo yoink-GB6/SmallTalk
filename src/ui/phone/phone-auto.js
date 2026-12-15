@@ -24,7 +24,7 @@
 import { endpointsLoading, onEndpointsChange } from '../model-picker.js';
 import { phoneMem, ensurePhoneLoaded, getSession, existingCardIds, bumpAutoUsage, bumpAutoSent, setHandledUntil } from './phone-store.js';
 import { calMem, ensureCalendarLoaded } from './calendar-store.js';
-import { phoneReply, phoneAutoBlocked, logAutoFail, AUTO_MASTER_OFF } from './phone-gen.js';
+import { phoneReply, phoneAutoBlocked, sessionAutoBlocked, logAutoFail, AUTO_MASTER_OFF } from './phone-gen.js';
 import { momMem, ensureMomentsLoaded, bumpRoundCount } from './moments-store.js';
 import { runMomentsRound, reactionsBusy } from './moments-gen.js';
 import { roundCandidates } from '../../phone-moments.js';
@@ -33,7 +33,7 @@ import { roomRefresh, noticeFor } from './chat/chat-room.js';
 import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
 import { showPhoneNotice } from './chat/chat-notify.js';
 import { cardInfo, themAvatarUrl } from './chat/chat-ui.js';
-import { previewOf } from '../../phone-data.js';
+import { previewOf, followsRealTime } from '../../phone-data.js';
 import {
     autoSettings, autoKindOn, AUTO_KINDS, remainingToday, proactiveCandidates, simulatedAt, lastActivityAt, proactiveNote, forceToday, AUTO_RECHECK_MS,
 } from '../../phone-auto.js';
@@ -58,6 +58,13 @@ export const autoIdle = () => !running;
  * 判断本身在 phone-gen.js phoneAutoBlocked（2026-12-07 收成一份：只读 / 停止保存 / 正在恢复、手机正忙、用户消息在排队、RP 生成 / 切存档、开关、模型没配好）。
  */
 const gate = kind => phoneAutoBlocked({ kind });
+
+/**
+ * 会话级的「这一种不发给它」（2026-12-15，phone-gen.js sessionAutoBlocked：聊天预设不跟随现实时间 → 主动消息、日历到点都不发）。
+ * 用在【挑人之前】：把这样的会话从候选里筛掉，所以不会为它们记次数（autoUsage）、推「已处理到」（handledUntil）、写任何东西，
+ * 也不会占掉每次检查的名额（日历一次最多 CAL_PER_CHECK 个）。挑完、发之前按现读的会话再查一次（期间用户可能改了预设）。
+ */
+const sessionOk = kind => s => !sessionAutoBlocked(kind, s);
 
 /**
  * 现在有哪些会话能进轮换（会话 id；按目录算，不用把会话整条读出来）：私聊好友 + 群聊（2026-11-30 拉群：群整体当一个会话加入同一个轮换、共用每日次数）。
@@ -153,14 +160,14 @@ async function proactivePart({ out, clock, random, load, skip, cardIds }) {
     // 「日历到点」勾选没勾（2026-12-08）：这一步整个跳过、不推进「已处理到」（重新勾上时由界面先把它推到现在，关着期间到点的不补发，见 me-background.js）
     if (autoKindOn(phoneMem.record, 'calendar') && events().length) {
         let sent = 0;
-        for (const d of dueSessions(events(), await load(), { now: clock(), record: phoneMem.record, cardIds, skip: skip(), max: CAL_PER_CHECK })) {
+        for (const d of dueSessions(events(), (await load()).filter(sessionOk('calendar')), { now: clock(), record: phoneMem.record, cardIds, skip: skip(), max: CAL_PER_CHECK })) {
             if ((why = gate('calendar'))) return why;
             if (sent >= CAL_PER_CHECK) break;
             if (isShowingSession(d.sessionId)) continue;   // 正看着这个会话：这次不插进去、也不推进（之后用户发了消息，事项自然算已结束）
             // 前面的请求花了点时间：按现读的会话再算一次（期间用户可能发了消息 = 已经越过了）
             const t = clock();
             const s = await getSession(d.sessionId).catch(() => null);
-            const items = s && s.autoMsg !== false && !calendarHeld(s) ? dueFor(events(), d.cardId, handledAt(s), t.getTime()) : [];   // 连着 2 批没回：不发、不推进（calendarHeld）
+            const items = s && s.autoMsg !== false && !calendarHeld(s) && sessionOk('calendar')(s) ? dueFor(events(), d.cardId, handledAt(s), t.getTime()) : [];   // 连着 2 批没回：不发、不推进（calendarHeld）
             if (!items.length) continue;
             let okWrite = false;
             try { okWrite = await setHandledUntil(d.sessionId, t.getTime()); } catch (e) { return `「已处理到」没写成：${e?.message ?? e}`; }   // 先落盘再花钱
@@ -176,14 +183,14 @@ async function proactivePart({ out, clock, random, load, skip, cardIds }) {
     // ── 2. 主动消息判断：轮到谁在本地定；先记次数（落盘）再发。「主动消息」勾选没勾（2026-12-08）时 remainingToday = 0，整步跳过 ──
     if (remainingToday(phoneMem.record, clock()) <= 0) return null;
     const skipNow = () => new Set([...skip(), ...triggered]);
-    const order = proactiveCandidates(await load(), { now: clock(), record: phoneMem.record, cardIds, skip: skipNow() });
+    const order = proactiveCandidates((await load()).filter(sessionOk('proactive')), { now: clock(), record: phoneMem.record, cardIds, skip: skipNow() });
     for (const s0 of order) {
         if ((why = gate('proactive'))) return why;
         if (remainingToday(phoneMem.record, clock()) <= 0) break;
         // 前面的请求花了点时间：按现读的会话再确认一次资格（期间用户可能回了消息 / 关了开关）
         const s = await getSession(s0.id).catch(() => null);
         const t = clock();
-        if (!s || !proactiveCandidates([s], { now: t, record: phoneMem.record, cardIds: await existingCardIds(), skip: skipNow() }).length) continue;
+        if (!s || !sessionOk('proactive')(s) || !proactiveCandidates([s], { now: t, record: phoneMem.record, cardIds: await existingCardIds(), skip: skipNow() }).length) continue;
         // 强制版说明（今天「发了」的还没到最少次数）：在记次数之前按现读的记录定（记次数不动 sent，前后一样）
         const force = forceToday(phoneMem.record, t);
         try { await bumpAutoUsage(s.id, t); } catch (e) { return `次数没写成：${e?.message ?? e}`; }
@@ -195,6 +202,23 @@ async function proactivePart({ out, clock, random, load, skip, cardIds }) {
         out.sent.push(res);
     }
     return null;
+}
+
+/**
+ * 有会话要从「不跟随现实时间」变回「跟随」时，【在改之前】调（2026-12-15，types.js「补记：跟随现实时间」）：
+ * 把这些会话的「已处理到」（handledUntil）推到现在。关着期间日历上到点的事就算过去了——不然重新打开后的第一次检查会给每个有积压事项的好友各补发一次。
+ * 和 me-background.js 打开「日历到点」那一刻的做法同一个路数（先推再存；只往后推、不动 updatedAt；推不成的那个会话照旧，最坏它补发一次）。
+ * 主动消息不用管：它看的是「最后一条消息隔了 4 小时」和每天的次数上限，重新打开后最多照平时的规矩问一次。
+ * 会让会话变回「跟随」的四个地方都调它：预设勾上「跟随现实时间」、会话换预设、换全局默认、删预设（用它的会话回落到全局默认）。
+ * @param {Object|null} nextRecord   改完之后的 PhoneRecord（只用来判断改完后跟不跟）
+ * @param {(id: string, entry: Object) => Object} [nextEntry]   改完之后这个会话的目录条目（换预设的那个会话换了 presetId；不给 = 不变）
+ */
+export async function catchUpBeforeFollow(nextRecord, nextEntry = (_id, e) => e) {
+    const t = autoClock.now().getTime();
+    for (const [id, e] of Object.entries(phoneMem.index.sessions ?? {})) {
+        if (followsRealTime(phoneMem.record, e) || !followsRealTime(nextRecord, nextEntry(id, e))) continue;   // 本来就跟着 / 改完还是不跟：不动
+        await setHandledUntil(id, t).catch(err => console.warn('[日历] 打开「跟随现实时间」时「已处理到」没推成', err?.message ?? err));
+    }
 }
 
 /** 接口列表读回来（不再是「还在读」）之后才 resolve：刚打开页面时列表是异步读的，读回来之前判断不了模型能不能用 */

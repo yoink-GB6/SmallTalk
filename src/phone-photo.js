@@ -35,6 +35,7 @@ export function photoIdsOf(session) {
     const out = new Set();
     for (const m of Array.isArray(session?.messages) ? session.messages : []) if (isPhotoMessage(m)) out.add(m.image);
     if (isNonEmptyStr(session?.chatAvatar?.img)) out.add(session.chatAvatar.img);
+    if (isNonEmptyStr(session?.chatBg?.img)) out.add(session.chatBg.img);   // 这个会话自己的聊天背景（2026-12-15）：换图 / 恢复默认 / 删好友时旧图同一个事务删掉
     return out;
 }
 

@@ -36,13 +36,17 @@ import { haptic } from '../../haptics.js';   // 叶子模块：发送键 / 拍�
 import {
     phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, appendKinNotice, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset, patFriend, rpChatChoices, sendForward,
+    setSessionBg, cardAvatarData, wallpaperImage,
 } from '../phone-store.js';
+import { readBackgroundImage, makePreview, blobUrlOf, paintPreview } from './bg-common.js';   // 聊天背景：和 Me 里的默认背景共用选图规则 / 预览（2026-12-15）
+import { dataUrlToBlob } from '../../../bytes.js';
 import { normalizePat, patText } from '../../../phone-pat.js';
 import { onDoubleTap } from '../../double-tap.js';   // 双击对方头像 = 拍一拍（叶子模块）
 import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预设」面板里的编辑器（和 Me 里同一个）
 import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail, linkedMemoryFor } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
-import { cleanStickerUrl, favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, sortIndex, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL } from '../../../phone-data.js';
+import { cleanStickerUrl, favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, sortIndex, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL, followsRealTime } from '../../../phone-data.js';
+import { catchUpBeforeFollow } from '../phone-auto.js';   // 换预设前推「已处理到」（2026-12-15）；循环依赖：只在函数体里调用
 import { askChoice } from '../../dialog.js';   // 转账 / 外卖详情：只有一个「关闭」的页内弹框（叶子模块）
 import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
@@ -71,6 +75,16 @@ let locked = null;           // 只能看的原因（卡被删了）；能聊 = 
 let stickerOpen = false;
 let stickerFolder = '';   // 表情页选中的文件夹页签（''= 未分组）；只在内存里
 let drawing = 0;
+/**
+ * 只画最近一段（2026-12-15）：长会话整段重建很卡，所以 render() 只画「画出来的」消息里的最后 winN 条，往上翻到顶再加载。
+ * 只管显示：存储、getSession、发给模型的历史都不动。ROOM_WINDOW = 进会话时画几条，ROOM_STEP = 每次往上补几条，
+ * ROOM_CONTEXT = 跳转到旧消息时在它上面多带几条上文，ROOM_LOAD_AT = 离顶部多少像素就开始补。
+ */
+const ROOM_WINDOW = 80, ROOM_STEP = 80, ROOM_CONTEXT = 20, ROOM_LOAD_AT = 200;
+let winN = ROOM_WINDOW;      // 现在要画的条数；进 / 离开会话复位，同一会话里的普通重画保持（不然翻到上面看历史时来一条新消息就弹回）
+let winSeen = null;          // 上次重画时「画出来的」消息总数：窗口不在底部时来了新消息，winN 跟着加，窗口起点不动（正在看的那段不被顶掉）
+let moreAbove = false;       // 上面还有没画的
+let loadingMore = false;     // 正在补：滚动监听防重入
 /** 下一次画完要滚到中间并闪一下的气泡下标（openRoom 设；放在这里而不是 openRoom 自己去闪：几次重画可能前后脚，只有最后画完的那次的节点留在页面上） */
 let focusNext = null;
 /** 正在进行的那一次生成：{sessionId, bubbles, pending}；没有 = null */
@@ -89,6 +103,13 @@ let select = null;
 let shotOpen = false, shotStatic = false, shotTipTimer = 0;
 /** 最近一次画聊天室时自己的头像（展示页复用，免得再 await 一次） */
 let myAvNow = '';
+/**
+ * 正开着的会话「不跟随现实时间」（2026-12-15，phone-data.js followsRealTime：它用的聊天预设 timeHint 关着）。每次 render 现算。
+ * 为真时：聊天室根节点（el.pane）打 ph-notime，phone.css 末尾「跟随现实时间关着」那组规则藏掉气泡 / 卡片右下角的时间（截图展示页在 el.pane 里，一起藏）；
+ * 日期条（「今天」「12月3日」）是单独的节点，干脆不画；页内弹框（转账 / 外卖详情）不在 el.pane 里，按它不写时间那几行。
+ * 只改显示：消息的真实时间照旧记着（排序、备份、以后重新打开都靠它），通知条（出入群、拍一拍）照旧显示
+ */
+let noTime = false;
 /** 每个会话最近一次发送时的提示（比如「这个接口不能看图」）：画在输入框上面、手机壳里，点 × 关；下一次发送 / 重试时换掉。和失败提示（notices）分开：这不是错误 */
 const hints = new Map();
 /** 点了发送、到 startReply 把请求发出去之前的这一小段（要等用户消息落盘）：再点一次 / 再按 Enter 都不处理。
@@ -191,6 +212,7 @@ export function buildRoom(c) {
     el.shot = h('div', { class: 'ph-chat-shot', 'data-fk': 'shot-view', role: 'dialog', 'aria-label': '截图用的展示页（点一下退出）', tabindex: -1, hidden: true,
         onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeShot(); } } });
     el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose, el.selbar, el.viewer, el.shot);
+    el.msgs.addEventListener('scroll', () => { if (moreAbove && !loadingMore && el.msgs.scrollTop <= ROOM_LOAD_AT) loadMore(); }, { passive: true });
     blockWhileSelecting(el.msgs, toggleRowAt);
     blockWhileSelecting(el.shot, () => closeShot(), () => shotOpen);
 
@@ -242,16 +264,20 @@ export async function openRoom(id, { focus = null } = {}) {
     const cards = await cardInfo().catch(() => cardInfoCached());
     const why = await sessionLocked(s);
     if (n !== opening) return true;
+    const bgUrl = await roomBgUrl(s);   // 先备好这个会话的背景，进屏时就是对的（不闪一下上一个会话的）
+    if (n !== opening) return true;
     if (sid && sid !== id) roomLeft();
     if (quoteDraft && quoteDraft.sid !== id) quoteDraft = null;
     sid = id;
     closeMore();
     locked = why;
     card = cards.get(s.cards[0]) ?? null;
+    applyRoomBg(bgUrl);
     ctx.enterRoom(header(s));
     el.ta.value = drafts.get(id) ?? '';
     paintAttach();
     focusNext = focus;
+    winN = ROOM_WINDOW; winSeen = null;   // 每次进会话都从最近一段开始（带 focus 时 render 会按目标把窗口加大）
     await render({ bottom: focus == null });
     fitInput();
     readIfShowing();
@@ -275,6 +301,7 @@ export function roomLeft() {
     if (shotOpen) closeShot({ andSelect: false, quiet: true });
     select = null;
     sid = null;
+    winN = ROOM_WINDOW; winSeen = null; moreAbove = false;
     if (quoteDraft) { quoteDraft = null; paintQuote(); }   // 选好没发的引用：离开会话就清掉（只在内存里）
     clearTimeout(takeoutTimer); takeoutTimer = 0;   // 外卖到点重画的定时器（scheduleTakeoutTick）：离开会话就清掉
     focusNext = null;
@@ -557,7 +584,7 @@ function bubbleRow(m, i, s, mine, pos) {
         h('time', null, clockText(m.at)));
     const bub = h('div', {
         class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${transfer ? ' ph-bub-transfer' : ''}${takeout ? ' ph-bub-takeout' : ''}${forward ? ' ph-bub-fwd' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${fading.has(m.id) ? ' ph-bub-in' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
-        'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${forward ? forwardTitle(m.forward) : m.content}（${clockText(m.at)}）${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
+        'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${forward ? forwardTitle(m.forward) : m.content}${noTime ? '' : `（${clockText(m.at)}）`}${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
         ...(groupOn && !me ? { 'data-from': fromOf(s, m) } : {}),
     }, node, meta);
     // 引用（PhoneMessage.quote，phone-quote.js）：文字气泡正文上方一小块；名字现算（不存），点它滚到原消息。表情 / 图片 / 转账 / 外卖气泡不画（用户只会挂在文字气泡上，角色那边 splitReply 也只挂文字）
@@ -606,6 +633,7 @@ async function render({ bottom } = {}) {
     const s = await getSession(id);
     const myAv = await myAvatarUrl();
     const tav = await themAvatarUrl(s?.chatAvatar?.img, card?.avatar ?? '');
+    const bgUrl = await roomBgUrl(s);   // 这个会话自己的聊天背景（换图 / 恢复默认 / 恢复备份后的重画也走这里）
     // 群聊：会话里出现过的每个说话人（现在的成员 + 退了群的）的头像
     const grp = isGroupChat(s);
     const avs = new Map();
@@ -615,6 +643,7 @@ async function render({ bottom } = {}) {
     }
     if (n !== drawing || sid !== id) return;
     if (!s) return;
+    applyRoomBg(bgUrl);
     themAv = tav;
     myAvNow = myAv;
     groupOn = grp;
@@ -625,6 +654,8 @@ async function render({ bottom } = {}) {
     }
     memberAv.clear();
     for (const [k, v] of avs) memberAv.set(k, v);
+    noTime = !followsRealTime(phoneMem.record, s);
+    el.pane.classList.toggle('ph-notime', noTime);
     const stick = bottom ?? nearBottom();
     const now = new Date();
     const nodes = [];
@@ -635,12 +666,25 @@ async function render({ bottom } = {}) {
     // 重新生成进行中：旧的那一批还在会话里（写回成功才替换），这里只是不画；失败 / 停了 / 回复为空时它们照原样画回来。成组和头像按「画出来的」算
     const gone = new Set([...(live && live.sessionId === id ? live.replaces : []), ...paceHidden]);
     const shown = s.messages.filter(m => !gone.has(m.id));
+    // 窗口：只画 shown（画出来的，过滤掉隐藏的之后）里的最后 winN 条。
+    // 要跳到某一条（focusNext）时先把窗口加大到包含它；不在底部时来了新消息，winN 跟着加，起点不动
+    if (focusNext != null) winN = Math.max(winN, s.messages.length - focusNext + ROOM_CONTEXT);
+    else if (winSeen != null && shown.length > winSeen && !stick) winN += shown.length - winSeen;
+    winSeen = shown.length;
+    const startJ = Math.max(0, shown.length - winN);
+    moreAbove = startJ > 0;
+    if (moreAbove) nodes.push(h('div', { class: 'ph-chat-more', 'data-fk': 'room-more', 'aria-hidden': 'true' }, '…'));
     let j = 0;
     s.messages.forEach((m, i) => {
         if (gone.has(m.id)) return;
+        if (j < startJ) { j++; return; }
         const day = dayKey(m.at);
-        if (day !== prevDay) { nodes.push(h('div', { class: 'ph-chat-day' }, h('span', null, dayLabel(m.at, now)))); prevDay = day; }
-        nodes.push(bubbleRow(m, i, s, mine, groupPos(shown, j++, liveHere)));
+        // 日期条：不跟随现实时间的会话不画（noTime）。窗口的第一条前面没有上一条，prevDay 为空，所以一定带日期
+        if (day !== prevDay && !noTime) { nodes.push(h('div', { class: 'ph-chat-day' }, h('span', null, dayLabel(m.at, now)))); prevDay = day; }
+        const pos = groupPos(shown, j, liveHere);
+        if (j === startJ) pos.first = true;   // 接缝：窗口第一条一定当一组的开头（带头像），不然它的头像在没画的那头
+        j++;
+        nodes.push(bubbleRow(m, i, s, mine, pos));
     });
     if (!shown.length) nodes.push(h('p', { class: 'ph-chat-hint', 'data-fk': 'chat-room-empty' }, locked ? '没有聊天记录。' : '还没有消息。说点什么吧——一行一个气泡。'));
     // 「重新生成」：最后一批回复下面的一个小 ↻（替换这一批，用户定的）。卡删了、正在回复时不出
@@ -661,6 +705,39 @@ async function render({ bottom } = {}) {
     scheduleTakeoutTick(s);
     if (focusNext != null) { const f = focusNext; focusNext = null; flashBubble(f); }
     else if (stick) toBottom();
+}
+
+/**
+ * 往上翻到顶：窗口加 ROOM_STEP 条重画，并按住视野——记下第一条可见气泡和它离消息区顶边的距离，画完把同一条挪回原处，画面不跳。
+ * 自动加载、不用点；loadingMore 防重入（上一批没画完时滚动事件再来也不重复补）
+ */
+async function loadMore() {
+    if (loadingMore || !moreAbove || !sid) return;
+    loadingMore = true;
+    try {
+        // 用 offsetTop（布局位置）而不是 getBoundingClientRect：后者带着动画 / 变换的中间值，实测画完前后差十几像素
+        const box = el.msgs;
+        const row = [...box.querySelectorAll('.ph-bub-row[data-i]')].find(r => r.offsetTop + r.offsetHeight > box.scrollTop);
+        const mid = row?.querySelector(':scope > .ph-bub')?.dataset.id;
+        const delta = row ? row.offsetTop - box.scrollTop : 0;
+        winN += ROOM_STEP;
+        await render({ bottom: false });
+        const now = mid ? box.querySelector(`.ph-bub[data-id="${CSS.escape(mid)}"]`)?.parentElement : null;
+        if (now) box.scrollTop = now.offsetTop - delta;
+    } finally { loadingMore = false; }
+}
+
+/**
+ * 保证某条消息已经画在页面上（所有「跳到某条消息」的入口共用：点引用条；openRoom 带 focus 时 render 里用同一条规则）。
+ * 不在已画的窗口里 = 把窗口加大到包含它（再多带 ROOM_CONTEXT 条上文）并重画。消息已经不存在 = false（调用方保持原来的行为：什么都不做）
+ */
+async function ensureDrawn(mid) {
+    const s = sessionNow(), i = indexOf(mid);
+    if (!s || i < 0) return false;
+    if (el.msgs.querySelector(`.ph-bub[data-id="${CSS.escape(mid)}"]`)) return true;
+    winN = Math.max(winN, s.messages.length - i + ROOM_CONTEXT);
+    await render({ bottom: false });
+    return true;
 }
 
 /**
@@ -1271,8 +1348,9 @@ function openTransferDetail(m) {
         detailRow('备注', tr.note, 'detail-note'),
         detailRow('支付方式', kin, 'detail-kin'),
         detailRow('状态', got ? (mine ? '对方已收款' : '已收款') : (mine ? '对方还没收款' : '还没收款'), 'detail-state'),
-        detailRow('转账时间', fullTime(m.at), 'detail-time'),
-        got ? detailRow('收款时间', fullTime(got), 'detail-got') : null,
+        // 不跟随现实时间的会话（noTime）不写这两行（detailRow 拿到空串就不画）
+        detailRow('转账时间', noTime ? '' : fullTime(m.at), 'detail-time'),
+        got && !noTime ? detailRow('收款时间', fullTime(got), 'detail-got') : null,
     ]);
 }
 function openTakeoutDetail(m) {
@@ -1290,8 +1368,8 @@ function openTakeoutDetail(m) {
         detailRow('备注', tk.note, 'detail-note'),
         detailRow('下单', from, 'detail-from'),
         detailRow('收货人', to, 'detail-to'),
-        detailRow('状态', state === 'received' ? (mine ? '对方已收到' : '已收到') : state === 'delivered' ? '已送达' : `配送中，预计 ${clockText(takeoutDueAt(m.content, m.at))} 送达`, 'detail-state'),
-        detailRow('下单时间', fullTime(m.at), 'detail-time'),
+        detailRow('状态', state === 'received' ? (mine ? '对方已收到' : '已收到') : state === 'delivered' ? '已送达' : shippingText(takeoutDueAt(m.content, m.at)), 'detail-state'),
+        detailRow('下单时间', noTime ? '' : fullTime(m.at), 'detail-time'),
     ]);
 }
 
@@ -1474,6 +1552,9 @@ function takeoutImg(hit) {
     return img;
 }
 
+/** 配送中那句：「配送中，预计 HH:MM 送达」；不跟随现实时间的会话（noTime，2026-12-15）只写「配送中」（几点送达是现实的钟点）。送达本身照旧按真实时间算 */
+const shippingText = dueAt => (noTime ? '配送中' : `配送中，预计 ${clockText(dueAt)} 送达`);
+
 /** 外卖卡片现在的状态：'shipping'（配送中）/ 'delivered'（已送达，没确认）/ 'received'（已确认）；送达时刻 = 气泡时间 + 分钟，现算 */
 function takeoutState(tk, m, now = Date.now()) {
     if (cleanReceived(m.received)) return 'received';
@@ -1492,7 +1573,7 @@ function takeoutCard(tk, m) {
     const dueAt = takeoutDueAt(m.content, m.at);
     const status = state === 'received' ? (mine ? '对方已收到' : '已收到')
         : state === 'delivered' ? (mine ? '已送达' : '已送达，点击确认收到')
-            : `配送中，预计 ${clockText(dueAt)} 送达`;
+            : shippingText(dueAt);
     const pic = h('div', { class: 'ph-takeout-pic' }, foxIcon());
     if (m.pic) {
         // 以前搜到过：直接用存下来的网址，不再搜。不知道它当时来自哪个来源，所以不加 crossorigin（<img> 只是显示，照样不带 referrer）
@@ -1618,6 +1699,95 @@ async function run(fn, done) {
     catch (e) { toast(e?.message ?? String(e), 'error'); return undefined; }
 }
 
+// ───────────────────────────── 聊天背景（2026-12-15，types.js「补记：按会话的聊天背景」） ─────────────────────────────
+// 取图顺序：这个会话自己的 chatBg → Me →「聊天设置」里的默认图（--ph-wall-chat，wallpaper.js 维护）→ 主题自带的背景。
+// 做法：会话自己的图只设在聊天室根节点 el.pane 上（--ph-room-bg + data-room-bg），CSS 写成 var(--ph-room-bg, var(--ph-wall-chat, none))，
+//   所以不去碰 #phone 上全局的 --ph-wall-chat（Me 里的预览和别的会话在用它）；离开 / 换会话时这里重新按新会话的设，截图展示页在 el.pane 里自然跟着。
+// 为什么转 blob 地址：同 wallpaper.js，图可能有几 MB，data URL 整段塞进 CSS 变量每次样式计算都带着。只缓存最近几张。
+// 缓存最近几张（图片 id → blob 地址），别只留一张：切会话时上一个会话的重画可能还在路上，只留一张会把正在显示的那张回收掉
+const roomBgCache = new Map();
+const ROOM_BG_KEEP = 4;
+
+/** 这个会话自己的背景图的 blob 地址；没设 / 图不在了 / 坏了 = ''（回落到默认背景，不让会话打不开） */
+async function roomBgUrl(s) {
+    const imgId = s?.chatBg?.img ?? '';
+    if (!imgId) return '';
+    if (roomBgCache.has(imgId)) return roomBgCache.get(imgId);
+    const img = await getImage(imgId).catch(() => null);
+    const url = img ? blobUrlOf(img.dataUrl) : '';
+    if (!url) return '';
+    roomBgCache.set(imgId, url);
+    while (roomBgCache.size > ROOM_BG_KEEP) { const [k, u] = roomBgCache.entries().next().value; roomBgCache.delete(k); URL.revokeObjectURL(u); }
+    return url;
+}
+
+/** 把背景挂到聊天室根节点上（url = '' 去掉） */
+function applyRoomBg(url) {
+    if (url) { el.pane.style.setProperty('--ph-room-bg', `url("${url}")`); el.pane.setAttribute('data-room-bg', '1'); }
+    else { el.pane.style.removeProperty('--ph-room-bg'); el.pane.removeAttribute('data-room-bg'); }
+}
+
+/**
+ * 会话菜单「聊天背景」的小面板（页内弹框，私聊群聊一样）：预览 + 选择图片 / 用角色卡的图（只私聊）/ 恢复默认。点了立刻生效、面板留着，点「关闭」才收。
+ * 选图和缩放、大小限制和 Me 里的默认背景是同一套（bg-common.js readBackgroundImage）；「用角色卡的图」存的是副本（卡的原图过同一套处理后另存成新的一条 phoneimg），不是引用。
+ * 只读 / 停止保存 / 正在恢复时点三个按钮都被拒（toast 原因，不选文件、不写）；面板本身只读时也能打开看。
+ */
+async function openBgPanel(id) {
+    const s0 = phoneMem.sessions.get(id) ?? await getSession(id);
+    if (!s0) return;
+    const grp = isGroupChat(s0);
+    const cardData = grp ? '' : await cardAvatarData(s0.cards[0]);
+    const { overlay, panel, close, result } = openDialog('room-bg-dialog', '聊天背景');
+    const status = h('p', { class: 'dim', 'data-fk': 'room-bg-status' });
+    const preview = makePreview('room-bg-preview');
+    const denied = () => { const why = phoneWriteBlocked(); if (why) toast(why, 'error'); return !!why; };
+    const input = h('input', { type: 'file', accept: 'image/*', hidden: true, 'data-fk': 'room-bg-input' });
+    const save = async (make, done) => {
+        const ok = await run(async () => { await setSessionBg(id, await make()); return true; }, done);
+        if (ok) paint();
+    };
+    input.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        input.value = '';   // 清掉：同一张图再选一次也要能触发 change
+        if (!file || denied()) return;
+        save(() => readBackgroundImage(file), '聊天背景换好了');
+    });
+    const pick = h('button', { type: 'button', class: 'btn primary', 'data-fk': 'room-bg-pick', onclick: () => { if (!denied()) input.click(); } }, '选择图片');
+    const fromCard = grp ? null : h('button', { type: 'button', class: 'btn', 'data-fk': 'room-bg-card', disabled: !cardData,
+        title: cardData ? '' : '这张角色卡没有图片',
+        onclick: () => {
+            if (denied()) return;
+            save(async () => {
+                const blob = dataUrlToBlob(cardData);
+                if (!blob) throw new Error('这张角色卡的图读不出来');
+                return readBackgroundImage(new File([blob], 'card', { type: blob.type }));   // 过和选图同一套处理（缩放、大小上限），存成新的一条
+            }, '聊天背景换好了');
+        } }, '用角色卡的图');
+    const reset = h('button', { type: 'button', class: 'btn', 'data-fk': 'room-bg-reset', onclick: () => { if (!denied()) save(() => null, '已恢复默认'); } }, '恢复默认');
+    let url = '', seq = 0;
+    async function paint() {
+        const n = ++seq;
+        const s = phoneMem.sessions.get(id) ?? await getSession(id);
+        const own = s?.chatBg?.img ? await getImage(s.chatBg.img).catch(() => null) : null;
+        const def = own ? null : await wallpaperImage('chat').catch(() => null);
+        if (n !== seq) return;
+        const old = url;
+        url = blobUrlOf((own ?? def)?.dataUrl ?? '');
+        paintPreview(preview, url);
+        if (old) URL.revokeObjectURL(old);
+        status.textContent = own ? '现在用的是单独为这个聊天选的图片。' : def ? '没有单独设置：用的是默认的聊天背景（Me →「聊天设置」里设的）。' : '没有单独设置：跟随默认的聊天背景 / 主题。';
+        reset.disabled = !own;
+    }
+    panel.append(h('div', { class: 'bk-body imp-body' },
+        preview, status,
+        h('div', { class: 'ph-me-btnrow' }, pick, fromCard, reset, input),
+        h('p', { class: 'dim' }, '只影响这一个聊天。没有单独设置的聊天用 Me →「聊天设置」里的默认背景。')),
+        h('div', { class: 'bk-foot' }, h('button', { type: 'button', 'data-fk': 'room-bg-close', onclick: () => close(null) }, '关闭')));
+    document.body.append(overlay);
+    await paint();
+    result.then(() => { seq++; if (url) URL.revokeObjectURL(url); url = ''; });
+}
+
 // ───────────────────────────── 引用消息（2026-12-15，phone-quote.js） ─────────────────────────────
 // 用户引用：触屏把气泡往左滑过阈值松手、或长按 / 右键菜单里的「引用」，都走 startQuote：记在内存里的 quoteDraft，输入框上方出引用条（quote-bar），输入框拿焦点。
 //   发送（sendAndReply）时挂在这次的文字气泡上；换会话 / 离开会话清掉。角色那边的引用在 phone-reply.js / phone-gen.js。
@@ -1637,10 +1807,9 @@ function quoteBlock(q, s) {
         h('span', { class: 'ph-quote-name' }, quoteName(q, s)), h('span', { class: 'ph-quote-text' }, q.text));
 }
 
-/** 点引用块：原消息还在 = 滚到中间闪一下（和从收藏页跳进来同一个动作 flashBubble）；不在了 / 还没画出来 = 什么都不做 */
-function jumpToQuoted(mid) {
-    const i = indexOf(mid);
-    if (i >= 0) flashBubble(i);
+/** 点引用块：原消息还在 = 滚到中间闪一下（和从收藏页跳进来同一个动作 flashBubble）；不在了 = 什么都不做 */
+async function jumpToQuoted(mid) {
+    if (await ensureDrawn(mid)) flashBubble(indexOf(mid));   // 太旧没画出来的先补画（ensureDrawn）
 }
 
 /** 输入框上方的引用条：一行名字、一行截断的原文、右边一个关闭。没有引用 / 不是这个会话 / 发不了消息 = 藏起来 */
@@ -2043,6 +2212,8 @@ function roomMenu(btn) {
                 if (!r) return;
                 run(() => setSessionOptions(id, { myName: r.myName, intro: r.intro }), '已保存');
             } },
+        // 聊天背景（2026-12-15）：只管这一个会话；取图顺序 会话自己的 → Me 里的默认图 → 主题。只读时也能点开看（面板里的按钮自己拒绝）
+        { label: '聊天背景', fk: 'room-bg', onclick: () => openBgPanel(id) },
         // 关联存档（2026-12-09，phone-link.js；只有私聊）：这个好友关联这张卡的哪个 RP 存档；关联后每次请求带上那个存档已有的记忆摘要
         grp ? null : { label: s.rpChat ? '关联存档：已关联' : '关联存档', fk: 'room-link', disabled: !!blocked, why: blocked,
             onclick: () => openLinkPicker(id) },
@@ -2174,7 +2345,10 @@ function openPresetPanel(sessionId) {
     const currentId = () => effectivePresetId(phoneMem.record, phoneMem.sessions.get(sessionId)?.presetId);
     applyBtn.addEventListener('click', async () => {
         if (applyBtn.disabled || !sel) return;
-        const r = await run(() => setSessionPreset(sessionId, sel), '已应用');
+        // 从「不跟随现实时间」的预设换到跟随的（2026-12-15）：先把这个会话的「已处理到」推到现在，关着期间到点的日程不补发（phone-auto.js catchUpBeforeFollow）
+        const want = sel;
+        await catchUpBeforeFollow(phoneMem.record, (id, e) => (id === sessionId ? { ...e, presetId: want } : e));
+        const r = await run(() => setSessionPreset(sessionId, want), '已应用');
         if (r !== undefined) close(null);
     });
     function paint() {

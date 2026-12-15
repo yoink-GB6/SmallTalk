@@ -473,11 +473,11 @@ export const noticePromptLine = (notice, nameOf) => `${NOTICE_PREFIX} ${noticeTe
 /**
  * 加人 / 移人之后那一次「让成员接话」的请求末尾的说明（phone-gen.js 拼进 args.autoNote）。只在最末尾，前缀不动（提示缓存）。
  * @param {string} text   这次通知的文字（noticeText，名字用提示里的称呼）
- * @param {string} timeText   phoneTimeText(now)
+ * @param {string} timeText   phoneTimeText(now)；'' = 不写「现在是…」那句（2026-12-15：这个群的聊天预设不跟随现实时间时，phone-gen.js 传 ''）
  * @param {boolean} joined   这次是不是有人加进来（加进来的人可以打招呼）
  */
 export function memberChangeNote(text, timeText, joined) {
-    return `（这不是对方发来的消息。）群里刚刚发生了一件事：${text}。现在是 ${timeText}。`
+    return `（这不是对方发来的消息。）群里刚刚发生了一件事：${text}。${timeText ? `现在是 ${timeText}。` : ''}`
         + `群成员里谁想说话就说${joined ? '（新加入的可以打个招呼）' : ''}，不用每个人都说；如果大家都不想说，就只回一行 [不发]，别的什么都不写。`;
 }
 

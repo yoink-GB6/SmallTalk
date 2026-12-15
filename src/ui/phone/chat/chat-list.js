@@ -12,8 +12,8 @@
 import { h, toast } from '../../dom.js';
 import { icon } from '../icons.js';
 import { openMeetup } from '../phone.js';
-import { listSessions, cardsWithSession, addFriend, phoneWriteBlocked, onPhoneChange, rpChatChoices } from '../phone-store.js';
-import { INTRO_MAX } from '../../../phone-data.js';
+import { listSessions, cardsWithSession, addFriend, phoneWriteBlocked, onPhoneChange, rpChatChoices, phoneMem } from '../phone-store.js';
+import { INTRO_MAX, followsRealTime } from '../../../phone-data.js';
 import { avatarEl, cardInfo, cardInfoCached, listTime, openDialog, chatName, chatAvatarUrl } from './chat-ui.js';
 import { openNewGroup } from './group-dialogs.js';
 import { plusMenu } from './chat-app.js';
@@ -59,7 +59,8 @@ export async function renderChatList() {
             h('span', { class: 'ph-chat-row-main' },
                 h('span', { class: 'ph-chat-row-top' },
                     h('b', { class: 'ph-chat-row-name' }, name),
-                    h('span', { class: 'ph-chat-row-time' }, listTime(s.lastAt, now))),
+                    // 这个会话的聊天预设不跟随现实时间（2026-12-15，phone-data.js followsRealTime）：不写时间（留着空的格子，行的排版不变）；排序照旧按真实时间
+                    h('span', { class: 'ph-chat-row-time' }, followsRealTime(phoneMem.record, s) ? listTime(s.lastAt, now) : '')),
                 h('span', { class: 'ph-chat-row-bottom' },
                     h('span', { class: 'ph-chat-row-last' }, s.locked && s.title ? '角色卡已删除' : (s.last || ' ')),
                     unread ? h('span', { class: 'ph-chat-count', 'data-fk': 'chat-row-unread' }, unread > 99 ? '99+' : String(unread)) : null)));

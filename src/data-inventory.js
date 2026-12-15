@@ -394,7 +394,9 @@ export const STORE_KEYS = {
             + '恢复旧备份时会话上的约定转成日历事项、从会话上去掉）。日历见 phonecal 那一行、types.js「Calendar」。'
             + '头像（2026-11-29，types.js「头像」）：chatAvatar {img, desc?}（角色经回复里的标记换的聊天头像，图另存一份在 phoneimg:，只影响手机 Chat 的显示；desc 作为「关于角色」里的一行发给模型）、'
             + 'avatarSeen（「对方刚换了头像」已经告知到哪一次）：都跟着会话进备份，判重签名不看；头像的图进 phone.photos（同一个勾），恢复时换新 id、备份里没带图就去掉聊天头像；已经存在的会话恢复时不动它的头像。'
-            + '换头像 / 换回 / 删好友时旧头像图同一个事务删掉（phone-photo.js photoIdsOf 把它算作这个会话引用的图）',
+            + '换头像 / 换回 / 删好友时旧头像图同一个事务删掉（phone-photo.js photoIdsOf 把它算作这个会话引用的图）。'
+            + '按会话的聊天背景（2026-12-15，types.js「补记：按会话的聊天背景」）：chatBg {img}，待遇和 chatAvatar 完全一样（图另存一份在 phoneimg:，进 phone.photos、同一个勾，恢复时换新 id、备份里没带图就去掉，已存在的会话不动；'
+            + '换图 / 恢复默认 / 删好友时旧图同一个事务删掉，清空聊天记录不动；不发给模型）',
     },
     phoneGroup: {
         key: 'phonechat:<sessionId>', what: '群聊（2026-11-30，types.js「群聊」）：会话上的 group {name?: 群名, noDesc?: 不进提示的成员描述（卡 id）, noWi?: 没勾的世界书条目（来源钥匙）, spans?: 成员的在群区间（卡 id → [[加入, 离开|null]]，毫秒）}、'

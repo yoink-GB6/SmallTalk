@@ -444,6 +444,22 @@ export function resolvePreset(record, presetId) {
 }
 
 /**
+ * 这个会话「跟随现实时间」吗（2026-12-15，聊天预设 timeHint 的新含义，契约见 types.js「补记：跟随现实时间」）。
+ * = 它实际用的那套预设（解析链同 resolvePreset：会话的 presetId → 全局默认 → 'default'）的 timeHint 不是 false。
+ * 关着时：发给模型的不带任何现实时间、不教约定规则；主动消息和日历到点对这个会话不自己发（phone-gen.js sessionAutoBlocked）；聊天室和列表上不显示时间。
+ * session 可以是会话本身，也可以是会话目录里的条目（两者都带 presetId）——列表画每一行时不用把会话整条读出来。
+ * 为什么不直接 resolvePreset(...).preset.timeHint：那个会把整套预设规范化一遍（条目可能有几十条），画列表时每行都做一遍太浪费；
+ * 这里只看一个字段，结果和它一样（normalizeChatPreset 里 timeHint「不是布尔 = 默认 true」，所以只有存着 false 才算关；'default' 没存过 = 内置那份 = 开）。
+ * @param {Object|null} record   PhoneRecord（规范化过的）
+ * @param {{presetId?: string}|null} session
+ */
+export function followsRealTime(record, session) {
+    const id = effectivePresetId(record, session?.presetId);
+    const hit = (Array.isArray(record?.presets) ? record.presets : []).find(p => p?.id === id);
+    return hit?.timeHint !== false;
+}
+
+/**
  * 预设库（界面列表用）：'default' 永远在第一个（没存过就是内置那份的拷贝），其余按存的顺序。都是规范化过的新对象。
  * @returns {import('./types.js').ChatPreset[]}
  */
@@ -860,6 +876,7 @@ export function orphanImageIds(rec, imageIds, sessions = [], moments = null) {
     for (const s of Array.isArray(sessions) ? sessions : []) {
         for (const m of Array.isArray(s?.messages) ? s.messages : []) if (isNonEmptyStr(m?.image)) used.add(m.image);
         if (isNonEmptyStr(s?.chatAvatar?.img)) used.add(s.chatAvatar.img);   // 角色的聊天头像（2026-11-29）
+        if (isNonEmptyStr(s?.chatBg?.img)) used.add(s.chatBg.img);           // 会话自己的聊天背景（2026-12-15）
     }
     // 朋友圈里用户帖子的图（'phonemoments' 的 posts[].images，2026-11-29）：要清理时也要把朋友圈记录传进来，不然它们全算孤儿
     for (const p of Array.isArray(moments?.posts) ? moments.posts : []) for (const id of Array.isArray(p?.images) ? p.images : []) if (isNonEmptyStr(id)) used.add(id);
@@ -943,8 +960,17 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix', 'chatBg']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
+
+/**
+ * PhoneSession.chatBg（按会话的聊天背景，2026-12-15）的规范化：{img: 图片 id}；不是对象 / img 不是非空字符串 = null（不写这个键 = 用默认的聊天背景）。
+ * 只管形状：指向的图在不在要读图时才知道（读不到就当没设，不在读档时清别的数据）。
+ * @returns {{img: string}|null}
+ */
+export function normalizeChatBg(v) {
+    return isObj(v) && isNonEmptyStr(v.img) ? { img: v.img } : null;
+}
 
 /** 好友验证消息最长几个字（按码点） */
 export const INTRO_MAX = 500;
@@ -1013,6 +1039,9 @@ export function normalizeSession(s) {
     if (av) out.chatAvatar = av;
     const seen = normalizeAvatarSeen(s.avatarSeen);
     if (seen) out.avatarSeen = seen;
+    // 这个会话自己的聊天背景（2026-12-15，types.js「按会话的聊天背景」）：{img} 指向 phoneimg: 里的一张图；字段坏了 = 当没设（回落到默认背景）
+    const bg = normalizeChatBg(s.chatBg);
+    if (bg) out.chatBg = bg;
     // 亲属卡（2026-12-09，phone-transfer.js）：这个角色把亲属卡绑给了用户 = 绑定时间（毫秒）；只认私聊上的有限正数，坏了 / 群 = 没绑
     const kc = cleanKinCard(s.kinCard);
     if (kc && !group) out.kinCard = kc;

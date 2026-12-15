@@ -15,6 +15,7 @@ import { sessionsUsing, PRESET_FILE_MAX_BYTES } from '../../../phone-presets.js'
 import { phoneMem, saveChatPreset, deleteChatPreset, resetDefaultPreset, createChatPreset, setGlobalPreset, exportChatPreset, importChatPresetText, sessionsUsingPreset, chatPresets } from '../phone-store.js';
 import { applyBlocked, attempt, blockNote } from './me-common.js';
 import { askConfirm, askText } from './chat-ui.js';
+import { catchUpBeforeFollow } from '../phone-auto.js';   // 循环依赖：只在函数体里用
 
 /** 采样参数：key → [显示名, 说明, 最小, 最大, 步长]。temperature / max_tokens 常用，放外面；其余放「更多」里 */
 const PARAMS_MAIN = [
@@ -29,6 +30,9 @@ const PARAMS_MORE = [
 
 /** 库里的某一套（规范化过）；不在了 = null */
 const presetById = id => presetLibrary(phoneMem.record).find(p => p.id === id) ?? null;
+
+/** 「改完之后」的 PhoneRecord（只给 catchUpBeforeFollow 判断用，不存）：库里 id 那一套打上 patch（没存过的 'default' = 内置那份，本来就跟随时间，不用管） */
+const withPresetPatch = (id, patch) => ({ ...phoneMem.record, presets: (phoneMem.record?.presets ?? []).map(p => (p?.id === id ? { ...p, ...patch } : p)) });
 
 /**
  * 一套预设的编辑器（Me 的预设库和会话菜单的「聊天预设」面板共用）。id 固定：改的永远是库里这一份。
@@ -168,7 +172,13 @@ export function makePresetEditor(id) {
     // ── 开关 ──
     function boolField(key, label, hint) {
         const cb = h('input', { type: 'checkbox', 'aria-label': label, 'data-w': '', 'data-fk': `me-preset-${key}` });
-        cb.addEventListener('change', () => save({ [key]: cb.checked }, [key]));
+        cb.addEventListener('change', async () => {
+            const v = cb.checked;
+            // 「跟随现实时间」（timeHint）从关到开（2026-12-15）：【先】把用这套的会话的「已处理到」推到现在，再存——关着期间日历上到点的事算过去了，
+            // 重新打开后不会给每个好友一口气补发（phone-auto.js catchUpBeforeFollow，同 me-background.js 打开「日历到点」）
+            if (key === 'timeHint' && v) await catchUpBeforeFollow(withPresetPatch(id, { timeHint: true }));
+            save({ [key]: v }, [key]);
+        });
         fields[key] = { sync: p => { cb.checked = !!p[key]; } };
         return h('label', { class: 'ph-me-field check' }, cb, h('span', { class: 'ph-me-label' }, label), h('span', { class: 'ph-me-hint' }, hint));
     }
@@ -208,7 +218,8 @@ export function makePresetEditor(id) {
         blocksField(),
         // 总长度上限（contextTokens）没有输入框（2026-11-29 用户定的）：它只是个很大的保险丝，和上面的「气泡数」不该一起管
         h('div', { class: 'ph-me-group' }, intField('maxBubbles', '一次最多几条', '对方一次最多回几条短消息。', '不限')),
-        boolField('timeHint', '带上现在的时间', '在最后加一句现在是几月几日几点（放在最后，不会让接口的缓存失效）。'),
+        // 字段名 timeHint 不变（存储 / 导入导出 / 备份都叫它），2026-12-15 起含义扩成「跟随现实时间」的总开关（types.js「补记：跟随现实时间」）
+        boolField('timeHint', '跟随现实时间', '开着：角色知道现在几点、你隔了多久才回，会按时间主动找你、到点提醒日程。关着：用这套预设的聊天不显示也不发送现实时间，主动消息和日程提醒不会自己来，时间由你在聊天里自己说。'),
         h('div', { class: 'ph-me-group' }, historyField()),
         h('div', { class: 'ph-me-group' }, PARAMS_MAIN.map(paramField)),
         h('details', { class: 'ph-me-more' }, h('summary', null, '更多'), h('div', { class: 'ph-me-group' }, PARAMS_MORE.map(paramField))));
@@ -296,6 +307,8 @@ export function makePreset() {
             btn('me-preset-export', '导出', () => { const x = exportChatPreset(p.id); if (x) download(x.fileName, JSON.stringify(x.file, null, 2)); }, { ro: true }),
             // 只改全局默认 id：没单独选过预设的会话改用它，单独选过的不变（风险小，不弹确认）
             btn('me-preset-global', '设为全局默认', async () => {
+                // 跟着全局默认走的会话可能因此从「不跟随现实时间」变回「跟随」：先推「已处理到」（catchUpBeforeFollow，理由见 timeHint 那个开关）
+                await catchUpBeforeFollow({ ...phoneMem.record, defaultPresetId: p.id });
                 await attempt(() => setGlobalPreset(p.id));
                 toast('没有单独选过预设的会话都会改用它；单独选过的不变。');
                 sync();
@@ -303,6 +316,8 @@ export function makePreset() {
             isDefault
                 ? btn('me-preset-reset', '恢复出厂', async () => {
                     if (!await askConfirm({ title: '把默认聊天预设恢复成出厂的样子？', text: '你改过的内容会丢掉，用它的会话都会跟着回到出厂的文字。', ok: '恢复出厂' })) return;
+                    // 出厂的「跟随现实时间」是开着的：先推「已处理到」（同上）
+                    await catchUpBeforeFollow({ ...phoneMem.record, presets: (phoneMem.record?.presets ?? []).filter(x => x?.id !== DEFAULT_PRESET_ID) });
                     await attempt(() => resetDefaultPreset());
                     editors.get(p.id)?.sync(['blocks', 'maxBubbles', 'timeHint', 'history', ...[...PARAMS_MAIN, ...PARAMS_MORE].map(x => `p-${x[0]}`)]);
                     sync();
@@ -312,6 +327,9 @@ export function makePreset() {
                     const text = (used ? `现在有 ${used} 个会话在用它，删掉后它们改用全局默认。` : '现在没有会话在用它。')
                         + (p.id === gid ? '它是全局默认：删掉后全局默认会改回「默认聊天预设」。' : '') + '删掉就找不回来了（可以先导出留一份）。';
                     if (!await askConfirm({ title: `删除聊天预设「${p.name}」？`, text, ok: '删除' })) return;
+                    // 用它的会话回落到全局默认（它是全局默认时回落到「默认聊天预设」），可能因此变回「跟随现实时间」：先推「已处理到」（同上）
+                    await catchUpBeforeFollow({ ...phoneMem.record, presets: (phoneMem.record?.presets ?? []).filter(x => x?.id !== p.id),
+                        defaultPresetId: phoneMem.record?.defaultPresetId === p.id ? undefined : phoneMem.record?.defaultPresetId });
                     const ok = await attempt(async () => { await deleteChatPreset(p.id); return true; });
                     if (ok) { open.delete(p.id); editors.delete(p.id); }
                     sync();

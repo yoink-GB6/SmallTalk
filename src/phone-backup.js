@@ -123,7 +123,7 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
     let legacySeq = 0;
     const cal = calendarForBackup(migrateAppointments(calendar, sessions, { newId: () => `legacy-${++legacySeq}` }).rec);
     if (cal) out.calendar = cal;
-    const photoIds = [...new Set([...sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : [])]),
+    const photoIds = [...new Set([...sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : []), ...(s.chatBg?.img ? [s.chatBg.img] : [])]),
         ...momentsImageIds(moments)])].filter(id => images.has(id));
     if (photoIds.length) {
         if (stickers) out.photos = photoIds.map(id => ({ id, ...inlineImage(images.get(id)) }));
@@ -610,6 +610,11 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         if (s.chatAvatar) {
             const img = photoData.get(s.chatAvatar.img);
             if (img) { const nid = newImageId(); out.images.push({ ...img, id: nid }); rec.chatAvatar = { ...s.chatAvatar, img: nid }; } else delete rec.chatAvatar;
+        }
+        // 这个会话自己的聊天背景（2026-12-15）：同聊天头像，另给新图片 id；备份里没带图 = 去掉（回到默认背景）
+        if (s.chatBg) {
+            const img = photoData.get(s.chatBg.img);
+            if (img) { const nid = newImageId(); out.images.push({ ...img, id: nid }); rec.chatBg = { img: nid }; } else delete rec.chatBg;
         }
         out.sessions.push(rec);
         bySig.set(sig, { session: rec, isNew: true });

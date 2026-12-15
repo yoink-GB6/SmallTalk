@@ -1,7 +1,7 @@
 // 「Me」→「聊天设置」（2026-11-29 以前叫「设置聊天背景」）：上面是聊天背景（预览一小块聊天画面、选图片、恢复默认），
 // 下面是「自动消息」一组（最上面是总开关（字段仍是 auto.off），下面三个勾选：主动消息 / 日历到点 / 刷朋友圈（2026-12-08）；每天问几次的范围「最少–最多」（2026-12-03）；规则见 types.js「主动消息、约定」和 docs/NOTES.md；朋友圈的三项：让好友每天刷朋友圈（开关，2026-12-03） / 发帖评论后让好友回应 / 最多保留多少条，规则见 types.js「朋友圈」）。
 // 自动消息的两样存在 PhoneRecord.auto（当前选择：存本机、不进备份），读写走 phone-store.js setAutoSettings。
-// 聊天背景是所有好友共用的一张图（存成 'chat' 位置的壁纸）。预览直接用 #phone 上的 CSS 变量 --ph-wall-chat（wallpaper.js 维护，
+// 这里的聊天背景是【默认】的一张图（存成 'chat' 位置的壁纸）：没有单独指定背景的会话用它；会话自己的背景在会话菜单里设（chat-room.js，2026-12-15）。预览直接用 #phone 上的 CSS 变量 --ph-wall-chat（wallpaper.js 维护，
 // 换图 / 恢复默认 / 恢复备份后它自己会更新），所以这里不用自己读图；没设这个变量时 var(…, none) 退成纯色底，也就是「跟随主题」的样子。
 
 import { h, toast } from '../../dom.js';
@@ -19,7 +19,7 @@ import { QUOTE_RULE } from '../../../phone-quote.js';
 import { webImageRule } from '../../../phone-web.js';
 import { autoSettings, autoKindOn, normalizeAutoSettings, usageToday, AUTO_DAILY_MIN, AUTO_DAILY_MAX, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX } from '../../../phone-auto.js';
 import { momentsSettingsNow, setMomentsSettings } from '../moments-store.js';
-import { fileToPhoneImage } from '../pick-image.js';
+import { readBackgroundImage, makePreview } from './bg-common.js';
 import { applyBlocked, attempt, blockNote } from './me-common.js';
 
 export function makeBackground() {
@@ -29,9 +29,8 @@ export function makeBackground() {
     const resetBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-bg-reset', onclick: reset }, '恢复默认');
     const status = h('p', { class: 'ph-me-dim', 'data-fk': 'me-bg-status' });
     // 预览：一小块聊天画面（一条对方的、一条我的），背景铺 --ph-wall-chat
-    const preview = h('div', { class: 'ph-me-bgprev', 'data-fk': 'me-bg-preview', 'aria-label': '聊天背景预览', role: 'img' },
-        h('div', { class: 'ph-me-bub them' }, '在吗？'),
-        h('div', { class: 'ph-me-bub me' }, '在呢'));
+    // （和会话菜单里「聊天背景」面板的预览是同一个样子，见 bg-common.js；这里显示的永远是【默认】那张）
+    const preview = makePreview('me-bg-preview');
     // ── 自动消息 ──
     // 总开关 + 三个勾选（2026-12-08，用户定的）：总开关沿用原来「让好友主动给我发消息」那个开关和字段 PhoneRecord.auto.off（data-fk 不变），一键全关 / 全开；
     // 下面三个勾选各管一种：「主动消息」auto.proactive、「日历到点」auto.calendar、「刷朋友圈」auto.moments（原来的「让好友每天刷朋友圈」并成这个，data-fk 沿用 me-mom-daily）。
@@ -184,7 +183,7 @@ export function makeBackground() {
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'background' }, note,
         h('h3', { class: 'ph-me-label ph-me-sechead' }, '聊天背景'), preview, status,
         h('div', { class: 'ph-me-btnrow' }, pickBtn, resetBtn, input),
-        h('p', { class: 'ph-me-dim' }, '不设的话，聊天背景跟随当前的主题。这张图所有好友的聊天画面共用。'),
+        h('p', { class: 'ph-me-dim' }, '这是默认的聊天背景：没有单独指定背景的聊天都用这张；不设的话跟随当前的主题。想给某一个聊天单独换，在那个聊天右上角菜单的「聊天背景」里设。'),
         patBox, autoBox, rulesBox);
 
     /** 规则的开关填回存下来的值（没写字段 = 开） */
@@ -232,7 +231,7 @@ export function makeBackground() {
         input.value = '';   // 清掉：同一张图再选一次也要能触发 change
         if (!file) return;
         const ok = await attempt(async () => {
-            const img = await fileToPhoneImage(file, 'wallpaper');
+            const img = await readBackgroundImage(file);
             await setWallpaper('chat', { dataUrl: img.dataUrl, w: img.w, h: img.h });
             return true;
         });

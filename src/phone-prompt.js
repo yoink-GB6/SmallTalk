@@ -15,6 +15,7 @@
 //   头像（2026-11-29，types.js「头像」）：在约定规则之后再拼换头像的规则（args.avatarRule）；角色聊天头像的描述（args.charAvatarDesc）接在 {{description}} 后面；
 //   「对方刚换了头像」（args.avatarNote）放进最后那条 system（时间那句之后、自动请求的说明之前）。
 //   日历（2026-11-30）：这个好友的日程（args.calendarNote）也放在最后那条 system 里，紧跟着时间那句。
+//   跟随现实时间（2026-12-15，预设的 timeHint 关着）：时间那句、隔了多久、日程、历史里的时间分隔行、约定规则都不拼（见第 6 步和固定规则那里）。
 // 会变的东西（新气泡、时间）都在后面，前面的部分每次一样——接口的前缀缓存才命中得上。
 // 朋友圈（2026-11-29，types.js「朋友圈」）：args.momentEvents（这个角色能看见的朋友圈动态，phone-moments.js momentEvents）和聊天气泡合在一起按时间排进历史，
 //   每件事一行「[朋友圈] ……」，相邻的几行合成一条 system 消息；总条数一起受 preset.history 管。没有动态时请求和以前逐字节一致。
@@ -343,7 +344,9 @@ export function buildPhonePrompt(args) {
             if (args.webImage) out.push(webImageRule(args.webSources));
             // 固定规则（fixedRules，平时的请求和自动请求都传、顺序固定）：日历 appointRule → 换头像 avatarRule → 转账 transferRule → 外卖 takeoutRule → 群成员变动 memberRule（只有群）→ 朋友圈 momentRule
             // 2026-12-09：最后再接拍一拍 patRule
-            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule', 'quoteRule']) if (typeof args[key] === 'string' && args[key]) out.push(args[key]);
+            // 2026-12-15：预设不跟随现实时间（timeHint 关着）时不教约定规则（appointRule）——没有「现在」，角色算不出「明天」是几号。
+            //   phone-gen.js 那边本来就不会传（它把「约定开着」算成假的，回复里的 [约定:…] 也照「记日程开关关着」处理：行去掉、不存），这里再守一道，纯函数自己说了算
+            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule', 'quoteRule']) if (typeof args[key] === 'string' && args[key] && !(key === 'appointRule' && !preset.timeHint)) out.push(args[key]);
             // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
             if (stickers.length) {
                 const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
@@ -374,9 +377,13 @@ export function buildPhonePrompt(args) {
     // 关联的 RP 存档的记忆（2026-12-09，phone-link.js linkedMemoryNote，phone-gen.js 给；平时 / 自动请求都带）：会随 RP 推进而变，所以只放在这最后一条 system 里、靠前；
     // 第一条 system 和历史不动。没关联 / 存档没有摘要 = 不带，请求逐字节不变
     if (typeof args.rpMemory === 'string' && args.rpMemory) tailLines.push(args.rpMemory);
-    // forceTime（2026-11-29）：约定功能开着时角色要靠这一句算「明天」是几号，预设关了 timeHint 也照样带。有日程（args.calendarNote）时也带：日程里写的是绝对时间
-    const calNote = typeof args.calendarNote === 'string' ? args.calendarNote : '';
-    if (preset.timeHint || args.forceTime || calNote) {
+    // 「跟随现实时间」（2026-12-15，types.js「补记：跟随现实时间」）：预设的 timeHint 关着 = 这个会话里根本没有「现在」——
+    //   「现在是…」「隔了多久才回」一律不带，日程（args.calendarNote）也不带（日程里写的是绝对时间，没有「现在」就没法看懂）。
+    //   以前（2026-11-29 起）约定功能开着（forceTime）或有日程时会无视开关强行带上「现在是…」，这条旧规矩作废：关着就是关着。
+    //   开着时（默认）判断和以前完全一样：timeHint 为真时 forceTime / calNote 本来就不影响要不要带，所以请求逐字节不变。
+    //   forceTime 这个参数因此只剩「说明调用方的意思」，拼装里已经用不到它了（phone-gen.js 照旧传，留着不删，免得别处的测试 / 调用要跟着改）。
+    const calNote = preset.timeHint && typeof args.calendarNote === 'string' ? args.calendarNote : '';
+    if (preset.timeHint) {
         tailLines.push(`现在是 ${phoneTimeText(now)}。`);
         // 这次对方隔了多久才回（2026-12-03）：末尾是用户的话时才有（自动请求、空发送接着说没有）；每次都变，所以只放在这最后一条里
         const gap = replyGapMs(args.messages);

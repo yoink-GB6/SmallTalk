@@ -28,6 +28,7 @@
 //     只剩它 = 不写任何东西；写回的气泡带 auto: true、时间用 auto.at（事务里再夹一次，见 phone-store.js appendReply）。
 //   - 日历（2026-11-30，types.js「Calendar」；原来的「约定」）：总开关和这个好友的开关都开着时（phone-auto.js appointOn），平时的请求也在系统提示里拼固定的规则（CALENDAR_RULE）、
 //     末尾一定带「现在是……」；回复里的 [约定:…] 行 splitReply 不管开关一律去掉不显示，开着时认得出的和气泡在同一个事务里存进日历（appendReply 的 calendarMarks）。
+//     2026-12-15 改：会话的聊天预设关了「跟随现实时间」（timeHint false）时，约定当关着算（不拼规则、标记不存），「现在是……」和日程也不带（types.js「补记：跟随现实时间」）。
 //     平时的请求（不管开关）末尾带这个好友的日程（calendarPromptNote：接下来的事、已经到点还没提过的事）；一个事项都没有 = 不带，请求逐字节不变。
 // 头像（2026-11-29，types.js「头像」）：
 //   - 请求里拼换头像的规则（avatarRule；2026-11-30 起自动请求也拼，好让前缀和平时一致、命中提示缓存）；回复里单独占一行的换头像标记 splitReply 一律去掉不显示，
@@ -54,7 +55,7 @@ import { normalizePat, patReplyNote } from '../../phone-pat.js';
 import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
 import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName, normalizeNotice, noticeText, memberChangeNote, formerMembers } from '../../phone-group.js';
 import { phoneTimeText } from '../../phone-auto.js';
-import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds, ruleOn as presetRuleOn } from '../../phone-data.js';
+import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds, ruleOn as presetRuleOn, followsRealTime } from '../../phone-data.js';
 import { isPhotoMessage, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
 import { appointOn, isSkipBubble, autoSettings, autoKindOn } from '../../phone-auto.js';
@@ -182,13 +183,35 @@ export function phoneBusyReason() {
  *     只管这三种：主动消息传 'proactive'、日历到点传 'calendar'、刷朋友圈的每日轮传 'moments'。
  *     不受它们管的传 null（默认）：头像描述、群成员变动后的接话（都是用户自己换头像 / 拉人直接引起的）、用户发帖 / 评论后好友的回应（归「让好友回应」）；
  *   extra：额外条件（在查模型之前），返回原因或 null。
+ *   session（2026-12-15）：要发给哪个会话（会话本身或会话目录里的条目，只看 presetId）。给了就再查这个会话自己挡不挡这一种（sessionAutoBlocked：
+ *     预设不跟随现实时间时，主动消息 / 日历到点不发）。不给 = 只查全局的条件（调度在挑人之前先这样查一遍「整次检查能不能开始」）。
  */
-export function phoneAutoBlocked({ kind = null, extra = null } = {}) {
+export function phoneAutoBlocked({ kind = null, extra = null, session = null } = {}) {
     return phoneWriteBlocked()
         ?? phoneBusyReason()
         ?? (kind ? autoKindBlocked(kind) : null)
+        ?? (kind && session ? sessionAutoBlocked(kind, session) : null)
         ?? (extra ? extra() : null)
         ?? phoneModelProblem();
+}
+
+/** 会话的聊天预设不跟随现实时间时，sessionAutoBlocked 给的原因（日志 / 测试看） */
+export const AUTO_TIME_OFF = '这个会话的聊天预设不跟随现实时间';
+/** 跟着现实时间走的两种自动请求：主动消息（「隔了 4 小时没说话」）、日历到点（「到 8 点了」）——没有现实时间，它们就没有触发的理由 */
+const TIME_KINDS = new Set(['proactive', 'calendar']);
+
+/**
+ * 这一种自动请求对【这个会话】挡不挡：挡 = 原因，不挡 = null（2026-12-15，types.js「补记：跟随现实时间」）。
+ * 现在只有一条：会话实际用的聊天预设关了「跟随现实时间」（timeHint false，phone-data.js followsRealTime）→ 主动消息、日历到点都不发。
+ * 朋友圈（'moments'，另一个应用，照现实的每天一轮走）、头像描述、拉人后接话（kind 为 null）都不归它管。
+ * 调度（ui/phone/phone-auto.js）在【挑人之前】用它把这样的会话筛掉——所以不会为它们记次数、推「已处理到」、写任何东西；
+ * phoneReply 在占手机之前再经 phoneAutoBlocked({session}) 查一次（只会更保守）。新的「会话级」不发理由也加在这里，别在各条路径上各写一份。
+ * @param {string} kind
+ * @param {{presetId?: string}|null} session
+ */
+export function sessionAutoBlocked(kind, session) {
+    if (!TIME_KINDS.has(kind) || !session) return null;
+    return followsRealTime(phoneMem.record, session) ? null : AUTO_TIME_OFF;
 }
 
 /** 这一种自动请求被开关挡住的原因（总开关优先说）；允许 = null */
@@ -235,6 +258,7 @@ export function claimPhone({ sessionId = null, timeout = true } = {}) {
  *   不能看图时不读，notes 里加 NO_VISION_NOTE。photos = 这次本来该带几张（不管能不能看）。
  * 自动请求（auto，2026-11-29）：不认网址、不读图（发网址 / 发图片只认用户刚发的一批）；args.autoNote = auto.note；args.now = auto.now（测试注入的时钟）。
  * 约定功能对这个会话开着（appointOn）：args.appointRule = CALENDAR_RULE（自动请求也拼，2026-11-30）；平时的请求另有 args.forceTime = true、appoint = true（自动请求 appoint = false：标记不存）。
+ *   2026-12-15：预设不跟随现实时间（followsRealTime 为假）时约定当关着算（没有 appointRule、appoint = false）。
  * 换头像规则 args.avatarRule：平时、自动都拼（phone-prompt.js fixedRules）。
  * 日历（2026-11-30）：平时的请求 args.calendarNote = 这个好友的日程（有才放）；自动请求不放（因事项触发的那次自己的说明在 auto.note 里）。
  * @param {Object} session
@@ -360,7 +384,10 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     // 但自动请求（主动消息判断、日历到点、朋友圈）里【回复里的约定标记一律不存】（appoint = false；2026-11-29 复核：约定触发的那次若还能写新约定，
     // 模型每次都给自己续一条，约定触发的请求又不计每日次数——每次检查都会花钱）。自动请求里都不产生新约定
     // 「规则」一节的开关（PhoneRecord.rules）：关掉的规则不拼，对应的隐藏标记也不执行（见 runPhoneReply 里各标记）。「记日程」关着 = 不拼约定规则、不存约定标记（日历本身照常）
-    const ruleOn = appointOn(phoneMem.record, session) && on('appoint');
+    // 跟随现实时间（2026-12-15，预设的 timeHint）关着：没有「现在」，角色算不出约好的日子，所以【不教】约定规则；回复里万一写了 [约定:…]
+    // 就照「记日程」规则开关关着时的现成处理走（appoint = false：splitReply 照旧把那一行去掉不显示，不存进日历）。平时 / 自动请求一致，前缀照旧相同
+    const followsTime = followsRealTime(phoneMem.record, session);
+    const ruleOn = appointOn(phoneMem.record, session) && on('appoint') && followsTime;
     const appoint = !auto && ruleOn;
     Object.assign(args, fixedRules({ appoint: ruleOn, webImage: args.webImage, group: isGroup, rules }));   // appointRule（开着才有）+ avatarRule（群里是换群头像的那一版）
     if (appoint) args.forceTime = true;   // 只动最后那条 system；自动请求的说明里自己带时间
@@ -373,7 +400,8 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     // 群里加人 / 移人之后让成员接话（2026-12-03，auto.kind 'member'，auto.notice = 那条通知 {kind, cards}）：说明里的名字用提示里的称呼现拼
     if (auto?.kind === 'member' && gp && auto.notice) {
         const nt = normalizeNotice(auto.notice);
-        if (nt) args.autoNote = memberChangeNote(noticeText(nt.kind, nt.cards.map(id => gp.group.labels.get(id) || '一位成员')), phoneTimeText(args.now), nt.kind === 'join');
+        // 群的预设不跟随现实时间（2026-12-15）：说明里不写「现在是…」（这次接话照发，它和时间无关）
+        if (nt) args.autoNote = memberChangeNote(noticeText(nt.kind, nt.cards.map(id => gp.group.labels.get(id) || '一位成员')), followsTime ? phoneTimeText(args.now) : '', nt.kind === 'join');
     }
     // 头像：角色聊天头像的描述（有才带）；平时的请求拼换头像的规则（自动请求不拼）；用户刚换了头像、这个好友还没被告知过 → 末尾带一句（只这一次）
     // 群的头像描述在 args.group.avatarDesc 里（进开头那段「现在的群头像」），不当「你现在的聊天头像」
@@ -491,8 +519,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
     // 自动请求（opts.auto：主动消息 / 日历 / 成员变动后的接话）：调用方已经查过 phoneAutoBlocked（phone-auto.js gate / memberChangeBlocked），
     // 但查完到这里之间有 await（落盘计数、读会话），这里紧挨着占手机之前再查一次（2026-12-07，只会更保守：期间 RP 开始生成 / 开关被关 = 这次不发）。
     // 主动消息、日历各查自己那一种的开关（2026-12-08）；接话（'member'）不受「自动消息」的开关管（这个群自己的开关由 memberChangeBlocked 查过）
+    // 2026-12-15：顺带查这个会话自己挡不挡（session：会话目录里的条目就够，它带 presetId；预设不跟随现实时间 = 主动消息 / 日历到点不发）
     if (auto) {
-        const why = phoneAutoBlocked({ kind: auto.kind === 'proactive' || auto.kind === 'calendar' ? auto.kind : null });
+        const why = phoneAutoBlocked({ kind: auto.kind === 'proactive' || auto.kind === 'calendar' ? auto.kind : null, session: phoneMem.index.sessions?.[sessionId] ?? null });
         if (why) return { ok: false, added: 0, replaced: 0, error: why, notes: [] };
     }
     // 自动请求：总超时（见 AUTO_TIMEOUT_MS）。超时 = abort，下面按「出错」处理（error 换成 AUTO_TIMEOUT_ERROR）；finally 里 release（disarm、清忙碌标记、通知排队）
