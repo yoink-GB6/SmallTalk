@@ -213,6 +213,8 @@ export function buildRoom(c) {
         onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); closeShot(); } } });
     el.pane = h('div', { class: 'ph-chat-pane ph-chat-room', 'data-pane': 'room', hidden: true }, el.msgs, el.compose, el.selbar, el.viewer, el.shot);
     el.msgs.addEventListener('scroll', () => { if (moreAbove && !loadingMore && el.msgs.scrollTop <= ROOM_LOAD_AT) loadMore(); }, { passive: true });
+    for (const t of ['load', 'error']) el.msgs.addEventListener(t, e => { if (holdAnchor && e.target?.tagName === 'IMG') applyHoldAnchor(); }, true);   // img 的 load / error 不冒泡，用捕获
+    for (const t of ['wheel', 'touchstart', 'pointerdown', 'keydown']) el.msgs.addEventListener(t, () => { holdAnchor = null; }, { capture: true, passive: true });
     blockWhileSelecting(el.msgs, toggleRowAt);
     blockWhileSelecting(el.shot, () => closeShot(), () => shotOpen);
 
@@ -698,6 +700,17 @@ async function render({ bottom } = {}) {
             h('button', { type: 'button', class: 'ph-bub-regen', 'data-fk': 'chat-regen', title: '重新生成（替换最后这一批回复）', 'aria-label': '重新生成',
                 disabled: !!phoneWriteBlocked(), onclick: () => startReply(id, { regenerate: true }) }, icon('chat-regen'))));
     }
+    // 就地操作（进 / 退多选、收藏、删一条、备注……）引起的重画：整段重建会让浏览器把 scrollTop 夹回去或按新高度算，画面往下弹。
+    // 不贴底、也不是要跳到某条时，重画前记下第一条可见气泡和它离顶边的距离，画完（含底栏出现 / 消失改变了可视高度之后）把同一条挪回原处。
+    // 用 offsetTop（布局位置），理由同 loadMore
+    const anchorBox = el.msgs;
+    let anchorMid = null, anchorDelta = 0;
+    holdAnchor = null;
+    if (!stick && focusNext == null) {
+        const row = [...anchorBox.querySelectorAll('.ph-bub-row[data-i]')].find(r => r.offsetTop + r.offsetHeight > anchorBox.scrollTop);
+        anchorMid = row?.querySelector(':scope > .ph-bub')?.dataset.id ?? null;
+        if (row) anchorDelta = row.offsetTop - anchorBox.scrollTop;
+    }
     el.msgs.replaceChildren(...nodes, el.live);
     el.msgs.classList.toggle('ph-selecting', !!select);
     paintLive();
@@ -705,6 +718,25 @@ async function render({ bottom } = {}) {
     scheduleTakeoutTick(s);
     if (focusNext != null) { const f = focusNext; focusNext = null; flashBubble(f); }
     else if (stick) toBottom();
+    else if (anchorMid) {
+        holdAnchor = { mid: anchorMid, delta: anchorDelta, until: Date.now() + 4000, last: null };
+        applyHoldAnchor();
+    }
+}
+
+/**
+ * 重画后的「钉住」：图片气泡的 <img> 是新建的，要等 load 才有高度，画完那一刻视口上方的图片行是矮的，随后图一张张撑开 = 内容往下顶。
+ * 所以重画记下的锚点（第一条可见气泡 + 离顶边的距离）在 4 秒内每张图 load / 出错时再挪回一次；
+ * 用户自己动手了（滚轮 / 手指按下 / 按键，见建聊天室处的监听）就放手。不能比 scrollTop：浏览器自己的滚动锚定也会改它。
+ */
+let holdAnchor = null;
+function applyHoldAnchor() {
+    const a = holdAnchor, box = el.msgs;
+    if (!a) return;
+    if (Date.now() > a.until) { holdAnchor = null; return; }
+    const row = box.querySelector(`.ph-bub[data-id="${CSS.escape(a.mid)}"]`)?.parentElement;
+    if (!row) { holdAnchor = null; return; }
+    box.scrollTop = row.offsetTop - a.delta;
 }
 
 /**

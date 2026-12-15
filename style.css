@@ -2270,7 +2270,14 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .about-sep { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
 .about-sep-big { margin: 52px 0; }
 /* 更新日志（src/ui/changelog-ui.js）：框同记忆页 .mem-box（边框 / 圆角 / 底色同一套变量）；最大高度约 10 行内容 + 日期行的余量（12 行），超出在框里滚动 */
-.about-log-list { border: var(--border-width) solid var(--line); border-radius: var(--radius-control); background: var(--panel); padding: 8px 10px; margin: 8px 0; line-height: 1.5; max-height: calc(12 * 1.5em + 16px); overflow-y: auto; }
+.about-log-card { border: var(--border-width) solid var(--line); border-radius: var(--radius-message); background: var(--bot-bg); padding: 8px 12px; box-shadow: var(--shadow-card); margin: 8px 0; }   /* 整个 details 就是一个框，照 .mes */
+.about-log-card > summary { font-weight: 600; cursor: pointer; list-style: none; user-select: none; }   /* 标题栏照 .mes_name，去掉浏览器三角 */
+.about-log-card > summary::-webkit-details-marker { display: none; }
+.about-log-card:not([open]) > summary::after { content: " …"; color: var(--dim); font-weight: 400; }
+.about-log-card[open] > summary { margin-bottom: 6px; }
+.about-log-list { line-height: 1.5; max-height: calc(12 * 1.5em + 16px); overflow-y: auto; padding: 2px 0; }
+.about-log-pager { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.about-log-pager:empty { display: none; }
 .about-log-day + .about-log-day { margin-top: 10px; }
 .about-log-date { text-align: right; }
 
