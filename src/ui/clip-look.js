@@ -64,6 +64,7 @@ import { THEME_SHEET_ID } from '../themes.js';                                  
 // 主题文件里 .mes 的规则（mi vida 的片边、bubble gum 的双层边……）就是靠它进原貌的。
 let sheetCache;   // undefined 还没建；null 建不了（退回不用 shadow，原样画在普通 DOM 里）；否则 CSSStyleSheet
 const themeSheetCache = new Map();   // 主题样式文件的地址 → CSSStyleSheet（建不了 = null）
+const themeStyleCache = new WeakMap();   // 导入的主题挂的那个 <style> 元素 → 同上（元素换掉了自然释放）
 let postSheet = null;                // SHEET_POST 单独一张，排在最后（主题表插在 style.css 那张和它中间）
 const rewriteSel = s => s.replace(/:root(?![\w-])/g, '.lk-root').replace(/(^|[\s,(>+~])html(?![\w-])/g, '$1.lk-root').replace(/(^|[\s,(>+~])body(?![\w-])/g, '$1.lk-body');
 function sheetText(rules) {
@@ -106,18 +107,21 @@ function lookSheet() {
     return sheetCache;
 }
 /** 当前主题样式文件改写后的那张表（默认主题 / 文件还没加载好 / 建不了 = null，原貌里就没有主题规则，和主文档此刻一致） */
+// 导入的主题（2026-12-17）挂的是 <style id="theme-sheet">（没有 href，图都是 data URL）：同样逐条改写，缓存按那个元素本身（换主题 / 换内容时 theme.js 换的是新元素）
 function lookThemeSheet() {
     const link = document.getElementById(THEME_SHEET_ID);
     let src = null;
     try { src = link?.sheet ?? null; } catch { src = null; }
-    if (!src || !link.href) return null;
-    if (themeSheetCache.has(link.href)) return themeSheetCache.get(link.href);
+    const key = link?.tagName === 'STYLE' ? link : link?.href;
+    if (!src || !key) return null;
+    const cache = typeof key === 'string' ? themeSheetCache : themeStyleCache;
+    if (cache.has(key)) return cache.get(key);
     let sheet = null;
     try {
-        sheet = new CSSStyleSheet({ baseURL: link.href });
+        sheet = new CSSStyleSheet({ baseURL: typeof key === 'string' ? key : document.baseURI });
         sheet.replaceSync(sheetText(src.cssRules));
     } catch (e) { sheet = null; console.warn('原貌：主题样式准备失败', e?.message ?? e); }
-    themeSheetCache.set(link.href, sheet);
+    cache.set(key, sheet);
     return sheet;
 }
 /** 挂给 shadow 的几张表，先后同主文档：style.css 改写版 → 当前主题文件改写版（有的话）→ 收尾那几条 */

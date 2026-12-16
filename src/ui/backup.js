@@ -90,6 +90,8 @@ import { dirAvailable, getDir, dirPermission, writeToDir, destSection, shareAvai
 import { undatedName, mimeOf, sizeText } from '../backup-dest.js';
 import { mergeKeysBackup } from '../mirror.js';   // 镜像里加密的接口和 key 恢复时并进主体（纯函数）
 import { storageUsageSection } from './storage-usage.js';   // 循环依赖：只在函数体里调用
+import { THEME_KEY_PREFIX, themeKey, planThemeImport } from '../theme-pack.js';   // 导入的主题（纯函数）
+import { reloadImportedThemes } from './theme.js';   // 恢复进来新主题后重读列表（只在函数体里调用）
 
 let exporting = false;
 let importing = false;
@@ -97,7 +99,8 @@ let importing = false;
 // cardvars:<cardId>（脚本变量、角色卡变量，cardvars.js）跟着卡进备份（buildBackup 把它挂在卡那一项的 vars 上）
 // 手机的数据（'phone'、'phonechat:*'、'phoneimg:*'；目录 'phoneindex' 能重建、不带）也跟着整体备份走（buildBackup 拼成顶层的 phone 字段）
 // 镜像文件夹的每日整包（ui/mirror.js）用同一份白名单
-export const isBackupKey = k => k === 'global' || k.startsWith('card:') || k.startsWith('chat:') || k.startsWith('preset:') || k.startsWith(CARDVARS_PREFIX) || isPhoneBackupKey(k);
+// 导入的主题（'theme:<id>'，2026-12-17）也在白名单里：buildBackup 把它们放进顶层的 themes，恢复时按 id 取并集（theme-pack.js planThemeImport）
+export const isBackupKey = k => k === 'global' || k.startsWith('card:') || k.startsWith('chat:') || k.startsWith('preset:') || k.startsWith(CARDVARS_PREFIX) || isPhoneBackupKey(k) || k.startsWith(THEME_KEY_PREFIX);
 const isLegacyKey = k => k === 'state' || k.startsWith('state.v1.bak');
 const MIN_PW_WITH_KEYS = 8;
 
@@ -1133,6 +1136,11 @@ async function doImport(backup, { applySettings, fresh }) {
         if (pp.profileApplied) plan.summary.settingsApplied.push('phoneProfile');
         if (pp.summary.chatSettingsApplied) plan.summary.settingsApplied.push('phoneChat');
         const phoneTouched = !!(pp.record || pp.index || pp.sessions.length || pp.images.length || pp.favMerges.length || pp.dropImages.length || pp.moments || pp.calendar);
+        // 导入的主题（2026-12-17）：按 id 取并集，本机已有这个 id 的不动（空浏览器也一样：本来就没有）。新的都是本机没有的键，和下面的新记录一起写、一起读回核对、一起撤
+        const tp = planThemeImport(backup.themes, keys.filter(k => k.startsWith(THEME_KEY_PREFIX)).map(k => k.slice(THEME_KEY_PREFIX.length)));
+        plan.summary.themesAdded = tp.added;
+        plan.summary.themesDup = tp.dup;
+        plan.summary.skipped.push(...tp.skipped);
 
         const sets = [
             ...plan.presets.map(p => ({ set: presetKey(p.id), value: p })),
@@ -1144,6 +1152,7 @@ async function doImport(backup, { applySettings, fresh }) {
             // 手机：新会话、新图（表情、换上的壁纸）——都是新 id 的键
             ...pp.sessions.map(s => ({ set: sessionKey(s.id), value: s })),
             ...pp.images.map(img => ({ set: imageKey(img.id), value: img })),
+            ...tp.records.map(r => ({ set: themeKey(r.id), value: r })),
         ];
         // 新 id 都是刚生成的随机 uuid，理论上不会和已有的键撞；真撞了宁可不导入，也不覆盖
         const taken = new Set(keys);
@@ -1299,6 +1308,7 @@ async function doImport(backup, { applySettings, fresh }) {
         if (plan.cardvarsMerges.some(m => m.cardId === persist.cardId && cvMerged.has(cardVarsKey(m.cardId)))) await reloadCardVars();
         // 手机的内存缓存（phone-store.js）作废、从存储重读
         if (phoneTouched) await reloadPhoneFromStore();
+        if (tp.records.length) await reloadImportedThemes();   // 样式页的主题列表跟上
         const target = plan.target;
         return { plan, switchTo: !hadCards && target ? target : null };
     } catch (e) {

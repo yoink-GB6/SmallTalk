@@ -10,15 +10,151 @@
 // 本模块在页面启动时做三件事：用主题清单（src/themes.js）填下拉框；存的值不在清单里（比如以后某个主题被删了）就当默认——去掉 data-theme、选中「默认」；
 // 给当前主题（清单里带 decoPick 的）随机抽一张装饰图，换主题时跟着换（见 pickThemeDecos）。
 // 另外启动"RP 顶栏底色跟着聊天区走"（topbar-tint.js，所有主题都生效；切主题、深浅变化时它自己重算）。
+// 2026-12-17 起还有用户导入的主题（id 以 u- 开头，存在 IndexedDB，挂的是 <style id="theme-sheet"> 而不是 <link>）：见下面「导入的主题」一节；
+// 导出 / 导入 / 删除的界面在 theme-pack-ui.js（用到时才动态加载），纯逻辑在 src/theme-pack.js。
 // 本模块导入的兄弟 ui 模块：topbar-tint.js（不导入任何东西）、dialog.js 和 dom.js（叶子），不涉及循环依赖。
 
-import { THEMES, DEFAULT_THEME, THEME_STORAGE_KEY, THEME_HIDDEN_KEY, THEME_SHEET_ID, themeSheet, cleanHiddenThemes, themeOrDefault, DECO_VAR, DECO_FIT_ATTR, DECO_POS_ATTR, DECO_RAW_ATTR, DECO_ATTRS } from '../themes.js';
+import { THEMES, DEFAULT_THEME, THEME_STORAGE_KEY, THEME_HIDDEN_KEY, THEME_SHEET_ID, THEME_CACHE_KEY, themeSheet, cleanHiddenThemes, themeOrDefault, allThemes, findTheme,
+    setImportedThemes, putImportedTheme, dropImportedTheme, DECO_VAR, DECO_FIT_ATTR, DECO_POS_ATTR, DECO_RAW_ATTR, DECO_ATTRS } from '../themes.js';
 import { watchTopbarTint } from './topbar-tint.js';
 import { h, toast } from './dom.js';   // h：建出来的 <link> 算"我们自己的"节点（page-guard.js 撤销直通脚本时不清它）
 import { confirmBox } from './dialog.js';   // 只依赖 dom.js，没有循环
+import { store } from '../store.js';
+import { isImportedThemeId, themeKey, THEME_KEY_PREFIX, normalizeThemeRecord, resolveThemeText, liteThemeText, themeSwatch } from '../theme-pack.js';
+import { dataUrlToBlob } from '../bytes.js';
+// 主题文件的导出 / 导入 / 删除（界面）在 ./theme-pack-ui.js：用到时才动态加载（它要导入手机存储、状态这些大模块，本模块启动时用不着，也不想多一条循环依赖）
+const packUi = () => import('./theme-pack-ui.js');
+const exportThemeFile = id => packUi().then(m => m.exportThemeFile(id));
+const importThemeFile = f => packUi().then(m => m.importThemeFile(f));
+const deleteImportedTheme = id => packUi().then(m => m.deleteImportedTheme(id));
 
 const readStored = () => { try { return localStorage.getItem(THEME_STORAGE_KEY); } catch { return null; } };
-const writeStored = id => { try { if (id === DEFAULT_THEME) localStorage.removeItem(THEME_STORAGE_KEY); else localStorage.setItem(THEME_STORAGE_KEY, id); } catch { /* 记不住就算了 */ } };
+const writeStored = id => {
+    try { if (id === DEFAULT_THEME) localStorage.removeItem(THEME_STORAGE_KEY); else localStorage.setItem(THEME_STORAGE_KEY, id); } catch { /* 记不住就算了 */ }
+    // 当前主题不是导入的：首绘缓存没用了（index.html 只在当前主题是 u- 开头时读它）
+    if (!isImportedThemeId(id)) clearThemeCache();
+};
+
+// ───────────── 导入的主题（2026-12-17，src/theme-pack.js；契约 src/types.js「补记：主题文件（导出 / 导入）」）─────────────
+// 存在 IndexedDB（theme:<id>，id 一律 u- 开头）。挂到页面上的是一个 <style id="theme-sheet" data-theme-id="u-…">（没有文件地址，所以不是 <link>），
+// 位置和自带主题的 <link> 一样（phone.css 之后、#custom-style 之前），内容是 resolveThemeText 拼好的整段：@layer juttu-theme { … } + 层外。
+// 首绘不闪：IndexedDB 是异步的，等它读完再挂就晚了一帧。所以当前主题是导入的时，把那整段的副本放进 localStorage（THEME_CACHE_KEY），
+//   index.html 的内联脚本在画第一帧之前读它、建好 <style>；启动后这里从存储读真的那份，不一样（被覆盖导入过 / 缓存是精简版）就换上并重写缓存。
+//   整段超过 CACHE_MAX 字（图多的主题）时缓存精简版（图换成透明图），图晚一步出来；localStorage 写不进去就不缓存（退回晚一步应用）。
+// 当前主题是导入的、但存储里没有这套了（被删 / 换了浏览器 / 清了数据）：回到默认主题，记住的选择也改回默认。
+// 登记信息（名字、桌面模式、装饰图、预览色）在 src/themes.js 的导入主题登记里；样式文字只留当前那套的（resolved）。
+// 50 万字：localStorage 配额是整个站点共用的（几 MB），而且内联脚本在第一帧前要同步解析它；再大就存精简版（复核建议从 200 万降下来）
+const CACHE_MAX = 500_000;
+let resolved = null;   // {id, text}：当前（或刚挂上的）导入主题拼好的整段样式
+const blobUrls = new Map();   // 装饰图的 data URL → blob: 地址（写进 <html> 行内变量的是短的 blob 地址，不是几百 KB 的 data URL）
+
+// 缓存里另带 name 和 desk：启动时登记信息要等 IndexedDB 读完，这之前桌面（desk.js 按 themeDesk 画连包 / 全息面板）就已经画了，
+// 而 data-theme 之后不再变、桌面不会重画——所以 initTheme 先用缓存里的这两项临时登记一下，让第一次画桌面就答对（复核发现的）
+function writeThemeCache(id, text) {
+    const t = findTheme(id);
+    const meta = { id, name: t?.name ?? '', ...(t?.desk ? { desk: t.desk } : {}) };
+    try {
+        if (text.length <= CACHE_MAX) {
+            try { localStorage.setItem(THEME_CACHE_KEY, JSON.stringify({ ...meta, css: text })); return; } catch { /* 放不下：退到精简版 */ }
+        }
+        localStorage.setItem(THEME_CACHE_KEY, JSON.stringify({ ...meta, css: liteThemeText(text), lite: true }));
+    } catch { clearThemeCache(); }
+}
+/** 启动时：当前主题是导入的、缓存里正好是它 → 先按缓存里的名字和桌面模式临时登记（读完存储后被真的登记信息换掉；存储里没有就撤掉） */
+function adoptCachedInfo(id) {
+    try {
+        const c = JSON.parse(localStorage.getItem(THEME_CACHE_KEY) || 'null');
+        if (!c || c.id !== id) return;
+        putImportedTheme({ id, name: typeof c.name === 'string' ? c.name.slice(0, 40) : '', imported: true, ...(['joined', 'panels'].includes(c.desk) ? { desk: c.desk } : {}) });
+    } catch { /* 缓存坏了就算了：等存储读完 */ }
+}
+// 在本模块求值时就做（不等 initTheme）：app.js 里 initPhone（画桌面）排在 initTheme 前面，到 initTheme 再登记就晚了（实测桌面画成了 plain）。
+// 只用到本文件和 src/themes.js（数据模块）的东西，不调兄弟 ui 模块，顶层执行没问题
+{ const s = readStored(); if (isImportedThemeId(s)) adoptCachedInfo(s); }
+function clearThemeCache() { try { localStorage.removeItem(THEME_CACHE_KEY); } catch { /* 没有就算了 */ } }
+
+/** 存储里的一条记录 → 登记信息（不带样式文字；装饰图只留清单里用到的那几张的 data URL，挑图时转成 blob 地址） */
+function infoOf(rec) {
+    const info = { id: rec.id, name: rec.name, imported: true, swatch: themeSwatch(rec.css) };
+    if (rec.desk) info.desk = rec.desk;
+    if (rec.decoPick) {
+        info.decoPick = rec.decoPick;
+        info.decoData = Object.fromEntries(rec.decoPick.images.map(p => [p.src.slice(4), rec.images[p.src.slice(4)]]));
+    }
+    return info;
+}
+
+/** 从存储重读所有导入的主题，重新登记、重画列表（启动时、导入 / 删除 / 恢复备份之后调）。读不了就保持原样 */
+export async function reloadImportedThemes() {
+    try {
+        const keys = await store.keys(THEME_KEY_PREFIX);
+        const vals = keys.length ? await store.getMany(keys) : [];
+        const recs = vals.map(normalizeThemeRecord).filter(Boolean).sort((a, b) => String(a.importedAt).localeCompare(String(b.importedAt)));
+        setImportedThemes(recs.map(infoOf));
+    } catch (e) { console.warn('导入的主题没读出来', e?.message ?? e); }
+    fillThemeSelect();
+}
+
+/** 刚写进存储的一套（导入 / 覆盖）：登记上；正好是当前主题就重新挂一遍样式（覆盖导入时） */
+export async function adoptImportedTheme(rec) {
+    putImportedTheme(infoOf(rec));
+    if (resolved?.id === rec.id) resolved = null;
+    if (currentTheme() === rec.id) await applyTheme(rec.id);
+    fillThemeSelect();
+}
+
+/** 一套导入的主题被删了：撤登记；缓存是它的就清掉（当前主题的切换由调用方先做） */
+export function forgetImportedTheme(id) {
+    dropImportedTheme(id);
+    if (resolved?.id === id) resolved = null;
+    try { if (JSON.parse(localStorage.getItem(THEME_CACHE_KEY) || 'null')?.id === id) clearThemeCache(); } catch { clearThemeCache(); }
+    fillThemeSelect();
+}
+
+const isImportedSheet = (el, id) => !!el && el.tagName === 'STYLE' && el.getAttribute('data-theme-id') === id;
+
+/**
+ * 换到一套导入的主题（switchSheet 的导入分支）。样式已经挂好（同一套、不是精简版、内容一样）时同步完成；否则从存储读出来、拼好、挂上。
+ * 建 <style> 是同步的（不用等加载），所以"挂新样式 + 换属性 + 摘旧的"在同一个任务里，不会有新旧混着的一帧。
+ */
+async function switchImported(id, my, { setAttr, quiet }) {
+    cancelLoading();
+    const ready = cur => isImportedSheet(cur, id) && !cur.hasAttribute('data-theme-lite') && resolved?.id === id && cur.textContent === resolved.text;
+    if (ready(sheetLink())) { if (setAttr) setThemeAttr(id); return true; }
+    let text = resolved?.id === id ? resolved.text : null;
+    if (text === null) {
+        let rec, readFailed = false;
+        try { rec = await store.get(themeKey(id)); } catch (e) { readFailed = true; console.warn('主题没读出来', e?.message ?? e); }
+        if (my !== sheetSeq) return false;   // 已经有更新的一次切换
+        const r = normalizeThemeRecord(rec);
+        if (!r) {
+            // 存储里没有这套了（或者坏了）：回到默认的样子。确定是"没有"（不是读出错）才把记住的选择也改回默认
+            if (!readFailed) {
+                dropImportedTheme(id);
+                if (readStored() === id) writeStored(DEFAULT_THEME);
+            }
+            const root = document.documentElement;
+            if (root.getAttribute('data-theme') === id) { sheetLink()?.remove(); setThemeAttr(DEFAULT_THEME); }
+            if (!quiet) toast('这套主题找不到了，没有换', 'error');
+            fillThemeSelect();
+            return false;
+        }
+        putImportedTheme(infoOf(r));
+        text = resolveThemeText(r);
+        resolved = { id, text };
+    }
+    const cur = sheetLink();
+    if (ready(cur)) { if (setAttr) setThemeAttr(id); return true; }
+    const el = h('style', { 'data-theme-id': id });
+    el.textContent = text;
+    const after = cur ?? phoneCssLink();
+    if (after?.parentNode) after.after(el); else document.head.append(el);
+    if (setAttr) setThemeAttr(id);
+    cur?.remove();
+    el.id = THEME_SHEET_ID;
+    if (readStored() === id) writeThemeCache(id, text);   // 启动时（缓存是旧的 / 精简版）顺手更新；用户刚选的由 chooseTheme 记下后写
+    return true;
+}
 
 // ───────────── 主题样式文件（2026-12-16 起每套非默认主题一个 themes/<id>/theme.css） ─────────────
 // 页面上最多一个 <link id="theme-sheet">（打开页面时由 index.html 的内联脚本写出，之后归这里管）。换主题的顺序：
@@ -64,6 +200,7 @@ function setThemeAttr(id) {
  */
 function switchSheet(id, { setAttr, quiet = false }) {
     const my = ++sheetSeq;
+    if (isImportedThemeId(id)) return (settled = switchImported(id, my, { setAttr, quiet }));
     const href = themeSheet(id);
     const cur = sheetLink();
     if (!href) {   // 默认主题（或不认识的 id）：不挂文件
@@ -83,7 +220,7 @@ function switchSheet(id, { setAttr, quiet = false }) {
             // 加载失败：原主题不变。启动时（属性已经是它、而它的文件没取到）退回默认的样子（不改存着的选择，下次打开再试）
             const root = document.documentElement;
             if (root.getAttribute('data-theme') === id && !sheetReady(sheetLink())) { sheetLink()?.remove(); setThemeAttr(DEFAULT_THEME); }
-            if (!quiet) toast(`「${THEMES.find(t => t.id === id)?.name ?? id}」的样式没取到（网络不通？），主题没有换`, 'error');
+            if (!quiet) toast(`「${findTheme(id)?.name ?? id}」的样式没取到（网络不通？），主题没有换`, 'error');
             return false;
         }
         if (setAttr) setThemeAttr(id);
@@ -127,8 +264,9 @@ function fillTiles(cur) {
     if (!box) return;
     // 2026-12-16：改成一套主题一行（和下面锁屏 / 桌面图片同一个版式 .st-seg）：左预览，右名字 + 按钮「删除」「应用」（顺序同壁纸行的「恢复默认」「更换」）。
     // 「删除」= 从这个列表里藏起来（自带主题不删文件），藏了的 id 记在 localStorage THEME_HIDDEN_KEY；当前在用的那套永远显示；默认没有删除。
+    // 2026-12-17：导入的主题排在自带的后面，样子一样；它们没有预览截图（画几个主色 + 名字首字），右边「删除」是真的删，另外每套（默认除外）多一个「导出」
     const hidden = readHidden();
-    const shown = THEMES.filter(t => t.id === cur || !hidden.includes(t.id));
+    const shown = allThemes().filter(t => t.id === cur || t.imported || !hidden.includes(t.id));
     const rows = shown.map(t => {
         const row = document.createElement('section');
         row.className = 'st-seg st-theme-row';
@@ -138,22 +276,25 @@ function fillTiles(cur) {
         if (t.id === cur) row.dataset.on = '1';
         const b = document.createElement('div');   // 预览框（下面按原来 button 的写法填）
         b.className = 'st-theme-prev';
-        const pic = document.createElement('picture');
-        pic.className = 'st-tile-pic';
-        if (SAFE_ID.test(t.id)) {
-            const dark = document.createElement('source');
-            dark.media = '(prefers-color-scheme: dark)';
-            dark.srcset = `themes/previews/${t.id}-dark.webp`;
-            const img = document.createElement('img');
-            img.src = `themes/previews/${t.id}-light.webp`;
-            img.alt = '';
-            img.loading = 'lazy';
-            img.decoding = 'async';
-            img.draggable = false;
-            img.addEventListener('error', () => { b.hidden = true; });
-            pic.append(dark, img);
-        } else b.hidden = true;
-        b.append(pic);
+        if (t.imported) b.append(swatchOf(t));   // 导入的没有截图：几个主色 + 名字首字
+        else {
+            const pic = document.createElement('picture');
+            pic.className = 'st-tile-pic';
+            if (SAFE_ID.test(t.id)) {
+                const dark = document.createElement('source');
+                dark.media = '(prefers-color-scheme: dark)';
+                dark.srcset = `themes/previews/${t.id}-dark.webp`;
+                const img = document.createElement('img');
+                img.src = `themes/previews/${t.id}-light.webp`;
+                img.alt = '';
+                img.loading = 'lazy';
+                img.decoding = 'async';
+                img.draggable = false;
+                img.addEventListener('error', () => { b.hidden = true; });
+                pic.append(dark, img);
+            } else b.hidden = true;
+            b.append(pic);
+        }
         const name = document.createElement('div');
         name.className = 'st-seg-name st-tile-name';
         name.textContent = TILE_NAMES[t.id] ?? t.name;
@@ -167,15 +308,23 @@ function fillTiles(cur) {
         };
         const btns = document.createElement('div');
         btns.className = 'st-seg-btns';
-        // 右边只有「删除」；默认主题的删除位留空，保持各行对齐
-        let del = null;
-        if (t.id === DEFAULT_THEME) { del = document.createElement('span'); del.className = 'st-seg-gap'; }
+        // 右边「删除」「导出」（2026-12-17 加了导出；顺序照壁纸行的「恢复默认」「更换」）；默认主题两个都没有，留一个空位保持各行对齐。
+        // 「删除」：自带的 = 藏起来；导入的 = 真的删掉（存储里那条记录）
+        const out = [];
+        if (t.id === DEFAULT_THEME) { const gap = document.createElement('span'); gap.className = 'st-seg-gap'; out.push(gap); }
         else {
-            del = mkBtn('theme-del', '删除');
+            const del = mkBtn('theme-del', '删除');
             del.addEventListener('click', async () => {
+                if (t.imported) { await deleteImportedTheme(t.id); return; }
                 const ok = await confirmBox(`把「${TILE_NAMES[t.id] ?? t.name}」从列表里藏起来？以后可以在最下面"恢复自带主题"找回来。`, { title: '删除主题', ok: '藏起来', danger: false });
                 if (ok) await hideTheme(t.id);
             });
+            const exp = mkBtn('theme-export', '导出');
+            exp.addEventListener('click', async () => {
+                exp.disabled = true;
+                try { await exportThemeFile(t.id); } finally { exp.disabled = false; }
+            });
+            out.push(del, exp);
         }
         // 点这一块（预览 + 名字）就切到这套；当前那套用边框高亮（行上 data-on / aria-current），点了不动。「删除」在块外，不会连带切换
         const pick = document.createElement('div');
@@ -194,20 +343,49 @@ function fillTiles(cur) {
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); }
         });
         pick.append(b, head);
-        btns.append(del);
+        btns.append(...out);
         row.append(pick, btns);
         return row;
     });
+    // 列表最下面：「导入主题」（选 .juttu-theme.json 文件），藏过自带主题时旁边再加「恢复自带主题」
+    const foot = document.createElement('div');
+    foot.className = 'st-theme-foot';
+    const imp = document.createElement('button');
+    imp.type = 'button'; imp.className = 'btn'; imp.dataset.fk = 'theme-import'; imp.textContent = '导入主题';
+    const file = document.createElement('input');
+    file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true; file.dataset.fk = 'theme-file';
+    file.addEventListener('change', () => {
+        const f = file.files?.[0];
+        file.value = '';   // 清空：下次选同一个文件也会触发 change
+        if (f) importThemeFile(f);
+    });
+    imp.addEventListener('click', () => file.click());
+    foot.append(imp, file);
     if (hidden.length) {
         const re = document.createElement('button');
         re.type = 'button'; re.className = 'linkbtn'; re.dataset.fk = 'theme-restore'; re.textContent = '恢复自带主题';
         re.addEventListener('click', () => { writeHidden([]); fillThemeSelect(); });
-        const foot = document.createElement('div');
-        foot.className = 'st-theme-foot';
         foot.append(re);
-        rows.push(foot);
     }
+    rows.push(foot);
     box.replaceChildren(...rows);
+}
+
+/** 导入主题的预览块：上面是页面底色 + 名字首字（字用文字色），下面一条是面板色和强调色；样式里取不到颜色就用当前界面的面板色 */
+function swatchOf(t) {
+    const ok = c => { try { return typeof CSS !== 'undefined' && CSS.supports('color', c); } catch { return false; } };
+    const [bg, panel, accent, text] = (t.swatch ?? []).map(c => (ok(c) ? c : null));
+    const box = document.createElement('div');
+    box.className = 'st-tile-swatch';
+    if (bg) box.style.background = bg;
+    const letter = document.createElement('b');
+    letter.textContent = [...String(t.name ?? '').trim()][0] ?? '?';
+    if (text) letter.style.color = text;
+    const band = document.createElement('span');
+    band.className = 'st-tile-band';
+    for (const c of [panel, accent].filter(Boolean)) { const i = document.createElement('i'); i.style.background = c; band.append(i); }
+    box.append(letter, band);
+    return box;
 }
 
 // ── 隐藏名单：这台设备的界面偏好（localStorage THEME_HIDDEN_KEY，JSON 数组；空 = 不存键；读入时清洗，坏数据当没有）
@@ -225,7 +403,7 @@ async function hideTheme(id) {
 }
 const SAFE_ID = /^[a-z0-9_-]+$/i;
 function fillOne(sel, cur) {
-    sel.replaceChildren(...THEMES.map(t => {
+    sel.replaceChildren(...allThemes().map(t => {
         const o = document.createElement('option');
         o.value = t.id; o.textContent = t.name; o.selected = t.id === cur;
         return o;
@@ -272,8 +450,10 @@ const setVar = (root, name, value) => { if (value == null) root.style.removeProp
 export function pickThemeDecos(random = Math.random, dark = isDark(), themeId = currentTheme()) {
     const root = document.documentElement;
     const mode = dark ? 'dark' : 'light';
-    const t = THEMES.find(x => x.id === themeId);
-    const all = (t?.decoPick?.images || []).filter(p => p && typeof p.src === 'string' && SAFE_PATH.test(p.src) && FITS.includes(p.fit));
+    const t = findTheme(themeId);
+    // 自带主题的 src 是相对页面的路径；导入的主题是 img:<名字>（图在登记信息的 decoData 里，挑中了转成 blob 地址）
+    const srcOk = p => (t?.imported ? /^img:[A-Za-z0-9_.-]+$/.test(p.src) && typeof t.decoData?.[p.src.slice(4)] === 'string' : SAFE_PATH.test(p.src));
+    const all = (t?.decoPick?.images || []).filter(p => p && typeof p.src === 'string' && srcOk(p) && FITS.includes(p.fit));
     const list = decoCandidates(all, mode);
     if (!list.length) {
         setVar(root, DECO_VAR, null);
@@ -287,7 +467,18 @@ export function pickThemeDecos(random = Math.random, dark = isDark(), themeId = 
         picked.set(key, pick);
     }
     let href = pick.src;
-    try { href = new URL(pick.src, document.baseURI).href; } catch { /* 解析不了就照写相对路径 */ }
+    if (t.imported) {
+        const data = t.decoData[pick.src.slice(4)];
+        href = blobUrls.get(data);
+        if (!href) {
+            const blob = dataUrlToBlob(data);
+            href = blob ? URL.createObjectURL(blob) : '';
+            if (href) blobUrls.set(data, href);
+        }
+        if (!href) { setVar(root, DECO_VAR, null); for (const a of DECO_ATTRS) setAttr(root, a, null); return; }
+    } else {
+        try { href = new URL(pick.src, document.baseURI).href; } catch { /* 解析不了就照写相对路径 */ }
+    }
     setVar(root, DECO_VAR, `url("${href}")`);
     setAttr(root, DECO_FIT_ATTR, pick.fit);
     setAttr(root, DECO_POS_ATTR, POSES.includes(pick.pos) ? pick.pos : null);   // 'left' 也照写（和以前一样）；样式表只认 right
@@ -308,8 +499,13 @@ function watchThemeAttr() {
 /** 样式文件跟上 <html data-theme>（属性被别处直接改了时）。applyTheme 自己设属性的那一刻文件已经挂好，这里什么都不做 */
 function followThemeAttr() {
     const id = document.documentElement.getAttribute('data-theme') ?? DEFAULT_THEME;
-    const want = themeSheet(id);
     const cur = sheetLink();
+    if (isImportedThemeId(id)) {   // 导入的主题：挂着的就是它的 <style> 就不动，否则读存储挂上（读不到 = 回默认）
+        if (isImportedSheet(cur, id)) return;
+        switchSheet(id, { setAttr: false, quiet: true });
+        return;
+    }
+    const want = themeSheet(id);
     if (want && loading?.link.getAttribute('href') === want) return;   // 正在加载的就是它
     if (!want ? !cur : (cur?.getAttribute('href') === want && sheetReady(cur))) return;
     switchSheet(id, { setAttr: false, quiet: true });
@@ -319,20 +515,26 @@ export function initTheme() {
     watchDecoMode();
     watchThemeAttr();
     const stored = readStored();
-    const id = themeOrDefault(stored);
+    // 导入的主题（u- 开头）这时还没登记（登记信息在 IndexedDB 里），不能按清单校验：直接走导入分支——它读存储，有就挂上（首绘缓存挂过的换成真的），没有就回默认
+    const id = isImportedThemeId(stored) ? stored : themeOrDefault(stored);
     // 内联脚本已经设过属性、挂过样式文件；这里再按清单校验一遍（清单里没有的 id 在这里被去掉、link 摘掉）；顺带抽当前主题的装饰图。
     // 文件已经加载好（正常情况）时是同步完成的；启动时文件没取到（离线又没缓存）就再取一次，还不行就先用默认的样子（不提示，不改存着的选择）
     switchSheet(id, { setAttr: true, quiet: true });
+    if (!isImportedThemeId(stored)) clearThemeCache();   // 不是导入的主题就用不着首绘缓存（以前留下的清掉）
     fillThemeSelect();
+    reloadImportedThemes();   // 导入的主题列表（异步；读完再画一次列表）
     const sel = document.querySelector('#theme-select');
     sel?.addEventListener('change', () => chooseTheme(sel.value));
     watchTopbarTint();
 }
 
-/** 用户选了一个主题：生效、记住、让别的下拉框跟着变 */
-async function chooseTheme(value) {
+/** 用户选了一个主题：生效、记住、让别的下拉框跟着变（主题文件的界面 theme-pack-ui.js 删当前主题前也用它切回默认） */
+export async function chooseTheme(value) {
     const next = themeOrDefault(value);
     const ok = await applyTheme(next);   // 要等样式文件加载好才真的换；失败（已提示）/ 被之后的一次切换顶掉 = false，不记
-    if (ok) writeStored(next);
+    if (ok) {
+        writeStored(next);
+        if (isImportedThemeId(next) && resolved?.id === next) writeThemeCache(next, resolved.text);   // 下次打开首屏就是它
+    }
     fillThemeSelect();
 }

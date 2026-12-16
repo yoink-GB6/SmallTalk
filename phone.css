@@ -377,6 +377,13 @@
 .st-theme-row[data-on="1"] .st-theme-prev { border-color: var(--accent); }
 .st-seg-gap { flex: none; }
 .st-theme-foot { padding: 10px 0 2px; border-top: 1px solid var(--line); text-align: center; font-size: var(--font-size-md); }
+/* 主题文件（2026-12-17，src/ui/theme-pack-ui.js）：列表底下「导入主题」按钮和「恢复自带主题」链接排一行；
+   导入的主题没有截图，预览框里画几个主色（上面页面底色 + 名字首字，下面一条面板色和强调色；颜色由 theme.js 写在行内，取不到时用这里的底） */
+.st-theme-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 16px; }
+.ph-settings .st-tile-swatch { position: relative; display: flex; flex-direction: column; width: 100%; aspect-ratio: 140 / 287; background: var(--panel); }
+.ph-settings .st-tile-swatch > b { flex: 1 1 auto; display: grid; place-items: center; font-size: 30px; line-height: 1; color: var(--text); }
+.ph-settings .st-tile-band { flex: none; display: flex; height: 26%; }
+.ph-settings .st-tile-band > i { flex: 1 1 0; }
 .st-segs { display: flex; flex-direction: column; margin-top: 4px; }
 .st-seg { display: flex; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
 .st-seg-side { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; }

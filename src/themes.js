@@ -6,7 +6,7 @@
 // 'default' 是「现在的样子」：<html> 上不设 data-theme、不挂样式文件，直接用 style.css / phone.css 里 :root 的值，浅色 / 深色跟随系统。
 //
 // 加一个新主题要改两处（别的地方都不用动）：
-//   1. 这里加一项 { id, name }（桌面要连包 / 全息面板的再写 desk 字段、角落要装饰图的写 decoPick，见下面 ThemeInfo）；id 只用小写字母、数字、_ -；
+//   1. 这里加一项 { id, name }（桌面要连包 / 全息面板的再写 desk 字段、角落要装饰图的写 decoPick，见下面 ThemeInfo）；id 只用小写字母、数字、_ -，不许以 u- 开头（那是导入的主题用的）；
 //   2. 新建 themes/<id>/theme.css（照现有四套的样子写，图放同一个目录；themes/ 整个目录已在打包和离线缓存的白名单里）。
 //
 // 选了哪个存在 localStorage['smalltalk.theme']（「这台设备的界面偏好」，不进 IndexedDB、不进整体备份，登记见 data-inventory.js 末尾）。
@@ -103,9 +103,30 @@ export const DECO_ATTRS = [DECO_FIT_ATTR, DECO_POS_ATTR, DECO_RAW_ATTR];
 
 export const DEFAULT_THEME = 'default';
 export const THEME_STORAGE_KEY = 'smalltalk.theme';
+/**
+ * 当前主题是导入的时，它挂到页面上的整段样式文字的副本（localStorage，JSON {id, name, desk?, css, lite?}）：index.html 的内联脚本在画第一帧之前读它、
+ * 建 <style id="theme-sheet">，首屏就是对的主题（IndexedDB 是异步的，等它就晚了）。整段太大时存精简版（lite：图换成透明图，颜色字体形状照样对，图晚一步）。
+ * 只是缓存：当前主题不是导入的就删掉；theme.js 启动后从存储读到真的那份，不一样就换上并重写缓存。读写在 src/ui/theme.js。
+ */
+export const THEME_CACHE_KEY = 'smalltalk.themeCache';
 
-/** id 在清单里就原样返回，否则当默认 */
-export const themeOrDefault = id => (THEMES.some(t => t.id === id) ? id : DEFAULT_THEME);
+// ── 导入的主题（2026-12-17，src/theme-pack.js、src/types.js「补记：主题文件（导出 / 导入）」）──
+// 用户从 .juttu-theme.json 导入的主题存在 IndexedDB（theme:<id>，id 一律 u- 开头——所以上面 THEMES 里自带主题的 id 不许以 u- 开头）。
+// 这里只放它们的登记信息（和 ThemeInfo 同形，多 imported: true、swatch: 预览用的几个主色），由 src/ui/theme.js 从存储读出来后登记；
+// 样式文字和图不放这里（大），挂样式时 theme.js 现读。下面几个按 id 查的函数都把它们算进去。
+/** @type {Array<ThemeInfo & {imported: true, swatch?: string[]}>} */
+let importedThemes = [];
+/** 换掉整份导入主题的登记（theme.js 读完存储后调） */
+export function setImportedThemes(list) { importedThemes = Array.isArray(list) ? list.filter(t => t && typeof t.id === 'string' && t.id.startsWith('u-')) : []; }
+/** 登记 / 换掉一套导入的主题 */
+export function putImportedTheme(info) { if (info?.id?.startsWith('u-')) importedThemes = [...importedThemes.filter(t => t.id !== info.id), info]; }
+export function dropImportedTheme(id) { importedThemes = importedThemes.filter(t => t.id !== id); }
+/** 自带 + 导入的（自带在前，导入的按登记的先后） */
+export const allThemes = () => [...THEMES, ...importedThemes];
+export const findTheme = id => allThemes().find(t => t.id === id);
+
+/** id 在清单里（自带或已登记的导入主题）就原样返回，否则当默认 */
+export const themeOrDefault = id => (allThemes().some(t => t.id === id) ? id : DEFAULT_THEME);
 
 /** 页面上挂当前主题样式文件的那个 <link> 的 id（index.html 的内联脚本写死了同一个名字） */
 export const THEME_SHEET_ID = 'theme-sheet';
@@ -130,4 +151,4 @@ export function cleanHiddenThemes(raw, themes = THEMES) {
 }
 
 /** 这个主题的桌面布局模式：'plain' | 'joined' | 'panels'；id 不在清单里 / 没写 desk = 'plain' */
-export const themeDesk = id => THEMES.find(t => t.id === id)?.desk ?? 'plain';
+export const themeDesk = id => findTheme(id)?.desk ?? 'plain';

@@ -3949,3 +3949,50 @@ export {};
 //     · 没开过匿名的会话：请求和改动前逐字节一样（anonRule 不给、消息上没有 anon、没有 anonEvent 行）。
 //   已知没管：请求发出时开着匿名、回复写回时已经结束（或反过来）的那一批，按写回那一刻算（没盖 / 盖了代号）；匿名期间的入群 / 出群通知条仍写真名；
 //     模型偶尔写真名开头时按真名认（照样归到那个成员，显示仍是代号）。
+
+// ───────────────────────────── 补记：主题文件（导出 / 导入，2026-12-17） ─────────────────────────────
+// 纯逻辑 src/theme-pack.js；界面 src/ui/theme-pack-ui.js（样式页每行「导出」、列表下面「导入主题」、导入的主题的「删除」）；挂样式 / 登记 / 首绘缓存 src/ui/theme.js。
+//
+// 主题文件（.juttu-theme.json，一个主题一个文件；不带任何脚本，别的字段一律忽略）：
+//   { format: 'smalltalk-theme', version: 1, exportedAt?: ISO,
+//     id: string,                 // 文件里的 id（自带主题导出 = 它的 id；导入过的主题导出 = 记录 id 去掉 u-）。样式里的选择器前缀 :root[data-theme="<id>"] 用的就是它
+//     name: string,               // ≤ 40 字，压成一行
+//     desk?: 'joined' | 'panels', // 同 ThemeInfo.desk（'plain' 不写）
+//     decoPick?: { images: [{ src: 'img:<名字>', fit: 'corner' | 'width', mode?: 'light' | 'dark', pos?: 'left' | 'right', raw?: true }] },   // 同 ThemeInfo.decoPick，图换成表里的名字
+//     css: string,                // 进 @layer juttu-theme 的部分（不带 @layer 外壳）
+//     cssOuter?: string,          // 层外的部分（带 !important 的声明；见「补记：样式的三层」——进了层的 !important 会压过卡的 !important）
+//     images: { [名字]: 'data:<image/png|jpeg|gif|webp|avif|svg+xml 或 font/woff2|woff|ttf|otf>;base64,…' } }
+//   样式里引用图写 url("img:<名字>")；名字只用 [A-Za-z0-9_.-]，≤ 80 字。没被样式和装饰图用到的图导入时丢掉。
+//   上限（theme-pack.js LIMITS）：整个文件 20 MB；css、cssOuter 各 300 万字；图 64 张；装饰图 32 项。超了整个拒绝并说原因。
+//   自带主题导出：取 themes/<id>/theme.css，顶层 @layer juttu-theme { … } 里面 = css、其余（开头说明注释 + 层外一节）= cssOuter；
+//     样式里和 decoPick 里的本站图读进来内嵌（"themes/" 开头的按页面地址解析，其余按样式文件地址解析——同主题文件开头写的规矩）。
+//
+// 清洗（导入时、读档时、从备份恢复时都过一遍；cleanThemeData）：
+//   · @import 整条去掉；url() 只留 data:、#片段、表里有的 img:<名字>，其余（外链、相对路径）换成 none；image-set() / src() 里直接写的字符串地址同样处理（换成 "data:,"）。
+//     判断前先按 CSS 规则解转义。数字 / #名字的切法和浏览器一致（"1.url(" 是 url 函数）。
+//     样式里（两段合起来）用了 image-set() / -webkit-image-set() / src() 时，任何位置像外部地址的字符串（含 ://、// 开头、「协议:」开头，data: 除外）都清成 ""——
+//     这几个函数能吃 var()，地址可以先放进变量或 var() 的兜底值里。
+//   · 注释、引号必须闭合，{ } ( ) [ ] 必须配对：挂页面时外面要套 @layer juttu-theme { … }，多一个 } 或少一个 ) 会让后面的规则跑出层。不合格 = 整个文件拒绝。
+//   · 导入的文字只当样式：挂页面用 <style>.textContent，Clippings 原貌用 CSSStyleSheet.replaceSync；从不执行、不拼 HTML。
+//
+// 存储：IndexedDB 键 theme:<id>，值 ThemeRecord（data-inventory.js STORE_KEYS.theme，内容类）：
+//   { v: 1, id: 'u-…', name, desk?, decoPick?, css, cssOuter?, images, importedAt: ISO }
+//   id = 'u-' + 文件 id 清洗（小写、只留 [a-z0-9_-]、≤ 28 字，空 = theme）；自带主题的 id 不许以 u- 开头（所以永远撞不上；index.html 也靠这个前缀认"导入的"）。
+//   样式里的前缀在导入时从文件 id 改成新 id（rewriteThemeId：只改值正好是旧 id 的 [data-theme=…]）。同 id 已有：名字也相同 → 页内弹框（fk st-confirm）：覆盖（st-ok）/ 另存一套（st-no，u-…-2）/ 取消；
+//   名字不同 → 不问，直接另存一套（中文名的 id 都清洗成 u-theme，默认覆盖容易盖掉另一套）。
+//   读档容错 normalizeThemeRecord：形状不对 / id 不是 u- 开头 = 当没有。没导入过主题的人没有这种键，存储形状不变。
+//   整体备份：顶层 themes: ThemeRecord[]（没有就没有这个字段）；恢复 planThemeImport 按 id 取并集（本机已有的 id 跳过、本机那套不改），和别的新记录同一个事务。
+//   镜像：主题/<主题名>.json（整条记录）。
+//
+// 运行时：
+//   · 登记：src/themes.js 的导入主题登记（allThemes / findTheme / themeOrDefault / themeDesk 都算进去），信息 = {id, name, imported: true, desk?, decoPick?, decoData（装饰图的 data URL）, swatch（预览色）}；
+//     启动时 theme.js reloadImportedThemes 读所有 theme:* 登记，导入 / 删除 / 恢复备份后再读。
+//   · 挂样式：<style id="theme-sheet" data-theme-id="u-…">，位置同自带主题的 <link>（phone.css 之后、#custom-style 之前），内容 = resolveThemeText：
+//     "@layer juttu-theme {\n" + css + "\n}\n" + cssOuter，img:<名字> 换成 data URL。同一时间文档里最多一个 #theme-sheet（<link> 或 <style>）。
+//   · 装饰图：挑中的那张转成 blob: 地址写进 <html> 的 --deco-pick（不把几百 KB 的 data URL 写进行内样式）。
+//   · 当前选择仍是 localStorage smalltalk.theme（可以是 u-…）；存储里没有那套了（被删 / 换浏览器）→ 回默认主题并把选择改回默认（读出错时只回默认的样子、不改选择）。
+//   · 首绘缓存 localStorage smalltalk.themeCache = JSON {id, name, desk?, css, lite?}：当前主题是导入的时写（选它时、启动核对后），别的时候删。index.html 内联脚本在画第一帧前
+//     按 id 对得上就建 <style id="theme-sheet" data-theme-id data-theme-lite?>；theme.js 模块求值时按 name / desk 临时登记（桌面在 initTheme 之前就画了，要先答对 themeDesk）；
+//     整段 > 50 万字存精简版（lite：长的 data URL 换成 1×1 透明 GIF），启动后 theme.js 换成完整的。
+//   · Clippings 原貌：clip-look.js lookThemeSheet 认 <style>（没有 href，缓存按元素），同样逐条改写进 shadow。
+//   · 列表预览：导入的没有截图，画 swatch（样式里第一次出现的 --bg / --panel / --accent / --text 的直接颜色值）+ 名字首字。

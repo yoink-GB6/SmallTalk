@@ -32,6 +32,7 @@ import { CARDVARS_PREFIX, normalizeCardVars, unionCardVars } from './cardvars.js
 import { isPhoneBackupKey, phoneForBackup, countPhone, phoneSummaryBits, phoneAdded } from './phone-backup.js';
 import { cleanBackupImgSearch } from './phone-imgsearch.js';
 import { cleanBackupSelection } from './backup-selection.js';
+import { THEME_KEY_PREFIX } from './theme-pack.js';   // 导入的主题（theme:<id>，2026-12-17）：整条记录进备份顶层的 themes
 
 export const BACKUP_FORMAT = 'smalltalk-backup';
 export const BACKUP_VERSION = 1;
@@ -123,10 +124,13 @@ export function backupFileName(date, { hasKeys = false, encrypted = false, gzip 
  *          orphanChats：找不到所属卡的存档数（界面上本来就看不见，没导出）；legacyKeys：没导出的旧版本数据的键
  */
 export function buildBackup(entries, { now, stickers = true }) {
-    const cards = [], presets = [], chatsByCard = new Map(), legacyKeys = [], varsByCard = new Map(), phoneEntries = {};
+    const cards = [], presets = [], chatsByCard = new Map(), legacyKeys = [], varsByCard = new Map(), phoneEntries = {}, themes = [];
     let orphanChats = 0;
     for (const [key, value] of Object.entries(entries)) {
-        if (isPhoneBackupKey(key)) {
+        if (key.startsWith(THEME_KEY_PREFIX)) {
+            // 导入的主题：记录原样（样式 + 内嵌的图），键和记录 id 对不上的不要。恢复时按 id 取并集（theme-pack.js planThemeImport）
+            if (isObj(value) && THEME_KEY_PREFIX + value.id === key) themes.push(value);
+        } else if (isPhoneBackupKey(key)) {
             phoneEntries[key] = value;
         } else if (key.startsWith(CARDVARS_PREFIX)) {
             // 卡的运行时数据（脚本变量、角色卡变量）：挂在那张卡的那一项上（vars）。规范化后是空的不带；卡不在了的丢掉
@@ -162,6 +166,8 @@ export function buildBackup(entries, { now, stickers = true }) {
             presets: presets.sort(byTime),
             cards: cards.sort(byTime).map(card => ({ card, chats: (chatsByCard.get(card.id) ?? []).sort(byTime), ...(varsByCard.has(card.id) ? { vars: varsByCard.get(card.id) } : {}) })),
             ...(phone ? { phone } : {}),
+            // 没导入过主题 = 没有这个字段，备份和以前逐字相同
+            ...(themes.length ? { themes: themes.sort((a, b) => String(a.importedAt ?? '').localeCompare(String(b.importedAt ?? ''))) } : {}),
         },
         orphanChats, legacyKeys,
     };
@@ -1332,6 +1338,8 @@ const CONTENT_SUMMARY = [
     ['notesAdded', 'notesDup', '条便签', n => `${n} 条便签和这里已有的标题、内容都相同，跳过（保留了这里的完成状态）`],
     ['ideasAdded', 'ideasDup', '条 Ideas 里仅自己可见的条目', n => `${n} 条 Ideas 里仅自己可见的条目和这里已有的内容相同，跳过`],
     ['varsAdded', 'varsDup', '个全局变量', n => `${n} 个全局变量这里已经有了，保留了这里的值`],
+    // 导入的主题（2026-12-17）：ui/backup.js doImport 按 planThemeImport 的结果填这两个数
+    ['themesAdded', 'themesDup', '套主题', n => `${n} 套主题这里已经有了，保留了这里的`],
 ];
 
 /** 同名不同内容的世界书的提醒（整体备份恢复和酒馆 zip 导入的结果里都用这一句） */

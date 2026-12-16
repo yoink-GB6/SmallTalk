@@ -556,6 +556,15 @@ export const STORE_KEYS = {
         how: '派生数据：空闲时后台从卡头像生成（ui/card-thumbs.js），sig（头像指纹）和目录项对不上就算过期、列表先画占位（名字首字）并重新生成，所以换头像的所有入口都不用单独处理；'
             + '生成失败记 failed、不再试、列表一直画占位。不进备份 / 镜像 / 酒馆导出；删卡时一起删；「清空所有数据」时跟着删；不算「数据变了」',
     },
+    theme: {
+        key: 'theme:<id>', what: '用户导入的一套主题（2026-12-17，types.js「补记：主题文件（导出 / 导入）」）：ThemeRecord {v: 1, id: u-…, name, desk?, decoPick?, css, cssOuter?, images: {名字: data URL}, importedAt}。'
+            + '只有样式和图，没有脚本；没导入过主题的人没有这种键',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '样式页每行的「导出」（.juttu-theme.json，自带主题也能导出）/ 列表下面的「导入主题」（同 id 已有时问覆盖还是另存）',
+        how: '进整体备份顶层的 themes（整条记录原样，buildBackup；没有就没有这个字段，备份和以前逐字相同）。恢复（theme-pack.js planThemeImport）：按 id 取并集——本机已有这个 id 的跳过、本机那套不改，'
+            + '备份里新的原样加进来（空浏览器同样）；每条先过 normalizeThemeRecord（同导入的清洗：外链 url 去掉、括号要配对、只认已知字段），坏的跳过并计入跳过。'
+            + '和别的新记录同一个事务写、读回核对、出错一起撤。进镜像（主题/<主题名>.json，整条记录）。读档容错：坏记录当没有，当前主题指着它就回默认主题。'
+            + '用哪套主题仍是 localStorage smalltalk.theme（当前选择，不进备份）。不发给模型；前端卡和脚本读不到（不在 state 里）。「清空所有数据」整库清空时跟着没',
+    },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',
         kind: 'legacy', backup: 'no', restore: 'none', fresh: 'none', export: null,
@@ -589,8 +598,13 @@ export const LOCAL_STORAGE_PREFS = {
         where: 'src/ui/drawer.js', default: '展开',
     },
     'smalltalk.theme': {
-        what: '界面主题的 id（src/themes.js 清单里的一项；默认主题不存这个键）',
+        what: '界面主题的 id（src/themes.js 清单里的一项，或导入的主题 u-…（2026-12-17，那套不在了就回默认）；默认主题不存这个键）',
         where: 'src/ui/theme.js；index.html <head> 里有一小段内联脚本在样式表之前读它，首屏就是对的主题', default: 'default（跟随系统的默认样式）',
+    },
+    'smalltalk.themeCache': {
+        what: '当前主题是导入的（u- 开头）时，它挂到页面上的整段样式的副本：JSON {id, name, desk?, css, lite?}（2026-12-17）。index.html 的内联脚本在画第一帧前读它建 <style>，首屏不闪；'
+            + 'name / desk 给启动时临时登记用（桌面在登记信息从存储读出来之前就画了）；整段超过 50 万字时存精简版（lite：图换成透明图）。只是缓存：当前主题换成别的就删，启动后按存储里那套核对、不一样就重写。不进备份、不进镜像',
+        where: 'src/ui/theme.js（writeThemeCache / clearThemeCache）；键名 src/themes.js THEME_CACHE_KEY；index.html <head> 的内联脚本读', default: '没有（当前主题不是导入的）',
     },
     'smalltalk.themeHidden': {
         what: '样式页「删除」藏起来的自带主题 id 列表（JSON 数组；没藏就不存这个键）。只是这台设备的界面偏好：主题本身都还在，「恢复自带主题」清掉它。不进备份、不进镜像',

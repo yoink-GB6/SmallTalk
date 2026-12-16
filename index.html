@@ -104,8 +104,11 @@ addEventListener('unhandledrejection',function(e){
 <!-- 当前主题自己的样式（themes/<id>/theme.css，2026-12-16 起每套非默认主题一个文件）：排在 style.css、phone.css 之后、#custom-style 之前。
      上面那段内联脚本已经设好了 data-theme；这里用 document.write 写出一个解析器插入的 <link>，所以它和上面两张表一样阻塞首次绘制（不会先画默认主题再闪成目标主题）。
      不导入模块、不知道主题清单：只认 [a-z0-9_-]{1,32} 的 id，默认主题（没有 data-theme）不写。文件取不到（404 / 离线没缓存）时页面照常，
-     src/ui/theme.js 初始化时再按清单校验：不认识的 id 当默认、摘掉这个 link；之后换主题也是 theme.js 换这个 link（id 固定 theme-sheet，同一时间最多一个） -->
-<script>try{var t=document.documentElement.getAttribute('data-theme');if(t&&/^[a-z0-9_-]{1,32}$/.test(t))document.write('<link rel="stylesheet" id="theme-sheet" href="themes/'+t+'/theme.css">');}catch(e){}</script>
+     src/ui/theme.js 初始化时再按清单校验：不认识的 id 当默认、摘掉这个 link；之后换主题也是 theme.js 换这个 link（id 固定 theme-sheet，同一时间最多一个）。
+     导入的主题（id 以 u- 开头，2026-12-17）没有文件：样式在 IndexedDB 里，等它就晚了，所以从 localStorage['smalltalk.themeCache']（src/themes.js THEME_CACHE_KEY，
+     JSON {id, name, desk?, css, lite?}）取整段样式的副本，id 对得上就建一个 <style id="theme-sheet">（textContent 赋值，不拼 HTML），首屏就是它；没有缓存就先是默认的样子，
+     theme.js 读完存储再挂上（晚一步）。缓存是精简版（lite，图换成透明图）时打个记号，theme.js 换成完整的 -->
+<script>try{var t=document.documentElement.getAttribute('data-theme');if(t&&/^[a-z0-9_-]{1,32}$/.test(t)){if(t.indexOf('u-')===0){var c=JSON.parse(localStorage.getItem('smalltalk.themeCache')||'null');if(c&&c.id===t&&typeof c.css==='string'){var s=document.createElement('style');s.id='theme-sheet';s.setAttribute('data-theme-id',t);if(c.lite)s.setAttribute('data-theme-lite','1');s.textContent=c.css;document.head.appendChild(s);}}else document.write('<link rel="stylesheet" id="theme-sheet" href="themes/'+t+'/theme.css">');}}catch(e){}</script>
 <!-- 酒馆页面上放「用户自定义 CSS」的那个 <style>（酒馆的 #custom-style）。我们自己不用它，留着空的给「允许直接操作页面」的脚本改；
      拆掉脚本时内容换回空的（ui/page-guard.js） -->
 <style id="custom-style"></style>

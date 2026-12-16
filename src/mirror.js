@@ -60,7 +60,7 @@ export function mirrorKind(key) {
     if (key === 'imgsearch') return 'imgsearch';
     if (key === 'musicindex') return 'musicindex';
     if (key === 'bookindex') return 'bookindex';
-    for (const p of ['card', 'cardvars', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta']) {
+    for (const p of ['card', 'cardvars', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'theme']) {
         if (key.startsWith(p + ':') && key.length > p.length + 1) return p;
     }
     return null;
@@ -107,6 +107,7 @@ export const MIRROR_PLACES = Object.freeze({
     musicindex: '音乐/曲库.json',
     musicart: '音乐/封面/<歌 id>.<扩展名>',
     musiclrc: '音乐/歌词/<歌 id>.lrc',
+    theme: '主题/<主题名>.json（整条记录：样式 + 内嵌的图）',
 });
 
 // ───────────────────────────── 文件名 ─────────────────────────────
@@ -352,6 +353,9 @@ export function itemsForKey(key, value, ctx) {
             return [jsonItem(key, key, `书/正文/${safeId(key.slice(5))}.json`, value)];
         case 'bookmeta':
             return [jsonItem(key, key, `书/划线/${safeId(key.slice(9))}.json`, value)];
+        case 'theme':
+            // 导入的主题（2026-12-17）：整条记录一个文件（图是 data URL，在记录里）；恢复时 assembleEntries 原样放回键，再按 id 取并集
+            return isObj(value) && `theme:${value.id}` === key ? [jsonItem(key, key, `主题/${safeStem(value.name, '未命名主题')}.json`, value)] : [];
         default:
             return [];
     }
