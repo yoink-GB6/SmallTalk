@@ -12,8 +12,8 @@
    · 层（2026-12-17，见 style.css 开头和 src/types.js「补记：样式的三层」）：整个文件包在 @layer juttu-theme { } 里——主题层整个压过默认层（style.css、phone.css），
      不再比优先级；卡 / 全局美化的样式不在层里，整个压过主题。带 !important 的声明一律写在层外（这套现在没有）。
      宽泛的规则碰到默认样式里专门给某处写的样子时用 :where(:not(那处)) 让开（不加优先级），例：手机里被 phone.css 抹成没样子的按钮
-     #phone button:not(.ph-settings *, .btn, .linkbtn)。下面那些 :not(#mv-x):not(#mv-y) 是分层之前为了压过默认规则抬的优先级，现在对默认规则已经不需要了，
-     但它们还决定着本文件里规则之间谁赢，暂时原样留着。
+     #phone button:not(.ph-settings *, .btn, .linkbtn)。分层之前为了压过默认规则写的 :not(#mv-x):not(#mv-y)（白白抬两个 id 的优先级）2026-12-17 都删了：
+     对默认层已经不需要；逐条核过本文件和 phone.css 主题层里的规则之间谁赢没有变（会变的那几对命中不到同一个元素），画面逐元素对比差异 0。
    ═════════════════════════════════════════════════════════════════ */
 @layer juttu-theme {
 
@@ -228,7 +228,7 @@
    · 箔的质感：一道很淡的斜向高光 + 很细的横向拉丝 + 几道稀疏的斜褶（都是很淡的重复渐变，静态）；
    · 主按钮 = 强调色的箔（--mv-fill），次要 = 素的箔（控件底色 + 封边线），图标按钮 / ghost = 透明底只留压纹和圈。
    颜色全走下面 --mv-pk-* 几个变量；状态（悬停 / 按下 / 禁用 / 主按钮）只改变量，画法只写一处。
-   画法那条规则用两个 :not(#mv-x) 把优先级抬到两个 id：压得过手机里 #phone button.xxx 这类共用规则的 background，又不必一个个点名。
+   画法那条规则在主题层里，手机里 #phone button.xxx 这类共用规则（默认层）的 background 本来就压得过，不必一个个点名。
    不套用的（列表行、菜单项、头像、贴纸、桌面图标、锁屏指纹、卡片内容里的按钮…）列在 :not(…) 里。
    聊天区（#chat）里每楼的操作按钮有几百个：不用蒙版、不画圈和拉丝，只画背景层的压纹（最便宜的那种）。 */
 :root[data-theme="mivida"] {
@@ -257,13 +257,13 @@
   --mv-pk-base: var(--mv-fill); --mv-pk-edge: var(--mv-fill-edge); --mv-pk-crimp: var(--mv-fill-crimp); --mv-pk-sheen: var(--mv-fill-sheen);
   --mv-pk-fold: var(--mv-fill-crimp); --mv-pk-ring-hi: var(--mv-fill-ring-hi); --mv-pk-ring-lo: var(--mv-fill-ring-lo); --mv-pk-dome: var(--mv-fill-dome); --mv-pk-foil: var(--mv-fill-foil);
   &:hover:not(:disabled) { --mv-pk-edge: var(--mv-film); }
-  &:not(#mv-x):not(#mv-y) { color: var(--mv-on-fill); }   /* 这几种原来的字色是给别的底色配的；两个 :not(#…) 抬优先级压过手机里的共用规则 */
+  & { color: var(--mv-on-fill); }   /* 这几种原来的字色是给别的底色配的（手机里的共用规则在默认层，压得过） */
 }
 /* 页签：没选中的是透明底的小包装（只有压纹），选中的是箔 */
 :root[data-theme="mivida"] :is(#tabs button, button.ph-chat-tab):not(.active, .on) { --mv-pk-base: transparent; --mv-pk-edge: transparent; --mv-pk-fold: transparent; }
 
 /* 画法（只写一处）。从上到下：上下封边压纹、左右折线、中间的圈、斜高光、横向拉丝、稀疏的斜褶、底色 */
-:root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-chat-moreitem, .ph-me-preset-head, .ph-me-stk-folder, .ph-chat-st-tab, .mu-tab, .rd-selbtn, .ph-chat-attach-x, .ph-mo-compose-x, .ph-chat-notice-x, .ph-notice, .ph-me-avatar, .ph-finger, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .mes_text button) {
+:root[data-theme="mivida"] button:not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-chat-moreitem, .ph-me-preset-head, .ph-me-stk-folder, .ph-chat-st-tab, .mu-tab, .rd-selbtn, .ph-chat-attach-x, .ph-mo-compose-x, .ph-chat-notice-x, .ph-notice, .ph-me-avatar, .ph-finger, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .mes_text button) {
   border-radius: 0;
   border-color: var(--mv-pk-edge);
   background:
@@ -279,7 +279,7 @@
   -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
 }
 /* 聊天区每楼的小按钮（几百个）：不要蒙版、圈、拉丝，只留上下压纹和底色 */
-:root[data-theme="mivida"] :is(#chat, .clip-look) .mes button:not(#mv-x):not(#mv-y) {
+:root[data-theme="mivida"] :is(#chat, .clip-look) .mes button {
   -webkit-mask-box-image: none;
   background:
     repeating-linear-gradient(0deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top left / 3px 100% no-repeat,
@@ -289,7 +289,7 @@
 :root[data-theme="mivida"] :is(button.primary, button.ph-chat-send, button.mu-play):where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { font-weight: 600; }   /* 不加字距：按钮变宽会挤窄旁边的输入框。手机里的素按钮（发送、播放……）字重照 phone.css 继承，分层后让开 */
 :root[data-theme="mivida"] button:active:not(:disabled):not(.ph-tile, .ph-finger) { transform: translateY(1px); }
 /* 聚焦：蒙版会把往外画的 outline 吃掉，改成往里 3px 的一圈强调色（锯齿最深只吃 1.5px，剩下的看得见） */
-:root[data-theme="mivida"] button:focus-visible:not(#mv-x):not(#mv-y) { outline: none; box-shadow: inset 0 0 0 3px var(--accent); }
+:root[data-theme="mivida"] button:focus-visible { outline: none; box-shadow: inset 0 0 0 3px var(--accent); }
 /* 其余能聚焦的：强调色一圈（主题接口 --focus-ring 的默认值，共用规则在「主题」段开头） */
 
 /* ── mi vida：长按钮 = 一条胶片（2026-11-30 第七轮，用户说"方的保持小包装，长的改成胶卷"） ──
@@ -322,7 +322,7 @@
 :root[data-theme="mivida"] button { --mv-fm-band: var(--mv-fm-band-c); --mv-fm-hole: var(--mv-fm-hole-c); --mv-fm-lift: transparent; }
 :root[data-theme="mivida"] button:hover:not(:disabled) { --mv-fm-lift: var(--mv-fm-lift-hover); }
 :root[data-theme="mivida"] button:active:not(:disabled) { --mv-fm-lift: var(--mv-fm-lift-press); }
-:root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-chat-moreitem, .ph-me-preset-head, .ph-me-stk-folder, .ph-chat-st-tab, .mu-tab, .rd-selbtn, .ph-chat-attach-x, .ph-mo-compose-x, .ph-chat-notice-x, .ph-notice, .ph-me-avatar, .ph-finger, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .mes_text button):not(.ghost, .ph-chat-tab, .mu-bar-btn, .mu-ibtn, .mu-play, .ph-back, .ph-bub-regen, .ph-chat-head-btn, .ph-chat-icobtn, .ph-chat-send, .ph-mo-compose-add, .ph-mo-dots, .ph-mo-del, .ph-mo-publish, .phone-btn, .manual-badge, .rd-headbtn, .rd-rename, #send_but, #stop):not(#tabs button, #chat button) {
+:root[data-theme="mivida"] button:not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-chat-moreitem, .ph-me-preset-head, .ph-me-stk-folder, .ph-chat-st-tab, .mu-tab, .rd-selbtn, .ph-chat-attach-x, .ph-mo-compose-x, .ph-chat-notice-x, .ph-notice, .ph-me-avatar, .ph-finger, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .mes_text button):not(.ghost, .ph-chat-tab, .mu-bar-btn, .mu-ibtn, .mu-play, .ph-back, .ph-bub-regen, .ph-chat-head-btn, .ph-chat-icobtn, .ph-chat-send, .ph-mo-compose-add, .ph-mo-dots, .ph-mo-del, .ph-mo-publish, .phone-btn, .manual-badge, .rd-headbtn, .rd-rename, #send_but, #stop):not(#tabs button, #chat button) {
   border-color: var(--mv-fm-band);
   background:
     linear-gradient(90deg, var(--mv-fm-hole) 0 3px, transparent 3px) 2px 1px / 6px 2px repeat-x,
@@ -338,13 +338,13 @@
 /* ── mi vida：输入框 = 一张相纸（2026-11-30 第三轮） ──
    四周一圈相纸白边（inset 阴影画在原有内边距里，可点区域、文字区域都不变小）+ 外面一道细边线 + 很轻的一层投影（像纸放在台面上）；
    里面是略带暖调的"画面"底色。聚焦时白边内侧多一道强调色的细线、边线也换成强调色。
-   同样用两个 :not(#mv-x) 抬优先级，盖过手机里 #phone .ph-chat-input 之类的共用规则；只改颜色 / 阴影 / 圆角，不改边框宽度和内边距。 */
-:root[data-theme="mivida"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(#mv-x):not(#mv-y):not(.mes_text *) {
+   手机里 #phone .ph-chat-input 之类的共用规则在默认层，本来就压得过；只改颜色 / 阴影 / 圆角，不改边框宽度和内边距。 */
+:root[data-theme="mivida"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(.mes_text *) {
   border-style: solid; border-color: var(--mv-paper-edge); border-radius: 1px;
   background-color: var(--mv-paper-img); background-image: none;
   box-shadow: inset 0 0 0 var(--mv-paper-w) var(--mv-paper), 0 1px 2px var(--mv-paper-drop);
 }
-:root[data-theme="mivida"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(#mv-x):not(#mv-y):not(.mes_text *):focus {
+:root[data-theme="mivida"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(.mes_text *):focus {
   outline: none; border-color: var(--accent);
   box-shadow: inset 0 0 0 var(--mv-paper-w) var(--mv-paper), inset 0 0 0 calc(var(--mv-paper-w) + 1px) var(--accent), 0 1px 2px var(--mv-paper-drop);
 }

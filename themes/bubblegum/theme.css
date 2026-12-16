@@ -12,8 +12,9 @@
    · 层（2026-12-17，见 style.css 开头和 src/types.js「补记：样式的三层」）：整个文件包在 @layer juttu-theme { } 里——主题层整个压过默认层（style.css、phone.css），
      不再比优先级；卡 / 全局美化的样式不在层里，整个压过主题。带 !important 的声明一律写在文件末尾「层外」一节（原处留了注释）。
      宽泛的规则碰到默认样式里专门给某处写的样子时用 :where(:not(那处)) 让开（不加优先级），例：手机里被 phone.css 抹成没样子的按钮
-     #phone button:not(.ph-settings *, .btn, .linkbtn)。下面那些 :not(#gm-x) / :not(#gm-y) 是分层之前抬的优先级：对默认层的普通声明已经不需要了，
-     但它们还决定着本文件里规则之间谁赢、以及层外那几条 !important 和 phone.css 的 !important 谁赢，暂时原样留着。
+     #phone button:not(.ph-settings *, .btn, .linkbtn)。:not(#gm-x) / :not(#gm-y) / :not(.gm-x) 是分层之前抬优先级的写法（不命中任何东西，只加优先级）：
+     对默认层的普通声明已经不需要，2026-12-17 逐条核过、删掉了"删了本文件里谁赢也不变"的那些；还留着的几处都注明了是在压本文件（或 phone.css 主题层）里的哪条规则。
+     层外那几条 !important 的选择器原样留着（!important 之间、和 phone.css 的 !important 之间照旧比优先级）。
    ═════════════════════════════════════════════════════════════════ */
 @layer juttu-theme {
 
@@ -225,7 +226,7 @@
 :root[data-theme="bubblegum"] :is(button.primary, button.ph-chat-send, button.mu-play):not(.gm-x) {
   --gum-b-bg: var(--gum-fill); --gum-b-edge: var(--gum-fill-edge); --gum-b-sh: var(--gum-shadow-fill);
   &:hover:not(:disabled) { --gum-b-bg: var(--gum-fill-hi); }
-  &:not(#gm-x):not(#gm-y) { color: var(--gum-on-fill); font-weight: 700; }   /* 实心块上的字色 */
+  &:not(#gm-x):not(#gm-y) { color: var(--gum-on-fill); font-weight: 700; }   /* 实心块上的字色。两个 :not(#…) 还得留：发朋友圈的「发表」也是 .primary，要压过下面「Moments」那条 #phone button.ph-mo-publish 的强调色字 */
 }
 :root[data-theme="bubblegum"] :is(button.danger, button.mp-warn) { --gum-b-edge: var(--bad); }
 :root[data-theme="bubblegum"] button.ghost { --gum-b-bg: transparent; --gum-b-edge: transparent; --gum-b-sh: transparent; }
@@ -241,7 +242,7 @@
   background: var(--gum-b-bg);
   transform: var(--gum-b-press);   /* 阴影 box-shadow: var(--gum-b-shadow) !important 在文件末尾「层外」 */
 }
-:root[data-theme="bubblegum"] :is(button.danger, button.mp-warn):not(.primary):not(#gm-x) { color: var(--bad); }
+:root[data-theme="bubblegum"] :is(button.danger, button.mp-warn):not(.primary) { color: var(--bad); }
 /* 悬停：字上一下红蓝错位的"故障"（一次性，约 0.3 秒；不改位置、不改尺寸） */
 @keyframes gum-glitch {
   0% { text-shadow: -2px 0 var(--gum-pink), 2px 0 var(--gum-cyan); }
@@ -255,19 +256,19 @@
 
 /* ── bubble gum：输入框 = 终端输入栏 ──
    更深的内底 + 左上一道内凹的暗边（inset 阴影，画在原有内边距里）+ 细的霓虹描边；聚焦时描边变亮、外面一圈很轻的光。只改颜色 / 阴影 / 圆角，不改边框宽度和内边距。
-   两个 :not(#gm-x) 抬优先级：盖过手机里 #phone .ph-chat-input 之类的共用规则。记忆表格里那种"看起来像文字"的行内输入框（input.mem）不套。 */
-:root[data-theme="bubblegum"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(#gm-x):not(#gm-y):not(.mes_text *, .mem) {
+   手机里 #phone .ph-chat-input 之类的共用规则在默认层，本来就压得过。记忆表格里那种"看起来像文字"的行内输入框（input.mem）不套。 */
+:root[data-theme="bubblegum"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(.mes_text *, .mem) {
   border-style: solid; border-color: var(--gum-edge); border-radius: 0;
   background-color: var(--gum-input-bg); background-image: none;
   box-shadow: inset 2px 2px 0 var(--gum-inset);
 }
-:root[data-theme="bubblegum"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(#gm-x):not(#gm-y):not(.mes_text *, .mem):focus {
+:root[data-theme="bubblegum"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(.mes_text *, .mem):focus {
   outline: none; border-color: var(--accent);
   box-shadow: inset 2px 2px 0 var(--gum-inset), 0 0 0 1px var(--accent), 0 0 10px var(--gum-glow);
 }
 /* 聊天输入框（RP 的、手机 Chat 的、发朋友圈的）聚焦时：右下角一个闪烁的下划线光标（终端那种）。只是背景层里的一小条装饰，不碰输入本身 */
 @keyframes gum-cursor { 50% { background-size: 0 0; } }
-:root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):not(#gm-x):not(#gm-y):focus {
+:root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):focus {
   background-image: linear-gradient(var(--gum-cyan) 0 0); background-repeat: no-repeat; background-size: 8px 2px; background-position: right 7px bottom 6px;
   animation: gum-cursor 1.06s steps(1) infinite;
 }
@@ -376,7 +377,8 @@
   :root[data-theme="bubblegum"] #phone .ph-app-head::after, :root[data-theme="bubblegum"] #phone .mu-sub-head::after { content: none; }
 }
 :root[data-theme="bubblegum"] #top-bar .brand { font-family: var(--gum-font-mono); }
-/* 「手动」：像素按钮的画法会给它铺控件底色（浅色里是白，黄字看不清），在顶栏上改成深紫底 + 黄字（约 9:1） */
+/* 「手动」：像素按钮的画法会给它铺控件底色（浅色里是白，黄字看不清），在顶栏上改成深紫底 + 黄字（约 9:1）。
+   两个 :not(#…) 还得留：「手动」也是按钮，要压过上面「按钮」一节画法那条（两个 id 的优先级）的边框色和底色 */
 :root[data-theme="bubblegum"] #top-bar .manual-badge:not(#gm-x):not(#gm-y) { color: var(--warn); border-color: currentColor; background: var(--gum-bar-deep); }
 /* 当前页签：下面一条 3px 的紫（内阴影，不改尺寸），字是正文色 */
 :root[data-theme="bubblegum"] #tabs button.active { box-shadow: inset 0 -3px 0 var(--accent); }   /* 边框线由 --tab-active-line: transparent 去掉 */
@@ -445,7 +447,7 @@
   }
 }
 /* 手机桌面上相邻图标共用的全息面板（2026-12-02 起每组一块 .ph-desk-panel，由 src/ui/phone/desk.js 按图标的摆放生成）也是同一条规则；位置 / 偏移投影 / 图标样子在 phone.css 的 bubble gum 段 */
-:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .pop, .toast, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) {
+:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .pop, .toast, .mu-player, .mu-bar, .ph-home .ph-desk-panel) {
   /* 渐变三层：写在面板自己身上（不是 :root），里面的 var(--gum-sheen) 才取得到这块面板正在动的值 */
   --gum-holo-layers:
     linear-gradient(115deg, transparent calc(var(--gum-sheen, -40%) - 9%), var(--gum-holo-sheen) var(--gum-sheen, -40%), transparent calc(var(--gum-sheen, -40%) + 9%)),
@@ -487,31 +489,31 @@
    · 窄屏抽屉收起时 #inspector 只是 translateX(100%) + visibility:hidden，动画照跑 → 没开抽屉就停；
    · 窄屏手机铺满全屏（#phone[data-open="1"]）时，底下的 #inspector 完全看不到 → 也停（只停它；弹框 / 提示条 z-index 比手机高，仍看得见，不动）。 */
 @media (max-width: 900px) {
-  :root[data-theme="bubblegum"] body:not(.drawer-open) #inspector:not(#gm-x),
-  :root[data-theme="bubblegum"] body:has(#phone[data-open="1"]) #inspector:not(#gm-x) { animation: none; }
+  :root[data-theme="bubblegum"] body:not(.drawer-open) #inspector,
+  :root[data-theme="bubblegum"] body:has(#phone[data-open="1"]) #inspector { animation: none; }
 }
 /* 首次指引没打开时（.fr-guide[hidden]）里面的卡不跑 */
-:root[data-theme="bubblegum"] .fr-guide[hidden] .pop:not(#gm-x) { animation: none; }
+:root[data-theme="bubblegum"] .fr-guide[hidden] .pop { animation: none; }
 /* 小的几种（菜单、提示条、工具条、小条）：角标短一点（尺寸列表要和上面的层数一一对上：8 条角标、扫描线、渐变三层、底色） */
-:root[data-theme="bubblegum"] :is(.mp-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .mu-bar):not(#gm-x) {
+:root[data-theme="bubblegum"] :is(.mp-pop, .import-menu, .toast, .ph-chat-menu, button.ph-notice, .rd-selbar, .mu-bar) {
   background-size: 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, 8px 2px, 2px 8px, auto, auto, auto, auto, auto, auto;
 }
 /* 右侧面板（宽屏）是贴着页面边的一整列：不要圆角；光晕往里收（往外的那半被页面边裁掉），左边那条描边就是它和聊天区的分界。
    不加 backdrop-filter：宽屏下它后面只有页面底色，磨糊没意义；而且 backdrop-filter 会让面板里 position:fixed 的东西以面板为参照。 */
 /* 也因此它的底要几乎不透明（窄屏抽屉下面就是聊天区，透出来的字会和面板里的字打架）：在它自己身上把 --gum-holo-bg 换成 97% 的 */
 /* 左边那条描边画成内阴影（不用 border）：border 会占掉 1px，面板里的东西（如聊天搜索框）就比别的主题窄 1px（theme-ui 的「可点尺寸不小于默认主题」） */
-:root[data-theme="bubblegum"] #inspector:not(#gm-x) {
+:root[data-theme="bubblegum"] #inspector {
   border-radius: 0; border-width: 0; --gum-holo-bg: rgb(228 245 254 / .95);   /* 描边 + 光晕的 box-shadow（!important）在文件末尾「层外」 */
 }
-@media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector:not(#gm-x) { --gum-holo-bg: rgb(13 42 64 / .95); } }
+@media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector { --gum-holo-bg: rgb(13 42 64 / .95); } }
 /* 弹框的标题栏 / 底栏：一条淡的分隔，标题栏淡淡一层青 */
 :root[data-theme="bubblegum"] .bk-head { background: linear-gradient(90deg, var(--gum-holo-card-2), transparent 80%); }
 /* 提示条：左边那条状态色加粗留着（出错红 / 成功绿 / 普通是霓虹紫），其余三边是全息的发光边 */
-/* 要多叠一个 :not(#gm-y)：上面全息面板那条的 :is() 里有 #inspector，整条算一个 id 的优先级 (2,2,0)，光写一个 :not(#gm-x) 只有 (1,3,0) 压不过它；
+/* 留一个 :not(#gm-x)：上面全息面板那条的 :is() 里有 #inspector，整条算一个 id 的优先级 (1,2,0)，这三条不带 id 只有 (0,4,0) 压不过它的 border；
    .from-card（卡 / 脚本弹的）本来就不在这里画状态色条，排除掉，保持全息的四边 */
-:root[data-theme="bubblegum"] .toast:not(.from-card):not(#gm-x):not(#gm-y) { border-left: var(--bar-width) solid var(--accent); }
-:root[data-theme="bubblegum"] .toast.error:not(.from-card):not(#gm-x):not(#gm-y) { border-left-color: var(--bad); }
-:root[data-theme="bubblegum"] .toast.ok:not(.from-card):not(#gm-x):not(#gm-y) { border-left-color: var(--ok); }
+:root[data-theme="bubblegum"] .toast:not(.from-card):not(#gm-x) { border-left: var(--bar-width) solid var(--accent); }
+:root[data-theme="bubblegum"] .toast.error:not(.from-card):not(#gm-x) { border-left-color: var(--bad); }
+:root[data-theme="bubblegum"] .toast.ok:not(.from-card):not(#gm-x) { border-left-color: var(--ok); }
 :root[data-theme="bubblegum"] #gen-error { border-width: 2px 2px 2px var(--bar-width); }
 
 /* ── bubble gum：右侧面板（窄屏是抽屉）── 很淡的静态扫描线铺在面板底上（卡片、条目有自己的底，字不压在线上）；左下角一个像素小物件。
@@ -540,9 +542,9 @@
 }
 @media (prefers-reduced-motion: reduce) {
   :root[data-theme="bubblegum"] :is(button, .ph-tile):hover:not(:disabled) { animation: none; }
-  :root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):not(#gm-x):not(#gm-y):focus { animation: none; }
+  :root[data-theme="bubblegum"] :is(#send_textarea, #phone .ph-chat-input, #phone textarea.ph-mo-compose-text):focus { animation: none; }
   /* 全息面板的流光不扫（--gum-sheen 停在初始值 -40%，在面板外面） */
-  :root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .pop, .toast, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) { animation: none; }
+  :root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .pop, .toast, .mu-player, .mu-bar, .ph-home .ph-desk-panel) { animation: none; }
 }
 /* ⟦/bubblegum⟧ */
 
@@ -709,8 +711,8 @@
 }
 :root[data-theme="bubblegum"] .ph-grid { --desk-top: max(4px, calc((var(--desk-row-h, 104px) - 62px) / 2)); }
 /* 面板四边比格子缩进 2px（格子本身已经包含图标周围的空隙：上面是 --desk-top，下面是名字下的余量） */
-/* 选择器带 #phone 和 :not(#gm-x)：两个 id 才压得过 style.css 那条公共规则（:is(#inspector…) + :not(#gm-x)）里带 !important 的 box-shadow */
-:root[data-theme="bubblegum"] #phone .ph-home .ph-desk-panel:not(#gm-x) {
+/* （层外那条投影的选择器带 #phone 和 :not(#gm-x)：两个 id 才压得过全息面板那条 :is(#inspector…) + :not(#gm-x) 里带 !important 的光晕；这里的普通声明用不着） */
+:root[data-theme="bubblegum"] #phone .ph-home .ph-desk-panel {
   margin: 2px; min-width: 0; min-height: 0;
   --gum-holo-bg: var(--gum-desk-bg); --gum-holo-blur: var(--gum-desk-blur); --gum-holo-noise: var(--gum-desk-noise);
   --gum-holo-top: var(--gum-desk-top); --gum-holo-bottom: var(--gum-desk-bottom); --gum-holo-glow: var(--gum-desk-glow);
@@ -755,7 +757,7 @@
 :root[data-theme="bubblegum"] .ph-bub-meta { font-size: 10px; }
 
 /* 气泡：我 = 游戏对话框（直角、外面 1px 紫线 + 里面隔 2px 一道淡紫的线，都画在内边距里）；对方 = 素的方框。表情（图片）气泡没有框。
-   带 #gm-x：压过默认主题「成组气泡」那几条按位置改圆角的规则 */
+   带 #gm-x：压过默认主题「成组气泡」那几条按位置改圆角的规则（phone.css 里，写在主题层，(0,7,0)；还得留） */
 :root[data-theme="bubblegum"] .ph-bub-row .ph-bub:not(#gm-x) { border-radius: 0; }
 :root[data-theme="bubblegum"] .ph-bub-row.me .ph-bub:not(.ph-bub-sticker) {
   background: var(--user-bg); border-color: var(--gum-me-edge);
