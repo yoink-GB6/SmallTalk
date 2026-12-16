@@ -15,6 +15,8 @@
 // state.js 的防抖保存（400 ms，连续打字最多推迟 2 秒），所以打字时不会每个字写一次带头像的卡记录。
 // 聊天区的实时预览（原地重建第 0 楼）再单独防抖 300 ms（archive.js refreshGreetingInPlace）。
 // 拦截条件和改聊天记录同一套（chat.js chatWriteBlocked：生成中、恢复备份中、停止保存、只读），外加正在切换卡 / 存档。
+// 右侧面板「卡设」页（tab-cardinfo.js，2026-12-16）点「保存」时走这里的同一套写法：guard、writeCardText、saveGreetingText、greetingOp、
+// useGreetingSlot、setCardAvatarFromFile、clearCardAvatar（写卡页自己的入口只是在它们外面多核对一次「页面还是当前卡的」）。
 //
 // 页面重画：存档每落盘一次「存档」页都会被要求重画（archive.js onFlushed → invalidateArchiveTab），renderAll 也会来。
 // 写卡页如果每次都整页重建，正在打的字、输入法的候选、光标都会被冲掉——所以页面只在「换了卡」时重建，其余时候原地更新：
@@ -258,8 +260,8 @@ function updatePage() {
     e.greetPending.hidden = !pendingFloor0;   // 有攒着没写的开场白改动才显示
 }
 
-/** 有不能改的原因就提示并返回 false */
-function guard() {
+/** 有不能改的原因就提示并返回 false。右侧面板「卡设」页（tab-cardinfo.js）进编辑 / 点保存时也用它，拦截条件两边一样 */
+export function guard() {
     const why = blocked(true);
     if (why === null) return true;
     if (why) toast(why, 'error');
@@ -277,11 +279,21 @@ function onText(field, el) {
         page.els.nameWarn.hidden = !empty;
         if (empty) return;   // 空名字不接受：卡还是原来的名字，输入框里先留着让用户接着打
     }
-    let changed;
-    try { changed = applyCardFields(state.card, { [field]: el.value }); } catch (err) { toast(err.message, 'error'); return; }
-    if (!changed.length) return;
+    try { writeCardText(field, el.value); } catch (err) { toast(err.message, 'error'); }
+}
+
+/**
+ * 改当前卡的名字 / 描述：写进 Card 和 raw（applyCardFields）、存盘、安排预览刷新。写卡页边打字边调、「卡设」页点保存时调。
+ * 拦截（guard）由调用方先做。空名字抛错（applyCardFields）。返回有没有真的变。
+ * @param {'name'|'description'} field
+ * @param {string} value
+ */
+export function writeCardText(field, value) {
+    const changed = applyCardFields(state.card, { [field]: value });
+    if (!changed.length) return false;
     save();
     schedulePreview(field === 'name');   // 改名：第 0 楼里的 {{char}} 和楼层上的名字要跟着重建；改描述不碰聊天区
+    return true;
 }
 
 // ── 开场白列表 ──
@@ -290,13 +302,39 @@ function onGreeting(i, el) {
     if (!stillMine()) return;
     const list = greetingList(state.card);
     if (!guard()) { el.value = list[i] ?? ''; return; }
-    if (i >= list.length) return;
+    writeGreeting(i, el.value);
+}
+
+/** 卡设页和写卡页共用的「开场白下面那行状态」：换了卡就清掉（同 drawWriter） */
+function noteForCurrent() {
+    if (noteFor !== persist.cardId) { greetingNote = ''; noteFor = persist.cardId; }
+}
+
+/** 开场白下面那行状态（「已经改到这个存档的第 0 楼」之类），只给这张卡的；卡设页显示用 */
+export const greetingNoteFor = cardId => (noteFor === cardId ? greetingNote : '');
+
+/**
+ * 右侧面板「卡设」页点某个开场白的「保存」：同写卡页在框里改完再点别处——先 writeGreeting（和打字时同一条路），
+ * 聊过的存档马上 commitFloor0（规矩同写卡页失焦时：只有存档开头用的正是这一项、第 0 楼还是它原来的样子才改）。拦截由调用方先做。
+ * 返回有没有真的变。
+ */
+export function saveGreetingText(i, text) {
+    noteForCurrent();
+    if (!writeGreeting(i, text)) return false;
+    commitFloor0();
+    return true;
+}
+
+/** 改第 i 个开场白（写卡页打字、卡设页保存共用）。返回有没有真的变 */
+function writeGreeting(i, value) {
+    const list = greetingList(state.card);
+    if (i >= list.length) return false;
     trackedSlot();   // 改之前先记下「存档是用哪个开场白开的」（改的正是那个时，改完再按文字去认就认不出了）
     const before = list[i];
-    list[i] = el.value;
-    if (!setGreetings(state.card, list)) return;
+    list[i] = value;
+    if (!setGreetings(state.card, list)) return false;
     save();
-    if (chatUntouched()) { schedulePreview(true); return; }
+    if (chatUntouched()) { schedulePreview(true); return true; }
     // 聊过的存档：不每个字、也不「停手一会儿」就改一次第 0 楼——每次改原文都会让这一轮的外置记忆作废，开着记忆时就会发一次压缩请求，
     // 一边打字一边停顿会一直花额度（实测过）。所以只记下「这次编辑前」的开场白，等输入框失焦（onblur）、
     // 离开写卡页（go）、或切卡 / 切存档之前（archive.js 的 onBeforeOp 钩子）才由 commitFloor0 写一次。
@@ -305,8 +343,9 @@ function onGreeting(i, el) {
         pendingFloor0 = { slot: i, base: before, cardId: persist.cardId, epoch: persist.epoch };
         if (!hooked) { hooked = true; onBeforeOp(commitFloor0); }   // 顶层不能调兄弟 ui 模块的函数，所以第一次需要时才挂
     }
-    if (page) page.els.greetPending.hidden = false;
+    if (page?.els.greetPending) page.els.greetPending.hidden = false;
     schedulePreview(false);   // 顶栏、开场白下拉框、拼装预览
+    return true;
 }
 
 /**
@@ -385,35 +424,63 @@ async function startNewChat() {
  */
 async function useGreeting(i) {
     if (!stillMine() || !guard()) { updatePage(); return; }
+    const r = await useGreetingCore(i);
+    if (r === 'chatted') toast('这个存档已经聊过了，不能换开头的开场白：点旁边的「新对话」用它从头开一个', 'error');
+    if (page) updatePage();
+}
+
+/**
+ * 右侧面板「卡设」页的「设为当前」：同写卡页点「当前」（useGreetingCore）。拦截由调用方先做。
+ * @returns {Promise<boolean|'chatted'>}  true 换了；'chatted' = 存档已经聊过、不能换（调用方自己提示）；false = 这一项是空的等
+ */
+export async function useGreetingSlot(i) {
+    noteForCurrent();
+    const r = await useGreetingCore(i);
+    if (page) updatePage();
+    return r;
+}
+
+/** 当前存档改用第 i 个开场白（写卡页和卡设页共用）。没聊过的存档才行 */
+async function useGreetingCore(i) {
     const list = greetingList(state.card);
     const fi = filteredIndex(list, i);
-    if (fi < 0) { updatePage(); return; }
-    if (!chatUntouched()) {
-        toast('这个存档已经聊过了，不能换开头的开场白：点旁边的「新对话」用它从头开一个', 'error');
-        updatePage();
-        return;
-    }
+    if (fi < 0) return false;
+    if (!chatUntouched()) return 'chatted';
     clearTimeout(previewTimer);   // 还没到点的预览别在换完之后又按旧的一项重建
     previewChat = false;
     const sel = $('#greeting-select');
     if (sel && fi < sel.options.length) sel.value = String(fi);   // 「存档」页的下拉框也指到这一项
     await newChat(fi);
-    if (page) updatePage();
+    return true;
 }
+
+/** 当前存档开头用的是第几个开场白（槽位；跟丢了 / 开的时候一个都没有 = null 或 'auto'）。卡设页标「当前」用 */
+export const currentGreetingSlot = () => trackedSlot();
 
 /** 增 / 删 / 挪：先算出存档用的那个开场白去了哪，再改列表、存盘、重画 */
 function listOp(op) {
     if (!stillMine() || !guard()) return;
+    greetingListCore(op);
+    if (op.type === 'add') setTimeout(() => page?.greetRows.at(-1)?.ta.focus(), 0);
+}
+
+/** 右侧面板「卡设」页的「加一条」/「删除」：同写卡页（greetingListCore）。拦截由调用方先做。返回有没有改 */
+export function greetingOp(op) {
+    noteForCurrent();
+    return greetingListCore(op);
+}
+
+function greetingListCore(op) {
     const list = greetingList(state.card);
-    if (op.type === 'move' && (op.to < 0 || op.to >= list.length)) return;
-    if (op.type === 'delete' && list.length < 2) return;
+    if (op.type === 'move' && (op.to < 0 || op.to >= list.length)) return false;
+    if (op.type === 'delete' && list.length < 2) return false;
     const slot = trackedSlot();
     setGreetings(state.card, applyListOp(list, op));
     if (track) track.slot = typeof slot === 'number' ? followSlot(slot, op) : slot;
     save();
-    updatePage();
+    if (page) updatePage();
     schedulePreview(true);
-    if (op.type === 'add') setTimeout(() => page?.greetRows.at(-1)?.ta.focus(), 0);
+    return true;
 }
 
 /**
@@ -484,21 +551,32 @@ function schedulePreview(chat) {
  */
 async function setAvatarFromFile(file) {
     if (!stillMine() || !guard()) return;
+    await avatarFromFileCore(file, stillMine);
+}
+
+/** 右侧面板「卡设」页选好图片：同写卡页（规则见上）。拦截由调用方先做（读图之后这里再核对一次）。返回有没有换 */
+export function setCardAvatarFromFile(file) {
+    return avatarFromFileCore(file, () => !!state.card);
+}
+
+async function avatarFromFileCore(file, still) {
     const cardId = persist.cardId;
     let url;
     try {
         url = await imageToAvatar(file);
     } catch (e) {
         console.warn(e);
-        return void toast(`这张图片读不出来：${e.message}`, 'error');
+        toast(`这张图片读不出来：${e.message}`, 'error');
+        return false;
     }
     // 读图是异步的：期间换了卡 / 开始生成 / 变只读，就不写
-    if (persist.cardId !== cardId || !stillMine() || !guard()) return;
+    if (persist.cardId !== cardId || !still() || !guard()) return false;
     state.avatar = url;
     save();
     ui.rendered.clear();
     renderAll();
-    updatePage();
+    if (page) updatePage();
+    return true;
 }
 
 /** 文件 → 头像 data URL（规则见 setAvatarFromFile） */
@@ -529,11 +607,22 @@ export async function imageToAvatar(file) {
 
 function removeAvatar() {
     if (!stillMine() || !guard() || !state.avatar) return;
+    clearAvatarCore();
+}
+
+/** 右侧面板「卡设」页的「移除」头像：同写卡页。拦截由调用方先做。返回有没有改 */
+export function clearCardAvatar() {
+    if (!state.card || !state.avatar) return false;
+    clearAvatarCore();
+    return true;
+}
+
+function clearAvatarCore() {
     state.avatar = '';
     save();
     ui.rendered.clear();
     renderAll();
-    updatePage();
+    if (page) updatePage();
 }
 
 // ───────────────────────────── 挑对比的角色（一列） ─────────────────────────────
@@ -590,19 +679,37 @@ function drawCompare(tab) {
     });
 }
 
+/**
+ * 一张卡的文字字段，按固定顺序、空的不列：[{ key, label, text }]。key 是稳定的字段名（备选开场白是 alt1、alt2…）。
+ * 对比视图（下面的 compareContent）和右侧面板的「卡设」页（tab-cardinfo.js）共用这一份，两边的字段和顺序不会各走各的。纯取值，不碰 DOM。
+ * keepEmpty：空字段也列（卡设页要让空字段也能「编辑」）；备选开场白照旧只列非空的——卡设页的开场白按 greetingList 的槽位另画。
+ */
+export function cardTextFields(c, { keepEmpty = false } = {}) {
+    const s = v => (typeof v === 'string' ? v : '');
+    const out = [];
+    const add = (key, label, v) => { if (keepEmpty || s(v)) out.push({ key, label, text: s(v) }); };
+    add('description', '人设（描述）', c.description);
+    add('personality', '性格', c.personality);
+    add('scenario', '场景', c.scenario);
+    add('firstMes', '开场白', c.firstMes);
+    const alts = Array.isArray(c.alternateGreetings) ? c.alternateGreetings.filter(x => typeof x === 'string' && x) : [];
+    alts.forEach((g, i) => add(`alt${i + 1}`, `备选开场白 ${i + 1}`, g));
+    add('mesExample', '对话示例', c.mesExample);
+    add('systemPrompt', 'system_prompt', c.systemPrompt);
+    add('postHistoryInstructions', 'post_history_instructions', c.postHistoryInstructions);
+    add('depthPrompt', '深度提示', c.depthPrompt?.prompt);
+    add('creatorNotes', '作者备注（creator_notes）', c.creatorNotes);
+    return out;
+}
+
 /** 一张卡的各部分，全部用 <pre> / 文本节点画（卡内容是不可信的，不走 innerHTML，也不渲染 markdown / 前端卡） */
 function compareContent(c, avatar) {
     const s = v => (typeof v === 'string' ? v : '');
-    const text = (label, v) => (s(v) ? h('div', { class: 'cw-field' }, h('div', { class: 'cw-label' }, label), h('pre', { class: 'block cw-pre' }, s(v))) : null);
     const out = [];
     out.push(h('div', { class: 'row cw-compare-head' },
         avatar ? h('img', { class: 'cw-avatar', src: avatar, alt: '' }) : null,
         h('b', { class: 'cw-compare-name' }, s(c.name) || '?')));
-    out.push(text('人设（描述）', c.description), text('性格', c.personality), text('场景', c.scenario), text('开场白', c.firstMes));
-    const alts = Array.isArray(c.alternateGreetings) ? c.alternateGreetings.filter(x => typeof x === 'string' && x) : [];
-    alts.forEach((g, i) => out.push(text(`备选开场白 ${i + 1}`, g)));
-    out.push(text('对话示例', c.mesExample), text('system_prompt', c.systemPrompt), text('post_history_instructions', c.postHistoryInstructions),
-        text('深度提示', c.depthPrompt?.prompt), text('作者备注（creator_notes）', c.creatorNotes));
+    for (const f of cardTextFields(c)) out.push(h('div', { class: 'cw-field' }, h('div', { class: 'cw-label' }, f.label), h('pre', { class: 'block cw-pre' }, f.text)));
 
     const entries = Array.isArray(c.worldEntries) ? c.worldEntries : [];
     out.push(h('div', { class: 'section-title' }, `世界书（${entries.length} 条）`));

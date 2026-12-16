@@ -336,7 +336,7 @@ function bookBlock(src, i, { hit, miss, ro }) {
             // 表格放进一个能横向滚动的盒子：窄屏下表格比屏幕宽时只滚这一块，整页不出现横向滚动
             parts.push(h('div', { class: 'wbook-table' }, h('table', { class: 'grid wedit' },
                 // 表头的 x/y：这本书共 y 条，其中启用了 x 条（disable 是反的）
-                h('thead', null, h('tr', null, ['启用', `条目 / 关键词 ${src.list.filter(e => !e.disable).length}/${src.list.length}`, '位置', '顺序', ''].map(t => h('th', null, t)))),
+                h('thead', null, h('tr', null, ['启用', `条目 / 关键词 ${src.list.filter(e => !e.disable).length}/${src.list.length}`, '位置', '顺序'].map(t => h('th', null, t)))),
                 h('tbody', null, rows))));
         }
     }
@@ -408,9 +408,9 @@ function entryRows(src, e, hit, miss, ro, active = true) {
                 e.selective && e.keysecondary.length ? ` ＋[${['任一', '非全部', '全无', '全部'][e.selectiveLogic] ?? ''}] ${e.keysecondary.join('、')}` : '')),
         h('td', null, POSITION_NAMES[e.position] ?? e.position, e.position === 4 ? ` ${e.depth}` : ''),
         h('td', null, String(e.order)),
-        h('td', null, h('button', { class: 'ghost', title: '删除条目', disabled: ro, onclick: () => deleteEntry(src, e) }, '✕')),
+        // 删除不在折叠的行上了（2026-12-16）：展开后在编辑区第一行（标题那一行）的末尾，见 entryEditor
     );
-    return open ? [main, h('tr', { class: 'wedit-row' }, h('td', { colspan: 5 }, entryEditor(e, ro)))] : [main];
+    return open ? [main, h('tr', { class: 'wedit-row' }, h('td', { colspan: 4 }, entryEditor(e, ro, () => deleteEntry(src, e))))] : [main];
 }
 
 /**
@@ -418,7 +418,8 @@ function entryRows(src, e, hit, miss, ro, active = true) {
  * 打字过程中不动 state，也就不会因为预览刷新重渲染而丢焦点；
  * 提交后只有「会改变显示哪些控件」的字段（位置、有无次要关键词）才立刻重画本页。
  */
-function entryEditor(e, ro) {
+/** @param {() => void} onDelete 第一行（标题）末尾的「删除条目」 */
+function entryEditor(e, ro, onDelete) {
     /** 改一个字段：存盘 + 刷新预览；rerender = 这次改动会让控件的显示变化，需要重画 */
     const set = (field, value, rerender = false) => {
         e[field] = value; save(); refreshPreview();
@@ -453,7 +454,8 @@ function entryEditor(e, ro) {
 
     const body = h('div', { class: 'wedit-body' });
     body.append(
-        h('div', { class: 'row' }, h('label', { class: 'inline', style: 'flex:1' }, '标题', textInput('comment', true))),
+        h('div', { class: 'row' }, h('label', { class: 'inline', style: 'flex:1' }, '标题', textInput('comment', true)),
+            h('button', { class: 'ghost row-del', title: '删除条目', disabled: ro, onclick: onDelete }, '✕')),
         h('div', { class: 'row' }, h('label', { class: 'inline', style: 'flex:1' }, '主关键词', keyInput('key', '用逗号分隔；/正则/i 也可以'))),
         h('div', { class: 'row' }, h('label', { class: 'inline', style: 'flex:1' }, '次要关键词', keyInput('keysecondary', '可留空'))),
         // 注意：这里是原生 append，传 null 会被画成字面的 "null"，所以没有次要关键词时传空数组展开

@@ -1,4 +1,4 @@
-// 检查器「正则」页：全局 / 预设 / 角色卡三组正则脚本，每条可以开关、展开编辑、上下移、删除；全局组还能新增、导入。
+// 检查器「正则」页：全局 / 预设 / 角色卡三组正则脚本，每条可以开关、展开编辑、按住把手拖动排序（组内）、展开后删除；全局组还能新增、导入、整组导出。
 //
 // 三个来源的数据各存在哪（改的都是原对象，存盘由存档层负责，这里只调 save()）：
 //   - 全局：state.globalRegex（存在全局记录里，不跟卡和存档走）；
@@ -23,6 +23,7 @@ import { state, ui, save, persist, card, preset, STOPPED_TEXT } from './state.js
 import { allScripts, macroContext } from './pipeline.js';
 import { renderAll } from './shell.js';
 import { keepView } from './keep-view.js';
+import { attachDragSort, dragHandle } from './drag-sort.js';   // 叶子模块：每组里的拖动排序
 import { pickAndImportFiles } from './pick-import-files.js';
 import { substitute } from '../macros.js';
 import {
@@ -81,11 +82,19 @@ const addScript = guarded(() => {
     applyNow(); renderRegexTab();
 });
 
-const moveScript = guarded((list, i, dir) => {
-    const j = i + dir;
-    if (j < 0 || j >= list.length) return;
-    [list[i], list[j]] = [list[j], list[i]];   // 顺序就是执行顺序
-    applyNow(); renderRegexTab();
+/** 挪一格（藏起来的「↑ ↓」用）：就是 moveScriptTo(list, i, i ± 1) */
+const moveScript = (list, i, dir) => moveScriptTo(list, i, i + dir);
+
+/**
+ * 把一组里第 from 条挪到第 to 条（拖动排序落下、「↑ ↓」都走这里）：一次挪好、存一次、重画一次。顺序就是执行顺序。
+ * 只在同一组（同一个数组）里挪；跨组走「移到…」。list 已经不是现在显示的某一组（换了卡 / 预设）就不动
+ */
+const moveScriptTo = guarded((list, from, to) => {
+    if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return;
+    if (!groups().some(g => g.list === list)) return;
+    const [s] = list.splice(from, 1);
+    list.splice(to, 0, s);
+    applyNow(); keepView($('#tab-regex'), renderRegexTab);
 });
 
 const deleteScript = guarded(async (list, s) => {
@@ -152,6 +161,19 @@ const importRegex = guarded(() => pickAndImportFiles());
 
 const exportScript = s => download(regexFileName(s), serializeRegexScript(s));
 
+/**
+ * 整组导出（全局组）：一个 JSON 数组，每项就是单条导出的那个对象（同一个 serializeRegexScript，去掉运行时的 origin 标签，别的字段原样）。
+ * 我们自己的「导入」认数组（card.js detectJsonKind：每项都像正则 → 'regex'；importer.js 逐条 cleanRegexList 校正、按 id 去重），
+ * 所以这个文件能原样读回来；酒馆的导入只认单条文件。文件名：Juttu-全局正则-<年月日>.json
+ */
+function exportGlobalGroup() {
+    const list = state.globalRegex ?? [];
+    if (!list.length) return;
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    download(`Juttu-全局正则-${stamp}.json`, JSON.stringify(list.map(s => JSON.parse(serializeRegexScript(s))), null, 4));
+}
+
 const when = s => (s.markdownOnly && s.promptOnly ? '显示 + 发送' : s.markdownOnly ? '仅显示' : s.promptOnly ? '仅发送' : '永久改写原文');
 const depthText = s => {
     const a = s.minDepth != null && s.minDepth >= -1 ? s.minDepth : null;
@@ -174,9 +196,10 @@ function scriptItem(s, list, i, locked) {   // 移动按钮在展开后的编辑
         h('span', { class: 'badge' }, (Array.isArray(s.placement) ? s.placement : []).map(p => PLACEMENT_NAMES[p] ?? p).join(' / ')),
         h('span', { class: `badge ${s.markdownOnly || s.promptOnly ? '' : 'bad'}` }, when(s)),
         depthText(s) ? h('span', { class: 'badge' }, depthText(s)) : null,
-        h('button', { class: 'ghost', 'data-fk': 're-up', title: '上移（顺序就是执行顺序）', disabled: locked || i === 0, onclick: () => moveScript(list, i, -1) }, '↑'),
-        h('button', { class: 'ghost', 'data-fk': 're-down', title: '下移', disabled: locked || i === list.length - 1, onclick: () => moveScript(list, i, 1) }, '↓'),
-        h('button', { class: 'ghost', 'data-fk': 're-del', title: '删除这条正则', disabled: locked, onclick: () => deleteScript(list, s) }, '✕'),
+        // 排序：六个点的把手按住拖（drag-sort.js，只在本组里拖）。原来的「↑ ↓」留在 DOM 里但不显示（.sort-kbd），脚本 / 测试仍可 .click()
+        dragHandle(locked || list.length < 2),
+        h('button', { class: 'ghost sort-kbd', 'data-fk': 're-up', title: '上移（顺序就是执行顺序）', disabled: locked || i === 0, onclick: () => moveScript(list, i, -1) }, '↑'),
+        h('button', { class: 'ghost sort-kbd', 'data-fk': 're-down', title: '下移', disabled: locked || i === list.length - 1, onclick: () => moveScript(list, i, 1) }, '↓'),
     );
     const item = h('div', { class: `pitem re-item ${s.disabled ? 'disabled' : ''}`, 'data-fk': 're-item', 'data-origin': list === state.globalRegex ? 'global' : '' }, head);
     if (open) item.append(scriptEditor(s, nameEl, errBadge, locked, list));
@@ -224,7 +247,10 @@ function scriptEditor(s, nameEl, errBadge, locked, list) {
     tryInput.readOnly = false;   // 试一试不改数据，只读标签页里也能用
 
     const body = h('div', { class: 'body re-body' },
-        h('label', { class: 'inline re-row' }, '脚本名', text(s.scriptName, typing('scriptName', v => v, v => { nameEl.textContent = v || '(未命名)'; }), { 'data-fk': 're-edit-name' })),
+        // 第一行：脚本名 + 末尾的删除（2026-12-16 起删除从折叠的行头挪到这里，折叠着的行上没有删除）
+        h('div', { class: 'row re-first-row' },
+            h('label', { class: 'inline re-row' }, '脚本名', text(s.scriptName, typing('scriptName', v => v, v => { nameEl.textContent = v || '(未命名)'; }), { 'data-fk': 're-edit-name' })),
+            h('button', { class: 'ghost row-del', 'data-fk': 're-del', title: '删除这条正则', disabled: locked, onclick: () => deleteScript(list, s) }, '✕')),
         h('div', { class: 'dim' }, '查找的正则'), findInput, msg,
         h('label', { class: 'inline re-row' }, '宏替换', h('select', { 'data-fk': 're-subst', disabled: locked, title: '要不要先把查找串里的 {{宏}} 换成值再当正则用',
             onchange: choose(e => { s.substituteRegex = Number(e.target.value); }) },
@@ -261,13 +287,19 @@ export function renderRegexTab() {
     const kids = [
         h('div', { class: 'summary' },
             h('button', { 'data-fk': 're-add', disabled: locked, title: locked ? regexBlocked() : '新建一条全局正则', onclick: addScript }, '＋ 新增'),
-            h('button', { 'data-fk': 're-import', disabled: locked, title: locked ? regexBlocked() : '导入酒馆的正则 JSON（可多选，也可以直接把文件拖进页面），算作全局', onclick: importRegex }, '导入')),
+            h('button', { 'data-fk': 're-import', disabled: locked, title: locked ? regexBlocked() : '导入酒馆的正则 JSON（可多选，也可以直接把文件拖进页面），算作全局', onclick: importRegex }, '导入'),
+            // 整组导出不写任何东西：只读页也能用；组里没有正则才禁用
+            h('button', { 'data-fk': 're-export-all', disabled: !(state.globalRegex ?? []).length,
+                title: '把全局组的全部正则导出成一个 JSON 文件（整组一个文件，Juttu 能导入；给酒馆用请展开单条导出）', onclick: exportGlobalGroup }, '导出')),
     ];
     for (const g of groups()) {
         if (g.origin !== 'global' && !g.list.length) continue;
         kids.push(h('div', { class: 'section-title', 'data-fk': `re-group-${g.origin}` }, `${g.title}（${g.list.length}）`));
-        if (!g.list.length) kids.push(h('div', { class: 'empty' }, '新增or拖入JSON'));
-        else kids.push(h('div', { class: 'plist' }, g.list.map((s, i) => scriptItem(s, g.list, i, locked))));
+        if (!g.list.length) { kids.push(h('div', { class: 'empty' }, '新增or拖入JSON')); continue; }
+        const listEl = h('div', { class: 'plist' }, g.list.map((s, i) => scriptItem(s, g.list, i, locked)));
+        // 每组一个独立的列表、各挂各的拖动排序：只能在本组里拖，拖不到别组（跨组用「移到…」）
+        attachDragSort(listEl, { item: '.re-item', handle: '.drag-handle', canDrag: () => !regexBlocked(), onMove: (from, to) => moveScriptTo(g.list, from, to) });
+        kids.push(listEl);
     }
     tab.replaceChildren(...kids);
 }

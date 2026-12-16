@@ -18,7 +18,7 @@
 //
 // 长得和聊天区一样（2026-12-05 用户要求「就该和聊天区那一楼一样」）：同源，而不是另抄一份数值——
 //   - 结构：.clip-look（窗口，相当于 #chat）> .mes[data-role] > .mes_block > .mes_head（名字）+ .mes_text（正文）。style.css 里 .mes / .mes_text
-//     的基础排版和各主题规则于是原样生效；少数写在 #chat / #sheld 下的规则（窗口底色、mi vida / bubble gum 的楼层底）在 style.css 里把选择器
+//     的基础排版和各主题规则（themes/<id>/theme.css）于是原样生效；少数写在 #chat / #sheld 下的规则（窗口底色、mi vida / bubble gum 的楼层底）把选择器
 //     扩成同时匹配 .clip-look；继承下来的字体 / 字号 / 行高 / 颜色在 style.css 和 body 共用一条规则。
 //   - 主题变量：手机里有些主题会改写 --accent 等变量，原貌窗口上把 :root 的自定义属性里和这里不同的那些照 :root 的值写回去（copyRootVars），
 //     于是窗口里的变量和聊天区（它们都只从 :root 继承）一致。
@@ -44,11 +44,12 @@ import { allScripts, macroContext, displayMapFor, displaySplit } from './pipelin
 import { paintReasoning } from './reasoning-block.js';   // 楼层里「思考」的折叠块（叶子模块）
 import { collectText, makeRange, SKIP } from './highlight-ui.js';         // 同上
 import { chatSurfaceColor, floorLayerColor, layerColor, pickOpaque } from './topbar-tint.js';                     // 这个模块不导入任何东西
+import { THEME_SHEET_ID } from '../themes.js';                                                                     // 纯数据，不导入任何模块
 
 // ───────────── 非当前卡的原貌放进 Shadow DOM（2026-12-12，用户定的） ─────────────
 // 为什么：当前卡开了「应用全局美化」（直通模式）时，卡的脚本往整站写样式、改页面，会染到别的卡的原貌上。
 // 非当前卡的原貌内容画在窗口元素（宿主，仍是 .clip-look）的 shadow 里：整站的样式、脚本写进 document.head 的 <style> 都够不着；
-// 里面只有 style.css 的一份拷贝（见 lookSheet）+ 这张卡自己的正则 / <style>。当前卡照旧画在普通 DOM 里（带着全局美化的效果）。
+// 里面只有 style.css 和当前主题样式文件的拷贝（见 lookSheet / lookThemeSheet）+ 这张卡自己的正则 / <style>。当前卡照旧画在普通 DOM 里（带着全局美化的效果）。
 // 这是外观隔离，不是安全边界（shadow 是 open 的，测试要进去看）。
 // 样式办法：把 style.css（只认 href 是 style.css 的那张表，脚本注入的 <style> 没有 href，进不来）的规则逐条改写选择器后做成一张
 // 共用的 CSSStyleSheet 挂给每个 shadow：:root / html → .lk-root（shadow 里的外层包裹，带着 :root 的 data-* 属性和 class），
@@ -57,7 +58,13 @@ import { chatSurfaceColor, floorLayerColor, layerColor, pickOpaque } from './top
 // 带不进来的：写在 #chat / #sheld / body 下面的规则（shadow 里没有这些祖先，如 #chat .mes_head 的手型）；@font-face / @property（本来就是文档级的，字体照样能用）；
 // phone.css 里手机壳对变量的局部改写（原来靠 copyRootVars 写回；现在直接用 style.css 的主题值，两者在窗口里本来就是想要一致）；
 // 运行时才写到 :root 行内的变量（装饰图 --xx-deco-pick 等，只有桌面 / 壁纸用，不影响楼层排版）。
+// 当前主题的样式文件（2026-12-16 起每套非默认主题是单独的 themes/<id>/theme.css，<link id="theme-sheet">，排在 style.css 之后）：
+// 同样逐条改写后单独做成一张表，排在 style.css 那张后面（和主文档里的先后一致）；按文件地址缓存，换了主题就换一张。
+// 这张表用 baseURL = 那个文件的地址建，表里相对本文件写的 url()（themes/<id>/ 下的图）在 shadow 里照样指向原来的文件。
+// 主题文件里 .mes 的规则（mi vida 的片边、bubble gum 的双层边……）就是靠它进原貌的。
 let sheetCache;   // undefined 还没建；null 建不了（退回不用 shadow，原样画在普通 DOM 里）；否则 CSSStyleSheet
+const themeSheetCache = new Map();   // 主题样式文件的地址 → CSSStyleSheet（建不了 = null）
+let postSheet = null;                // SHEET_POST 单独一张，排在最后（主题表插在 style.css 那张和它中间）
 const rewriteSel = s => s.replace(/:root(?![\w-])/g, '.lk-root').replace(/(^|[\s,(>+~])html(?![\w-])/g, '$1.lk-root').replace(/(^|[\s,(>+~])body(?![\w-])/g, '$1.lk-body');
 function sheetText(rules) {
     let out = '';
@@ -85,11 +92,31 @@ function lookSheet() {
         for (const s of document.styleSheets) if (s.href && /\/style\.css(?:[?#]|$)/.test(s.href)) text += sheetText(s.cssRules);
         if (!text) return null;
         const sheet = new CSSStyleSheet();
-        sheet.replaceSync(SHEET_PRE + text + SHEET_POST);
+        sheet.replaceSync(SHEET_PRE + text);
+        const post = new CSSStyleSheet();
+        post.replaceSync(SHEET_POST);
+        postSheet = post;
         sheetCache = sheet;
     } catch (e) { console.warn('原貌：样式表准备失败，退回不隔离', e?.message ?? e); }
     return sheetCache;
 }
+/** 当前主题样式文件改写后的那张表（默认主题 / 文件还没加载好 / 建不了 = null，原貌里就没有主题规则，和主文档此刻一致） */
+function lookThemeSheet() {
+    const link = document.getElementById(THEME_SHEET_ID);
+    let src = null;
+    try { src = link?.sheet ?? null; } catch { src = null; }
+    if (!src || !link.href) return null;
+    if (themeSheetCache.has(link.href)) return themeSheetCache.get(link.href);
+    let sheet = null;
+    try {
+        sheet = new CSSStyleSheet({ baseURL: link.href });
+        sheet.replaceSync(sheetText(src.cssRules));
+    } catch (e) { sheet = null; console.warn('原貌：主题样式准备失败', e?.message ?? e); }
+    themeSheetCache.set(link.href, sheet);
+    return sheet;
+}
+/** 挂给 shadow 的几张表，先后同主文档：style.css 改写版 → 当前主题文件改写版（有的话）→ 收尾那几条 */
+const lookSheets = base => [base, lookThemeSheet(), postSheet].filter(Boolean);
 /** shadow 里的外层包裹：带 :root 的 data-* 属性和 class（主题规则认它们） */
 function lkRoot() {
     const root = h('div', { class: 'lk-root' });
@@ -315,7 +342,7 @@ async function mount(el, chatId, hl, onFail) {
     let anchor = null;   // shadow 里的 .clip-look
     if (sheet) {
         const sr = el.shadowRoot ?? el.attachShadow({ mode: 'open' });
-        sr.adoptedStyleSheets = [sheet];
+        sr.adoptedStyleSheets = lookSheets(sheet);
         anchor = h('div', { class: 'clip-look' }, mes);
         const root = lkRoot();
         root.append(anchor);

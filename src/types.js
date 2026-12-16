@@ -1730,7 +1730,7 @@ export {};
 //   codex：`codex exec --json … -`（参数逐个说明见 server/cli-codex.mjs 的 codexArgs）。system + 一段固定的「禁止调用工具」指示
 //     写进临时目录里的文件，用 -c model_instructions_file= 交给它（实测会整段替换 Codex 内置的编程助手指令；system 不限长度）。
 //     正文是整段到达的（item.completed 且 item.type = 'agent_message'），没有逐字增量。工具调用类条目不转发内容，只在服务端日志记类型。
-//     首个事件超时和 OpenAI 那条路的首字节超时同一个设置（SMALLTALK_UPSTREAM_TIMEOUT_MS，默认 60 秒）。
+//     首个事件超时和 OpenAI 那条路的首字节超时同一个设置（SMALLTALK_UPSTREAM_TIMEOUT_MS，默认 180 秒）。
 //     子进程环境里去掉 OPENAI_API_KEY / CODEX_API_KEY 等（否则可能改走按量付费的 API）。模型名只许 [A-Za-z0-9._:/-]，以 --model=值 传入。
 //     工具：没有官方的「零工具」开关。关掉 code_mode_host 后所有工具调用「fail closed」，加上 --disable 一组 feature 和 -s read-only；
 //     关不掉的是 collaboration（开子代理，子代理同样没有可用工具）和只在 Plan 模式可用的 request_user_input。
@@ -3373,6 +3373,21 @@ export {};
 //   FeedbackMessage = {id, fromAdmin, content, at（毫秒）}；FeedbackPost = {id, content, hasVote, at, myVote: 1|-1|0, up?, down?}；
 //   FeedbackThread = {thread, lastAt, lastFromAdmin, lastContent, count}。坏行丢掉；返回不是对象 / 没有 ok:true = 失败，页面照常显示。
 //   服务端来的文字一律只当纯文字渲染（textContent），不过 Markdown / HTML。
+//
+// 【补记：附件（2026-12-16）】一条消息可以带一个附件（访客把自己的正则 / 脚本发给站长；站长回复也能带一个发回去）。
+//   FeedbackAttach（发送时 / 下载回来的）= {name: string, text: string}：name 1–100 字（发前 cleanAttachName：去控制字符、去首尾空白），
+//     text 1–200000 字（按码点数；原样发、原样存，只当一段文字；不能含 \u0000）。上限常量 src/feedback.js ATTACH_NAME_MAX / ATTACH_TEXT_MAX，和 SQL 检查一致。
+//   服务端（docs/feedback/setup.sql；老库跑 docs/feedback/migrate-20261216-attach.sql）：feedback_messages 多 attach_name / attach_text / attach_len 三列（都可空）。
+//     feedback_send(p_token, p_content, p_attach_name?, p_attach_text?)、feedback_admin_reply(p_pass, p_thread, p_content, p_attach_name?, p_attach_text?)：
+//       两个附件参数都给才算带附件；content 仍必须 1–2000 字（页面在只有附件时自动填「[附件] 名字」，attachOnlyContent）；
+//       新错误代号 attach_too_big / bad_attach；访客每会话每小时最多 10 个带附件的（rate_limited）。
+//       【不带附件时请求体和以前逐字段一样】（老库函数不认新参数）；带附件而服务端是老库（PostgREST 404 / 300）→ 页面代号 no_attach「对面还不支持附件」。
+//     列表（feedback_fetch / feedback_admin_thread）和发送回包里的 Msg 多三个字段 has_attach: boolean, attach_name: string|null, attach_len: int，【永远没有正文】。
+//     feedback_attach(p_token, p_message_id)（只能取自己会话里的）/ feedback_admin_attach(p_pass, p_message_id) → {ok, attach: {id, name, text}}；取不到一律 not_found。
+//   页面里：FeedbackMessage 多一个可选的 attach = {name, size（字数）}，只在 has_attach === true 时有（老库返回 = 没有这个键，形状不变）。
+//     api.send(token, content, attach?) / api.adminReply(pass, thread, content, attach?) / api.attach(token, id) / api.adminAttach(pass, id)。
+//   已选未发的附件只在内存（feedback-app.js S.attach），不存本机、不进备份；下载 = 点了才取正文、直接存成文件（safeAttachFileName：只留安全字符，只会是 .json / .txt），
+//     正文绝不放进页面、绝不自动导入。附件里像有密钥（looksLikeSecret）时发前问一句，默认取消。
 // ═════════════════════════════ 保险箱（vault；2026-12-11 第 ② 阶段：给 key 设密码；src/vault/、src/llm-vault.js、src/vault-state.js、src/vault-migrate.js、src/ui/vault-*.js） ═════════════════════════════
 // 【第 ② 阶段现行契约，和下面第 ① 阶段的记录冲突时以这里为准】设计 docs/vault-plan.md（末尾「第 ② 阶段实现记录」）。
 //
@@ -3748,3 +3763,113 @@ export {};
 //   不发给模型，脚本读不到。
 //   显示：聊天室根节点（.ph-chat-room）自己设 --ph-room-bg（blob 地址）和 data-room-bg="1"，CSS 取 var(--ph-room-bg, var(--ph-wall-chat, none))；
 //     不去改 #phone 上全局的 --ph-wall-chat（那是 Me 里默认图的，Me 的预览也在用）。主题自带的「没设背景时的场景」规则带 :not([data-room-bg])。
+
+// ═══ 补记：主题登记表字段（2026-12-16；src/themes.js）═══
+//   ThemeInfo.desk?: 'plain' | 'joined' | 'panels' —— 手机桌面布局装饰模式，由 src/ui/phone/desk.js 经 themeDesk(id) 读；不写 = plain。
+//     plain = 无装饰；joined = 同行相邻图标连包（data-join-l / data-join-r，mi vida）；panels = 全息面板 .ph-desk-panel（bubble gum）。样式在那套主题的 themes/<id>/theme.css「手机」一节。
+//   公共 CSS 变量 --font-size-chat：主题可设它改聊天正文字号（现在只有 Princesse 设并读它，在 themes/princesse/theme.css）；ui/theme-link.js 把酒馆 --mainFontSize 同步写到它上。
+
+// ═══ 补记：样式页主题列表与隐藏名单（2026-12-16；src/ui/theme.js、src/themes.js）═══
+//   样式页的主题是一套一行（左预览、右「删除」「应用」，版式同锁屏 / 桌面图片）。「删除」对自带主题 = 藏起来，不删文件。
+//   localStorage['smalltalk.themeHidden'] = 被藏主题 id 的 JSON 数组；空 = 不存这个键。读入经 cleanHiddenThemes 清洗（非数组 / 不认识的 id / 'default' / 重复都丢）。
+//   「默认」没有删除；当前在用的那套永远显示（即使在名单里）；删当前的 = 先切回默认再藏；隐藏的 #theme-select 仍含全部主题；列表尾「恢复自带主题」清空名单。
+//   和 smalltalk.theme 同类：这台设备的界面偏好，不进备份、不进镜像。
+
+// ═══ 补记：主题接口变量（2026-12-16；style.css :root「主题接口」一段 + 「主题」段开头的共用规则）═══
+//   原来四套非默认主题各写一条"同形"规则（选择器相同、只是值不同），现收成一条共用规则读下面的变量；主题只在自己的 :root[data-theme="x"] 里设值。
+//   以后「导入主题」的变量白名单从这张表来（再加上原有的颜色 / 圆角 / 阴影 / 控件 / 字体公共变量）。
+//   共用规则一律以 :root[data-theme] 开头（和 :root[data-theme="x"] 同优先级），默认主题（没有 data-theme）不受影响。
+//   「不设」= :root 里写的 initial（var() 取不到 → 那条声明等于 unset：继承属性照常继承，即"像没这条规则"）；带默认值的另注。
+//   变量值里写 var(--别的变量) 时，是在 :root 上取值的；--line / --accent / --panel 这类在面板或手机里被局部改写的变量，要靠共用规则里的
+//   var(--x, var(--line)) 兜底在元素上取，所以这几项的"默认"写在规则里，不写在 :root。
+//   标题字（.brand、#tabs button、.section-title、.bk-head、.mes_name、table.grid th）：
+//     --font-heading      字体                       不设 = 继承
+//     --heading-stretch   font-stretch（condensed）  不设 = 继承
+//     --heading-style     font-style（italic）       不设 = 继承
+//     --heading-transform text-transform（uppercase）不设 = 继承
+//     --heading-tracking  letter-spacing             不设 = 继承
+//     字重不在接口里（各元素原本就不同）。主题要让其中一个元素例外，就在那个元素上改这些变量（señorita 的表头、bubble gum 的 .brand、Princesse 的 .brand 大写）。
+//   小标签（.badge、.mes_idx、.arch-sub、.arch-last、.arch-count、.legend、.usage-pct、.mes_swipes .swipes_counter、.an-mark）：
+//     --font-label        字体                       不设 = 继承
+//     --label-tracking    letter-spacing             不设 = 继承
+//   当前项（.arch-card.current、.arch-chat.current、#tab-persona .persona-item.active；人设标题行同时去掉填色）：
+//     --current-mark-color  左侧竖线颜色（内阴影）    不设 = 元素上的 --accent
+//     --current-mark-width  竖线粗细                  :root 默认 3px
+//     --current-border      边框色（底边恒为 --line） 不设 = 元素上的 --line
+//   --tab-active-line   右侧面板当前页签底线颜色     不设 = 元素上的 --accent（要自己画线的主题设 transparent）
+//   --focus-ring        :focus-visible 外圈 2px 线的颜色（offset 2px） 不设 = 元素上的 --accent
+//   --radius-avatar     .arch-avatar、.dot 的圆角   :root 默认 50%（这两个写在共用的 .arch-avatar / .dot 规则里，默认主题也读）
+//   --radius-meter      .usage-bar、.budget-meter 的圆角  不设 = 各自半高（6px / 3px，写在那两条规则的 var() 兜底里）
+//   没收进接口、仍留在各主题段里的（形状不一样或收了会改样子）：.pop 的圆角、.toast 的色条、::selection 底色、下拉面板 / 接口页当前项的底色、
+//     标题字重、小标签的大写、页签当前项的粗细 / 内阴影画法。
+//   装饰图（第二批，2026-12-16；右侧面板 / 抽屉角落那一小幅。原来 Princesse --pr-deco-* / data-pr-deco-fit、mi vida --mv-print-* / data-mv-print-fit / -pos、
+//     bubble gum --gum-deco-* / data-gum-deco-fit / -raw 三套名字，现在一套）：
+//     <html> 上，由 src/ui/theme.js pickThemeDecos 写（名字是 src/themes.js 的 DECO_* 常量；page-guard.js 把它们算作"我们自己的"）：
+//       --deco-pick       行内变量 url("themes/…")：从【当前主题】decoPick.images 里按深浅抽中的那张。只放当前主题的值——换主题（applyTheme / 直接改 data-theme）时跟着换，
+//                         同一主题 + 深浅抽过的记住，切回来不重抽；当前主题没有 decoPick / 当前深浅没图 = 下面四样全去掉
+//       data-deco-fit     'corner' | 'width'：有它才画（共用规则的条件）
+//       data-deco-pos     'left' | 'right'：抽中的图写了 pos 才有（样式只认 right = 贴右下）；现在只有 mi vida 的图写了
+//       data-deco-raw     '1'：抽中的图 raw 为 true 才有（按原图显示，不当 mask）；现在只有 bubble gum 的小猫
+//     主题设的（:root[data-theme="x"]，深浅 / 窄屏在自己段的媒体查询里再设一遍）：
+//       --deco-image      要画的图             不设 = --deco-pick（Princesse 浅色固定山茶花；Princesse 深色 / bubble gum 写成 var(--deco-pick, 兜底图)）
+//       --deco-fill       mask 底下的颜色      不设 = 元素上的 --text（可以是渐变：Princesse 深色、bubble gum）
+//       --deco-opacity    浓淡                 不设 = .15
+//       --deco-w / --deco-h        宽 / 高     不设 = 200px / 同宽
+//       --deco-left / --deco-bottom  离左 / 底边  不设 = 16px / 12px（可以是负数：Princesse 浅色的花被裁掉一点）
+//       --deco-right      pos=right 时离右边   不设 = 同 --deco-left
+//     共用规则（style.css「主题」段开头，都以 :root[data-theme][data-deco-fit] 开头）：#inspector 的 isolation / overflow:hidden / 宽屏 position:relative；
+//       #inspector::after 的 corner 画法（(1,3,1)）；[data-deco-fit="corner"][data-deco-pos="right"] 贴右下；[data-deco-raw] 改成 background 画原图。
+//     留在主题段里的（形状各不相同）：width 摆法（宽高比是那张图的：Princesse 907/1200 只在深色、mi vida 600/112）；raw 图的大小 / 浓淡（bubble gum --gum-cat-*）；
+//       手机壁纸 / 聊天背景里用同一张图的画法（phone.css：Princesse 读 --deco-image / --deco-fill，mi vida 读 --deco-pick + 自己的 --mv-print-ink / --mv-print-w）。
+//     （2026-12-16 晚起，上面说的"主题段""phone.css 的主题段"都搬进了各自的 themes/<id>/theme.css，见下一节；共用规则仍在 style.css「主题」段开头。）
+
+// ═══ 补记：主题文件（2026-12-16；收拢主题第三步：四套非默认主题从 style.css / phone.css 里搬出来，各成一个文件）═══
+//   一套主题 = src/themes.js 里的一项登记（id、name、desk、decoPick）+ 样式文件 themes/<id>/theme.css + 同目录里它用到的图。默认主题没有文件（就是 :root 的值）。
+//   样式文件（以后「导入 / 导出主题」读写的就是这种文件）：
+//     · 选择器一律以 :root[data-theme="<id>"] 开头；要故意压低优先级的（"排在共用 .mes 规则之后、又让卡的美化压得过"那几条）把它整个包进 :where(…)。
+//       不写裸的 [data-theme=…]（Settings 样式页的主题行自己也带 data-theme 属性）。深浅色写在 @media (prefers-color-scheme: dark) 里。
+//     · @keyframes / @property 用这套主题自己的前缀（se- / gum-），它们是全局的，不能和别的主题、共用样式重名。
+//     · url() 相对样式文件写（同目录的图直接写文件名）。例外（实测 Chromium）：写进自定义属性里的相对 url()，按"用到这个变量的那条声明所在的表"的地址解析，
+//       不是按声明变量的那张表——所以给 style.css 共用规则用的接口变量（--deco-image）里写相对页面的 themes/<id>/…；只在本文件里用的变量才相对本文件；
+//       两头都用的就分成两个变量（Princesse 的山茶花：--deco-image 给面板、--pr-wall-image 给手机）。程序写的 --deco-pick 是绝对地址，在哪都对。
+//       导入的主题以后要是用 data: 地址的图就没有这个问题。
+//     · 节的顺序：一、RP 页面（原 style.css「主题」段的那套）；二、聊天里的楼（原 style.css 末尾那几条 :where 包着的 .mes 规则）；三、手机（原 phone.css 各段）。
+//       节内节间的先后和原来在两个大文件里的先后一样（同优先级时后写的赢，这层关系没变）。
+//   加载顺序：<link id="theme-sheet" href="themes/<id>/theme.css"> 排在 style.css、phone.css 之后、#custom-style 和脚本后加的样式之前。
+//     主题规则绝大多数带 :root[data-theme] 前缀、优先级本来就比共用规则高；原来夹在 style.css 中间时"同优先级、靠排在前面输给后面共用规则"的那几条，
+//     搬过来以后会反过来赢——逐条找出来，在主题文件里用 :where(:not(…)) 让开（不加优先级），和搬之前一个像素不差：
+//       Princesse button:disabled / button:focus-visible 让给 phone.css 的长按菜单项（.ph-chat-menu button.ph-chat-menu-item:disabled / :focus-visible）；
+//       Princesse :where(.card…) 的左边框色让给 .card.cmp-same / .cmp-diff；Princesse / señorita / bubble gum 的 .ph-app-title 字号让给 Ideas 的标题；
+//       señorita 输入框聚焦的边框色让给 .model-picker.bad input[type="text"]。
+//     以后新加主题规则要记得：主题文件排在最后，同优先级的共用规则会输给它。
+//     共用样式表里原来唯一点名主题的"反向"规则（phone.css 成组气泡的小圆角 :root:not([data-theme=…Princesse…])）改成 :root:root（优先级不变）：
+//     Princesse 的 --radius-message 是 0，气泡圆角本来就是 4px，例外从来没起作用。现在 style.css / phone.css 里不再点名任何主题 id。
+//   谁挂 / 换 / 摘：
+//     · 打开页面：index.html <head> 两段内联脚本——样式表之前读 localStorage['smalltalk.theme'] 设 data-theme（只认 [A-Za-z0-9_-]{1,32}，'default' 不设）；
+//       phone.css 之后对 data-theme 再查一次格式（[a-z0-9_-]{1,32}）并 document.write 出 <link id="theme-sheet">（解析器插入 → 阻塞首次绘制，首屏不闪）。
+//       不查清单；文件 404 时页面照常（相当于没挂）。
+//     · 启动校验：src/ui/theme.js initTheme——id 不在清单里 → 去掉 data-theme、摘掉 link；文件没取到 → 再取一次，还不行就先用默认的样子（不提示、不改存着的选择）。
+//     · 运行中切换：theme.js applyTheme(id) → Promise<boolean>。新建一个不带 id 的 <link>（h() 建，page-guard.js 认得是自己的）插在旧的后面，等 load，
+//       同一个任务里：设 data-theme、抽装饰图、摘旧 link、新 link 改名 theme-sheet。失败 → toast、不切、不记；连续快速切换以最后一次为准（序号）。
+//       切到默认 / 样式文件已经挂好时同步完成。chooseTheme 等它成功了才写 localStorage。themeSettled() 给测试等"真的换好了"。
+//     · 属性被别处直接改了（测试、直通脚本撤销后复原）：theme.js 的 MutationObserver 让样式文件跟上属性（这条路会有一小会儿属性先变、文件后到）。
+//   同一时间文档里最多一个 #theme-sheet（正在加载的那个不带 id）。
+//   Clippings 原貌（src/ui/clip-look.js）：shadow 里挂 style.css 改写版 → 当前主题文件改写版（用 baseURL = 文件地址建，url() 照样对）→ 收尾那几条，先后同主文档。
+//   打包 / 离线缓存：themes/ 整个目录在 scripts/pack-common.mjs PAGE_DIRS 里，.css 一起进网页版、压缩包和 sw.js 的清单；离线切主题照样能取到。
+
+// ═══ 补记：卡设页可写的字段（2026-12-16；界面 ui/tab-cardinfo.js，纯逻辑 src/card-writer.js cardMetaOf / applyCardMeta / depthPromptOf / applyDepthPrompt）═══
+//   右侧面板「卡设」页是当前卡的编辑处：点「编辑」→ 输入框 →「保存」才写（不是边打字边存）。写的都是卡内容（Card + card.raw），
+//   跟着卡记录进存储 / 备份 / 导出，【不是新的数据类、没有新存储键】（data-inventory.js 不用登记）。
+//   原来就能写的（写法不变，两处共用）：名字 / 描述（ui/card-writer.js writeCardText）、性格 / 场景 / 对话示例 / system_prompt /
+//     post_history_instructions（ui/prompt-edit.js writeCardField）、开场白列表（ui/card-writer.js saveGreetingText / greetingOp / useGreetingSlot）、头像（卡记录的 avatar）。
+//   新可写的五个值——Card 上只有 creatorNotes 有解析字段，其余三个 Card 上【没有键】（不加，免得改变所有卡记录的形状），只读写 raw：
+//     creator             raw.data.creator（顶层有 creator 的一并改；没有 data 的 raw 只写顶层 raw.creator）
+//     character_version   raw.data.character_version（同上）
+//     tags                raw.data.tags = 字符串数组（输入框里半角 / 全角逗号分隔，去空白、丢空项）；顶层有 tags 的一并改成同样的数组；没有 data 只写顶层。
+//                         读：data.tags ?? 顶层 tags，顶层可能是逗号分隔的字符串（V1），只取字符串项
+//     creator_notes       Card.creatorNotes + raw.data.creator_notes（顶层旧名 creatorcomment 存在的一并改；没有 data 只写顶层 creatorcomment）
+//     深度提示的 depth / role   Card.depthPrompt = {prompt, depth, role}（正文为空也保留这个对象，同「拼装」页改正文）+ raw.data.extensions.depth_prompt（原有键保留）。
+//                         depth 只收非负整数；role 只收 system / user / assistant。Card.depthPrompt 为 null（正文空）时界面显示的深度 / 角色取 raw 里的，再没有就是 4 / system。
+//   值和现在一样就不写（不往 raw 里添原来没有的键）；清空 = 写空串 / 空数组（键留着，同写卡页 / 拼装页清空字段的做法）。名字不能为空。
+//   导出（card-export.js exportCardJson 以 raw 为底）自然带着这些改动；前端卡 / 脚本读 raw（getCharData）也看得到。
+//   已知没管：V1 卡（raw 没有 data）只改深度 / 角色、没改正文时，导出不带（V1 没地方放、导出时只有改了正文才升级成 V2）；raw 不是对象的卡 creator / 版本 / 标签存不下。

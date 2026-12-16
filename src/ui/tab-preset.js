@@ -8,6 +8,7 @@ import { state, ui, preset, save, DEFAULT_PRESET, presets, listPresets, switchPr
 import { refreshPreview } from './pipeline.js';
 import { renderTopbar, renderAll } from './shell.js';
 import { keepView } from './keep-view.js';
+import { attachDragSort, dragHandle } from './drag-sort.js';   // 叶子模块：条目的拖动排序
 import { pickJson } from './importer.js';
 import { pickAndImportFiles } from './pick-import-files.js';
 import { importFiles } from './importer.js';
@@ -214,14 +215,19 @@ export function renderPresetTab() {
                 pr ? (pr.name || o.identifier) : `（找不到条目 ${o.identifier}）`),
             pr?.marker ? h('span', { class: 'badge' }, '占位') : h('span', { class: `badge role-${pr?.role ?? 'system'}` }, pr?.role ?? 'system'),
             abs ? h('span', { class: 'badge on' }, `@深度 ${pr.injection_depth ?? 4} · 序 ${pr.injection_order ?? 100}`) : null,
-            h('button', { class: 'ghost', title: '上移', disabled: i === 0, onclick: () => moveItem(i, -1) }, '↑'),
-            h('button', { class: 'ghost', title: '下移', disabled: i === order.length - 1, onclick: () => moveItem(i, 1) }, '↓'),
-            h('button', { class: 'ghost', title: '删除条目', onclick: () => deletePrompt(i) }, '✕'),
+            // 排序：六个点的把手按住拖（drag-sort.js）。原来的「↑ ↓」留在 DOM 里但不显示（.sort-kbd），脚本 / 测试仍可 .click()
+            dragHandle(order.length < 2),
+            h('button', { class: 'ghost sort-kbd', title: '上移', disabled: i === 0, onclick: () => moveItem(i, -1) }, '↑'),
+            h('button', { class: 'ghost sort-kbd', title: '下移', disabled: i === order.length - 1, onclick: () => moveItem(i, 1) }, '↓'),
+            // 删除在展开后的第一行末尾（promptEditor）；找不到定义的条目点不开，删除只能留在行上
+            pr ? null : h('button', { class: 'ghost', title: '删除条目', onclick: () => deletePrompt(i) }, '✕'),
         );
         const item = h('div', { class: `pitem ${o.enabled ? '' : 'disabled'}` }, head);
-        if (open && pr) item.append(promptEditor(pr));
+        if (open && pr) item.append(promptEditor(pr, () => deletePrompt(i)));
         list.append(item);
     });
+    // 落下：从 from 挪到 to（和点「↑ ↓」走同一个 moveItemTo，只存一次、重画一次）
+    attachDragSort(list, { item: '.pitem', handle: '.drag-handle', onMove: (from, to) => moveItemTo(from, to) });
     kids.push(list);
     tab.replaceChildren(...kids);
 }
@@ -231,13 +237,21 @@ export function ownOrderItem(i) {
     return activeOrder()[i];
 }
 
-export function moveItem(i, dir) {
+/** 挪一格（藏起来的「↑ ↓」用）：就是 moveItemTo(i, i ± 1) */
+export function moveItem(i, dir) { moveItemTo(i, i + dir); }
+
+/**
+ * 把顺序表里第 from 个条目挪到第 to 个（拖动排序落下、「↑ ↓」都走这里）：一次挪好、存一次、重画一次。
+ * 越界 / 原地不动什么都不做（也不会把内置默认预设复制成自己的）。重画包 keepView：滚动位置不跳
+ */
+export function moveItemTo(from, to) {
+    const n = activeOrder().length;
+    if (from === to || from < 0 || to < 0 || from >= n || to >= n) return;
     ownPreset();
     const order = activeOrder();
-    const j = i + dir;
-    if (j < 0 || j >= order.length) return;
-    [order[i], order[j]] = [order[j], order[i]];
-    presetChanged();
+    const [x] = order.splice(from, 1);
+    order.splice(to, 0, x);
+    keepView($('#tab-preset'), presetChanged);
 }
 
 /**
@@ -307,7 +321,8 @@ export function addPrompt() {
     presetChanged();
 }
 
-export function promptEditor(shown) {
+/** @param {() => void} [onDelete] 给了就在第一行末尾放「删除条目」（折叠着的行上不再有删除） */
+export function promptEditor(shown, onDelete) {
     // 编辑时要改的是用户自己的预设对象；如果当前还是内置默认预设，第一次改动时才复制
     const target = () => ownPreset().prompts.find(x => x.identifier === shown.identifier);
     const set = (key, value) => { target()[key] = value; save(); renderTopbar(); refreshPreview(); };
@@ -323,6 +338,7 @@ export function promptEditor(shown) {
             h('label', { class: 'inline' }, '深度', h('input', { type: 'number', min: 0, value: shown.injection_depth ?? 4, onchange: e => { set('injection_depth', Number(e.target.value) || 0); renderPresetTab(); } })),
             h('label', { class: 'inline' }, '顺序', h('input', { type: 'number', value: shown.injection_order ?? 100, onchange: e => { set('injection_order', Number(e.target.value) || 0); renderPresetTab(); } })),
         ] : null,
+        onDelete ? h('button', { class: 'ghost row-del', title: '删除条目', onclick: onDelete }, '✕') : null,
     ));
     if (shown.marker) {
         body.append(h('div', { class: 'dim' }, '占位条目：内容在拼装时自动填入（角色描述、世界书、聊天记录等），这里只决定它放在哪。'));

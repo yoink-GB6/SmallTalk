@@ -50,7 +50,7 @@ export const LINKS = [
     { st: '--SmartThemeBotMesBlurTintColor', ours: '--bot-bg', set: ['--bot-bg'], color: true, bubble: true },      // 角色气泡
     { st: '--SmartThemeBorderColor', ours: '--line', set: ['--line'], derived: ['--control-line'], color: true },     // 边框 / 分隔线
     { st: '--mainFontFamily', ours: '--font-chat', set: ['--font-chat', '--font-ui'], prop: 'font-family' },     // 正文字体
-    { st: '--mainFontSize', ours: null, set: ['--font-size-base', '--pr-font-size-chat'], prop: 'font-size' },  // 正文字号
+    { st: '--mainFontSize', ours: null, set: ['--font-size-base', '--font-size-chat'], prop: 'font-size' },  // 正文字号
 ];
 
 /** 写在哪些容器上（聊天这一侧）。键是 where 里用的名字 */

@@ -17,15 +17,28 @@
 //
 // 发送是乐观更新（学 Ideas）：点发送气泡立刻出现、带「发送中」；失败标成「没发出去，点一下重试」，不卡界面。
 // 接缝：apps.js 遇到 'feedback' 调 buildFeedbackBody() 要内容区、标题的 onclick 是 feedbackTitleTap。
-import { h, toast } from '../../dom.js';
+//
+// 附件（2026-12-16）：一条消息可以带一个 {name, text}（访客把自己的正则 / 脚本发给站长；站长回复也能带一个发回去）。
+//   入口「附件」(fb-attach)：访客弹框里「选文件」或从自己的库里挑（全局正则、当前卡的正则、当前卡的脚本，转成和各自「导出」一样的 JSON）；
+//   管理员只有选文件。选好后输入框上方一行「附件：名字（N 字）」+ 取消，只在内存里（不存本机、不进备份），发出去 / 切视图就清掉。
+//   没写字只有附件也能发（自动填「[附件] 名字」）。附件里像有密钥时先问一句（默认取消）。
+//   气泡上只显示「附件：名字」+「下载」：点了才去取正文、直接存成文件。【附件正文绝不放进页面、绝不自动导入】；名字也只当纯文字。
+//   从库里挑要读应用的数据：和 chat-ui.js / me-model.js 一样直接 import ui/state.js 的 state（只在函数体里读），
+//   加上纯数据模块 scripts.js / regex-edit.js / card-export.js 里和「导出」按钮同一套的序列化函数。
+import { h, toast, download } from '../../dom.js';
 import { setPtr, bindPullRefresh } from '../pull-refresh.js';
 import { onAppHome, onAppBack, onPhoneShown, onAppLayers, phoneNavChanged, setAppBadge, isPhoneOpen, phoneView } from '../phone.js';
 import { clockText, dayKey, dayLabel, listTime } from '../chat/chat-ui.js';
 import { openDialog, askConfirm } from '../../dialog.js';
 import {
     feedbackApi, refuseContent, timeline, shortCode, visitorUnread, visitorLatest, adminUnread, adminLatest, PASS_MIN,
+    refuseAttach, attachOnlyContent, isAttachOnlyText, looksLikeSecret, safeAttachFileName, errorText, ATTACH_TEXT_MAX,
 } from '../../../feedback.js';
 import { loadToken, ensureToken, loadAdmin, saveAdmin, clearAdmin, loadSeen, saveSeen } from './feedback-store.js';
+import { state } from '../../state.js';   // 循环依赖：只在函数体里读（「从库里选附件」用）
+import { cardScripts, scriptFileObject } from '../../../scripts.js';
+import { serializeRegexScript, regexFileName } from '../../../regex-edit.js';
+import { safeFileName } from '../../../card-export.js';
 
 const BOOT_DELAY_MS = 1500;   // 启动后等一会儿再拉（亮红点用），不和页面启动抢网络
 const TAPS = 5, TAP_WINDOW_MS = 3000;
@@ -45,6 +58,7 @@ const S = {
     thread: null,        // 正在看的会话 id（null = 在列表）
     tmsgs: [], tStatus: 'idle', tError: '', tpending: [],
     seq: 0,
+    attach: null,        // 已选、还没发的附件 {name, text}（只在内存；访客 / 管理员回复共用这一格，切视图、进出会话时清掉）
 };
 const el = {};
 const isAdmin = () => !!loadAdmin();
@@ -134,7 +148,7 @@ function enterRefresh() {
 /** 切视图时：作废在途请求、清掉另一种视图的数据 */
 function resetAll() {
     S.gen++;
-    Object.assign(S, { messages: [], posts: [], status: 'idle', error: '', pending: [], threads: [], aposts: [], aStatus: 'idle', aError: '', thread: null, tmsgs: [], tStatus: 'idle', tError: '', tpending: [] });
+    Object.assign(S, { messages: [], posts: [], status: 'idle', error: '', pending: [], threads: [], aposts: [], aStatus: 'idle', aError: '', thread: null, tmsgs: [], tStatus: 'idle', tError: '', tpending: [], attach: null });
     S.voting.clear();
     phoneNavChanged();
 }
@@ -197,26 +211,54 @@ function askPass() {
 }
 
 // ───────────────────────────── 发送（乐观更新）─────────────────────────────
-function send() {
+let asking = false;   // 「附件里好像有密钥」的确认框开着：再点发送不叠第二个
+async function send() {
+    const attach = S.attach;
+    if (attach) {
+        if (asking) return;
+        if (looksLikeSecret(attach.text)) {
+            asking = true;
+            const yes = await askConfirm({
+                title: '附件里好像有密钥，确定要发吗？', text: '看着像 API key / token 的东西会原样发给对方。不确定的话先取消，把那几行删掉再选。',
+                ok: '照样发', fk: 'fb-secret', okFk: 'fb-secret-ok', cancelFk: 'fb-secret-cancel',
+            }).finally(() => { asking = false; });
+            if (!yes || S.attach !== attach) return;   // 取消（默认焦点就在取消上）；或者等的时候附件被换掉 / 清掉了
+        }
+        if (isAdmin() && !S.thread) return;
+    }
     const text = el.ta.value;
-    const bad = refuseContent(text);
-    if (bad) { if (text.trim()) toast(bad.error, 'error'); return; }
+    // 只有附件、没写字：自动填一句（服务端要求 content 非空）
+    const content = attach && !text.trim() ? attachOnlyContent(attach.name) : text;
+    const bad = refuseContent(content);
+    if (bad) { if (content.trim()) toast(bad.error, 'error'); return; }
     el.ta.value = '';
     grow();
-    const p = { tmp: ++S.seq, content: text.trim(), at: Date.now(), state: 'sending', error: '' };
+    const p = { tmp: ++S.seq, content: content.trim(), typed: text, attach, at: Date.now(), state: 'sending', error: '' };
     if (isAdmin()) { if (!S.thread) return; p.thread = S.thread; S.tpending.push(p); } else S.pending.push(p);
+    S.attach = null;
     paint(true);
     deliver(p);
 }
+
+/** 附件本身的问题（对面老版本不认 / 太大 / 不对）：重试也没用，撤回这条、把字和附件放回输入区 */
+const ATTACH_FAIL = new Set(['no_attach', 'attach_too_big', 'bad_attach']);
 
 async function deliver(p) {
     const gen = S.gen;
     p.state = 'sending';
     paint();
     const admin = !!p.thread;
-    const r = admin ? await S.api.adminReply(loadAdmin(), p.thread, p.content) : await S.api.send(ensureToken(), p.content);
+    const r = admin ? await S.api.adminReply(loadAdmin(), p.thread, p.content, p.attach) : await S.api.send(ensureToken(), p.content, p.attach);
     if (gen !== S.gen) return;
     if (admin && r.code === 'denied') { deniedLogout(); return; }
+    if (!r.ok && p.attach && ATTACH_FAIL.has(r.code) && (!admin || S.thread === p.thread)) {
+        if (admin) S.tpending = S.tpending.filter(x => x !== p); else S.pending = S.pending.filter(x => x !== p);
+        if (!el.ta.value.trim()) { el.ta.value = p.typed; grow(); }   // 用户写的字不丢（这期间又写了新的就不覆盖）
+        if (!S.attach) S.attach = p.attach;
+        toast(r.error, 'error');
+        paint(true);
+        return;
+    }
     if (r.ok) {
         if (admin) {
             S.tpending = S.tpending.filter(x => x !== p);
@@ -248,14 +290,14 @@ async function vote(post, want) {
 
 // ───────────────────────────── 管理员动作 ─────────────────────────────
 function openThread(thread) {
-    S.thread = thread; S.tmsgs = []; S.tStatus = 'idle'; S.tError = ''; S.tpending = [];
+    S.thread = thread; S.tmsgs = []; S.tStatus = 'idle'; S.tError = ''; S.tpending = []; S.attach = null;
     paint(true);
     phoneNavChanged();   // 后退键：多了一层（会话 → 列表）
     loadThread(thread);
 }
 function closeThread() {
     if (!S.thread) return;
-    S.thread = null; S.tpending = [];
+    S.thread = null; S.tpending = []; S.attach = null;
     paint();
     phoneNavChanged();
 }
@@ -319,10 +361,12 @@ function compose() {
 
 // ───────────────────────────── 画面零件 ─────────────────────────────
 /** 一个气泡（复用 Chat 的气泡 class：主题对 .ph-bub 的装扮自动生效）。右下角的时间同 Chat：绝对定位的一份 + 文字后面一份看不见的占位 */
-function bubble(text, at, me, { fk, extra = null, state = null } = {}) {
+function bubble(text, at, me, { fk, extra = null, state = null, attach = null, attachName = '' } = {}) {
     const t = at ? clockText(at) : '';
+    // 只有附件（正文是自动填的「[附件] 名字」）→ 不画正文，只留附件行
     const bub = h('div', { class: 'ph-bub', 'data-fk': fk },
-        h('span', { class: 'ph-bub-text' }, text),
+        attach,
+        attach && isAttachOnlyText(text, attachName) ? null : h('span', { class: 'ph-bub-text' }, text),
         h('span', { class: 'ph-bub-meta' }, t),
         h('span', { class: 'ph-bub-meta ph-bub-meta-sp', 'aria-hidden': 'true', 'data-t': t }));
     return h('div', { class: `ph-bub-row ${me ? 'me' : 'them'} grp-first grp-last fb-row` }, bub, extra, state);
@@ -333,7 +377,105 @@ function pendingRow(p) {
     const st = p.state === 'failed'
         ? h('button', { type: 'button', class: 'linkbtn fb-state', 'data-fk': 'fb-retry', title: p.error, onclick: () => deliver(p) }, '没发出去，点一下重试')
         : h('span', { class: 'dim fb-state', 'data-fk': 'fb-sending' }, '发送中');
-    return bubble(p.content, p.at, true, { fk: 'fb-pending', state: st });
+    return bubble(p.content, p.at, true, { fk: 'fb-pending', state: st, attach: p.attach ? attachLine(p.attach.name, null) : null, attachName: p.attach?.name });
+}
+
+// ───────────────────────────── 附件 ─────────────────────────────
+const nChars = s => Array.from(s).length;
+
+/** 气泡里的那一行「附件：名字」（+「下载」）。名字只当纯文字（h() 的字符串子节点 = 文本节点）；msg 为 null（发送中）时不出下载 */
+function attachLine(name, msg) {
+    return h('div', { class: 'fb-attach-line', 'data-fk': 'fb-attach-line' },
+        h('span', { class: 'fb-attach-name' }, `附件：${name}`),
+        msg ? h('button', { type: 'button', class: 'btn fb-attach-get', 'data-fk': 'fb-attach-get', onclick: e => getAttach(msg, e.currentTarget) }, '下载') : null);
+}
+
+/** 点「下载」：这时才去取正文，取到直接存成文件（文件名清洗过、只会是 .json / .txt）。正文不进页面、不导入 */
+async function getAttach(m, btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const gen = S.gen, admin = isAdmin();
+    const r = admin ? await S.api.adminAttach(loadAdmin(), m.id) : await S.api.attach(ensureToken(), m.id);
+    btn.disabled = false;
+    if (gen !== S.gen) return;
+    if (admin && r.code === 'denied') { deniedLogout(); return; }
+    if (!r.ok) { toast(`没下载成：${r.error}`, 'error'); return; }
+    download(safeAttachFileName(r.attach.name || m.attach?.name), new Blob([r.attach.text], { type: 'text/plain;charset=utf-8' }));
+}
+
+/** 选好一个附件（文件或库里的）：本地先拦，过了就放进输入区 */
+function takeAttach(name, text) {
+    const a = { name: String(name ?? ''), text };
+    const bad = refuseAttach(a);
+    if (bad) { toast(bad.error, 'error'); return false; }
+    S.attach = a;
+    paintChip();
+    return true;
+}
+
+/** 文件框选了文件：读成文字。先按字节粗拦一次（一个字最多 4 字节），免得把很大的文件整个读进来 */
+async function onFilePicked() {
+    const f = el.file.files?.[0];
+    el.file.value = '';   // 同一个文件可以再选一次
+    if (!f) return;
+    if (f.size > ATTACH_TEXT_MAX * 4) { toast(errorText('attach_too_big'), 'error'); return; }
+    let text;
+    try { text = await f.text(); } catch { toast('文件读不出来', 'error'); return; }
+    takeAttach(f.name, text);
+}
+
+/** 从自己的库里能挑的：全局正则、当前卡的正则、当前卡的脚本（脚本 / 文件夹）。每项的 make() 产出和对应「导出」按钮同样的文件名和 JSON */
+function libraryGroups() {
+    const regexItems = list => (Array.isArray(list) ? list : []).filter(s => s && typeof s === 'object').map(s => ({
+        label: s.scriptName || '未命名', make: () => ({ name: regexFileName(s), text: serializeRegexScript(s) }),
+    }));
+    const card = state.card;
+    const cardName = card?.name ? `「${card.name}」` : '';
+    return [
+        { title: '全局正则', kind: 'global-regex', items: regexItems(state.globalRegex) },
+        { title: `当前卡${cardName}的正则`, kind: 'card-regex', items: card ? regexItems(card.regexScripts) : [] },
+        { title: `当前卡${cardName}的脚本`, kind: 'card-script', items: card ? cardScripts(card).filter(t => t && typeof t === 'object').map(t => ({
+            label: `${t.type === 'folder' ? '文件夹：' : ''}${t.name || '未命名'}`,
+            make: () => ({ name: safeFileName(`酒馆助手脚本-${t.name || '未命名'}`, 'json'), text: JSON.stringify(scriptFileObject(t), null, 2) }),
+        })) : [] },
+    ];
+}
+
+/** 点「附件」：管理员直接选文件；访客弹框（选文件 + 从库里挑） */
+function openAttach() {
+    if (isAdmin()) { el.file.click(); return; }
+    const shell = openDialog('fb-attach-dlg', '附件');
+    const pickFile = h('button', { type: 'button', class: 'btn primary', 'data-fk': 'fb-attach-choose', onclick: () => { shell.close(null); el.file.click(); } }, '选文件（.json / .txt）');
+    const groups = libraryGroups().map(g => h('div', { class: 'fb-attach-group', 'data-kind': g.kind },
+        h('div', { class: 'fb-attach-gtitle dim' }, g.title),
+        g.items.length
+            ? h('div', { class: 'fb-attach-list' }, g.items.map((it, i) => h('button', {
+                type: 'button', class: 'btn fb-attach-pick', 'data-fk': 'fb-attach-pick', 'data-kind': g.kind, 'data-i': String(i),
+                onclick: () => {
+                    let made;
+                    try { made = it.make(); } catch { toast('这一条导不出来', 'error'); return; }
+                    if (takeAttach(made.name, made.text)) shell.close(true);
+                },
+            }, it.label)))
+            : h('div', { class: 'dim fb-attach-none' }, '没有')));
+    shell.panel.append(
+        h('div', { class: 'bk-body imp-body fb-attach-body' },
+            h('p', { class: 'dim' }, '可以把自己的正则或脚本发给站长。只发文字内容，对方点「下载」才拿到。'),
+            pickFile, ...groups),
+        h('div', { class: 'bk-foot' }, h('button', { type: 'button', 'data-fk': 'fb-attach-cancel', onclick: () => shell.close(null) }, '取消')));
+    document.body.append(shell.overlay);
+    pickFile.focus();
+}
+
+/** 输入框上方那一行「附件：名字（N 字）」+ 取消 */
+function paintChip() {
+    if (!el.chip) return;
+    const a = S.attach;
+    el.chip.hidden = !a;
+    el.chip.replaceChildren(...(a ? [
+        h('span', { class: 'fb-attach-name' }, `附件：${a.name}（${nChars(a.text)} 字）`),
+        h('button', { type: 'button', class: 'btn fb-attach-clear', 'data-fk': 'fb-attach-clear', onclick: () => { S.attach = null; paintChip(); } }, '取消'),
+    ] : []));
 }
 
 /** 公告卡片。访客：支持 / 反对两个按钮（只显示自己的选择）；管理员：票数 + 删除 */
@@ -376,7 +518,10 @@ function withDays(rows) {
 function paintVisitor() {
     const items = timeline(S.messages, S.posts).map(x => ({
         at: x.at,
-        node: x.kind === 'post' ? postCard(x.item, false) : bubble(x.item.content, x.item.at, !x.item.fromAdmin, { fk: x.item.fromAdmin ? 'fb-msg-admin' : 'fb-msg-me' }),
+        node: x.kind === 'post' ? postCard(x.item, false) : bubble(x.item.content, x.item.at, !x.item.fromAdmin, {
+            fk: x.item.fromAdmin ? 'fb-msg-admin' : 'fb-msg-me', attach: x.item.attach ? attachLine(x.item.attach.name, x.item) : null,
+            attachName: x.item.attach?.name,
+        }),
     }));
     const pend = S.pending.map(p => ({ at: p.at, node: pendingRow(p) }));
     const note = stateNote(S.status, S.error, !items.length && !pend.length, '欢迎意见/建议/夸奖/批评/胡说八道', () => refresh());
@@ -421,6 +566,8 @@ function paintThread() {
         // 管理员视角：访客的在左、自己（站长）的回复在右；每条旁边一个删除
         node: bubble(m.content, m.at, m.fromAdmin, {
             fk: m.fromAdmin ? 'fb-msg-me' : 'fb-msg-visitor',
+            attach: m.attach ? attachLine(m.attach.name, m) : null,
+            attachName: m.attach?.name,
             extra: h('button', { type: 'button', class: 'btn danger fb-del', 'data-fk': 'fb-msg-del', title: '删除这条', 'aria-label': '删除这条', onclick: () => deleteMessage(m) }, '删'),
         }),
     }));
@@ -442,6 +589,7 @@ function paint(toEnd = false) {
     const admin = isAdmin();
     el.root.dataset.mode = admin ? (S.thread ? 'thread' : 'admin') : 'visitor';
     if (!admin) paintVisitor(); else if (S.thread) paintThread(); else paintAdminHome();
+    paintChip();
     syncBackTitle();
     if (el.root.dataset.mode !== 'admin' && (toEnd || atEnd)) sc.scrollTop = sc.scrollHeight;
 }
@@ -463,7 +611,11 @@ export function buildFeedbackBody() {
     el.ta = h('textarea', { class: 'ph-chat-input', 'data-fk': 'fb-input', rows: 1, maxLength: 4000, 'aria-label': '写给站长的话', oninput: grow });
     // 回车 = 换行（和项目别处一致），发送只靠按钮
     el.send = h('button', { type: 'button', class: 'btn primary fb-send', 'data-fk': 'fb-send', onclick: send }, '发送');
-    el.foot = h('div', { class: 'fb-foot' }, h('div', { class: 'fb-inputrow' }, el.ta, el.send));
+    // 附件：入口按钮 + 藏着的文件框（访客弹框里的「选文件」、管理员的入口都点它）+ 已选那一行
+    el.file = h('input', { type: 'file', accept: '.json,application/json,.txt,text/plain', hidden: true, 'data-fk': 'fb-attach-file', onchange: onFilePicked });
+    el.attachBtn = h('button', { type: 'button', class: 'btn fb-attach-btn', 'data-fk': 'fb-attach', title: '带一个附件（正则 / 脚本 / 文字文件）', 'aria-label': '附件', onclick: openAttach }, '附件');
+    el.chip = h('div', { class: 'fb-attach-chip', 'data-fk': 'fb-attach-chip', hidden: true });
+    el.foot = h('div', { class: 'fb-foot' }, el.chip, h('div', { class: 'fb-inputrow' }, el.attachBtn, el.ta, el.send), el.file);
     el.root = h('div', { class: 'ph-fb ph-settings', 'data-mode': 'visitor' }, el.list, el.foot);
     // 下拉刷新的小提示：和 Ideas 共用 pull-refresh.js 和 .ph-ptr；挂进 .ph-view 的事等应用画面建完（第一次显示时）
     el.ptr = h('div', { class: 'badge dim ph-ptr', 'data-fk': 'fb-ptr', 'data-state': 'hidden', hidden: true, role: 'status' });

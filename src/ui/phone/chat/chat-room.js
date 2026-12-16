@@ -48,7 +48,7 @@ import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../..
 import { cleanStickerUrl, favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, sortIndex, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL, followsRealTime } from '../../../phone-data.js';
 import { catchUpBeforeFollow } from '../phone-auto.js';   // 换预设前推「已处理到」（2026-12-15）；循环依赖：只在函数体里调用
 import { askChoice } from '../../dialog.js';   // 转账 / 外卖详情：只有一个「关闭」的页内弹框（叶子模块）
-import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
+import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, LONG_PRESS_MS, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
 import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX, cleanKinCard, kinPayNoticeText, kinPayNoticeShown } from '../../../phone-transfer.js';
 import { parseTakeout, takeoutToken, takeoutDueAt, pickTakeoutMinutes, buildTakeoutOrder, takeoutSearchNames, TAKEOUT_ITEMS_MAX, TAKEOUT_NOTE_MAX, TAKEOUT_ROWS_MAX, TAKEOUT_QTY_MAX } from '../../../phone-takeout.js';
@@ -1334,10 +1334,10 @@ function transferCard(tr, mine, received, msgId, payBy = null) {
                 // 用亲属卡付的（2026-12-09，PhoneMessage.payBy）：多一小行「X的亲属卡支付」
                 payBy ? h('span', { class: 'ph-transfer-note ph-transfer-kin', 'data-fk': 'bub-transfer-kin' }, (kinOwnerLabel(payBy) ? `${kinOwnerLabel(payBy)}的` : '') + '亲属卡支付') : null)),
         h('div', { class: 'ph-transfer-foot' }, '转账'));
-    // 只认短按 click：触屏长按（开菜单）松手后浏览器也会补一个 click，按下超过 450ms 的忽略；右键走 contextmenu 不产生 click
+    // 只认短按 click：触屏长按（开菜单）松手后浏览器也会补一个 click，按下超过长按时长（LONG_PRESS_MS，必须和菜单用同一个值）的忽略；右键走 contextmenu 不产生 click
     card.addEventListener('pointerdown', () => { downAt = Date.now(); });
     card.addEventListener('click', async () => {
-        if (downAt && Date.now() - downAt > 450) return;
+        if (downAt && Date.now() - downAt > LONG_PRESS_MS) return;
         const i = sessionNow()?.messages.findIndex(x => x.id === msgId) ?? -1;
         if (i < 0) return;
         // 对方发的、还没领的：点一下 = 领取（原来的行为，不开详情）；别的时候点卡片 = 看详情（2026-12-12，备注长了卡片上看不全）
@@ -1633,7 +1633,7 @@ function takeoutCard(tk, m) {
     // 只认短按 click（同转账卡片）。能确认收到时点一下 = 确认（原来的行为）；别的时候点卡片 = 看详情（2026-12-12）
     card.addEventListener('pointerdown', () => { downAt = Date.now(); });
     card.addEventListener('click', async () => {
-        if (downAt && Date.now() - downAt > 450) return;
+        if (downAt && Date.now() - downAt > LONG_PRESS_MS) return;
         const i = sessionNow()?.messages.findIndex(x => x.id === m.id) ?? -1;
         if (i < 0) return;
         if (canTake) { try { await receiveTakeout(sid, i); } catch (e) { toast(e?.message ?? String(e), 'error'); } return; }
@@ -2084,7 +2084,7 @@ function forwardCard(m) {
             h('div', { class: 'ph-fwd-lines' }, ...forwardPreviewLines(fw, 3).map(t => h('span', { class: 'ph-fwd-line', 'data-fk': 'fwd-line' }, t)))),
         h('div', { class: 'ph-fwd-foot' }, '聊天记录'));
     card.addEventListener('pointerdown', () => { downAt = Date.now(); });
-    card.addEventListener('click', () => { if (downAt && Date.now() - downAt > 450) return; openForwardDetail(fw); });
+    card.addEventListener('click', () => { if (downAt && Date.now() - downAt > LONG_PRESS_MS) return; openForwardDetail(fw); });
     return card;
 }
 

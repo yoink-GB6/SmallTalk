@@ -6,6 +6,7 @@ import { refreshPreview } from './pipeline.js';
 import { renderChat } from './chat.js';
 import { renderPromptTab } from './tab-prompt.js';
 import { renderWorldTab } from './tab-world.js';
+import { renderCardInfoTab } from './tab-cardinfo.js';
 import { renderArchiveTab } from './tab-archive.js';
 import { renderRegexTab } from './tab-regex.js';
 import { renderScriptsTab } from './tab-scripts.js';
@@ -19,6 +20,7 @@ import { refreshHealth, paintChatWarn } from './tab-provider.js';
 import { renderModelPicker } from './model-picker.js';
 import { reconcileScripts } from './script-host.js';
 import { keepView } from './keep-view.js';
+import { isDragSorting, whenSortIdle } from './drag-sort.js';   // 叶子模块：拖动排序进行中先不整页重画（见 renderInspector）
 
 // ───────────────────────────── 顶栏与总渲染 ─────────────────────────────
 
@@ -48,6 +50,8 @@ export function paintManualBadge() {
 
 /** @param {boolean} [force]  只对手机 Settings 的「接口」页有意义：它平时不跟着后台重画走（见 tab-provider.js），force 才重建 */
 export function renderInspector(force = false) {
+    // 正在拖动排序（drag-sort.js）：这时整页重画会把正被拖的那一行换掉、拖动当场断掉。推到松手之后再画（只画一次）
+    if (isDragSorting()) { whenSortIdle(force === true ? renderInspectorForced : renderInspectorPlain); return; }
     gen++;   // 右侧面板各页签的「内容代数」：每次整体重画先 +1，之后各页签（当前页 / 预画的相邻页）画完各自记下代数（见 inspectorTabFresh）
     // 手机里的 Settings（原来的「杂项」「接口」页）：开着才重画，而且只画当前开着的那一页（菜单页没有动态内容；
     // 不可见时白画没意义，进某一页时 phone.js 的 onSettingsPage 会补一次，不会读到旧内容）。
@@ -75,6 +79,10 @@ export function renderInspector(force = false) {
     drawnHook?.();   // 抽屉里左右滑切页签用：当前页画完了，趁空闲把左右相邻页预画好（drawer-swipe.js）
 }
 
+// 拖动中推迟的重画：用两个固定的函数（不每次新建），whenSortIdle 按函数去重，拖一次最多补画一次
+const renderInspectorPlain = () => renderInspector();
+const renderInspectorForced = () => renderInspector(true);
+
 // 右侧面板各页签「画到哪一代了」：gen 每次 renderInspector 加一，freshGen[页签名] === gen 就说明这一页已经是最新一次重画之后的内容。
 // 抽屉左右滑切页签（drawer-swipe.js）靠它判断相邻页是否已经预画好，免得拖动那一刻才同步现画
 let gen = 0;
@@ -87,7 +95,7 @@ export function inspectorTabFresh(name) { return freshGen[name] === gen; }
 
 /** 右侧面板各页签的画法（页签名 → 画这一页的函数）。renderInspector 和 renderInspectorTab 共用 */
 // 每项都包成箭头函数：这张表在模块顶层建，ui 模块之间有循环依赖，顶层只许"提到"、不许此刻就去取兄弟模块的导出（见 CLAUDE.md「容易踩的坑」）
-const TAB_RENDERERS = { prompt: f => renderPromptTab(f), world: f => renderWorldTab(f), persona: f => renderPersonaTab(f), preset: f => renderPresetTab(f), regex: f => { renderRegexTab(f); renderScriptsTab(f); },   // 脚本区并在「正则」页下面（各画各的容器）
+const TAB_RENDERERS = { prompt: f => renderPromptTab(f), world: f => renderWorldTab(f), cardinfo: () => renderCardInfoTab(), persona: f => renderPersonaTab(f), preset: f => renderPresetTab(f), regex: f => { renderRegexTab(f); renderScriptsTab(f); },   // 脚本区并在「正则」页下面（各画各的容器）
      memory: f => renderMemoryTab(f) };
 
 /**

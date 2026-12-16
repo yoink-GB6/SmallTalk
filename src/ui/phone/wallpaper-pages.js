@@ -84,7 +84,4 @@ export function renderStylePage() {
 
     box.replaceChildren(h('div', { class: 'st-segs' }, ...segs));
     onChange();
-    // 主题块一排放不下要横向滚：进页时把选中的那块滚进可见范围（手动设 scrollLeft，不用 scrollIntoView，免得连外层一起滚）
-    const tiles = $('#theme-tiles'), on = tiles?.querySelector('[data-on="1"]');
-    if (tiles && on) tiles.scrollLeft = Math.max(0, on.offsetLeft - (tiles.clientWidth - on.offsetWidth) / 2);
 }

@@ -33,7 +33,7 @@
 //   盖住视口四分之一以上、看得见且挡点击或不透明）。查出问题同样交给调用方刷新页面。
 //
 // 「我们自己会改的」（运行中合法改动，不能当成脚本的撤掉）：body 的 panel-collapsed / drawer-open（drawer.js），
-//   html 的 data-theme（theme.js）、主题装饰图那几个属性和变量（themes.js decoPick）、data-hide-floor（tab-misc.js）、data-vault-locked（vault-boot.js）、
+//   html 的 data-theme（theme.js）、主题装饰图那几个属性和变量（themes.js 的 DECO_*：--deco-pick、data-deco-fit / -pos / -raw）、data-hide-floor（tab-misc.js）、data-vault-locked（vault-boot.js）、
 //   data-boot-cover（phone.js）、行内的 --topbar-h（drawer.js）；顶栏的 --topbar-bg / data-topbar-tone（topbar-tint.js）、data-theme-linked
 //   （theme-link.js；它写的变量在 restorePage 之前已经由 stopThemeLink 撤掉）。新加这类东西时要记得加进下面的名单
 //   （browser-tests/trusted-leave-ui.mjs 的「什么都不改的直通卡」一段会抓到漏掉的：那段要求撤销计数全是 0）。
@@ -43,12 +43,12 @@
 // UI 模块之间有循环依赖：这个文件顶层不调用任何从兄弟 ui 模块导入的函数。
 
 import { isOwnNode } from './dom.js';
-import { THEMES } from '../themes.js';
+import { DECO_VAR, DECO_ATTRS } from '../themes.js';
 
 const OWN_CLASSES = new Set(['panel-collapsed', 'drawer-open']);
-const DECO_ATTRS = THEMES.flatMap(t => [t.decoPick?.fitAttr, t.decoPick?.posAttr, t.decoPick?.rawAttr]).filter(x => typeof x === 'string');
+// 主题装饰图的属性 / 变量：所有主题共用一套固定的名字（themes.js 的 DECO_*，2026-12-16 起；以前要从每套主题的 decoPick 里收集各自的名字）
 const OWN_ATTRS = new Set(['data-theme', 'data-hide-floor', 'data-vault-locked', 'data-boot-cover', 'data-boot-splash', 'data-boot-fade', 'data-boot-finish', ...DECO_ATTRS]);
-const OWN_PROPS = new Set(['--topbar-h', '--splash-from', '--splash-ty', '--splash-dur',...THEMES.map(t => t.decoPick?.cssVar).filter(Boolean)]);
+const OWN_PROPS = new Set(['--topbar-h', '--splash-from', '--splash-ty', '--splash-dur', DECO_VAR]);
 /** 留给脚本的空位（index.html 里的空容器，酒馆页面上同名的元素）：我们自己从来不往里放东西 */
 export const SLOT_IDS = ['leftSendForm', 'rightSendForm', 'bg1'];
 /** 关键节点：class / 属性 / 行内样式恢复，新加的直接子节点删掉 */

@@ -30,6 +30,7 @@
 //   · 都是 aria-hidden / 不拦点击、不可聚焦；别的主题什么都不加。
 
 import { h } from '../dom.js';
+import { themeDesk } from '../../themes.js';   // 纯数据叶子模块
 import { haptic } from '../haptics.js';   // 叶子模块（只依赖浏览器接口），拎起图标时震一下
 import { gridSize, parseStore, layoutFor, visibleLayout, sameLayout, moveApp, applyVisibleMove, deskPanels, joinsH, visualOrder, MIN_COLS, MIN_ROWS } from '../../phone-desk.js';
 
@@ -51,7 +52,8 @@ let drag = null;                 // 拖动中：{id, tile, pid, dx, dy, cell, pr
 let swallowClick = false;        // 拖动过的这一次按压：吞掉随后的 click
 let sizePending = false;         // 拖动中来了尺寸变化：松手后补
 
-const theme = () => document.documentElement.getAttribute('data-theme') ?? '';
+// 桌面装饰模式读主题登记表的 desk 字段（src/themes.js）；默认主题没有 data-theme，id 为空串 = 'plain'
+const deskMode = () => themeDesk(document.documentElement.getAttribute('data-theme') ?? '');
 
 function readStore() {
     try { const s = localStorage.getItem(DESK_KEY); return parseStore(s ? JSON.parse(s) : null); } catch { return {}; }
@@ -66,9 +68,9 @@ function writeStore() {
 const area = (r1, c1, r2 = r1, c2 = c1) => ({ gridRow: `${r1 + 1} / ${r2 + 2}`, gridColumn: `${c1 + 1} / ${c2 + 2}` });
 function put(el, a) { el.style.gridRow = a.gridRow; el.style.gridColumn = a.gridColumn; }
 
-/** 按布局把图标放进各自的格子；mi vida 下顺便标上左右邻居 */
+/** 按布局把图标放进各自的格子；joined 模式（现在只有 mi vida 用）下顺便标上左右邻居 */
 function place(l) {
-    const joins = theme() === 'mivida' ? joinsH(l) : null;
+    const joins = deskMode() === 'joined' ? joinsH(l) : null;
     for (const [id, tile] of tiles) {
         const p = l[id];
         tile.hidden = !p;   // 可见格子都满了（不会发生）：藏起来而不是叠在别人身上
@@ -87,9 +89,9 @@ function orderDom(l) {
     for (const t of want) grid.append(t);
 }
 
-/** bubble gum 的面板：同类元素按顺序复用，只改位置；多的删掉、少的补上（插在图标前面）。别的主题一个都没有 */
+/** panels 模式（现在只有 bubble gum 用）的面板：同类元素按顺序复用，只改位置；多的删掉、少的补上（插在图标前面）。别的主题一个都没有 */
 function renderDeco(l) {
-    const rects = theme() === 'bubblegum' ? deskPanels(l) : [];
+    const rects = deskMode() === 'panels' ? deskPanels(l) : [];
     const next = rects.map((x, i) => {
         const el = decoEls[i] ?? h('div', { class: 'ph-desk-deco ph-desk-panel', 'aria-hidden': 'true' });
         put(el, area(x.r1, x.c1, x.r2, x.c2));

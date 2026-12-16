@@ -13,7 +13,8 @@ export const DIST = path.join(ROOT, 'dist');
 
 // 页面本身：两种产物都要
 // manifest.webmanifest + icons/：PWA（添加到主屏幕）要的清单和图标
-// themes/：各主题自带的素材（图片等），按主题分子目录，如 themes/princesse/camellia-line.svg
+// themes/：各主题自带的素材，按主题分子目录：样式文件 themes/<id>/theme.css（2026-12-16 起每套非默认主题一个，切主题时才取）和图片，
+//   如 themes/princesse/camellia-traced.png；整个目录都进产物和离线缓存清单（sw.js），离线时切主题也取得到
 // img/：酒馆页面自带的几张图（酒馆的样式里写死了 img/xxx 这样的相对地址，比如下拉框的 img/down-arrow.svg）。「允许直接操作页面」的美化脚本
 //   按酒馆的 DOM 写 CSS 时会引用到；图是我们自己画的，不是从酒馆拷的
 export const PAGE_FILES = ['index.html', 'style.css', 'phone.css', 'favicon.svg', 'manifest.webmanifest', 'changelog.md'];   // changelog.md：「关于 Juttu」页的更新日志，展开时 fetch

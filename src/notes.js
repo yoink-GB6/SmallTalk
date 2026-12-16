@@ -174,6 +174,28 @@ export function moveNote(list, id, dir, visibleIds) {
     return out;
 }
 
+/**
+ * 拖动排序（2026-12-16）：在「看得见的那些」里，把第 from 条挪到第 to 条。
+ * 看不见的（被筛选掉的）条目原地不动：只把看得见的那几个位置按新顺序重新填一遍。
+ * 挪一格时结果和 moveNote（和看得见的上一条 / 下一条换位置）一样。越界 / 原地 → 原样返回（新数组）。
+ * @param {Note[]} list
+ * @param {string[]} visibleIds 界面上现在看得见的 id，按显示顺序
+ * @param {number} from
+ * @param {number} to
+ */
+export function reorderVisibleNotes(list, visibleIds, from, to) {
+    const out = [...list];
+    const ids = visibleIds.filter(id => out.some(n => n.id === id));
+    if (from === to || from < 0 || to < 0 || from >= ids.length || to >= ids.length) return out;
+    const [x] = ids.splice(from, 1);
+    ids.splice(to, 0, x);
+    const vis = new Set(ids);
+    const byId = new Map(out.map(n => [n.id, n]));
+    let k = 0;
+    for (let i = 0; i < out.length; i++) if (vis.has(out[i].id)) out[i] = byId.get(ids[k++]);
+    return out;
+}
+
 // ───────────────────────────── 查看 ─────────────────────────────
 
 /**

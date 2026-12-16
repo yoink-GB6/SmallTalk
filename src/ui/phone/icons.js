@@ -34,6 +34,8 @@ const ICONS = {
     // 锁屏的假指纹：几圈不闭合的弧
     fingerprint: wrap('<path d="M6.5 9.5a6 6 0 0 1 11 0"/><path d="M5 13a7 7 0 0 1 .3-2.2M19 13c0 3-.6 5.2-1.6 7"/><path d="M8.5 20c.6-1.3 1-3 1-5a2.5 2.5 0 0 1 5 0c0 2.4-.4 4.4-1.2 6"/><path d="M12 13v.5c0 2-.3 3.6-.9 5.2"/><path d="M8.5 11.5A4 4 0 0 1 15.5 11"/>'),
     back: wrap('<path d="M15 5l-7 7 7 7"/>'),
+    // 拖动排序的把手（右侧面板的列表，src/ui/drag-sort.js）：两列三行六个点，和「⋯」同样的小圆点
+    drag: wrap('<circle cx="9" cy="6" r="1.2"/><circle cx="15" cy="6" r="1.2"/><circle cx="9" cy="12" r="1.2"/><circle cx="15" cy="12" r="1.2"/><circle cx="9" cy="18" r="1.2"/><circle cx="15" cy="18" r="1.2"/>'),
     // Settings 菜单行右边的小箭头
     chevron: wrap('<path d="M9 5l7 7-7 7"/>'),
     // ── Chat 应用（2026-11-29）：名字都带 chat- 前缀，免得和别的应用加的图标撞名 ──

@@ -22,9 +22,13 @@ export const SOURCE_KINDS = {
     authorNote: '作者注释',
 };
 
+// 图例筛选：选中的出处类别（界面状态，不进存档，和下面的 openCats 一样放内存）。空 = 不筛，和没有这个功能时一样
+const srcFilter = new Set();
+const dimmed = kind => srcFilter.size > 0 && !srcFilter.has(kind);
+
 export function srcChip(s) {
     const label = s.kind === 'chat' ? `#${s.id} ${s.label}` : s.label;
-    return h('span', { class: 'src', style: `--c: var(--src-${s.kind})`, title: `${SOURCE_KINDS[s.kind] ?? s.kind} · ${s.id} · ${s.chars} 字${s.depth != null ? ` · 深度 ${s.depth}` : ''}` },
+    return h('span', { class: 'src' + (dimmed(s.kind) ? ' src-dim' : ''), style: `--c: var(--src-${s.kind})`, title: `${SOURCE_KINDS[s.kind] ?? s.kind} · ${s.id} · ${s.chars} 字${s.depth != null ? ` · 深度 ${s.depth}` : ''}` },
         s.depth != null ? `@${s.depth} ` : '', label);
 }
 
@@ -66,14 +70,22 @@ export function renderPromptTab() {
         return void tab.replaceChildren(...kids);
     }
 
+    const toggleKind = k => { srcFilter.has(k) ? srcFilter.delete(k) : srcFilter.add(k); renderPromptTab(); };
     kids.push(h('div', { class: 'legend' }, Object.entries(SOURCE_KINDS).map(([k, label]) =>
-        h('span', null, h('i', { style: `background: var(--src-${k})` }), label))));
+        h('span', {
+            class: 'legend-item' + (srcFilter.has(k) ? ' on' : ''), role: 'button', tabindex: '0', 'aria-pressed': srcFilter.has(k) ? 'true' : 'false',
+            'data-fk': 'src-filter', 'data-kind': k,
+            onclick: () => toggleKind(k),
+            onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleKind(k); } },
+        }, h('i', { style: `background: var(--src-${k})` }), label))));
 
     const shown = new Set();   // 这次重画里已经画过编辑框的来源（prompt-edit.js segView）
     p.messages.forEach((m, i) => {
         // 有一段正在就地编辑的消息强制展开：重画（输入框打字、记忆压缩完成……）不能把编辑框收起来
         const open = ui.openMsgs.has(i) || messageHasEdit(m);
-        const cardEl = h('div', { class: 'card' + (cmp ? (i < cmp.count ? ' cmp-same' : ' cmp-diff') : '') },
+        // 有选中类别时：全部 sources 里一个选中的都没有的卡片整条变暗
+        const cardDim = srcFilter.size > 0 && !m.sources.some(s => srcFilter.has(s.kind));
+        const cardEl = h('div', { class: 'card' + (cmp ? (i < cmp.count ? ' cmp-same' : ' cmp-diff') : '') + (cardDim ? ' src-dim' : '') },
             h('header', { onclick: () => { open ? ui.openMsgs.delete(i) : ui.openMsgs.add(i); renderPromptTab(); } },
                 h('span', { class: 'dim mono' }, String(i).padStart(2, '0')),
                 h('span', { class: `badge role-${m.role}` }, m.role + (m.name ? ` · ${m.name}` : '')),
@@ -108,7 +120,12 @@ export function segments(m, shown = new Set()) {
     // assemble.js 保证：content.length === Σ sources.chars + (sources.length − 1)，各段之间恰好一个 '\n'
     const expected = m.sources.reduce((n, s) => n + s.chars, 0) + m.sources.length - 1;
     const labelOf = s => `${SOURCE_KINDS[s.kind] ?? s.kind} · ${s.label}${s.depth != null ? ` · 深度 ${s.depth}` : ''}`;
-    if (m.sources.length === 1 && resolveSource(m.sources[0])) return segView(m.sources[0], m.content, labelOf(m.sources[0]), shown);
+    const view = (s, body) => {
+        const el = segView(s, body, labelOf(s), shown);
+        if (dimmed(s.kind)) el.classList.add('src-dim');   // 只降不透明度，正在编辑的段照样点得到
+        return el;
+    };
+    if (m.sources.length === 1 && resolveSource(m.sources[0])) return view(m.sources[0], m.content);
     if (m.sources.length <= 1 || expected !== m.content.length) return h('pre', null, m.content);
     const parts = [];
     let pos = 0;
@@ -116,7 +133,7 @@ export function segments(m, shown = new Set()) {
         parts.push({ s, body: m.content.slice(pos, pos + s.chars) });
         pos += s.chars + 1;
     }
-    return parts.map(({ s, body }) => segView(s, body, labelOf(s), shown));
+    return parts.map(({ s, body }) => view(s, body));
 }
 
 // ───────────────────────────── 字数去向 + 和上次发送的对比 ─────────────────────────────

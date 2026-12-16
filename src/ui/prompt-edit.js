@@ -17,6 +17,7 @@
 import { h, toast } from './dom.js';
 import { state, ui, save, persist, preset, setPersonaFields, setAuthorNote } from './state.js';
 import { updateCurrent } from '../personas.js';
+import { applyDepthPrompt } from '../card-writer.js';
 import { refreshPreview, allEntries, currentAuthorNote } from './pipeline.js';   // 只在函数体里调用
 import { chatWriteBlocked, editMessageText } from './chat.js';     // 同上
 import { renderPromptTab } from './tab-prompt.js';   // 同上
@@ -31,8 +32,9 @@ const CARD_FIELDS = {
     mesExample: { label: '对话示例', get: c => c.mesExample, set: (c, v) => { c.mesExample = v; } },
     systemPrompt: { label: 'system_prompt', get: c => c.systemPrompt, set: (c, v) => { c.systemPrompt = v; } },
     postHistoryInstructions: { label: 'post_history_instructions', get: c => c.postHistoryInstructions, set: (c, v) => { c.postHistoryInstructions = v; } },
-    // 深度提示：parseCard 在 prompt 为空时给 null；能在拼装里看到它就说明不是 null。改成空串也保留对象（深度、角色还在），拼装时自然不发
-    depthPrompt: { label: '深度提示', get: c => c.depthPrompt?.prompt ?? '', set: (c, v) => { c.depthPrompt = { depth: 4, role: 'system', ...(c.depthPrompt ?? {}), prompt: v }; } },
+    // 深度提示：parseCard 在 prompt 为空时给 null；能在拼装里看到它就说明不是 null。改成空串也保留对象（深度、角色还在），拼装时自然不发。
+    // Card 和 raw 一起改，写法在 ../card-writer.js applyDepthPrompt（右侧面板「卡设」页改深度 / 角色也走它），所以 writeRaw 不再管深度提示
+    depthPrompt: { label: '深度提示', get: c => c.depthPrompt?.prompt ?? '', set: (c, v) => { applyDepthPrompt(c, { prompt: v }); } },
 };
 
 /**
@@ -40,21 +42,31 @@ const CARD_FIELDS = {
  * 位置照酒馆保存角色时的 charaFormatData：V2/V3 在 raw.data.*，顶层有同名旧字段的一并改；V1（没有 data）只有顶层。
  * system_prompt / post_history_instructions / 深度提示只在 data 里：V1 卡没地方放，不碰 raw——导出时 card-export.js 会发现
  * 它和 raw 不同、把卡升级成 V2 再写进去（TEXT_FIELDS）。这样前端卡读 raw（frame-host.js getCharData）也能看到新内容。
+ * 深度提示的 raw 由 CARD_FIELDS.depthPrompt.set（applyDepthPrompt）连 Card 一起写，这里不管。
  */
 const RAW_KEY = { description: 'description', personality: 'personality', scenario: 'scenario', mesExample: 'mes_example', systemPrompt: 'system_prompt', postHistoryInstructions: 'post_history_instructions' };
 function writeRaw(card, f, text) {
     const raw = card.raw;
     if (!raw || typeof raw !== 'object') return;
-    const data = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : null;
-    if (f === 'depthPrompt') {
-        if (!data) return;
-        const ext = data.extensions && typeof data.extensions === 'object' ? data.extensions : (data.extensions = {});
-        ext.depth_prompt = { depth: card.depthPrompt?.depth ?? 4, role: card.depthPrompt?.role ?? 'system', ...(ext.depth_prompt ?? {}), prompt: text };
-        return;
-    }
     const key = RAW_KEY[f];
+    if (!key) return;
+    const data = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : null;
     if (data) { data[key] = text; if (key in raw) raw[key] = text; }
     else if (!['system_prompt', 'post_history_instructions'].includes(key)) raw[key] = text;
+}
+
+/**
+ * 改卡的一个文字字段（Card 和 raw 一起，原地改；不存盘、不刷新——调用方自己 save() / refreshPreview()）。
+ * 「拼装」页就地编辑和右侧面板「卡设」页（tab-cardinfo.js）共用。f 是 CARD_FIELDS 的键。
+ * @param {import('../types.js').Card} card
+ * @param {string} f
+ * @param {string} text
+ */
+export function writeCardField(card, f, text) {
+    const d = CARD_FIELDS[f];
+    if (!d) return;
+    d.set(card, text);
+    writeRaw(card, f, text);
 }
 
 /** 这一段是不是卡的某个字段：返回 CARD_FIELDS 的键 */
@@ -78,7 +90,7 @@ export function resolveSource(s) {
         return {
             key: `card:${f}`, where: `角色卡 · ${d.label}`,
             get: () => String(d.get(state.card) ?? ''),
-            set: text => { d.set(state.card, text); writeRaw(state.card, f, text); save(); },
+            set: text => { writeCardField(state.card, f, text); save(); },
         };
     }
     // 预设条目：走「预设」页条目编辑器的路（tab-preset.js promptEditor：先 ownPreset——还在用内置默认预设时复制一份——再改 content、存盘、刷新顶栏）。

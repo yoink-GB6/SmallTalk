@@ -287,6 +287,12 @@ export function menuBelow(btn, items, label) {
 }
 
 /**
+ * 长按出菜单的时长。chat-room.js 里"长按松手后浏览器补发的 click 要吞掉"的判断必须用同一个值：
+ * 小了，按下在「小于它、大于菜单时长」之间松手时菜单不出、点击也被吞。
+ */
+export const LONG_PRESS_MS = 500;
+
+/**
  * 长按（手机）/ 右键（电脑）都出同一个菜单。
  * 为什么两样都接：安卓的浏览器长按会自己派发 contextmenu，iPhone 的 Safari 不会——所以另外用一个 500ms 的计时器认长按；
  * 两样都来时只开一次（计时器开过了，紧跟着的 contextmenu 就不再开）。手指挪动超过 10px 算在滚动，不算长按。
@@ -300,7 +306,7 @@ export function onLongPress(el, open) {
         if (e.pointerType === 'mouse') return;   // 鼠标走右键
         start = { x: e.clientX, y: e.clientY };
         cancel();
-        timer = setTimeout(() => { timer = null; fired = Date.now(); open(start); }, 500);
+        timer = setTimeout(() => { timer = null; fired = Date.now(); open(start); }, LONG_PRESS_MS);
     });
     el.addEventListener('pointermove', e => { if (timer && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancel(); });
     for (const t of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(t, cancel);

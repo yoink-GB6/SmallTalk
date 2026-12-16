@@ -292,7 +292,9 @@ export function parseModelList(j, key) {
 
 // ═════════════════════════════ ② 上游协议 ═════════════════════════════
 
-export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 60000; // 连接 / 首字节（响应头）超时；服务端可用环境变量改
+// 连接 / 首字节（响应头）超时；服务端可用环境变量改。
+// 180 秒：有些中转站要等模型吐出第一个字才回响应头，思考型模型 / 上游排队时 60 秒不够；和手机自动请求的 3 分钟对齐。
+export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 180000;
 export const DEFAULT_MODELS_TIMEOUT_MS = 15000;
 const ERR_MAX = 500; // 透传给用户的上游错误文本上限
 

@@ -101,6 +101,11 @@ addEventListener('unhandledrejection',function(e){
 <link rel="stylesheet" href="style.css">
 <!-- 手机壳的样式（src/ui/phone/）：单独一个文件，只影响 #phone 和顶栏的 #phone-toggle -->
 <link rel="stylesheet" href="phone.css">
+<!-- 当前主题自己的样式（themes/<id>/theme.css，2026-12-16 起每套非默认主题一个文件）：排在 style.css、phone.css 之后、#custom-style 之前。
+     上面那段内联脚本已经设好了 data-theme；这里用 document.write 写出一个解析器插入的 <link>，所以它和上面两张表一样阻塞首次绘制（不会先画默认主题再闪成目标主题）。
+     不导入模块、不知道主题清单：只认 [a-z0-9_-]{1,32} 的 id，默认主题（没有 data-theme）不写。文件取不到（404 / 离线没缓存）时页面照常，
+     src/ui/theme.js 初始化时再按清单校验：不认识的 id 当默认、摘掉这个 link；之后换主题也是 theme.js 换这个 link（id 固定 theme-sheet，同一时间最多一个） -->
+<script>try{var t=document.documentElement.getAttribute('data-theme');if(t&&/^[a-z0-9_-]{1,32}$/.test(t))document.write('<link rel="stylesheet" id="theme-sheet" href="themes/'+t+'/theme.css">');}catch(e){}</script>
 <!-- 酒馆页面上放「用户自定义 CSS」的那个 <style>（酒馆的 #custom-style）。我们自己不用它，留着空的给「允许直接操作页面」的脚本改；
      拆掉脚本时内容换回空的（ui/page-guard.js） -->
 <style id="custom-style"></style>
@@ -179,6 +184,7 @@ addEventListener('unhandledrejection',function(e){
       <button data-tab="persona">人设</button>
       <button data-tab="preset">预设</button>
       <button data-tab="world">世界书</button>
+      <button data-tab="cardinfo">卡设</button>
       <button data-tab="regex">正则</button>
       <button data-tab="prompt">拼装</button>
     </nav>
@@ -219,6 +225,8 @@ addEventListener('unhandledrejection',function(e){
       </div>
     </div>
     <div id="tab-world" class="tab"></div>
+    <!-- 「卡设」页（tab-cardinfo.js）：只读地显示当前卡的全部设定，顶上有「编辑」跳写卡页 -->
+    <div id="tab-cardinfo" class="tab"></div>
     <!-- 「正则」页：上面是正则（tab-regex.js 画进 #regex-body），下面接着是当前卡的酒馆助手脚本（tab-scripts.js 画进 #tab-scripts）。
          2026-11-23 用户要求把单独的「脚本」页签并进来（都是当前卡带的东西）。两块各自重画，互不打断 -->
     <div id="tab-regex" class="tab">
@@ -239,7 +247,7 @@ addEventListener('unhandledrejection',function(e){
              第一行 #theme-tiles 是各主题的预览块（src/ui/theme.js 用 src/themes.js 的清单画；点了立即生效并记进 localStorage，不进存储 / 备份）；
              #theme-select 是同步着的隐藏下拉框（屏幕外，不可聚焦、读屏不读）：只为让按 id 找它的脚本和测试照旧能用，真正的入口是预览块；
              下面 #misc-rest-style 由 src/ui/phone/wallpaper-pages.js 画（renderMiscTab 登记）：锁屏、桌面两段壁纸 -->
-        <div id="theme-tiles" class="st-tiles" role="radiogroup" aria-label="界面风格" data-fk="theme-tiles"></div>
+        <div id="theme-tiles" class="st-tiles" role="group" aria-label="界面风格" data-fk="theme-tiles"></div>
         <div class="row theme-row st-sync" aria-hidden="true">
           <select id="theme-select" title="界面主题" tabindex="-1"></select>
         </div>

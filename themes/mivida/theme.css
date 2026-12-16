@@ -1,0 +1,677 @@
+/* ═════════════════════════════════════════════════════════════════
+   mi vida 主题（id = mivida）的全部样式。登记在 src/themes.js（桌面 desk: 'joined'、装饰图清单 decoPick）；用到的图和本文件放在同一个目录（themes/mivida/）。
+   只在当前主题是它时才加载：页面一打开由 index.html <head> 的内联脚本挂上（<link id="theme-sheet">），运行中切换由 src/ui/theme.js applyTheme 换；
+   位置固定在 style.css、phone.css 之后（以后导入的主题也一样）。
+   这个文件的规矩（导入 / 导出的主题文件同样照这个写）：
+   · 每条规则的选择器都以 :root[data-theme="mivida"] 开头（或把它整个包进 :where(…) 压低优先级）——深浅色靠 prefers-color-scheme 媒体查询，
+     Clippings 原貌（src/ui/clip-look.js）把 :root 改写成 Shadow DOM 里的包裹也靠它；
+   · url() 相对本文件写（这套的图全由 src/themes.js 的 decoPick 清单给，样式里只读 --deco-pick——那是程序写的绝对地址，在哪张表里用都对）。
+     注意：写进变量（自定义属性）里的相对 url()，Chromium 按"用到这个变量的那条声明所在的表"解析；给 style.css 共用规则用的接口变量要写相对页面的 themes/mivida/…；
+   · 分三节：一、RP 页面（原来在 style.css 的「主题」段）；二、聊天里的楼（原来在 style.css 末尾、排在共用 .mes 规则之后的那部分）；三、手机（原来在 phone.css 的各段）。
+     三节之间、节内的先后都和原来一样。
+   ═════════════════════════════════════════════════════════════════ */
+
+/* ═══════════════════════════ 一、RP 页面 ═══════════════════════════ */
+
+/* ───────────── mi vida ─────────────
+   拍摄 / 胶卷 / 印样。浅色 = 看片台（背光的乳白底，像把底片铺在灯箱上）+ 胶卷盒的暖黄；深色 = 暗房（近黑底）+ 安全灯的暗红。
+   设想和取舍见 docs/theme-film-plan.md。只借质感，不出现任何品牌的名字、标志、图形。
+   标志性的形状（全部画在原有盒子的内边距 / 背景 / 伪元素里，不新增占位的元素，不缩小消息宽度和控件的可点区域）：
+   · 聊天里每一楼 = 印样上的一格：上下两条深色的片边，片边上一排齿孔（.mes 的背景层）；楼层号（只在手动模式下有）当格号，用片边印字那种橙色等宽小字；
+   · 用户的消息 = 胶片片基：半透明的琥珀色 + 一道细高光；
+   · 方的按钮（图标、发送、播放、页签）= 方形小包装：方角、上下封边压纹 + 外缘细锯齿 + 中间一圈压痕；主按钮是暖黄（深色是安全灯红）的箔（第三 / 六轮，见「按钮」段）；
+     带字的长按钮 = 一条胶片：上下片边 + 一排小齿孔，中间画面区放字（第七轮，见「长按钮」段）；
+   · 输入框 = 一张相纸：白边 + 暖调的画面 + 一点投影（第三轮，见「输入框」段）；
+   · 时间（手机气泡、列表、锁屏大钟）= 照片右下角那种橙色数码日期（等宽字 + 拉开字距）；
+   · 右侧面板（窄屏是抽屉）的左边缘一条素的细片边（第三轮去掉了竖排齿孔）；手机机身是片边色（同样没有齿孔）；
+   · 动植物印样：面板下角淡淡一幅（第七轮从手机桌面的片条里搬过来，见「印样」段）；
+   · 标题用窄体无衬线大写（系统字体凑：Bahnschrift 的窄体宽度 / 苹果的 Avenir Next Condensed / 安卓的 Roboto Condensed；中文落到雅黑 / 苹方），
+     小字用等宽（像包装上的规格说明）。
+   颜色：强调色 --accent 是能写字的深琥珀（浅）/ 亮安全灯红（深），因为共用规则里很多地方拿它当字色；
+   "填满一块"的地方（主按钮、发送、播放、计数）另用 --mv-fill（浅：胶卷盒暖黄；深：安全灯暗红）+ --mv-on-fill。 */
+:root[data-theme="mivida"] {
+  --bg: #f5f3ec;                   /* 看片台：背光的乳白 */
+  --panel: #fdfcf8;
+  --panel-2: #eeebe1;
+  --line: #d6cfbe;
+  --text: #1c1a15;
+  --dim: #645e4e;
+  --accent: #8a5a00;               /* 深琥珀：能写字（链接、引号、当前项） */
+  --accent-text: #ffffff;
+  --user-bg: rgb(214 150 52 / .16);   /* 胶片片基：半透明的琥珀 */
+  --bot-bg: #fdfcf8;
+  --mv-fill: #d8ae58;              /* 旧胶卷盒的黄：主按钮、发送、播放这类实心块（2026-12-08 降了饱和度，原 #f4b400 太跳，向片基的琥珀靠） */
+  --mv-on-fill: #1c1a15;
+  --mv-fill-hi: #e6c47c;           /* 小包装的反光 */
+  --mv-film: #2a2521;              /* 片边（深色的胶片边） */
+  --mv-hole: #fbfaf5;              /* 齿孔：透过来的灯箱光 */
+  --mv-date: #b04607;              /* 橙色数码日期 / 片边印字（浅色底上 ≥ 3:1） */
+  --mv-date-glow: none;
+  --mv-crimp: rgb(28 26 21 / .14); /* 小包装封边的压纹 */
+  --mv-sheen: rgb(255 255 255 / .7);   /* 片基上的那道细高光 */
+  --mv-base-line: rgb(170 112 30 / .38);
+  --mv-crimp-soft: rgb(28 26 21 / .09);   /* 小包装：ghost 按钮的压纹 */
+  --mv-crimp-strong: rgb(28 26 21 / .24); /* 按下时 */
+  --mv-sheen-btn: rgb(255 255 255 / .8);  /* 素包装表面那道斜高光 */
+  --mv-fill-edge: #ad8638;                /* 箔：边线 / 压纹 / 高光 */
+  --mv-fill-crimp: rgb(90 55 0 / .3);
+  --mv-fill-sheen: rgb(255 246 222 / .62);
+  --mv-paper: #ffffff;                    /* 相纸：白边（比看片台的底更白） */
+  --mv-paper-edge: #cdc4b0;               /* 相纸外缘那道细线 */
+  --mv-paper-img: #f6eddc;                /* 相纸里的"画面"：略带暖调 */
+  --mv-paper-drop: rgb(28 26 21 / .14);   /* 纸放在台面上的一点投影 */
+  --mv-paper-w: 3px;                      /* 白边宽（画在内边距里） */
+  /* 小包装中间那一圈压痕 + 箔的拉丝（第六轮）：素的箔 / 强调色的箔各一组。都很淡，压在字底下不影响对比度 */
+  --mv-ring-hi: rgb(255 255 255 / .9);    /* 圈：高光 */
+  --mv-ring-lo: rgb(28 26 21 / .13);      /* 圈：紧挨着的暗线 */
+  --mv-ring-dome: rgb(255 255 255 / .4);  /* 圈里面鼓起来的那一点亮 */
+  --mv-foil: rgb(28 26 21 / .028);        /* 横向拉丝 / 斜褶 */
+  --mv-fill-ring-hi: rgb(255 247 226 / .7);
+  --mv-fill-ring-lo: rgb(110 70 0 / .26);
+  --mv-fill-dome: rgb(255 240 190 / .28);
+  --mv-fill-foil: rgb(110 70 0 / .06);
+  --hl-bg: rgb(244 180 0 / .32);
+  --hl-line: #8a5a00;
+  --hl-flash-bg: rgb(244 160 0 / .6);
+  --ok: #2d7444;
+  --bad: #b0352a;
+  --warn: #8f6200;
+  --info: #3a6a9e;
+  --scrim: rgb(28 26 21 / .4);
+  --cmp-same: #2d7444;
+  --cmp-diff: #b5651d;
+  --level-always: #b0352a;
+  --level-chat: #b5651d;
+  --level-minute: #a98a1c;
+  --hint-neutral: #8a8373;
+  --src-prompt: #5f55b5;
+  --src-marker: #1f7a7a;
+  --src-chat: #645e4e;
+  --src-worldinfo: #2d7444;
+  --src-depthPrompt: #8f6200;
+  --src-example: #9c3f7d;
+  --src-utility: #7d7a72;
+  --src-prefill: #b0352a;
+  --src-memory: #1d6a80;
+  --src-authorNote: #2f5f9a;
+
+  --radius-control: 0;
+  --radius-card: 0;
+  --radius-message: 0;
+  --radius-large: 0;
+  --radius-small: 0;
+  --radius-tiny: 0;
+  --radius-pill: 1px;
+  --radius-avatar: 0;              /* 头像、小圆点：方正（主题接口） */
+  --radius-meter: 0;               /* 用量条、预算条：方角 */
+  --shadow-pop: 0 3px 12px rgb(28 26 21 / .18);
+  --shadow-dialog: 0 10px 30px rgb(28 26 21 / .28);
+  --shadow-dropdown: 0 6px 20px rgb(28 26 21 / .22);
+  --control-line: #b8af9b;
+
+  --mv-font-head: Bahnschrift, "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Microsoft YaHei UI", "PingFang SC", sans-serif-condensed, sans-serif;
+  --mv-font-mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, ui-monospace, monospace;
+  --font-mono: var(--mv-font-mono);
+  --font-heading: var(--mv-font-head);   /* 标题字（主题接口）：窄体大写；--mv-font-head 手机里也在用，保留 */
+  --heading-stretch: condensed;
+  --heading-transform: uppercase;
+  --heading-tracking: .05em;
+  --current-mark-color: var(--mv-fill);  /* 当前项左侧的竖线（主题接口）：胶卷盒黄 / 安全灯红 */
+  --font-label: var(--mv-font-mono);     /* 小标签（主题接口）：等宽 */
+  --label-tracking: .02em;
+
+  accent-color: var(--accent);
+  scrollbar-color: #bdb39e transparent;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="mivida"] {
+    /* 暗房：近黑底，暖白字，安全灯的暗红 */
+    --bg: #0d0b0a;
+    --panel: #151210;
+    --panel-2: #1b1714;
+    --line: #382c27;
+    --text: #ece2d6;
+    --dim: #ab9c8f;
+    --accent: #ec7a64;             /* 亮一档的安全灯红：能写字 */
+    --accent-text: #160c0a;
+    --on-bad: #160c0a;
+    --user-bg: rgb(176 104 58 / .15);   /* 片基：暗房里看是一层暗琥珀（红只留给强调色） */
+    --bot-bg: #151210;
+    --mv-fill: #a3271b;            /* 安全灯的暗红：实心块 */
+    --mv-on-fill: #fbeee4;
+    --mv-fill-hi: #c94a35;
+    --mv-film: #000000;
+    --mv-hole: rgb(214 74 52 / .5); /* 暗房里齿孔透出的是安全灯的红 */
+    --mv-date: #ff8a3d;
+    --mv-date-glow: 0 0 6px rgb(255 120 40 / .45);
+    --mv-crimp: rgb(236 226 214 / .12);
+    --mv-sheen: rgb(255 230 215 / .16);
+    --mv-base-line: rgb(190 120 70 / .4);
+    --mv-crimp-soft: rgb(236 226 214 / .08);
+    --mv-crimp-strong: rgb(236 226 214 / .2);
+    --mv-sheen-btn: rgb(255 235 220 / .06);
+    --mv-fill-edge: #c4402e;
+    --mv-fill-crimp: rgb(0 0 0 / .3);
+    --mv-fill-sheen: rgb(255 160 130 / .26);
+    --mv-paper: #7a6f64;                  /* 暗房里的相纸：偏暖的灰白，不太亮 */
+    --mv-paper-edge: #3b302a;
+    --mv-paper-img: #201a16;
+    --mv-paper-drop: rgb(0 0 0 / .55);
+    --mv-paper-w: 2px;
+    --mv-ring-hi: rgb(255 235 220 / .12);
+    --mv-ring-lo: rgb(0 0 0 / .5);
+    --mv-ring-dome: rgb(255 235 220 / .035);
+    --mv-foil: rgb(255 235 220 / .022);
+    --mv-fill-ring-hi: rgb(255 175 150 / .18);   /* 压在字底下：浅字在这条线上仍 ≥ 4.5:1 */
+    --mv-fill-ring-lo: rgb(40 0 0 / .35);
+    --mv-fill-dome: rgb(255 175 150 / .07);
+    --mv-fill-foil: rgb(40 0 0 / .1);
+    --control-line: #5a4740;
+    --hl-bg: rgb(220 80 60 / .3);
+    --hl-line: #f2b63d;   /* 深色也用胶片的黄 / 琥珀（深色下的 --accent 是红，划线仍保持黄） */
+    --hl-flash-bg: rgb(230 90 60 / .55);
+    --ok: #79c08d;
+    --bad: #f08a7c;
+    --warn: #e0b15c;
+    --info: #8db3df;
+    --scrim: rgb(0 0 0 / .66);
+    --cmp-same: #79c08d;
+    --cmp-diff: #e39b56;
+    --level-always: #f08a7c;
+    --level-chat: #e39b56;
+    --level-minute: #d8c066;
+    --hint-neutral: #9a8c80;
+    --src-prompt: #a99ef0;
+    --src-marker: #6cc9c9;
+    --src-chat: #ab9c8f;
+    --src-worldinfo: #79c08d;
+    --src-depthPrompt: #e0b15c;
+    --src-example: #e08ac4;
+    --src-utility: #a6a09a;
+    --src-prefill: #f08a7c;
+    --src-memory: #72c6dc;
+    --src-authorNote: #8db3df;
+    --shadow-pop: 0 3px 14px rgb(0 0 0 / .5);
+    --shadow-dialog: 0 10px 30px rgb(0 0 0 / .6);
+    --shadow-dropdown: 0 6px 20px rgb(0 0 0 / .55);
+    scrollbar-color: #4c3c35 transparent;
+    color-scheme: dark;
+  }
+}
+
+/* ── mi vida：字 ── 标题窄体大写（只对西文起作用；中文落到雅黑 / 苹方的粗体），小字等宽（这两样都走主题接口，规则在「主题」段开头） */
+:root[data-theme="mivida"] .brand { font-weight: 600; letter-spacing: .12em; }
+:root[data-theme="mivida"] .section-title { font-weight: 700; }
+:root[data-theme="mivida"] .badge { text-transform: uppercase; }
+/* 格号（楼层号，只在手动模式下有，显示规矩不变）：片边印字的样子——橙色、等宽、拉开字距 */
+:root[data-theme="mivida"] .mes_idx { color: var(--mv-date); letter-spacing: .1em; font-size: 11px; }
+:root[data-theme="mivida"] .mes_idx::before { content: "▸ "; }
+
+/* （聊天里的楼的规则在本文件第二节「聊天里的楼」：它们故意只有 .mes 的优先级，要排在共用的 .mes 规则后面才赢） */
+:root[data-theme="mivida"] .mes.mes-hidden { opacity: .7; }
+:root[data-theme="mivida"] .mes_text pre { background: var(--panel-2); }
+
+/* ── mi vida：按钮 = 方形小包装（2026-11-30 第三轮；第六轮照用户的话改：中间要有圈、毛边只在相对的两边） ──
+   所有像按钮的按钮（主按钮、次要按钮、图标按钮、发送、播放、页签、选择模式里的操作）统一成方角的铝箔小包装：
+   · 上下两条 3px 的封边压纹 + 封边外缘的细锯齿；左右两边是平直的折边，只有一条贴着边的细折线（第六轮：原来四边都有锯齿和压纹，用户说"像芯片"）；
+     锯齿 / 撕口用 -webkit-mask-box-image（九宫格蒙版，只在原盒子里往里吃 1.5px，不往外长；Firefox 不认，就只是方角，其余照旧）；
+     撕口的小缺刻只有一个：上边靠右那一端；
+   · 中间一圈被里面的环顶出来的圆形压痕（第六轮）：径向渐变画在背景层，直径 = 按钮高度的约 68%（closest-side，长条按钮也按高度定），
+     一圈细的高光紧挨着一圈细的暗线，环内比环外略亮一点表示鼓起；很淡，文字压在上面对比度照旧（见 docs/NOTES.md 的核对）；
+   · 箔的质感：一道很淡的斜向高光 + 很细的横向拉丝 + 几道稀疏的斜褶（都是很淡的重复渐变，静态）；
+   · 主按钮 = 强调色的箔（--mv-fill），次要 = 素的箔（控件底色 + 封边线），图标按钮 / ghost = 透明底只留压纹和圈。
+   颜色全走下面 --mv-pk-* 几个变量；状态（悬停 / 按下 / 禁用 / 主按钮）只改变量，画法只写一处。
+   画法那条规则用两个 :not(#mv-x) 把优先级抬到两个 id：压得过手机里 #phone button.xxx 这类共用规则的 background，又不必一个个点名。
+   不套用的（列表行、菜单项、头像、贴纸、桌面图标、锁屏指纹、卡片内容里的按钮…）列在 :not(…) 里。
+   聊天区（#chat）里每楼的操作按钮有几百个：不用蒙版、不画圈和拉丝，只画背景层的压纹（最便宜的那种）。 */
+:root[data-theme="mivida"] {
+  /* 蒙版（16×16，九宫格切 6）：左右两边是 2px 一个齿的锯齿，上下平直；右边靠下那一端一个往里吃 3px 的小撕口（2026-12-09 整体转了 90 度，原来锯齿在上下） */
+  --mv-pk-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Cpath d='M1.5 0H14.5L16 1L14.5 2L16 3L14.5 4L16 5L14.5 6L16 7L14.5 8L16 9L14.5 10L16 11L12.8 12L16 13L14.5 14L16 15L14.5 16H1.5L0 15L1.5 14L0 13L1.5 12L0 11L1.5 10L0 9L1.5 8L0 7L1.5 6L0 5L1.5 4L0 3L1.5 2L0 1Z'/%3E%3C/svg%3E");
+}
+:root[data-theme="mivida"] button {
+  --mv-pk-base: var(--control-bg);
+  --mv-pk-edge: var(--control-line);
+  --mv-pk-crimp: var(--mv-crimp);
+  --mv-pk-sheen: var(--mv-sheen-btn);
+  --mv-pk-fold: var(--mv-crimp);         /* 左右折边那一条细线 */
+  --mv-pk-ring-hi: var(--mv-ring-hi);    /* 圈：高光 */
+  --mv-pk-ring-lo: var(--mv-ring-lo);    /* 圈：暗线 */
+  --mv-pk-dome: var(--mv-ring-dome);     /* 圈里面鼓起来的那一点亮 */
+  --mv-pk-foil: var(--mv-foil);          /* 横向拉丝 */
+}
+:root[data-theme="mivida"] button.ghost { --mv-pk-base: transparent; --mv-pk-edge: transparent; --mv-pk-crimp: var(--mv-crimp-soft); --mv-pk-fold: transparent; }
+:root[data-theme="mivida"] :is(button.danger, button.mp-warn) { --mv-pk-edge: var(--bad); }
+:root[data-theme="mivida"] button:hover:not(:disabled) { --mv-pk-edge: var(--text); }
+:root[data-theme="mivida"] button.ghost:hover:not(:disabled) { --mv-pk-edge: var(--line); --mv-pk-crimp: var(--mv-crimp); }
+:root[data-theme="mivida"] button:active:not(:disabled) { --mv-pk-sheen: transparent; --mv-pk-crimp: var(--mv-crimp-strong); --mv-pk-dome: transparent; }
+:root[data-theme="mivida"] button:disabled { --mv-pk-sheen: transparent; --mv-pk-ring-hi: transparent; }
+/* 主按钮（含选中态：选中的分段也是加 .primary）/ 发送 / 播放 / 当前的页签：强调色的箔。清单只写这一次：悬停、箔面上的字色用嵌套挂在下面 */
+:root[data-theme="mivida"] :is(button.primary, button.ph-chat-send, button.mu-play, #tabs button.active, button.ph-chat-tab.on, button.hl-btn) {
+  --mv-pk-base: var(--mv-fill); --mv-pk-edge: var(--mv-fill-edge); --mv-pk-crimp: var(--mv-fill-crimp); --mv-pk-sheen: var(--mv-fill-sheen);
+  --mv-pk-fold: var(--mv-fill-crimp); --mv-pk-ring-hi: var(--mv-fill-ring-hi); --mv-pk-ring-lo: var(--mv-fill-ring-lo); --mv-pk-dome: var(--mv-fill-dome); --mv-pk-foil: var(--mv-fill-foil);
+  &:hover:not(:disabled) { --mv-pk-edge: var(--mv-film); }
+  &:not(#mv-x):not(#mv-y) { color: var(--mv-on-fill); }   /* 这几种原来的字色是给别的底色配的；两个 :not(#…) 抬优先级压过手机里的共用规则 */
+}
+/* 页签：没选中的是透明底的小包装（只有压纹），选中的是箔 */
+:root[data-theme="mivida"] :is(#tabs button, button.ph-chat-tab):not(.active, .on) { --mv-pk-base: transparent; --mv-pk-edge: transparent; --mv-pk-fold: transparent; }
+
+/* 画法（只写一处）。从上到下：上下封边压纹、左右折线、中间的圈、斜高光、横向拉丝、稀疏的斜褶、底色 */
+:root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-chat-moreitem, .ph-me-preset-head, .ph-me-stk-folder, .ph-chat-st-tab, .mu-tab, .rd-selbtn, .ph-chat-attach-x, .ph-mo-compose-x, .ph-chat-notice-x, .ph-notice, .ph-me-avatar, .ph-finger, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .mes_text button) {
+  border-radius: 0;
+  border-color: var(--mv-pk-edge);
+  background:
+    repeating-linear-gradient(0deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top left / 3px 100% no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top right / 3px 100% no-repeat,
+    linear-gradient(var(--mv-pk-fold) 0 0) 0 2px / 100% 1px no-repeat,
+    linear-gradient(var(--mv-pk-fold) 0 0) 0 calc(100% - 2px) / 100% 1px no-repeat,
+    radial-gradient(circle closest-side, var(--mv-pk-dome) 0 calc(68% - 3px), var(--mv-pk-ring-lo) calc(68% - 2px), var(--mv-pk-ring-hi) 68%, var(--mv-pk-ring-lo) calc(68% + 2px), transparent calc(68% + 3px)) no-repeat,   /* 圈 = 圆管弯成的环：沿宽度方向 暗 → 亮 → 暗 连续过渡（2026-12-15 用户要的；原来是里亮外暗两条硬色带，像方截面） */
+    linear-gradient(118deg, transparent 0 30%, var(--mv-pk-sheen) 42%, transparent 54%) no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-pk-foil) 0 1px, transparent 1px 2px),
+    repeating-linear-gradient(101deg, transparent 0 11px, var(--mv-pk-foil) 11px 12px, transparent 12px 29px),
+    var(--mv-pk-base);
+  -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
+}
+/* 聊天区每楼的小按钮（几百个）：不要蒙版、圈、拉丝，只留上下压纹和底色 */
+:root[data-theme="mivida"] :is(#chat, .clip-look) .mes button:not(#mv-x):not(#mv-y) {
+  -webkit-mask-box-image: none;
+  background:
+    repeating-linear-gradient(0deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top left / 3px 100% no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top right / 3px 100% no-repeat,
+    var(--mv-pk-base);
+}
+:root[data-theme="mivida"] :is(button.primary, button.ph-chat-send, button.mu-play) { font-weight: 600; }   /* 不加字距：按钮变宽会挤窄旁边的输入框 */
+:root[data-theme="mivida"] button:active:not(:disabled):not(.ph-tile, .ph-finger) { transform: translateY(1px); }
+/* 聚焦：蒙版会把往外画的 outline 吃掉，改成往里 3px 的一圈强调色（锯齿最深只吃 1.5px，剩下的看得见） */
+:root[data-theme="mivida"] button:focus-visible:not(#mv-x):not(#mv-y) { outline: none; box-shadow: inset 0 0 0 3px var(--accent); }
+/* 其余能聚焦的：强调色一圈（主题接口 --focus-ring 的默认值，共用规则在「主题」段开头） */
+
+/* ── mi vida：长按钮 = 一条胶片（2026-11-30 第七轮，用户说"方的保持小包装，长的改成胶卷"） ──
+   CSS 量不出宽高比，所以按 class / 场景分，不动 JS 和 HTML：
+   · 方的（保持上面的小包装）：图标按钮（手机标题栏的返回 / ⋯ / +、Chat 输入栏的表情 / 图片、音乐的上一首 / 下一首 / 模式 / 小条上的按钮、气泡下的 ↻）、
+     发送 / 停止（RP 的 #send_but / #stop、手机的 .ph-chat-send）、播放、页签（右侧面板的 #tabs、Chat 底栏）、顶栏的手机图标和「手动」、
+     朋友圈的 ⋯ / 加图 / 发表 / 删除这类很小的、Reading 标题栏的「目录」和「改名」小按钮；
+   · ghost 按钮（透明底的行内小按钮：✎ ✕ ↑ ↓、存档行里的「改名 / 导出 / 新对话」、聊天里每楼的操作）和聊天区（#chat）里的按钮：保持原样，
+     做成胶片太挤（高 24–28px，放不下上下两条片边再加字）；
+   · 其余带字的按钮（新建 / 导入 / 批量 / 添加 / 删除已完成 / 备份 / 弹框里的确定取消 / 手机里各应用的文字按钮…）= 一条胶片：
+     上下两条片边（1px 边框 + 4px 背景层，共 5px）各一排 3×2 的小齿孔（隔 6px 一个），中间是画面区放字；左右两头的边框也是片边色。
+     齿孔和片边的对比压得很低（齿孔 = 片边色和底色混一下），不晃眼（用户嫌过屏幕两侧竖排的齿孔晃眼）。
+     画面区的底色沿用小包装的 --mv-pk-base（次要 = 控件底色、主按钮 = 暖黄 / 安全灯红的"箔"、停止 = 红），一道淡的斜高光照旧；
+     悬停时画面区提亮一点、按下时压暗一点（--mv-fm-lift）；不用锯齿蒙版、不画圈。字色规则不变（主按钮上的字仍是 --mv-on-fill）。
+   优先级：比小包装那条多一个 :not(#tabs button)（含 id），不管排在哪都压得过它；聚焦那一圈（box-shadow）照旧生效。 */
+:root[data-theme="mivida"] {
+  --mv-fm-band-c: #3b322b;                                         /* 浅色：深棕的片边（比 --mv-film 软一点） */
+  --mv-fm-hole-c: color-mix(in srgb, #3b322b 62%, #f5f3ec);        /* 齿孔：片边色混一点看片台的乳白，对比约 2.5:1 */
+  --mv-fm-lift-hover: rgb(255 255 255 / .35);
+  --mv-fm-lift-press: rgb(28 26 21 / .07);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="mivida"] {
+    --mv-fm-band-c: #000000;                                       /* 暗房：黑的片边 */
+    --mv-fm-hole-c: color-mix(in srgb, #b8402e 38%, #000000);      /* 齿孔透出一点安全灯的暗红，对比约 1.7:1 */
+    --mv-fm-lift-hover: rgb(255 235 220 / .07);
+    --mv-fm-lift-press: rgb(0 0 0 / .2);
+  }
+}
+:root[data-theme="mivida"] button { --mv-fm-band: var(--mv-fm-band-c); --mv-fm-hole: var(--mv-fm-hole-c); --mv-fm-lift: transparent; }
+:root[data-theme="mivida"] button:hover:not(:disabled) { --mv-fm-lift: var(--mv-fm-lift-hover); }
+:root[data-theme="mivida"] button:active:not(:disabled) { --mv-fm-lift: var(--mv-fm-lift-press); }
+:root[data-theme="mivida"] button:not(#mv-x):not(#mv-y):not(.arch-main, .cw-pick-item, .ic-pick-item, .mu-pick-row, .ph-chat-pick, .ph-chat-row, .ph-cal-row, .ph-chat-menu-item, .ph-me-row, .ph-menu-row, .ph-me-fav-main, .mu-ly-line, .mu-bar-main, .mu-row, .mu-list-row, .rd-toc-item, .rd-book, .rdx-item, .ph-chat-moreitem, .ph-me-preset-head, .ph-me-stk-folder, .ph-chat-st-tab, .mu-tab, .rd-selbtn, .ph-chat-attach-x, .ph-mo-compose-x, .ph-chat-notice-x, .ph-notice, .ph-me-avatar, .ph-finger, .ph-tile, .ph-chat-st, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .mes_text button):not(.ghost, .ph-chat-tab, .mu-bar-btn, .mu-ibtn, .mu-play, .ph-back, .ph-bub-regen, .ph-chat-head-btn, .ph-chat-icobtn, .ph-chat-send, .ph-mo-compose-add, .ph-mo-dots, .ph-mo-del, .ph-mo-publish, .phone-btn, .manual-badge, .rd-headbtn, .rd-rename, #send_but, #stop):not(#tabs button, #chat button) {
+  border-color: var(--mv-fm-band);
+  background:
+    linear-gradient(90deg, var(--mv-fm-hole) 0 3px, transparent 3px) 2px 1px / 6px 2px repeat-x,
+    linear-gradient(90deg, var(--mv-fm-hole) 0 3px, transparent 3px) 2px calc(100% - 1px) / 6px 2px repeat-x,
+    linear-gradient(var(--mv-fm-band) 0 0) top / 100% 4px no-repeat,
+    linear-gradient(var(--mv-fm-band) 0 0) bottom / 100% 4px no-repeat,
+    linear-gradient(var(--mv-fm-lift) 0 0),
+    linear-gradient(118deg, transparent 0 30%, var(--mv-pk-sheen) 42%, transparent 54%) no-repeat,
+    var(--mv-pk-base);
+  -webkit-mask-box-image: none;
+}
+
+/* ── mi vida：输入框 = 一张相纸（2026-11-30 第三轮） ──
+   四周一圈相纸白边（inset 阴影画在原有内边距里，可点区域、文字区域都不变小）+ 外面一道细边线 + 很轻的一层投影（像纸放在台面上）；
+   里面是略带暖调的"画面"底色。聚焦时白边内侧多一道强调色的细线、边线也换成强调色。
+   同样用两个 :not(#mv-x) 抬优先级，盖过手机里 #phone .ph-chat-input 之类的共用规则；只改颜色 / 阴影 / 圆角，不改边框宽度和内边距。 */
+:root[data-theme="mivida"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(#mv-x):not(#mv-y):not(.mes_text *) {
+  border-style: solid; border-color: var(--mv-paper-edge); border-radius: 1px;
+  background-color: var(--mv-paper-img); background-image: none;
+  box-shadow: inset 0 0 0 var(--mv-paper-w) var(--mv-paper), 0 1px 2px var(--mv-paper-drop);
+}
+:root[data-theme="mivida"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="password"], input[type="url"], input[type="email"], input[type="tel"], input[type="date"], input[type="time"], input[type="datetime-local"], textarea, select):not(#mv-x):not(#mv-y):not(.mes_text *):focus {
+  outline: none; border-color: var(--accent);
+  box-shadow: inset 0 0 0 var(--mv-paper-w) var(--mv-paper), inset 0 0 0 calc(var(--mv-paper-w) + 1px) var(--accent), 0 1px 2px var(--mv-paper-drop);
+}
+:root[data-theme="mivida"] :is(input, textarea, select):disabled { opacity: .6; }
+:root[data-theme="mivida"] ::placeholder { color: var(--dim); opacity: 1; }   /* 浏览器默认的灰色压在暖调的画面上不到 4.5:1 */
+/* select 改了背景后 Chromium 仍画自己的下拉箭头，不用补 */
+
+/* ── mi vida：页签、当前项、条目 ── */
+/* 当前卡 / 存档 / 人设：左侧 3px 的竖线——走主题接口 --current-*，规则在「主题」段开头 */
+:root[data-theme="mivida"] :is(.mp-item.active, .ep-model.using, .batch-row.batch-picked) { background: color-mix(in srgb, var(--mv-fill) 22%, var(--panel)); }
+/* 提示条的色条：普通的用胶卷盒暖黄 / 安全灯红；出错 / 成功的不碰（:not 让开），仍是共用 .toast.error / .toast.ok 的红 / 绿——
+   不加 :not 的话这条 (0,3,1) 比共用的 (0,2,0) 高，出错 / 成功也被染成主题色（2026-12-16 修） */
+:root[data-theme="mivida"] .toast:not(.error):not(.ok) { border-left-color: var(--mv-fill); }
+:root[data-theme="mivida"] :is(.bk-panel, .pop) { border-color: var(--mv-film); }
+:root[data-theme="mivida"] .pop { border-radius: 0; }   /* 公共浮层（菜单、通知、划线浮层、选字工具条……）一律方角 */
+:root[data-theme="mivida"] .bk-head { background: var(--panel-2); }
+:root[data-theme="mivida"] .scr-status { border-radius: 0; }   /* 头像、小圆点、用量条的方角走主题接口 --radius-avatar / --radius-meter */
+:root[data-theme="mivida"] ::selection { background: rgb(244 180 0 / .38); }
+
+/* ── mi vida：右侧面板（窄屏是抽屉）左边缘：一条素的细片边 ──
+   第三轮去掉了原来那排竖着的齿孔（用户嫌晃眼）；只留 4px 的深色片边，压在 .tab（12px）和 #tabs（10px）的左内边距里，不挡内容、不拦点击 */
+:root[data-theme="mivida"] #inspector::before {
+  content: ""; position: absolute; z-index: 3; left: 0; top: 0; bottom: 0; width: 4px; pointer-events: none;
+  background: var(--mv-film);
+}
+@media (min-width: 901px) {
+  :root[data-theme="mivida"] #inspector { position: relative; }
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="mivida"] #inspector::before { box-shadow: 1px 0 0 var(--line); }
+}
+
+/* ── mi vida：印样（2026-11-30 第七轮：从手机桌面的片条里搬出来，像 Princesse 的山茶花那样直接摆在面板角落） ──
+   右侧面板（窄屏是抽屉）的下角一小幅动植物印样，很淡，在内容后面。图是 src/themes.js 里 mivida 的 decoPick 清单，
+   src/ui/theme.js 每次打开随机抽一张，设在 <html> 上：--deco-pick（url）、data-deco-fit（corner / width）、data-deco-pos（right = 贴右下角；没有 = 左下角）。
+   清单为空 / 当前深浅下没有图时 <html> 上没有 data-deco-fit：伪元素不显示、也不引用任何 url（没有破图、没有失败的请求）。
+   画法和 Princesse、bubble gum 同一套，就是「主题」段开头的共用规则（#inspector 的 ::after——::before 已经是左边那条片边——、z-index:-1 + isolation、
+   mask 取图的形状、颜色走 --deco-fill，不挡点击、不占布局；pos 为 right 时贴右下也在那里）；浅色里卡片 / 条目有白底，图只在空白处露出来。这里只设变量：
+   · corner：完整露出的一幅（素材都是接近正方形的），宽 = 高 = 250px，离左（或右）边 16px；
+   · width：宽的全景图（仙人掌那张 600×112），宽度铺满面板、贴着底边（下面那条规则，宽高比是这张图的）。 */
+:root[data-theme="mivida"] {
+  --deco-fill: var(--text);        /* 浅色：墨色的铅笔印 */
+  --deco-opacity: .15;
+  --deco-w: 250px;
+  --deco-h: 250px;
+  --deco-left: 16px;               /* 离面板左边（pos 为 right 的离右边，--deco-right 不设 = 同这个值） */
+  --deco-bottom: 12px;
+}
+:root[data-theme="mivida"][data-deco-fit="width"] #inspector::after {
+  left: 0; right: 0; bottom: 0; width: auto; height: auto; aspect-ratio: 600 / 112;
+  -webkit-mask-size: 100% auto; mask-size: 100% auto;
+}
+@media (prefers-color-scheme: dark) {
+  /* 暗房：安全灯红的线描，比浅色的铅笔印再淡一点（线描是实线，同样的透明度看起来更重） */
+  :root[data-theme="mivida"] { --deco-fill: #e0543c; --deco-opacity: .2; }
+}
+@media (max-width: 900px) {
+  :root[data-theme="mivida"] { --deco-w: 180px; --deco-h: 180px; --deco-left: 12px; --deco-bottom: 10px; }
+}
+
+/* ═══════════════════════════ 二、聊天里的楼 ═══════════════════════════ */
+
+/* ───────────── mi vida（排在共用规则之后的部分） ─────────────
+   下面两条故意用 :where 把主题前缀包起来、只剩 .mes 的优先级（卡的美化 `.mes { background: … }` 排在更后面照样压得过），
+   所以必须排在共用的 .mes 规则之后（主题文件整个排在 style.css 之后，天然满足）。 */
+/* ── mi vida：聊天里的楼 = 印样上的一格 ──
+   上下各一条 6px 的深色片边，片边上一排 5×3 的齿孔（背景层，不占地方）；内边距上下各加 3px 给片边让位（宽度不变）。
+   规则用 :where 包住主题前缀（只剩 .mes 的优先级）：卡的美化 `.mes { background: … }` 排在后面照样压得过；
+   「允许直接操作页面」的美化动了配色（#sheld 带 data-theme-linked）时不画片边，让美化自己的样子露出来。 */
+:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked]), :root[data-theme="mivida"] .clip-look) .mes {
+  --mv-band: 6px;
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 5px, transparent 5px) 5px 1.5px / 12px 3px repeat-x,
+    linear-gradient(90deg, var(--mv-hole) 0 5px, transparent 5px) 5px calc(100% - 1.5px) / 12px 3px repeat-x,
+    linear-gradient(var(--mv-film) 0 0) top / 100% var(--mv-band) no-repeat,
+    linear-gradient(var(--mv-film) 0 0) bottom / 100% var(--mv-band) no-repeat,
+    var(--bot-bg);
+  border-color: var(--mv-film);
+  padding-top: 11px; padding-bottom: 11px;
+}
+/* 用户的楼 = 胶片片基：半透明琥珀 + 左上角斜着一道细高光 + 顶边一条亮线；没有片边 */
+:where(:root[data-theme="mivida"] #sheld:not([data-theme-linked]), :root[data-theme="mivida"] .clip-look) .mes:where([data-role="user"]) {
+  background:
+    linear-gradient(112deg, transparent 0 18px, var(--mv-sheen) 18px 20px, transparent 20px 26px, var(--mv-sheen) 26px 27px, transparent 27px) top left / 90px 100% no-repeat,
+    var(--user-bg);
+  border-color: var(--mv-base-line);
+  box-shadow: inset 0 1px 0 var(--mv-sheen);
+  padding-top: 8px; padding-bottom: 8px;
+}
+
+/* ═══════════════════════════ 三、手机 ═══════════════════════════ */
+
+/* ═════════════════════════════════════════════════════════════════
+   mi vida（style.css 里同名主题的手机部分）：机身是片边色（第三轮去掉了左右两排竖的齿孔），图标底板是方形小包装（四边封边压纹），
+   按钮 / 输入框的"小包装""相纸"画法在 style.css 的 mi vida 段（对手机里的按钮同样生效，这里不再单独给按钮上底色），
+   壁纸浅色是灯箱、深色是暗房 + 安全灯的红光，下角淡淡一幅动植物印样（第七轮去掉了片条）；气泡：对方 = 印样上的一格（上下片边 + 齿孔），我 = 半透明片基 + 细高光；
+   时间一律是橙色数码日期（等宽、拉开字距）；锁屏的大钟也是。只改已有元素的样子，不加占位，不缩小可点区域。
+   ═════════════════════════════════════════════════════════════════ */
+:root[data-theme="mivida"] #phone {
+  --ph-bezel: var(--mv-film);
+  --ph-bezel-w: 9px;
+  --ph-outline: transparent;
+  --ph-r: 3px;
+  --ph-tile-r: 0;
+  --ph-focus: var(--accent);
+  --ph-shadow: 0 16px 44px rgb(28 26 21 / .3);
+}
+/* 机身：边框换成透明，底下铺一层素的片边色（第三轮去掉了左右两排齿孔：用户嫌晃眼） */
+:root[data-theme="mivida"] .ph-frame { border-color: transparent; background: var(--mv-film); }
+:root[data-theme="mivida"] .ph-screen { border-radius: 0; }
+:root[data-theme="mivida"] .ph-statusbar::before { display: none; }
+:root[data-theme="mivida"] .ph-statusbar { font-family: var(--mv-font-mono); font-weight: 500; letter-spacing: .06em; }
+
+/* 壁纸（锁屏 / 桌面的 .ph-wall）：一个干净的底。浅色是看片台——乳白 + 中间透出来的灯光 + 极淡的格线；深色是暗房——近黑 + 顶上一团安全灯的暗红晕。
+   2026-11-30 第七轮：去掉了原来横在下部的那条印样片条（上下齿孔 + 一格格画面，用户说桌面上的胶卷不要了），::before 不再画东西。
+   【动植物印样】改成和右侧面板一样直接摆在角落（::after）：src/themes.js 里 mivida 的 decoPick 清单登记了图，页面启动时 src/ui/theme.js 随机抽一张，
+   设成 <html> 上的 --deco-pick（url）、data-deco-fit（corner / width）、data-deco-pos（right = 右下角；没有 = 左下角）——所有主题共用的名字，只放当前主题的值。
+   corner：完整的一小幅贴在壁纸下角，下边留一点边；width：一条横幅贴着壁纸底边、宽度铺满。很淡（--mv-print-ink 的透明度），只当底纹。
+   图当 mask 用、颜色是 --mv-print-ink（和 Princesse 的酒杯同一套做法），所以素材要是"黑色线条 / 色块 + 透明底"的 SVG（或只有 alpha 的 PNG）。
+   清单为空时：<html> 上没有 data-deco-fit，::after 不显示、也不引用任何 url——没有破图、没有失败的网络请求。
+   （手机壁纸这一处的尺寸 / 位置 / 颜色是 mi vida 自己的 --mv-print-ink / --mv-print-w，和面板那幅的 --deco-* 不是一回事，所以没收进主题接口。） */
+:root[data-theme="mivida"] .ph-wall {
+  --mv-print-ink: rgb(42 37 33 / .2);
+  --mv-print-w: 50%;                /* 一半宽：锁屏上不太压住下面的指纹 */
+  background:
+    radial-gradient(90% 60% at 50% 38%, #ffffff, transparent 70%),
+    repeating-linear-gradient(0deg, rgb(28 26 21 / .035) 0 1px, transparent 1px 48px),
+    repeating-linear-gradient(90deg, rgb(28 26 21 / .035) 0 1px, transparent 1px 48px),
+    var(--bg);
+}
+:root[data-theme="mivida"] .ph-wall::before { display: none; }
+:root[data-theme="mivida"] .ph-wall::after { display: none; }
+:root[data-theme="mivida"][data-deco-fit] .ph-wall::after {
+  display: block; content: ""; position: absolute; inset: auto; border: 0; border-radius: 0; pointer-events: none;
+  left: 6%; bottom: 8px; width: var(--mv-print-w); height: auto; aspect-ratio: 1;
+  background: var(--mv-print-ink);
+  -webkit-mask: var(--deco-pick) left bottom / contain no-repeat; mask: var(--deco-pick) left bottom / contain no-repeat;
+}
+:root[data-theme="mivida"][data-deco-fit="corner"][data-deco-pos="right"] .ph-wall::after {
+  left: auto; right: 6%; -webkit-mask-position: right bottom; mask-position: right bottom;
+}
+:root[data-theme="mivida"][data-deco-fit="width"] .ph-wall::after {
+  left: 0; right: 0; bottom: 4px; width: auto; aspect-ratio: 600 / 112;
+  -webkit-mask-size: 100% auto; mask-size: 100% auto;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="mivida"] .ph-wall {
+    --mv-print-ink: rgb(224 84 60 / .3);
+    background: radial-gradient(120% 55% at 50% -8%, rgb(190 40 25 / .42), transparent 64%), var(--bg);
+  }
+}
+/* 聊天背景（没设聊天背景图时）：浅色是乳白 + 极淡的片基格线（比锁屏更淡、没有片条）；深色是近黑 + 顶上一点安全灯的暗红。
+   画在 .ph-chat-room 自己的背景上（不滚动、不随气泡重绘）。设了聊天背景图（data-wall-chat）就不生效。 */
+:root[data-theme="mivida"] #phone:not([data-wall-chat]) :is(.ph-chat-room:not([data-room-bg]), .ph-me-bgprev) {
+  background:
+    radial-gradient(100% 50% at 50% 30%, rgb(255 255 255 / .7), transparent 70%),
+    repeating-linear-gradient(0deg, rgb(28 26 21 / .022) 0 1px, transparent 1px 48px),
+    repeating-linear-gradient(90deg, rgb(28 26 21 / .022) 0 1px, transparent 1px 48px),
+    var(--bg);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="mivida"] #phone:not([data-wall-chat]) :is(.ph-chat-room:not([data-room-bg]), .ph-me-bgprev) { background: radial-gradient(120% 34% at 50% -6%, rgb(190 40 25 / .2), transparent 62%), var(--bg); }
+}
+
+/* 锁屏：橙色数码日期样子的大钟 */
+:root[data-theme="mivida"] .ph-lock-time { font-family: var(--mv-font-mono); font-weight: 400; letter-spacing: .02em; color: var(--mv-date); text-shadow: var(--mv-date-glow); font-size: 72px; }
+:root[data-theme="mivida"] .ph-lock-date { font-family: var(--mv-font-mono); letter-spacing: .12em; text-transform: uppercase; }
+:root[data-theme="mivida"] #phone .ph-finger { border-radius: 0; }
+:root[data-theme="mivida"] .ph-finger { border-radius: 0; }
+:root[data-theme="mivida"] .ph-finger-ring { border-radius: 0; border-color: var(--mv-fill); }
+
+/* 桌面图标：方形小包装——和按钮同一套（第六轮）：上下两条封边压纹 + 外缘细锯齿、左右平直只有一条细折线、中间一圈被顶出来的圆形压痕、淡的斜高光和拉丝。
+   左右两条细折线写成 --mv-pk-l / --mv-pk-r，连包时换掉（见下）；圆形压痕画在 content-box 里（连包时方包向一侧延伸，压痕仍在原来那个方块的正中）。
+   2026-12-02 第二版：压痕变大一点（72% → 80%）。 */
+:root[data-theme="mivida"] .ph-tile {
+  /* 2026-12-09 转 90 度：锯齿 + 封边在左右，上下是平直的折边；这两条变量现在是上 / 下的细折线（名字沿用） */
+  --mv-pk-l: linear-gradient(var(--mv-crimp) 0 0) 0 3px / 100% 1px no-repeat;
+  --mv-pk-r: linear-gradient(var(--mv-crimp) 0 0) 0 calc(100% - 3px) / 100% 1px no-repeat;
+}
+/* 2026-12-03 第三版（用户：外框得是正方形，里面是圆，被名字压到一点没关系）：每个方包 = 整格宽的正方形（不再只是图标那么大、连包时才横向拉长），
+   在这一行里上下居中；所以左右挨着的天然边对边相接，data-join-l / -r 只管接缝怎么画。名字不再排在方包下面，而是压在方包下沿。
+   圆不再是画在背景里的一圈细线，而是 ::before 一个鼓起来的圆环（粗边 + 里外两组高光 / 阴影），整体比正中略高一点给名字让位。 */
+:root[data-theme="mivida"] #phone .ph-grid > .ph-tile { margin-top: calc((var(--desk-row-h, 104px) - var(--desk-cell-w, 75px)) / 2); align-self: start; justify-self: stretch; }
+:root[data-theme="mivida"] .ph-tile-plate {
+  width: 100%; height: auto; aspect-ratio: 1; padding-bottom: 12px;
+  border-color: var(--control-line); color: var(--text); box-shadow: 0 2px 6px rgb(0 0 0 / .08);
+  background:
+    repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) left / 5px 100% no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-crimp) 0 1px, transparent 1px 3px) right / 5px 100% no-repeat,
+    var(--mv-pk-l),
+    var(--mv-pk-r),
+    linear-gradient(118deg, transparent 0 30%, var(--mv-sheen-btn) 42%, transparent 54%) no-repeat,
+    repeating-linear-gradient(0deg, var(--mv-foil) 0 1px, transparent 1px 2px),
+    var(--panel);
+  -webkit-mask-box-image: var(--mv-pk-mask) 6 / 6px round;
+}
+:root[data-theme="mivida"] .ph-tile-plate::before {
+  content: ''; position: absolute; left: 17%; right: 17%; top: calc(17% - 6px); aspect-ratio: 1; box-sizing: border-box; border-radius: 50%; pointer-events: none;
+  /* 圈 = 一根圆管弯成的环（2026-12-15 用户要的：截面是圆的，不是四棱柱围成的圈）。原来是一条平色的 5px 边框 + 里外各一组阴影，看着像方截面的垫圈；
+     现在不要边框，圈身用径向渐变画：沿圈的宽度方向 两侧暗（--mv-ring-lo）→ 中间亮（--mv-ring-hi）→ 两侧暗，连续过渡，就是圆管的明暗。
+     高光那一层的圆心往左上偏 1px、暗的那一层往右下偏 1px，左上受光、右下背光；外面只留一圈晕开的投影，不画硬线 */
+  background:
+    radial-gradient(circle closest-side at calc(50% - 1px) calc(50% - 1px), transparent calc(100% - 8px), var(--mv-ring-hi) calc(100% - 5px), transparent calc(100% - 2px)),
+    radial-gradient(circle closest-side at calc(50% + 1px) calc(50% + 1px), transparent calc(100% - 10px), var(--mv-ring-lo) calc(100% - 8px), transparent calc(100% - 5px), transparent calc(100% - 4px), var(--mv-ring-lo) calc(100% - 1.5px), transparent 100%),
+    radial-gradient(circle closest-side, var(--mv-ring-dome) 0 55%, transparent calc(100% - 9px));
+  box-shadow: 2px 3px 7px -1px var(--mv-ring-lo), -1.5px -1.5px 5px -1px var(--mv-ring-hi);
+}
+:root[data-theme="mivida"] .ph-tile-name {
+  position: absolute; left: 4px; right: 4px; bottom: 7px; z-index: 2; max-width: none; text-align: center; color: var(--text); pointer-events: none;
+  font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .08em; font-size: 11px;
+}
+/* 连包（用户的比喻：成排买的小包装连在一起，中间有撕口）：同一行左右紧挨着的图标（desk.js 标 data-join-l / data-join-r）。
+   接缝：相接那一侧去掉边框，换成各自一条竖的封边压纹（真的连包也是四边都封口）；右侧相接的那个在右边缘再画撕口虚线 + 一道细高光（两个包共用这一条，只画一次）；
+   外缘锯齿（mask-box-image）上下连成一条。上下挨着不相连（只看左右）。Firefox 不认 -webkit-mask-box-image：没有锯齿，可以接受。 */
+/* 2026-12-09 转 90 度后：左右本来就是锯齿 + 封边，相接处两边的锯齿咬在一起成一条"撕口"，接缝不再另画（只去掉相接那一侧的边框）。 */
+:root[data-theme="mivida"] .ph-tile[data-join-l] .ph-tile-plate { border-left-width: 0; }
+:root[data-theme="mivida"] .ph-tile[data-join-r] .ph-tile-plate { border-right-width: 0; }
+:root[data-theme="mivida"] .ph-app-title { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .1em; font-weight: 600; }
+:root[data-theme="mivida"] .ph-app-head { border-bottom-color: var(--mv-film); }
+:root[data-theme="mivida"] .ph-menu, :root[data-theme="mivida"] .ph-me-menu { border-color: var(--control-line); }
+
+/* Chat：底栏、会话列表 */
+:root[data-theme="mivida"] #phone button.ph-chat-tab { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .08em; }
+:root[data-theme="mivida"] .ph-chat-count { border-radius: 0; background: var(--mv-fill); color: var(--mv-on-fill); }
+/* 时间：橙色数码日期 */
+:root[data-theme="mivida"] :is(.ph-chat-row-time, .ph-bub-meta, .ph-mo-time, .ph-cal-time, .mu-time, .rd-pct, .ph-me-fav-meta) {
+  font-family: var(--mv-font-mono); color: var(--mv-date); letter-spacing: .06em; text-shadow: var(--mv-date-glow);
+}
+:root[data-theme="mivida"] .ph-bub-meta { font-size: 10px; }
+:root[data-theme="mivida"] .ph-chat-day span, :root[data-theme="mivida"] .ph-bub-sys { border-radius: 0; font-family: var(--mv-font-mono); letter-spacing: .06em; }
+
+/* 气泡：对方 = 印样上的一格（上下 4px 片边 + 齿孔），我 = 半透明片基 + 一道细高光。内边距上下各让 3px 给片边（宽度不变） */
+/* 气泡的片边单独一个颜色（2026-12-15 用户要的）：白天用浅褐，和灯箱的米色、胶卷黄挨着不扎眼（原来直接用 --mv-film 的近黑，对比太强）；
+   夜里照旧是 --mv-film 的黑。聊天气泡和转账 / 外卖卡片的片边用它，机身等别处的片边不变 */
+:root[data-theme="mivida"] #phone { --mv-bub-film: #b39a7c; }
+@media (prefers-color-scheme: dark) { :root[data-theme="mivida"] #phone { --mv-bub-film: var(--mv-film); } }
+:root[data-theme="mivida"] .ph-bub { border-radius: 0; }
+:root[data-theme="mivida"] .ph-bub-row.them .ph-bub:not(.ph-bub-sticker) {
+  border-color: var(--mv-bub-film); padding-top: 9px; padding-bottom: 7px;
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px 1px / 9px 2px repeat-x,
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 1px) / 9px 2px repeat-x,
+    linear-gradient(var(--mv-bub-film) 0 0) top / 100% 4px no-repeat,
+    linear-gradient(var(--mv-bub-film) 0 0) bottom / 100% 4px no-repeat,
+    color-mix(in srgb, var(--bot-bg), var(--bg) 30%);   /* 底色和"我"的气泡同一个配法：掺三成页面底色，显得半透（2026-12-12 用户要的）；片边和齿孔不变 */
+}
+:root[data-theme="mivida"] .ph-bub-row.them .ph-bub:not(.ph-bub-sticker, .ph-bub-photobox) > .ph-bub-meta:not(.ph-bub-meta-sp) { bottom: calc(7px + 3px); }
+:root[data-theme="mivida"] .ph-bub-row.me .ph-bub:not(.ph-bub-sticker) {
+  border-color: var(--mv-base-line); box-shadow: inset 0 1px 0 var(--mv-sheen);
+  background:
+    linear-gradient(112deg, transparent 0 12px, var(--mv-sheen) 12px 14px, transparent 14px 19px, var(--mv-sheen) 19px 20px, transparent 20px) top left / 60px 100% no-repeat,
+    color-mix(in srgb, var(--user-bg), var(--bg) 30%);
+}
+:root[data-theme="mivida"] .ph-bub-photo, :root[data-theme="mivida"] .ph-bub-img, :root[data-theme="mivida"] .ph-bub-imgfail { border-radius: 0; }
+/* 输入区：输入框是相纸、发送 / 停止是小包装（画法都在 style.css 的 mi vida 段） */
+
+/* Moments / Calendar */
+:root[data-theme="mivida"] .ph-mo-name { color: var(--text); font-family: var(--mv-font-head); font-stretch: condensed; letter-spacing: .04em; }
+:root[data-theme="mivida"] .ph-mo-img { outline: 3px solid var(--mv-film); outline-offset: -3px; }
+:root[data-theme="mivida"] .ph-cal-day { font-family: var(--mv-font-mono); letter-spacing: .08em; text-transform: uppercase; }
+:root[data-theme="mivida"] .ph-cal-day.due { color: var(--mv-date); }
+
+/* Me */
+:root[data-theme="mivida"] #phone .ph-me button.ph-me-avatar { border-color: var(--mv-film); }
+:root[data-theme="mivida"] .ph-me-name { font-family: var(--mv-font-head); font-stretch: condensed; letter-spacing: .06em; }
+:root[data-theme="mivida"] .ph-me-bub.me { background: var(--mv-fill); color: var(--mv-on-fill); }
+
+/* Reading / Music */
+:root[data-theme="mivida"] :is(#phone button.rd-selbtn, .rd-pct) { border-radius: 0; }   /* 卡片 / 按钮 / 浮层的圆角走变量（mi vida 都是 0），这两个是写死的药丸 */
+:root[data-theme="mivida"] .rd-cover { background: var(--mv-fill); color: var(--mv-on-fill); border-color: var(--mv-film); font-family: var(--mv-font-head); }
+:root[data-theme="mivida"] .rd-bar, :root[data-theme="mivida"] .rd-bar-fill { border-radius: 0; }
+:root[data-theme="mivida"] .rd-bar-fill { background: var(--mv-date); }
+:root[data-theme="mivida"] .mu-art { border: 0; outline: 6px solid var(--mv-film); outline-offset: -6px;
+  background: linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px 1px / 10px 4px repeat-x, linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 1px) / 10px 4px repeat-x, var(--panel-2); }
+:root[data-theme="mivida"] #phone button.mu-ly-line.cur { color: var(--text); }
+:root[data-theme="mivida"] .mu-p-title { font-family: var(--mv-font-head); font-stretch: condensed; text-transform: uppercase; letter-spacing: .08em; }
+:root[data-theme="mivida"] .mu-seek { accent-color: var(--mv-date); }
+:root[data-theme="mivida"] .mu-bar-disc { color: var(--mv-date); }
+
+/* 转账 / 外卖卡片（phone.css「转账 / 外卖卡片的主题」：每套主题只覆盖 --pay-* 变量 + 少量造型规则）。
+   mi vida：一截胶片。卡的上下各一条深色片边带齿孔（画在边框那一圈里，同它「对方」的气泡），金额条是旧胶卷盒的黄 / 暗房的安全灯红，金额用等宽字像数码日期；
+   外卖的图像一张洗出来的相纸（白边 + 细线） */
+:root[data-theme="mivida"] {
+  --pay-radius: 0;
+  --pay-head-bg: var(--mv-fill);
+  --pay-head-fg: var(--mv-on-fill);
+  --pay-head-edge: var(--border-width) solid var(--mv-fill-edge);
+  --pay-font: var(--mv-font-mono);
+  --pay-amt-weight: 700;
+  --pay-done-bg: color-mix(in srgb, var(--mv-fill) 30%, var(--panel));
+  --pay-foot-line: var(--line);
+  --pay-price-fg: var(--mv-date);
+  --pay-pic-bg: var(--mv-paper-img);
+  --pay-pic-fg: var(--accent);
+  --pay-pic-border: var(--mv-paper-w) solid var(--mv-paper);
+  --pay-star: var(--mv-date);
+}
+:root[data-theme="mivida"] :is(.ph-transfer, .ph-takeout) {
+  /* 片边和聊天气泡用同一个颜色 --mv-bub-film（白天浅褐、夜里黑；2026-12-15 用户定的，和气泡统一） */
+  border: solid transparent; border-width: 6px 1px; border-left-color: var(--mv-bub-film); border-right-color: var(--mv-bub-film);
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px 2px / 9px 2px repeat-x,
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 4px) / 9px 2px repeat-x,
+    linear-gradient(var(--mv-bub-film) 0 0) top / 100% 6px no-repeat,
+    linear-gradient(var(--mv-bub-film) 0 0) bottom / 100% 6px no-repeat,
+    var(--panel);
+  background-origin: border-box;
+}
+:root[data-theme="mivida"] :is(.ph-transfer-foot, .ph-takeout-foot) { font-family: var(--mv-font-mono); font-size: 10.5px; }
+:root[data-theme="mivida"] .ph-takeout-pic { box-shadow: 0 0 0 1px var(--mv-paper-edge); }
+:root[data-theme="mivida"] .ph-takeout.takeable .ph-takeout-foot { color: var(--mv-date); }
+
+/* 连排的文字气泡（phone.css「连排的文字气泡」：同一个人紧挨着的两个普通文字气泡像一摞）。
+   mi vida：对方是胶片，上下各 4px 片边 + 齿孔。一摞里只留一条片边（上面那格的下片边），下面那格去掉自己的上片边和上排齿孔、内边距跟着少 4px */
+:root[data-theme="mivida"] .ph-bub-row.them.ph-stk-up .ph-bub:not(.ph-bub-sticker) {
+  padding-top: 5px;
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 1px) / 9px 2px repeat-x,
+    linear-gradient(var(--mv-bub-film) 0 0) bottom / 100% 4px no-repeat,
+    color-mix(in srgb, var(--bot-bg), var(--bg) 30%);
+}
+/* mi vida：我 = 片基。顶上那道高光（inset 0 1px）在相接处会画成第二条线，去掉 */
+:root[data-theme="mivida"] .ph-bub-row.me.ph-stk-up .ph-bub:not(.ph-bub-sticker) { box-shadow: none; }
+
+/* 「聊天记录」卡片（phone.css「多选、转发、截图」）。mi vida：一截胶片，上下片边 + 齿孔（和转账 / 外卖卡片同一段画法，片边色 --mv-bub-film 白天浅褐、夜里黑） */
+:root[data-theme="mivida"] .ph-fwd {
+  border: solid transparent; border-width: 6px 1px; border-left-color: var(--mv-bub-film); border-right-color: var(--mv-bub-film);
+  background:
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px 2px / 9px 2px repeat-x,
+    linear-gradient(90deg, var(--mv-hole) 0 4px, transparent 4px) 4px calc(100% - 4px) / 9px 2px repeat-x,
+    linear-gradient(var(--mv-bub-film) 0 0) top / 100% 6px no-repeat,
+    linear-gradient(var(--mv-bub-film) 0 0) bottom / 100% 6px no-repeat,
+    var(--panel);
+  background-origin: border-box;
+}
+:root[data-theme="mivida"] .ph-fwd-foot { font-family: var(--mv-font-mono); font-size: 10.5px; }

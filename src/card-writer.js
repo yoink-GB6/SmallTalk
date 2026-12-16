@@ -244,6 +244,107 @@ export function applyListOp(list, op) {
     return l;
 }
 
+// ───────────────────────────── 卡设页能改的资料字段、深度提示（2026-12-16） ─────────────────────────────
+//
+// 右侧面板「卡设」页（ui/tab-cardinfo.js）除了名字 / 描述 / 开场白（上面那几样）和「拼装」页也能改的几个文字字段（ui/prompt-edit.js writeCardField），
+// 还能改：作者 creator、版本 character_version、标签 tags、作者备注 creator_notes、深度提示的深度和角色。契约见 types.js「补记：卡设页可写的字段」。
+// creator / character_version / tags 在 Card 上没有解析字段（parseCard 不读它们），只存在 card.raw 里——这里也就只读写 raw，不给 Card 加新键
+// （加了会改变所有卡记录的形状）。导出以 raw 为底（card-export.js exportCardJson），所以改了 raw 导出的文件里就带着。
+// 写 raw 的位置照酒馆 charaFormatData：V2 / V3 写 data.*，顶层有同名旧字段的一并改（creator_notes 的顶层旧名是 creatorcomment）；
+// 没有 data（V1 / 迁移来的占位 raw = {}）只写顶层——导出时 card-export.js upgradeV1 读的正是顶层的 raw.creator / raw.character_version / raw.tags。
+
+const ROLES = ['system', 'user', 'assistant'];
+
+/** 标签：数组里的字符串去首尾空白、丢空的；旧卡顶层的 tags 可能是逗号分隔的字符串 */
+function tagsOf(v) {
+    const list = typeof v === 'string' ? v.split(',') : Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [];
+    return list.map((x) => x.trim()).filter(Boolean);
+}
+
+/** 输入框里逗号（半角或全角）分隔的标签 → 数组 */
+export const parseTags = (text) => str(text).split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+
+/**
+ * 一张卡的资料字段（不发给模型的那几样）：creator / character_version / tags 从 raw 读（data.* 优先，缺了看顶层），creatorNotes 用 Card 上的。
+ * @returns {{creator: string, characterVersion: string, tags: string[], creatorNotes: string}}
+ */
+export function cardMetaOf(card) {
+    const raw = isObj(card?.raw) ? card.raw : {};
+    const data = isObj(raw.data) ? raw.data : {};
+    const pick = (k) => data[k] ?? raw[k];
+    return { creator: str(pick('creator')), characterVersion: str(pick('character_version')), tags: tagsOf(pick('tags')), creatorNotes: str(card?.creatorNotes) };
+}
+
+/** 资料字段写进 raw：有 data 写 data[dataKey]（顶层有 topKey 的一并改）；没有 data 只写顶层。数组各写一份副本 */
+function writeMetaRaw(raw, dataKey, topKey, v) {
+    if (!isObj(raw)) return;
+    const copy = () => (Array.isArray(v) ? [...v] : v);
+    if (isObj(raw.data)) {
+        raw.data[dataKey] = copy();
+        if (topKey in raw) raw[topKey] = copy();
+    } else {
+        raw[topKey] = copy();
+    }
+}
+
+/**
+ * 改资料字段（原地改 card / card.raw）。值和现在的一样就不写（不往 raw 里添原来没有的键）。返回实际变了的字段名。
+ * @param {import('./types.js').Card} card
+ * @param {{creator?: string, characterVersion?: string, tags?: string[], creatorNotes?: string}} patch
+ * @returns {string[]}
+ */
+export function applyCardMeta(card, patch) {
+    const cur = cardMetaOf(card);
+    const changed = [];
+    if ('creator' in patch && str(patch.creator) !== cur.creator) { writeMetaRaw(card.raw, 'creator', 'creator', str(patch.creator)); changed.push('creator'); }
+    if ('characterVersion' in patch && str(patch.characterVersion) !== cur.characterVersion) {
+        writeMetaRaw(card.raw, 'character_version', 'character_version', str(patch.characterVersion));
+        changed.push('characterVersion');
+    }
+    if ('tags' in patch) {
+        const v = tagsOf(Array.isArray(patch.tags) ? patch.tags : []);
+        if (JSON.stringify(v) !== JSON.stringify(cur.tags)) { writeMetaRaw(card.raw, 'tags', 'tags', v); changed.push('tags'); }
+    }
+    if ('creatorNotes' in patch && str(patch.creatorNotes) !== cur.creatorNotes) {
+        card.creatorNotes = str(patch.creatorNotes);
+        writeMetaRaw(card.raw, 'creator_notes', 'creatorcomment', card.creatorNotes);
+        changed.push('creatorNotes');
+    }
+    return changed;
+}
+
+/**
+ * 深度提示现在的样子（给界面显示、比较用）。Card.depthPrompt 在正文为空时是 null（parseCard），那时深度 / 角色看 raw 里的 data.extensions.depth_prompt，
+ * 再没有就是酒馆的默认 4 / system。角色不认识的按 system 显示。
+ * @returns {{prompt: string, depth: number, role: 'system'|'user'|'assistant'}}
+ */
+export function depthPromptOf(card) {
+    const dp = isObj(card?.depthPrompt) ? card.depthPrompt : null;
+    const ext = card?.raw?.data?.extensions;
+    const rawDp = isObj(ext) && isObj(ext.depth_prompt) ? ext.depth_prompt : null;
+    const src = dp ?? rawDp ?? {};
+    const d = Number(src.depth);
+    return { prompt: dp ? str(dp.prompt) : '', depth: src.depth == null || !Number.isFinite(d) ? 4 : d, role: ROLES.includes(src.role) ? src.role : 'system' };
+}
+
+/**
+ * 改深度提示（原地改 card.depthPrompt 和 raw）。patch 里没给的项保持原样。「拼装」页就地编辑正文（prompt-edit.js）和卡设页共用这一个。
+ *   Card：照 prompt-edit 原来的写法——没有就从默认 {depth: 4, role: 'system'} 起；正文改成空串也保留对象（深度、角色还在），拼装时自然不发。
+ *   raw：只有 data（V2 / V3）才写 data.extensions.depth_prompt（原有的键保留）；V1 没地方放，不碰 raw——
+ *   导出时 card-export.js 发现正文和 raw 不同会把卡升级成 V2，用 Card 上的深度 / 角色（只改了深度 / 角色的 V1 卡导出时不带，见 types.js 补记）。
+ * @param {import('./types.js').Card} card
+ * @param {{prompt?: string, depth?: number, role?: string}} patch
+ */
+export function applyDepthPrompt(card, patch) {
+    const def = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    card.depthPrompt = { depth: 4, role: 'system', ...(isObj(card.depthPrompt) ? card.depthPrompt : {}), ...def };
+    const raw = card.raw;
+    if (!isObj(raw) || !isObj(raw.data)) return;
+    const data = raw.data;
+    const ext = isObj(data.extensions) ? data.extensions : (data.extensions = {});
+    ext.depth_prompt = { depth: card.depthPrompt.depth, role: card.depthPrompt.role, ...(isObj(ext.depth_prompt) ? ext.depth_prompt : {}), ...def };
+}
+
 // ───────────────────────────── 头像 ─────────────────────────────
 
 /**

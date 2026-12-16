@@ -21,7 +21,9 @@
 import { $, h, toast, uid } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, save, persist, setNotesField, STOPPED_TEXT } from './state.js';
-import { addNotesFromText, updateNote, setDone, deleteNote, clearDone, moveNote, filterNotes, countNotes } from '../notes.js';
+import { addNotesFromText, updateNote, setDone, deleteNote, clearDone, reorderVisibleNotes, filterNotes, countNotes } from '../notes.js';
+import { keepView } from './keep-view.js';
+import { attachDragSort, dragHandle } from './drag-sort.js';   // 叶子模块：便签的拖动排序
 
 const view = { query: '', draft: '', open: new Set() };
 
@@ -65,7 +67,22 @@ const doAdd = guarded(() => {
 
 const doToggle = guarded((id, done) => commit(setDone(notes(), id, done, Date.now())));
 
-const doMove = guarded((id, dir) => commit(moveNote(notes(), id, dir, visible().map(n => n.id))));
+/** 挪一格（藏起来的「↑ ↓」用）：换算成看得见的列表里的 from / to，和拖动走同一个 doMoveTo */
+const doMove = (id, dir) => {
+    const i = visible().findIndex(n => n.id === id);
+    if (i >= 0) doMoveTo(i, i + dir);
+};
+
+/**
+ * 在看得见的列表里把第 from 条挪到第 to 条（拖动排序落下、「↑ ↓」都走这里）：一次挪好、存一次、重画一次。
+ * 被筛选藏起来的便签原地不动（notes.js reorderVisibleNotes）
+ */
+const doMoveTo = guarded((from, to) => {
+    const next = reorderVisibleNotes(notes(), visible().map(n => n.id), from, to);
+    if (next.every((n, i) => n === notes()[i])) return;   // 没动（越界 / 原地）：不存
+    const panel = box()?.closest('.tab');
+    if (panel) keepView(panel, () => commit(next)); else commit(next);
+});
 
 /** 确认框开着的时候可能变成不能改了（只读 / 停止保存……）：确认之后再判断一次。能改返回 true */
 const stillAllowed = () => {
@@ -108,9 +125,10 @@ function noteItem(n, i, list, locked) {
         h('input', { type: 'checkbox', checked: n.done, disabled: locked, 'data-fk': 'note-done', title: n.done ? '取消完成' : '标记为完成',
             onchange: e => doToggle(n.id, e.target.checked) }),
         nameEl,
-        h('button', { class: 'ghost', title: '上移', 'data-fk': 'note-up', disabled: locked || i === 0, onclick: () => doMove(n.id, -1) }, '↑'),
-        h('button', { class: 'ghost', title: '下移', 'data-fk': 'note-down', disabled: locked || i === list.length - 1, onclick: () => doMove(n.id, 1) }, '↓'),
-        h('button', { class: 'ghost', title: '删除这条便签', 'data-fk': 'note-del', disabled: locked, onclick: () => doDelete(n.id) }, '✕'),
+        // 排序：六个点的把手按住拖（drag-sort.js）。原来的「↑ ↓」留在 DOM 里但不显示（.sort-kbd），脚本 / 测试仍可 .click()
+        dragHandle(locked || list.length < 2),
+        h('button', { class: 'ghost sort-kbd', title: '上移', 'data-fk': 'note-up', disabled: locked || i === 0, onclick: () => doMove(n.id, -1) }, '↑'),
+        h('button', { class: 'ghost sort-kbd', title: '下移', 'data-fk': 'note-down', disabled: locked || i === list.length - 1, onclick: () => doMove(n.id, 1) }, '↓'),
     );
     const item = h('div', { class: `pitem note-item${n.done ? ' done' : ''}`, 'data-fk': 'note-item', 'data-id': n.id }, head);
     if (open) item.append(noteEditor(n, nameEl, locked));
@@ -133,7 +151,10 @@ function noteEditor(n, nameEl, locked) {
     body.value = n.body;
     const when = d => new Date(d).toLocaleString();
     return h('div', { class: 'body' },
-        h('label', { class: 'inline note-edit-row' }, '标题', title),
+        // 第一行：标题 + 末尾的删除（2026-12-16 起删除从折叠的行头挪到这里）
+        h('div', { class: 'row note-first-row' },
+            h('label', { class: 'inline note-edit-row' }, '标题', title),
+            h('button', { class: 'ghost row-del', title: '删除这条便签', 'data-fk': 'note-del', disabled: locked, onclick: () => doDelete(n.id) }, '✕')),
         body,
         h('div', { class: 'dim note-meta' }, `记于 ${when(n.createdAt)}${n.done && n.doneAt ? `，完成于 ${when(n.doneAt)}` : ''}`));
 }
@@ -145,6 +166,8 @@ function renderList(root) {
     const el = $('[data-fk="notes-list"]', root);
     if (!el) return;
     el.replaceChildren(...list.map((n, i) => noteItem(n, i, list, locked)));
+    // 列表容器不重建（筛选打字只换里面的行），所以拖动排序只挂一次（attachDragSort 自己认 data-drag-sort，重复调用不重复挂）
+    attachDragSort(el, { item: '.note-item', handle: '.drag-handle', canDrag: () => !notesBlocked(), onMove: (from, to) => doMoveTo(from, to) });
     $('[data-fk="notes-clear-done"]', root).disabled = locked || !countNotes(notes()).done;
 }
 

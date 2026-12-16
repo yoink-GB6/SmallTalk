@@ -17,6 +17,10 @@ export const PASS_MIN = 6;                // 口令最短长度（SQL 里同样�
 export const WRITE_TIMEOUT_MS = 15000;
 export const READ_TIMEOUT_MS = 20000;
 export const TIMEOUT_TEXT = '连接超时，稍后再试';
+// 附件（2026-12-16）：一条消息最多带一个 {name, text}。上限和 docs/feedback/setup.sql 的检查一致（都按码点数，和 PG 的 char_length 一致）：
+//   名字 1–100 字（去首尾空白、不含控制字符）；正文 1–200000 字，原样发、原样存，只当一段文字（不解析、不渲染、不导入）。
+export const ATTACH_NAME_MAX = 100;
+export const ATTACH_TEXT_MAX = 200000;
 
 /** 服务端约定的错误代号 → 给人看的话（不认识的代号走 fallback） */
 const ERROR_TEXT = {
@@ -28,6 +32,9 @@ const ERROR_TEXT = {
     not_found: '这一条已经不在了',
     bad_vote: '参数不对',
     bad_thread: '参数不对',
+    attach_too_big: `附件太大了（最多 ${ATTACH_TEXT_MAX} 字）`,
+    bad_attach: '附件不对（只能是一段文字）',
+    no_attach: '对面还不支持附件（站长还没更新服务端），先只发文字吧',
 };
 export const errorText = code => ERROR_TEXT[code] ?? '服务器回的内容读不懂';
 
@@ -36,12 +43,20 @@ const posId = v => { const n = Number(v); return Number.isSafeInteger(n) && n > 
 const count = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; };
 const THREAD_RE = /^[0-9a-f]{64}$/;
 
-/** 一条消息 → {id, fromAdmin, content, at}；坏的（不是对象 / id 不是正整数 / 内容不是非空字符串）→ null */
+/**
+ * 一条消息 → {id, fromAdmin, content, at, attach?: {name, size}}；坏的（不是对象 / id 不是正整数 / 内容不是非空字符串）→ null。
+ * attach 只在 has_attach === true 且名字是非空字符串时才有（老库的返回里没有这几个字段 = 没附件，形状和以前完全一样）；
+ * 列表里永远没有附件正文，要下载时另调 attach / adminAttach。
+ */
 export function normalizeMessage(row) {
     if (!row || typeof row !== 'object') return null;
     const id = posId(row.id);
     if (!id || typeof row.content !== 'string' || !row.content.trim()) return null;
-    return { id, fromAdmin: row.from_admin === true, content: row.content, at: toMs(row.created_at) };
+    const out = { id, fromAdmin: row.from_admin === true, content: row.content, at: toMs(row.created_at) };
+    if (row.has_attach === true && typeof row.attach_name === 'string' && row.attach_name.trim()) {
+        out.attach = { name: Array.from(row.attach_name).slice(0, ATTACH_NAME_MAX).join(''), size: count(row.attach_len) };
+    }
+    return out;
 }
 
 /**
@@ -97,6 +112,70 @@ export function refuseContent(content) {
     if (Array.from(c).length > CONTENT_MAX) return { ok: false, code: 'too_long', error: errorText('too_long') };
     return null;
 }
+
+// ───────────────────────────── 附件 ─────────────────────────────
+const CTRL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+const cps = s => Array.from(String(s ?? ''));
+
+/** 发出去之前的附件名：去控制字符、去首尾空白、截到 ATTACH_NAME_MAX 字；剩空 → 'attachment.txt' */
+export function cleanAttachName(name) {
+    const s = cps(String(name ?? '').replace(CTRL_RE, '').trim()).slice(0, ATTACH_NAME_MAX).join('').trim();
+    return s || 'attachment.txt';
+}
+
+/**
+ * 本地先拦附件：不是 {name, text} / 正文空 / 含 NUL（不是文字文件，PG 的 text 也存不了）→ bad_attach；超上限 → attach_too_big。
+ * 通过 → null，否则 {ok:false, error, code}
+ */
+export function refuseAttach(attach) {
+    if (!attach || typeof attach !== 'object' || typeof attach.text !== 'string' || typeof attach.name !== 'string') return { ok: false, code: 'bad_attach', error: errorText('bad_attach') };
+    if (!attach.text.length || attach.text.includes('\u0000')) return { ok: false, code: 'bad_attach', error: errorText('bad_attach') };
+    if (cps(attach.text).length > ATTACH_TEXT_MAX) return { ok: false, code: 'attach_too_big', error: errorText('attach_too_big') };
+    return null;
+}
+
+/** 只选了附件没写字时自动填的那句（服务端要求 content 非空） */
+export const attachOnlyContent = name => cps(`[附件] ${cleanAttachName(name)}`).slice(0, CONTENT_MAX).join('');
+
+/** 正文是不是恰好就是这条消息自己的附件自动填的那句（是的话气泡里只画附件行，不重复写文件名） */
+export const isAttachOnlyText = (content, attachName) =>
+    typeof content === 'string' && typeof attachName === 'string' && !!attachName && content.trim() === attachOnlyContent(attachName);
+
+/**
+ * 下载时的文件名：附件名是别人写的，只留字母 / 数字（含中日韩等文字）/ 空格 / - _ . ( )，别的全去掉；
+ * 空格换下划线、开头的点去掉、最多 80 字；结尾强制是 .json 或 .txt（原来就是这两种之一就保留，否则补 .txt）。
+ */
+export function safeAttachFileName(name) {
+    let base = String(name ?? '').normalize('NFC').replace(/[^\p{L}\p{N} ._()-]/gu, '').replace(/\s+/g, '_');
+    const m = /\.(json|txt)$/i.exec(base);
+    const ext = m ? m[1].toLowerCase() : 'txt';
+    if (m) base = base.slice(0, -m[0].length);
+    base = cps(base.replace(/^[._]+/, '').replace(/[._]+$/, '')).slice(0, 80).join('').replace(/[._]+$/, '');
+    if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(base)) base = `_${base}`;   // Windows 保留名
+    return `${base || 'attachment'}.${ext}`;
+}
+
+/**
+ * 附件里像不像带着密钥（只是提醒，不拦死）：sk- 开头的长串、Bearer 长串、"api_key" / "apiKey" / "key" 后面跟一长串，
+ * 以及各家固定前缀的 key 和 Authorization / x-api-key 请求头。
+ * 宁可多问一句；正则 / 脚本的正常字段（findRegex、replaceString、content 等）不会命中。
+ * 前缀类都要求后面跟够长的一串、前面是单词边界：`my_hf_x`、`gsk`、`task-1` 这类普通词 / 短变量名不算。
+ */
+const SECRET_RES = [
+    /\bsk-[A-Za-z0-9_-]{16,}/,                  // OpenAI；Anthropic 的 sk-ant-…、OpenRouter 的 sk-or-… 也走这条
+    /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
+    /["']?(?:api[_-]?key|apikey|x-api-key|secret[_-]?key|access[_-]?token)["']?\s*[:=]\s*["'`][^"'`\s]{8,}/i,
+    /["']key["']\s*:\s*["'`][A-Za-z0-9_\-.+/=]{20,}/i,
+    /\bAIza[0-9A-Za-z_-]{35}/,                  // Google / Gemini
+    /\bgsk_[A-Za-z0-9]{20,}/,                   // Groq
+    /\bxai-[A-Za-z0-9]{20,}/,                   // xAI
+    /\bhf_[A-Za-z0-9]{30,}/,                    // HuggingFace
+    /\bgh[pousr]_[A-Za-z0-9]{36,}/,             // GitHub 经典 token
+    /\bgithub_pat_[A-Za-z0-9_]{40,}/,           // GitHub 细粒度 token
+    // 请求头写法（不带引号也算）：Authorization: xxx / x-api-key = xxx；值里得有数字，免得 `x-api-key: process.env.KEY_NAME` 这种也报
+    /\b(?:authorization|x-api-key|x-goog-api-key|api-key)["']?\s*[:=]\s*["'`]?(?:(?:bearer|basic|token)\s+)?(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}/i,
+];
+export const looksLikeSecret = text => typeof text === 'string' && SECRET_RES.some(re => re.test(text));
 
 /**
  * 访客的时间线：消息和公告按时间合在一起（公告是所有人都看得到的卡片）。
@@ -164,7 +243,7 @@ export function makeFeedbackApi(fetchImpl, timeouts = {}) {
                 body: JSON.stringify(body), credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal,
             });
             const text = await res.text();
-            if (!res.ok) return { ok: false, error: scrub(`服务器回了 ${res.status}${reasonOf(text)}`, secret) };
+            if (!res.ok) return { ok: false, status: res.status, error: scrub(`服务器回了 ${res.status}${reasonOf(text)}`, secret) };
             let json = null;
             try { json = text ? JSON.parse(text) : null; } catch { return { ok: false, error: errorText() }; }
             return { ok: true, json };
@@ -190,6 +269,26 @@ export function makeFeedbackApi(fetchImpl, timeouts = {}) {
     const badToken = () => ({ ok: false, code: 'bad_token', error: errorText('bad_token') });
     const badPass = p => (typeof p !== 'string' || Array.from(p).length < PASS_MIN ? { ok: false, code: 'denied', error: errorText('denied') } : null);
     const oneMessage = j => { const m = normalizeMessage(j.message); return m ? { ok: true, message: m } : { ok: false, error: errorText() }; };
+    /**
+     * 发消息 / 回复的请求体：没附件时和以前【逐字段一样】（老库的函数不认新参数，多一个就 404）；有附件才加 p_attach_name / p_attach_text。
+     * 没写字只有附件时 content 自动填「[附件] 文件名」。返回 {body} 或 {bad}
+     */
+    function messageBody(base, content, attach) {
+        if (attach == null) { const bad = refuseContent(content); return bad ? { bad } : { body: { ...base, p_content: String(content).trim() } }; }
+        const badA = refuseAttach(attach);
+        if (badA) return { bad: badA };
+        const name = cleanAttachName(attach.name);
+        const c = String(content ?? '').trim() || attachOnlyContent(name);
+        const bad = refuseContent(c);
+        return bad ? { bad } : { body: { ...base, p_content: c, p_attach_name: name, p_attach_text: attach.text } };
+    }
+    /** 带附件的请求被服务端拒在门外（老库：函数签名对不上 → PostgREST 404 / 300）→ 换成「对面还不支持附件」 */
+    const noAttach = r => (!r.ok && !r.code && (r.status === 404 || r.status === 300) ? { ok: false, code: 'no_attach', error: errorText('no_attach') } : r);
+    const oneAttach = j => {
+        const a = j.attach;
+        return a && typeof a === 'object' && typeof a.text === 'string' && typeof a.name === 'string'
+            ? { ok: true, attach: { name: a.name, text: a.text } } : { ok: false, error: errorText() };
+    };
 
     return {
         // ── 访客 ──
@@ -199,12 +298,19 @@ export function makeFeedbackApi(fetchImpl, timeouts = {}) {
             return unwrap(await rpc('feedback_fetch', { p_token: token }, { read: true, secret: token }),
                 j => ({ ok: true, messages: normalizeMessages(j.messages), posts: normalizePosts(j.posts) }));
         },
-        /** 发一条 → {ok, message} */
-        async send(token, content) {
+        /** 发一条（attach 可选：{name, text}）→ {ok, message}；带附件而服务端还是老版本 → {ok:false, code:'no_attach'} */
+        async send(token, content, attach = null) {
             if (!validToken(token)) return badToken();
-            const bad = refuseContent(content);
+            const { body, bad } = messageBody({ p_token: token }, content, attach);
             if (bad) return bad;
-            return unwrap(await rpc('feedback_send', { p_token: token, p_content: String(content).trim() }, { secret: token }), oneMessage);
+            const r = unwrap(await rpc('feedback_send', body, { secret: token }), oneMessage);
+            return attach == null ? r : noAttach(r);
+        },
+        /** 取自己会话里一条消息的附件正文 → {ok, attach: {name, text}} */
+        async attach(token, messageId) {
+            if (!validToken(token)) return badToken();
+            if (!posId(messageId)) return { ok: false, code: 'not_found', error: errorText('not_found') };
+            return noAttach(unwrap(await rpc('feedback_attach', { p_token: token, p_message_id: Number(messageId) }, { read: true, secret: token }), oneAttach));
         },
         /** 投票：vote 1 支持 / -1 反对 / 0 取消 → {ok, myVote} */
         async vote(token, postId, vote) {
@@ -232,11 +338,20 @@ export function makeFeedbackApi(fetchImpl, timeouts = {}) {
             if (!THREAD_RE.test(String(thread))) return { ok: false, code: 'bad_thread', error: errorText('bad_thread') };
             return unwrap(await rpc('feedback_admin_thread', { p_pass: pass, p_thread: thread }, { read: true, secret: pass }), j => ({ ok: true, messages: normalizeMessages(j.messages) }));
         },
-        /** 回复某个访客 → {ok, message} */
-        async adminReply(pass, thread, content) {
-            const bad = badPass(pass) ?? refuseContent(content); if (bad) return bad;
+        /** 回复某个访客（attach 可选）→ {ok, message} */
+        async adminReply(pass, thread, content, attach = null) {
+            const bp = badPass(pass); if (bp) return bp;
+            const { body, bad } = messageBody({ p_pass: pass, p_thread: thread }, content, attach);
+            if (bad) return bad;
             if (!THREAD_RE.test(String(thread))) return { ok: false, code: 'bad_thread', error: errorText('bad_thread') };
-            return unwrap(await rpc('feedback_admin_reply', { p_pass: pass, p_thread: thread, p_content: String(content).trim() }, { secret: pass }), oneMessage);
+            const r = unwrap(await rpc('feedback_admin_reply', body, { secret: pass }), oneMessage);
+            return attach == null ? r : noAttach(r);
+        },
+        /** 取任何一条消息的附件正文 → {ok, attach: {name, text}} */
+        async adminAttach(pass, messageId) {
+            const bad = badPass(pass); if (bad) return bad;
+            if (!posId(messageId)) return { ok: false, code: 'not_found', error: errorText('not_found') };
+            return noAttach(unwrap(await rpc('feedback_admin_attach', { p_pass: pass, p_message_id: Number(messageId) }, { read: true, secret: pass }), oneAttach));
         },
         /** 所有公告，带票数 → {ok, posts} */
         async adminPosts(pass) {

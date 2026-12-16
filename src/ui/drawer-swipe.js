@@ -21,7 +21,7 @@
 // 相邻页提前画好：切页签后 / 当前页被 renderInspector 重画后，趁空闲（requestIdleCallback，没有就 setTimeout）把左右相邻页画好（shell.js 的 inspectorTabFresh 记着每页是不是
 //   已经是这一代的内容）；锁定那一刻只有相邻页还没画过才同步补画。只在窄屏 + 触屏 + 抽屉开着时才预画。
 // 图层预热：窄屏触屏抽屉开着时 #inspector 带 swipe-armed（当前页 will-change: transform），关了就撤掉。
-// 这些情况不触发（起点在滑块上、起点在页签栏、锁定时有文字选区 / 文字框里正选着字、页内弹框开着、多指、非窄屏、抽屉没开）：
+// 这些情况不触发（起点在滑块上、起点在拖动排序的把手上 / 正在拖动排序、起点在页签栏、锁定时有文字选区 / 文字框里正选着字、页内弹框开着、多指、非窄屏、抽屉没开）：
 //   各自都是「用户这一划本来是干别的的」。
 // 起点在"用户真能看出来在横向滚动"的元素里（可滚距离 ≥ 8px 的宽表格 / 代码块 / 内容溢出的单行输入框）：
 //   方向锁定那一刻看手指往哪边拖——它在这个方向上还没滚到头就让给它，滚到头了继续拖就是翻页。
@@ -52,6 +52,8 @@ const CATCH_EPS = 0.3;       // 落后量小于这个就直接清零，免得拖
 const FIELD_SEL = 'input, textarea, [contenteditable]:not([contenteditable="false"])';
 /** 滑块：横着拖就是在调它，一律不触发 */
 const SLIDER_SEL = 'input[type="range"]';
+/** 拖动排序的把手（drag-sort.js）：按在它上面横竖怎么划都是在排序，不翻页；拖动进行中 <body> 带 .drag-sorting，也不翻页 */
+const DRAG_HANDLE_SEL = '.drag-handle';
 /** 横向可滚距离小于这么多（px）就不算"真的在横向滚动"（1~几 px 的溢出用户看不出来，也滚不动） */
 const SCROLL_MIN = 8;
 
@@ -109,6 +111,7 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn } = {}) {
         if (!(target instanceof Element)) return true;
         if (tabs.contains(target)) return true;                 // 页签栏自己可能横向滚
         if (target.closest(SLIDER_SEL)) return true;
+        if (target.closest(DRAG_HANDLE_SEL)) return true;       // 按在拖动排序的把手上：这一划是在排序（drag-sort.js）
         return false;
     };
 
@@ -285,6 +288,7 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn } = {}) {
             if (Math.max(Math.abs(dx), Math.abs(dy)) < LOCK_PX) return;
             if (Math.abs(dx) < Math.abs(dy) * RATIO) { s.phase = 'ignore'; return; }   // 纵向为主（或不够横）：交还给纵向滚动
             if (document.querySelector('.bk-overlay')) { s.phase = 'ignore'; return; }  // 页内弹框开着
+            if (document.body.classList.contains('drag-sorting')) { s.phase = 'ignore'; return; }  // 正在拖动排序
             if (String(getSelection?.() ?? '').trim() || selectingInField()) { s.phase = 'ignore'; return; }  // 正在选字：这一划是调选区
             // 起手位置往上有真在横向滚动的元素、而且它在手指这个方向上还没滚到头：这一划让给它；滚到头了继续拖就是翻页
             if (s.scrollers.some(el => canScrollToward(el, dx))) { s.phase = 'ignore'; return; }
