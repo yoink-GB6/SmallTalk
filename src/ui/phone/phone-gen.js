@@ -55,6 +55,7 @@ import { normalizePat, patReplyNote } from '../../phone-pat.js';
 import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
 import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName, normalizeNotice, noticeText, memberChangeNote, formerMembers } from '../../phone-group.js';
 import { phoneTimeText } from '../../phone-auto.js';
+import { anonRound, anonRule, anonSpeakers, anonUserLabels, ANON_ME } from '../../phone-anon.js';   // 群聊匿名（2026-12-17）
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds, ruleOn as presetRuleOn, followsRealTime } from '../../phone-data.js';
 import { isPhotoMessage, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
@@ -390,6 +391,10 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     const ruleOn = appointOn(phoneMem.record, session) && on('appoint') && followsTime;
     const appoint = !auto && ruleOn;
     Object.assign(args, fixedRules({ appoint: ruleOn, webImage: args.webImage, group: isGroup, rules }));   // appointRule（开着才有）+ avatarRule（群里是换群头像的那一版）
+    // 群聊匿名（2026-12-17，phone-anon.js）：这个群开着匿名 = 第一条 system 的固定规则最后多一条匿名规则（对照表 + 不许自报 / 点破 + 用代号开头）。
+    // 平时 / 自动请求一致（前缀照旧相同）；没开匿名 = 不放这个参数，请求逐字节不变。仍是一次请求演全群（用户定的做法一）
+    const anon = gp ? anonRound(session) : null;
+    if (anon) args.anonRule = anonRule(anon, gp.group.members);
     if (appoint) args.forceTime = true;   // 只动最后那条 system；自动请求的说明里自己带时间
     if (!auto) {
         try { await ensureCalendarLoaded(); } catch { /* 日历读不出来：当没有日程 */ }
@@ -441,7 +446,8 @@ export async function phonePromptFor(session, { auto = null } = {}) {
             const pt = normalizePat(last.pat);
             if (pt && pt.from === 'me') {
                 const withUser = freshMsgs.length > 0;
-                args.patNote = patReplyNote({ group: isGroup, withUser, target: isGroup ? (gp.group.labels.get(pt.to) || '') : '' });
+                // 匿名期间拍的（通知上带 anonNames）：说明里被拍的人也写代号
+                args.patNote = patReplyNote({ group: isGroup, withUser, target: isGroup ? (last.anonNames?.[pt.to] || gp.group.labels.get(pt.to) || '') : '' });
                 if (!withUser) patSkip = true;
             }
         }
@@ -469,7 +475,7 @@ export async function phonePromptFor(session, { auto = null } = {}) {
             if (images.size) args.images = images;
         }
     }
-    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null, rules, presetId: pr.id, kinSkip, patSkip };
+    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null, rules, presetId: pr.id, kinSkip, patSkip, anon };
 }
 
 /**
@@ -556,8 +562,9 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         // quote：回复里的 [引用:…] 恒认，不看「引用消息」规则开关（开关只管第一条 system 里拼不拼 QUOTE_RULE；phone-quote.js；平时 / 重新生成 / 自动请求一样认——它只改显示，不花钱、不改别的状态）
         const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage, quote: true, ...(ctx.args.webSources ? { webSources: ctx.args.webSources } : {}),
             // 群：认说话人时也认【以前在过这个群】的人（2026-12-03：演绎里刚被拉回来的人这批里就会说话；没被拉回来的，它的行在下面丢掉）。现成员在前（兜底归属只落在现成员上）
-            ...(g ? { members: [...g.members.map(m => ({ id: m.id, label: m.label })), ...formerMembers(session).filter(id => g.labels.has(id)).map(id => ({ id, label: g.labels.get(id) }))],
-                lastSpeaker: ctx.lastSpeaker, userName: ctx.args.persona.name } : {}) };
+            // 匿名（2026-12-17）：现成员的代号（和「emoji + 代号」）排在最前面也认；用户的代号和真名一样，模型替用户说的行丢掉
+            ...(g ? { members: [...(ctx.anon ? anonSpeakers(ctx.anon, g.members) : []), ...g.members.map(m => ({ id: m.id, label: m.label })), ...formerMembers(session).filter(id => g.labels.has(id)).map(id => ({ id, label: g.labels.get(id) }))],
+                lastSpeaker: ctx.lastSpeaker, userName: ctx.anon ? [ctx.args.persona.name, ...anonUserLabels(ctx.anon)] : ctx.args.persona.name } : {}) };
         let error = null, aborted = false;
         try {
             text = await generate(prompt.messages, {
@@ -633,7 +640,8 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const member = auto?.kind === 'member';
         const members = memberMarks.length ? {
             marks: memberMarks,
-            idOf: Object.fromEntries([...g.labels].map(([cid, label]) => [label, cid])),
+            // 匿名时规则让模型在标记里也写代号：代号 → 卡 id 一起认（真名照认）
+            idOf: Object.fromEntries([...[...g.labels].map(([cid, label]) => [label, cid]), ...(ctx.anon ? Object.entries(ctx.anon.map).filter(([k]) => k !== ANON_ME).map(([cid, c]) => [c, cid]) : [])]),
             names: Object.fromEntries(g.labels),
             cardIds: await existingCardIds(),
         } : null;

@@ -5,6 +5,7 @@
 // 版本 1 是单独一个键 'state'，里面就是当时运行时 state 对象的整份拷贝。
 
 import { sanitizeRegexScript } from './regex.js';
+import { pad2 } from './util-small.js';
 import { sanitizePreset } from './preset-sanitize.js';
 import { parseWorldbook } from './card.js';
 import { normalizeBookScope } from './books.js';
@@ -255,9 +256,8 @@ export function normalizeCard(card) {
 
 /** 存档的默认名字：「角色名 - 本地日期时间」 */
 export function chatName(cardName, date) {
-    const p = n => String(n).padStart(2, '0');
     const d = date instanceof Date ? date : new Date(date);
-    return `${cardName || 'Assistant'} - ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    return `${cardName || 'Assistant'} - ${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
 /**
@@ -265,12 +265,11 @@ export function chatName(cardName, date) {
  * 只用于以后新建的存档；上面的 chatName 是 v1 迁移出来的存档的老格式，已有存档的名字不改。
  */
 export function newChatName(cardName, personaName, date) {
-    const p = n => String(n).padStart(2, '0');
     const d = date instanceof Date ? date : new Date(date);
     // 人设名还是默认的 User（没改过人设）时省掉，不然每个存档名里都挂着一个没信息量的 User
     let who = typeof personaName === 'string' ? personaName.trim() : '';
     if (who === 'User') who = '';
-    return [cardName || 'Assistant', who, `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`].filter(Boolean).join(' ');
+    return [cardName || 'Assistant', who, `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`].filter(Boolean).join(' ');
 }
 
 /**

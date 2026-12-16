@@ -8,6 +8,8 @@
 //
 // 为什么自己写 ID3 解析而不是引库：项目零依赖；而且我们只要 5 样东西，帧格式很简单。
 
+import { pad2 } from './util-small.js';
+
 /** 单曲上限（字节）。浏览器存二进制没有硬上限，但 iPhone 上额度紧、读写大文件也慢，40 MB 够一首无损之外的歌 */
 export const MUSIC_MAX_BYTES = 40 * 1024 * 1024;
 /** 歌词文本上限（字符）。.lrc 通常几 KB，超过 200K 肯定不是歌词 */
@@ -29,8 +31,7 @@ export function looksLikeAudio({ name, type }) {
 /** 秒数 → m:ss（超过一小时 h:mm:ss）；不是有限数 → 0:00 */
 export function fmtTime(sec) {
     const s = Number.isFinite(sec) && sec > 0 ? Math.floor(sec) : 0;
-    const p = n => String(n).padStart(2, '0');
-    return s >= 3600 ? `${Math.floor(s / 3600)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}` : `${Math.floor(s / 60)}:${p(s % 60)}`;
+    return s >= 3600 ? `${Math.floor(s / 3600)}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}` : `${Math.floor(s / 60)}:${pad2(s % 60)}`;
 }
 
 /** 字节数 → 人话（KB / MB / GB） */

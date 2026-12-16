@@ -27,7 +27,7 @@ import { selectionForBackup } from '../backup-selection.js';
 import { confirmBox } from './dialog.js';
 import { cleanBackupImgSearch } from '../phone-imgsearch.js';
 import { compressionAvailable, gzipVerified } from '../backup-gzip.js';
-import { dataUrlToBlob, randomToken } from '../bytes.js';
+import { dataUrlToBlob, randomToken, toHex } from '../bytes.js';
 import { REMIND_DAYS } from '../backup-remind.js';
 import { normalizeMusicIndex } from '../music.js';
 import { normalizeBookIndex, normalizeBookRecord, normalizeBookHighlights } from '../reading.js';
@@ -575,7 +575,7 @@ async function loadKeysRec() {
 async function digestOf(text) {
     hmacKey ??= await crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const sig = new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, new TextEncoder().encode(text)));
-    return Array.from(sig, b => b.toString(16).padStart(2, '0')).join('');
+    return toHex(sig);
 }
 
 /** 要加密的内容（带 key）：接口（endpointsForExport 的形状）、图片搜索接口、正在用的接口 + 模型（selection，同完整备份）。读不到接口列表就抛（这次不写） */

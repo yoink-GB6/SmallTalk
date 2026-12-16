@@ -22,6 +22,7 @@
 // }。正常使用时没有这个变量。
 
 import { h, toast } from './dom.js';
+import { pad2 } from '../util-small.js';
 import { persist, readOnlyText } from './state.js';
 import { openShell } from './dialog.js';   // 页内弹框的公共外壳（叶子模块）
 import { importBackupFile, restoreBlocked, backupRow } from './backup.js';   // 循环依赖：只在函数体里调用
@@ -300,7 +301,7 @@ async function restoreFromDir(given) {
 function askPickFile(dirName, files, mirrors = []) {
     // 外壳：ui/dialog.js（Esc / 点遮罩 / 后退 / 取消 = null）
     const { overlay, panel, close, result } = openShell({ fk: 'bkd-pick-dialog', title: '从备份文件夹恢复', cancelValue: null });
-    const fmt = t => { const d = new Date(t); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+    const fmt = t => { const d = new Date(t); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
     const rows = files.map(f => h('button', { type: 'button', class: 'bkd-file', 'data-fk': 'bkd-file', 'data-name': f.name, onclick: () => close(f) },
         h('span', { class: 'bkd-file-name' }, f.name),
         h('span', { class: 'dim bkd-file-meta' }, `${fmt(f.lastModified)} · ${sizeText(f.size)}`)));

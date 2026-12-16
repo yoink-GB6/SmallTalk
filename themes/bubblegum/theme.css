@@ -9,7 +9,13 @@
      给 style.css 共用规则用的接口变量（--deco-image 的兜底图）写相对页面的 themes/bubblegum/…，只在本文件里用的变量才相对本文件；
    · 分三节：一、RP 页面（原来在 style.css 的「主题」段）；二、聊天里的楼（原来在 style.css 末尾、排在共用 .mes 规则之后的那部分）；三、手机（原来在 phone.css 的各段）。
      三节之间、节内的先后都和原来一样。
+   · 层（2026-12-17，见 style.css 开头和 src/types.js「补记：样式的三层」）：整个文件包在 @layer juttu-theme { } 里——主题层整个压过默认层（style.css、phone.css），
+     不再比优先级；卡 / 全局美化的样式不在层里，整个压过主题。带 !important 的声明一律写在文件末尾「层外」一节（原处留了注释）。
+     宽泛的规则碰到默认样式里专门给某处写的样子时用 :where(:not(那处)) 让开（不加优先级），例：手机里被 phone.css 抹成没样子的按钮
+     #phone button:not(.ph-settings *, .btn, .linkbtn)。下面那些 :not(#gm-x) / :not(#gm-y) 是分层之前抬的优先级：对默认层的普通声明已经不需要了，
+     但它们还决定着本文件里规则之间谁赢、以及层外那几条 !important 和 phone.css 的 !important 谁赢，暂时原样留着。
    ═════════════════════════════════════════════════════════════════ */
+@layer juttu-theme {
 
 /* ═══════════════════════════ 一、RP 页面 ═══════════════════════════ */
 
@@ -197,7 +203,7 @@
 :root[data-theme="bubblegum"] .section-title::before { content: "▮ "; color: var(--gum-pink); font-size: .8em; vertical-align: .08em; }   /* 一格方块光标打头 */
 /* 小标签的字体 / 字距走主题接口（共用规则在「主题」段开头）；这套另把关键词、拼装页的来源标签和分段标签也算作小标签 */
 :root[data-theme="bubblegum"] :is(.keys, .src, .seg > .seg-label) { font-family: var(--font-label); letter-spacing: var(--label-tracking); }
-:root[data-theme="bubblegum"] :is(.badge, table.grid th) { text-transform: uppercase; }
+:root[data-theme="bubblegum"] .badge { text-transform: uppercase; }   /* 原来是 :is(.badge, table.grid th)：表头的大小写一直由共用标题规则（更高优先级）定，那一项从没生效，2026-12-17 分层时去掉 */
 :root[data-theme="bubblegum"] .mes_idx { color: var(--gum-label); font-size: 11px; }
 :root[data-theme="bubblegum"] .mes_idx::before { content: "F"; opacity: .7; }   /* 楼层号像帧号（只在手动模式下显示，规矩不变） */
 
@@ -233,8 +239,7 @@
   border-radius: 0;
   border-color: var(--gum-b-edge);
   background: var(--gum-b-bg);
-  box-shadow: var(--gum-b-shadow) !important;
-  transform: var(--gum-b-press);
+  transform: var(--gum-b-press);   /* 阴影 box-shadow: var(--gum-b-shadow) !important 在文件末尾「层外」 */
 }
 :root[data-theme="bubblegum"] :is(button.danger, button.mp-warn):not(.primary):not(#gm-x) { color: var(--bad); }
 /* 悬停：字上一下红蓝错位的"故障"（一次性，约 0.3 秒；不改位置、不改尺寸） */
@@ -461,7 +466,7 @@
     repeating-linear-gradient(0deg, var(--gum-holo-scan) 0 1px, transparent 1px 3px),
     var(--gum-holo-layers),
     var(--gum-holo-bg);
-  box-shadow: 0 0 16px var(--gum-holo-glow), inset 0 0 0 1px var(--gum-holo-hi), inset 0 0 22px var(--gum-holo-inner) !important;
+  /* 光晕 box-shadow（!important）在文件末尾「层外」 */
   -webkit-backdrop-filter: var(--gum-holo-blur); backdrop-filter: var(--gum-holo-blur);
   color: var(--text);
   animation: gum-holo-sheen 22s linear infinite;
@@ -496,8 +501,7 @@
 /* 也因此它的底要几乎不透明（窄屏抽屉下面就是聊天区，透出来的字会和面板里的字打架）：在它自己身上把 --gum-holo-bg 换成 97% 的 */
 /* 左边那条描边画成内阴影（不用 border）：border 会占掉 1px，面板里的东西（如聊天搜索框）就比别的主题窄 1px（theme-ui 的「可点尺寸不小于默认主题」） */
 :root[data-theme="bubblegum"] #inspector:not(#gm-x) {
-  border-radius: 0; border-width: 0; --gum-holo-bg: rgb(228 245 254 / .95);
-  box-shadow: inset 1px 0 0 var(--gum-holo-edge), 0 0 16px var(--gum-holo-glow), inset 0 0 0 1px var(--gum-holo-hi), inset 0 0 22px var(--gum-holo-inner) !important;
+  border-radius: 0; border-width: 0; --gum-holo-bg: rgb(228 245 254 / .95);   /* 描边 + 光晕的 box-shadow（!important）在文件末尾「层外」 */
 }
 @media (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector:not(#gm-x) { --gum-holo-bg: rgb(13 42 64 / .95); } }
 /* 弹框的标题栏 / 底栏：一条淡的分隔，标题栏淡淡一层青 */
@@ -669,7 +673,7 @@
 /* 锁屏：等宽大字的时钟，红蓝错位的影子（静态，像故障的屏幕）；日期是数值读数；指纹框是方的 */
 :root[data-theme="bubblegum"] .ph-lock-time { font-family: var(--gum-font-mono); font-weight: 700; letter-spacing: 0; font-size: 70px; text-shadow: -2px 0 rgb(208 36 127 / .45), 2px 0 rgb(8 145 178 / .45); }
 :root[data-theme="bubblegum"] .ph-lock-date { font-family: var(--gum-font-mono); text-transform: uppercase; letter-spacing: .14em; font-size: 12px; color: var(--ph-ink); }
-:root[data-theme="bubblegum"] #phone .ph-finger { border-radius: 0; border: 2px solid var(--gum-btn-edge); background: color-mix(in srgb, var(--panel) 80%, transparent); box-shadow: 3px 3px 0 var(--gum-shadow) !important; }
+:root[data-theme="bubblegum"] #phone .ph-finger { border-radius: 0; border: 2px solid var(--gum-btn-edge); background: color-mix(in srgb, var(--panel) 80%, transparent); }   /* 硬阴影（!important）在文件末尾「层外」 */
 :root[data-theme="bubblegum"] .ph-finger-ring { border-radius: 0; border-color: var(--gum-pink); }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="bubblegum"] .ph-lock-time { text-shadow: -3px 0 rgb(255 95 184 / .7), 3px 0 rgb(61 224 255 / .6); }
@@ -710,11 +714,11 @@
   margin: 2px; min-width: 0; min-height: 0;
   --gum-holo-bg: var(--gum-desk-bg); --gum-holo-blur: var(--gum-desk-blur); --gum-holo-noise: var(--gum-desk-noise);
   --gum-holo-top: var(--gum-desk-top); --gum-holo-bottom: var(--gum-desk-bottom); --gum-holo-glow: var(--gum-desk-glow);
-  /* 投影两层：一层边缘清楚的近影（落在下面那块面板上看得出"隔着一段距离"）+ 一层更远更软的 */
-  box-shadow: 0 0 16px var(--gum-holo-glow), 6px 7px 0 -1px var(--gum-desk-drop-edge), 12px 15px 18px -4px var(--gum-desk-drop), inset 0 0 0 1px var(--gum-holo-hi), inset 0 0 22px var(--gum-holo-inner) !important;
+  /* 投影两层：一层边缘清楚的近影（落在下面那块面板上看得出"隔着一段距离"）+ 一层更远更软的——这条 box-shadow（!important）在文件末尾「层外」 */
 }
 :root[data-theme="bubblegum"] #phone .ph-tile.ph-desk-lifted { animation: none; }   /* 拿起来的图标不播悬停的故障抖动（它会盖掉跟手的 transform） */
-:root[data-theme="bubblegum"] .ph-tile { color: var(--text); gap: 3px; }
+:root[data-theme="bubblegum"] .ph-tile { gap: 3px; }
+:root[data-theme="bubblegum"] .ph-tile:where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { color: var(--text); }   /* 桌面图标是手机里的素按钮，字色一直照 phone.css 继承；分层后让开，样子不变 */
 :root[data-theme="bubblegum"] .ph-tile-plate { height: 44px; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--gum-holo-corner); }
 :root[data-theme="bubblegum"] .ph-tile-plate .ph-ico svg { width: 30px; height: 30px; stroke-width: 1.35; filter: drop-shadow(0 0 1.5px var(--gum-holo-glow)) drop-shadow(0 0 4px var(--gum-holo-glow)); }
 :root[data-theme="bubblegum"] .ph-tile:hover .ph-tile-plate .ph-ico svg { filter: drop-shadow(0 0 2px var(--gum-holo-glow)) drop-shadow(0 0 7px var(--gum-holo-glow)); }
@@ -741,7 +745,7 @@
 
 /* Chat：底栏、会话列表、头像（方的） */
 :root[data-theme="bubblegum"] #phone button.ph-chat-tab { font-family: var(--gum-font-mono); text-transform: uppercase; letter-spacing: .06em; font-size: 10px; }
-:root[data-theme="bubblegum"] #phone button.ph-chat-tab.on { box-shadow: inset 0 2px 0 var(--accent) !important; }
+/* 当前栏上边一道强调色（#phone button.ph-chat-tab.on 的 box-shadow !important）：在文件末尾「层外」 */
 :root[data-theme="bubblegum"] .ph-chat-av-none { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); color: var(--text); font-family: var(--gum-font-mono); }
 :root[data-theme="bubblegum"] :is(.ph-chat-row-time, .ph-bub-meta, .ph-mo-time, .ph-cal-time, .mu-time, .rd-pct, .ph-me-fav-meta, .mu-row-dur, .ph-chat-day span, .ph-bub-sys, .ph-cal-day) {
   font-family: var(--gum-font-mono); letter-spacing: .03em;
@@ -777,7 +781,7 @@
 :root[data-theme="bubblegum"] .ph-cal-tag.due { color: var(--gum-pink-text); border-color: currentColor; }
 
 /* Me：头像是方的像素框（2px 边 + 硬阴影） */
-:root[data-theme="bubblegum"] #phone .ph-me button.ph-me-avatar { border: 2px solid var(--accent); box-shadow: 3px 3px 0 var(--gum-shadow) !important; }
+:root[data-theme="bubblegum"] #phone .ph-me button.ph-me-avatar { border: 2px solid var(--accent); }   /* 硬阴影（!important）在文件末尾「层外」 */
 :root[data-theme="bubblegum"] .ph-me-name { font-family: var(--gum-font-mono); font-weight: 700; letter-spacing: .02em; font-size: 18px; }
 :root[data-theme="bubblegum"] .ph-me-bub.me { background: var(--gum-fill); color: var(--gum-on-fill); }
 
@@ -841,3 +845,32 @@
 
 /* 「聊天记录」卡片的页脚（phone.css「多选、转发、截图」）：等宽小字（同它的转账 / 外卖卡片） */
 :root[data-theme="bubblegum"] .ph-fwd-foot { font-family: var(--gum-font-mono); font-size: 10.5px; }
+
+}   /* @layer juttu-theme 到此为止 */
+
+/* ═══ 层外：带 !important 的声明 ═══
+   不进层的理由同 style.css 末尾那一节：进了层的 !important 会压过卡 / 全局美化写的一切 !important。留在层外，比较规则和分层之前一样
+   （彼此之间、和 phone.css 的 box-shadow: none !important 之间照旧比优先级——所以这几条的选择器还带着 :not(#gm-x) 这类抬优先级的写法）。
+   顺序和原来在文件里的先后一样。 */
+/* 按钮的画法：阴影（见上面「按钮」的「画法」） */
+:root[data-theme="bubblegum"] :is(button:not(#phone button), .ph-settings button, #phone button:is(.btn, .rd-rename, .ph-chat-send, .mu-play)):not(#tabs button, #phone-toggle, .arch-main, .cw-pick-item, .ic-pick-item, .ph-chat-pick, .ph-chat-menu-item, .usage-head, .wbook-toggle, .import-menu-item, .linkbtn, .mp-item, .ep-model, .hl-btn, .ph-notice, .ph-menu-row, .ph-me-row, .mes_text button) {
+  box-shadow: var(--gum-b-shadow) !important;
+}
+/* 全息面板的光晕 */
+:root[data-theme="bubblegum"] :is(#inspector, .bk-panel, .pop, .toast, .mu-player, .mu-bar, .ph-home .ph-desk-panel):not(#gm-x) {
+  box-shadow: 0 0 16px var(--gum-holo-glow), inset 0 0 0 1px var(--gum-holo-hi), inset 0 0 22px var(--gum-holo-inner) !important;
+}
+/* 右侧面板（宽屏）：左边那条描边画成内阴影 + 光晕 */
+:root[data-theme="bubblegum"] #inspector:not(#gm-x) {
+  box-shadow: inset 1px 0 0 var(--gum-holo-edge), 0 0 16px var(--gum-holo-glow), inset 0 0 0 1px var(--gum-holo-hi), inset 0 0 22px var(--gum-holo-inner) !important;
+}
+/* 锁屏的指纹框：硬阴影 */
+:root[data-theme="bubblegum"] #phone .ph-finger { box-shadow: 3px 3px 0 var(--gum-shadow) !important; }
+/* 桌面上的全息大面板：两层投影（两个 id 才压得过上面那条全息面板的 !important） */
+:root[data-theme="bubblegum"] #phone .ph-home .ph-desk-panel:not(#gm-x) {
+  box-shadow: 0 0 16px var(--gum-holo-glow), 6px 7px 0 -1px var(--gum-desk-drop-edge), 12px 15px 18px -4px var(--gum-desk-drop), inset 0 0 0 1px var(--gum-holo-hi), inset 0 0 22px var(--gum-holo-inner) !important;
+}
+/* Chat 底栏当前栏上边一道强调色 */
+:root[data-theme="bubblegum"] #phone button.ph-chat-tab.on { box-shadow: inset 0 2px 0 var(--accent) !important; }
+/* Me 的头像：硬阴影 */
+:root[data-theme="bubblegum"] #phone .ph-me button.ph-me-avatar { box-shadow: 3px 3px 0 var(--gum-shadow) !important; }

@@ -9,7 +9,12 @@
      这套的 --se-ridge / --se-sky / --se-ph-ridge 都只在本文件里用，所以也相对本文件；要是给 style.css 共用规则用的接口变量，就得写相对页面的 themes/senorita/…；
    · 分三节：一、RP 页面（原来在 style.css 的「主题」段）；二、聊天里的楼（原来在 style.css 末尾、排在共用 .mes 规则之后的那部分）；三、手机（原来在 phone.css 的各段）。
      三节之间、节内的先后都和原来一样。
+   · 层（2026-12-17，见 style.css 开头和 src/types.js「补记：样式的三层」）：整个文件包在 @layer juttu-theme { } 里——主题层整个压过默认层（style.css、phone.css），
+     不再比优先级；卡 / 全局美化的样式不在层里，整个压过主题。带 !important 的声明一律写在文件末尾「层外」一节。
+     宽泛的规则碰到默认样式里专门给某处写的样子时用 :where(:not(那处)) 让开（不加优先级），例：手机里被 phone.css 抹成没样子的按钮
+     #phone button:not(.ph-settings *, .btn, .linkbtn)、顶栏的手机图标 #top-bar #phone-toggle。
    ═════════════════════════════════════════════════════════════════ */
+@layer juttu-theme {
 
 /* ═══════════════════════════ 一、RP 页面 ═══════════════════════════ */
 
@@ -155,10 +160,10 @@
 /* 表头在这套里算小标签（等宽、正体、不窄），不是标题：共用标题规则也套到它（优先级更高），所以在它身上把标题变量换掉 */
 :root[data-theme="senorita"] table.grid th { --font-heading: var(--font-label); --heading-stretch: initial; --heading-style: initial; --heading-tracking: var(--label-tracking); }
 :root[data-theme="senorita"] #tabs button:not(.active) { font-weight: 600; }
-:root[data-theme="senorita"] .brand { letter-spacing: .06em; }
+/* （原来这里有一条 .brand { letter-spacing: .06em }，一直压不过共用标题规则（(1,2,1)）、从没生效；2026-12-17 分层后它会反过来生效，删掉，样子不变） */
 /* 小标签的字体 / 字距走主题接口（共用规则在「主题」段开头）；这套另把世界书的关键词也算作小标签 */
 :root[data-theme="senorita"] .keys { font-family: var(--font-label); letter-spacing: var(--label-tracking); }
-:root[data-theme="senorita"] :is(.badge, .mes_idx, table.grid th) { text-transform: uppercase; }
+:root[data-theme="senorita"] :is(.badge, .mes_idx) { text-transform: uppercase; }   /* 原来列表里还有 table.grid th：表头的大小写一直由共用标题规则（更高优先级）定，那一项从没生效，2026-12-17 分层时去掉 */
 :root[data-theme="senorita"] .mes_idx { color: var(--se-label); font-size: 11px; }
 
 /* ── señorita：聊天 ── 留白多一点：楼之间不画框，角色的楼是一张白卡片（深色是比夜空亮一点的蓝黑），用户的楼是冷的冰蓝；热色只在名字前面的一小点。
@@ -168,17 +173,20 @@
 :root[data-theme="senorita"] .mes.mes-hidden { opacity: .7; border-color: var(--line); }
 
 /* ── señorita：按钮 = 贴纸 ── 白描边（box-shadow 的一圈，不占地方）+ 偏移投影；不歪斜不旋转 */
+/* （2026-12-17 分层后：底色 / 边框色 / 字色让开手机里的素按钮，字重另让开 phone.css 给备份提醒里的 .btn 写的字重——原来都是那边优先级更高） */
 :root[data-theme="senorita"] button.primary {
-  background: var(--se-rose); border-color: var(--se-rose); color: var(--se-on-rose); font-weight: 700;
   box-shadow: 0 0 0 2px var(--se-sticker-edge), 2px 3px 0 2px var(--se-sticker-shadow);
 }
+:root[data-theme="senorita"] button.primary:where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { background: var(--se-rose); border-color: var(--se-rose); color: var(--se-on-rose); }
+:root[data-theme="senorita"] button.primary:where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn), #phone .ph-bk-remind button.btn)) { font-weight: 700; }
 :root[data-theme="senorita"] button.primary:hover:not(:disabled) { filter: brightness(1.08); }
-:root[data-theme="senorita"] button:not(.primary, .ghost, #tabs button, .arch-main, .usage-head, .wbook-toggle, .linkbtn, .import-menu-item):hover:not(:disabled) { border-color: var(--text); }
+:root[data-theme="senorita"] button:not(.primary, .ghost, #tabs button, .arch-main, .usage-head, .wbook-toggle, .linkbtn, .import-menu-item):hover:not(:disabled):where(:not(#top-bar #phone-toggle)) { border-color: var(--text); }   /* 顶栏手机图标自己没有边框（phone.css，原来优先级更高），分层后让开 */
 :root[data-theme="senorita"] :is(button.ghost, #tabs button, .arch-main, .usage-head, .wbook-toggle, .linkbtn, .import-menu-item, .mp-warn, .seg-edit-btn) { box-shadow: none; }
 :root[data-theme="senorita"] button:disabled { box-shadow: none; }
 :root[data-theme="senorita"] :is(input, textarea, select) { box-shadow: none; }
 /* 键盘聚焦：强调色一圈（主题接口 --focus-ring 的默认值，共用规则在「主题」段开头）；输入框另有画法见下一条 */
-:root[data-theme="senorita"] :is(input, textarea, select):focus { outline: none; box-shadow: 0 0 0 1px var(--accent); }
+:root[data-theme="senorita"] :is(input, textarea, select):focus { outline: none; }
+:root[data-theme="senorita"] :is(input, textarea, select):focus:where(:not(#phone .ph-chat-input)) { box-shadow: 0 0 0 1px var(--accent); }   /* 手机聊天 / 朋友圈输入框自己不要外圈（phone.css，原来优先级更高），分层后让开 */
 /* 边框色让给出错的模型选择框（style.css .model-picker.bad input[type="text"]，同优先级、原来排在后面赢；:where 不加优先级，2026-12-16 搬家时拆的） */
 :root[data-theme="senorita"] :is(input, textarea, select):focus:where(:not(.model-picker.bad input[type="text"])) { border-color: var(--accent); }
 :root[data-theme="senorita"] .hl-btn { background: var(--se-rose); border-color: var(--se-rose); color: var(--se-on-rose); box-shadow: 0 0 0 2px var(--se-sticker-edge), 2px 3px 0 2px var(--se-sticker-shadow); }
@@ -462,7 +470,7 @@
 :root[data-theme="senorita"] .ph-bub-row.me .ph-bub { background: var(--user-bg); border-color: color-mix(in srgb, var(--line) 80%, var(--text)); }
 /* 输入区：砂纸颗粒；发送 = 玫红贴纸 */
 :root[data-theme="senorita"] .ph-chat-compose, :root[data-theme="senorita"] .ph-mo-bar { background-image: var(--se-grain); }
-:root[data-theme="senorita"] #phone button.ph-chat-send:not(.ph-chat-stop) { background: var(--se-rose); color: var(--se-on-rose); box-shadow: 0 0 0 2px var(--se-sticker-edge), 1px 2px 0 2px var(--se-sticker-shadow) !important; }
+:root[data-theme="senorita"] #phone button.ph-chat-send:not(.ph-chat-stop) { background: var(--se-rose); color: var(--se-on-rose); }   /* 贴纸描边和投影（box-shadow !important）在文件末尾「层外」 */
 
 /* （Me、Calendar、Reading、Music 里的文字按钮是公共按钮 .btn：贴纸样子直接来自 style.css señorita 段的 button / button.primary） */
 :root[data-theme="senorita"] #phone button.ph-mo-publish:not(:disabled) { color: var(--accent); font-weight: 700; }
@@ -473,7 +481,7 @@
 /* Reading / Music */
 :root[data-theme="senorita"] .rd-cover { background: var(--panel-2); color: var(--accent); font-family: var(--se-font-head); font-style: italic; font-weight: 800; }
 :root[data-theme="senorita"] .rd-bar-fill { background: var(--se-marigold); }
-:root[data-theme="senorita"] #phone button.mu-play { background: var(--se-rose); color: var(--se-on-rose); box-shadow: 0 0 0 3px var(--se-sticker-edge), 2px 4px 0 3px var(--se-sticker-shadow) !important; }
+:root[data-theme="senorita"] #phone button.mu-play { background: var(--se-rose); color: var(--se-on-rose); }   /* 贴纸描边和投影（box-shadow !important）在文件末尾「层外」 */
 :root[data-theme="senorita"] .mu-p-title { font-family: var(--se-font-head); font-stretch: condensed; font-weight: 800; font-style: italic; text-transform: uppercase; font-size: 20px; }
 :root[data-theme="senorita"] .mu-seek { accent-color: var(--se-marigold); }
 :root[data-theme="senorita"] .mu-bar-disc, :root[data-theme="senorita"] .mu-row.playing .mu-row-ico { color: var(--se-marigold); }
@@ -590,3 +598,11 @@
 }
 /* 「聊天记录」卡片的页脚：仪表读数（同它的转账 / 外卖卡片） */
 :root[data-theme="senorita"] .ph-fwd-foot { font-family: var(--se-font-mono); letter-spacing: .04em; }
+
+}   /* @layer juttu-theme 到此为止 */
+
+/* ═══ 层外：带 !important 的声明 ═══
+   不进层的理由同 style.css 末尾那一节：进了层的 !important 会压过卡 / 全局美化写的一切 !important。留在层外，比较规则和分层之前一样。
+   这两条要压过 phone.css「#phone button」的 box-shadow: none !important（同样 !important、优先级更高）。 */
+:root[data-theme="senorita"] #phone button.ph-chat-send:not(.ph-chat-stop) { box-shadow: 0 0 0 2px var(--se-sticker-edge), 1px 2px 0 2px var(--se-sticker-shadow) !important; }
+:root[data-theme="senorita"] #phone button.mu-play { box-shadow: 0 0 0 3px var(--se-sticker-edge), 2px 4px 0 3px var(--se-sticker-shadow) !important; }

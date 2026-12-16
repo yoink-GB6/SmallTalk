@@ -37,6 +37,7 @@
 /** @typedef {import('./types.js').MacroContext} MacroContext */
 
 import { dumpYaml } from './yaml-dump.js';
+import { pad2 } from './util-small.js';
 
 const FALLBACK_RNG = () => Math.random();
 
@@ -130,7 +131,6 @@ function rollDice(formula, rng) {
     return String(total);
 }
 
-const pad2 = (n) => String(n).padStart(2, '0');
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 

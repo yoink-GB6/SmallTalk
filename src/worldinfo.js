@@ -85,10 +85,9 @@ function parseRegexFromString(input) {
     }
 }
 
-/** utils.js escapeRegex（L1377） */
-function escapeRegex(string) {
-    return string.replace(/[/\-\\^$*+?.()|[\]{}]/g, '\\$&');
-}
+// 酒馆 utils.js escapeRegex（L1377）：同一套字符，收在 util-small.js escapeRegExp
+import { escapeRegExp } from './util-small.js';
+const escapeRegex = escapeRegExp;
 
 /**
  * 对应 WorldInfoBuffer.matchKeys（L337）。haystack 是扫描文本，needle 是已经宏替换 + trim 过的关键词。

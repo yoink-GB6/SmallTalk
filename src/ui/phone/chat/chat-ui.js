@@ -16,6 +16,7 @@ import { pushLayer } from '../../nav-history.js';   // 后退键：小菜单算�
 import { avatarImage, phoneMem, getImage } from '../phone-store.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
 import { groupDisplayName, gridAvatarSources, gridLayout } from '../../../phone-group.js';
+import { anonEmoji, anonInitial, anonColor } from '../../../phone-anon.js';   // 群聊匿名的代号头像（2026-12-17）
 
 // ───────────────────────────── 时间 ─────────────────────────────
 
@@ -63,6 +64,20 @@ export function avatarEl(src, name, { me = false, cls = '' } = {}) {
     if (me) ph.append(icon('chat-person'));
     else ph.textContent = Array.from(String(name || '?').trim())[0] ?? '?';
     return ph;
+}
+
+/**
+ * 群聊匿名的代号头像（2026-12-17，phone-anon.js）：由代号算出的底色 + 居中的 emoji；词表里没有 emoji 的代号画首字。
+ * 和 avatarEl 同一个 .ph-chat-av（大小、圆角都走那一处统一规则），底色经 --anon-bg 交给 phone.css。名字写在 title / aria-label 上（同群里的头像）。
+ * @param {string} code
+ * @param {{cls?: string}} [o]
+ */
+export function anonAvatarEl(code, { cls = '' } = {}) {
+    const e = anonEmoji(code);
+    const a = h('span', { class: `ph-chat-av ph-chat-av-anon${e ? '' : ' ph-chat-av-anon-txt'} ${cls}`, role: 'img', 'aria-label': code, title: code, 'data-anon': code },
+        e || anonInitial(code));
+    a.style.setProperty('--anon-bg', anonColor(code));
+    return a;
 }
 
 /**

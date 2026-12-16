@@ -18,6 +18,7 @@
 // 只活在 readSettings 这一个函数里，不进返回值；secrets.json 被 classifyTavernEntries 归进「忽略」，从来不读。
 
 import { readEntry, ZipError } from './zip.js';
+import { pad2 } from './util-small.js';
 import { classifyTavernEntries, extractTavernSettings } from './tavern-backup.js';
 import { readCardFromPng, writeCardToPng, dataUrlToBytes, isPng } from './png.js';
 import { parseCard, parseWorldbook, detectJsonKind } from './card.js';
@@ -452,8 +453,7 @@ export const EXPORT_ALL = Object.freeze({ cards: true, chats: true, worlds: true
 
 /** 导出的文件名：Juttu导出-酒馆格式-20261122.zip（本地日期） */
 export function tavernExportFileName(date = new Date()) {
-    const p = n => String(n).padStart(2, '0');
-    return `Juttu导出-酒馆格式-${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}.zip`;
+    return `Juttu导出-酒馆格式-${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}.zip`;
 }
 
 /**

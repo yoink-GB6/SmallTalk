@@ -120,7 +120,8 @@ async function run() {
         const showTime = followsRealTime(phoneMem.record, s);   // 这个会话的聊天预设不跟随现实时间（2026-12-15）：命中行不写时间，同 Chats 列表
         nodes.push(h('div', { class: 'ph-find-group', 'data-fk': `chat-find-group:${id}` }, avatarEl(avs.get(id), name), h('b', null, name)));
         for (const x of list) {
-            const who = x.msg.role === 'user' ? '我' : ((s?.group && x.msg.from && cards.get(x.msg.from)?.name) || name);
+            // 匿名期间的消息（2026-12-17，PhoneMessage.anon）：只显示代号（自己发的也是，同聊天室里）
+            const who = x.msg.anon ? x.msg.anon : x.msg.role === 'user' ? '我' : ((s?.group && x.msg.from && cards.get(x.msg.from)?.name) || name);
             nodes.push(h('button', { type: 'button', class: 'ph-chat-row ph-find-hit', 'data-fk': `chat-find-hit:${id}:${x.index}`, 'data-session': id, 'data-index': String(x.index),
                 onclick: () => ctxRef.openSession(id, x.index) },
                 h('span', { class: 'ph-chat-row-main' },

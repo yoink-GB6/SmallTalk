@@ -6,6 +6,7 @@
 //   steal 发生在新页面启动的最开头，走的仍是「拿到锁 → 先从存储读 → 再可写」的正常启动路径，不在原页面里原地转正
 //   （原地转正会把只读期间留在内存里的旧东西当成新改动写进去，理由见 archive.js「写入锁」一节）。
 // 标记放 sessionStorage：只属于这个标签页（别的标签页读不到）、刷新后还在；一分钟内有效，用过即清，所以再刷新一次不会再 steal。
+// 另在 localStorage 放一份当退路（LOCAL_TTL_MS，20 秒有效，只有看得见的页面才读走）：系统 WebView 类浏览器点「更新」重新加载会换一个新 WebView，sessionStorage 不跟过去。
 // 被顶的那个页面怎么停下来见 archive.js writerLockLost 和 store.js 文件头。
 //
 // 本模块只导入 dom.js 和 dialog.js 两个叶子（不导入别的 ui 模块），archive.js、phone.js、pwa-ui.js 都来调它。

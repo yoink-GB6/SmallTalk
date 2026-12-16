@@ -24,6 +24,7 @@
 import { DEFAULT_LIST_ID, MUSIC_MAX_BYTES, LYRIC_MAX_CHARS } from './music.js';
 import { normalizeBookRecord, bookRecordProblem, normalizeBookHighlights, MAX_BOOK_BYTES, cleanTitle } from './reading.js';
 import { crc32 } from './zip.js';
+import { toHex } from './bytes.js';
 
 export const MEDIA_FORMAT = 'smalltalk-media-backup';
 export const MEDIA_VERSION = 1;
@@ -66,7 +67,6 @@ const AUDIO_PATH = /^music\/\d{4,6}\.[a-z0-9]{1,5}$/;
 const COVER_PATH = /^music\/art\/\d{4,6}\.(jpg|png|webp|gif)$/;
 const LRC_PATH = /^music\/lrc\/\d{4,6}\.lrc$/;
 const BOOK_PATH = /^books\/\d{4,6}\.json$/;
-export const PATH_RULES = { audio: AUDIO_PATH, cover: COVER_PATH, lyric: LRC_PATH, book: BOOK_PATH };
 
 /** zip 外层的文件名：普通备份的文件名把 .json 换成 .zip（带 key 时的警示词跟着留着） */
 export const zipNameFor = innerName => String(innerName).replace(/\.json$/i, '') + '.zip';
@@ -124,7 +124,7 @@ export async function digestHex(bytes) {
     const subtle = globalThis.crypto?.subtle;
     if (subtle) {
         const d = new Uint8Array(await subtle.digest('SHA-256', bytes));
-        return 'sha256:' + [...d].map(x => x.toString(16).padStart(2, '0')).join('');
+        return 'sha256:' + toHex(d);
     }
     return 'crc32:' + crc32(bytes).toString(16).padStart(8, '0');
 }

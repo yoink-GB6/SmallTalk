@@ -12,7 +12,6 @@
 //   （设密码 / 关掉保险箱都要重新加载，在锁屏上做）。
 
 let open = true;
-const waiters = [];
 const openHooks = [];
 
 /** 闸门开着没有（开着 = 可以跑卡的代码） */
@@ -21,16 +20,12 @@ export const gateOpen = () => open;
 /** 关闸门（只在启动时、保险箱模式下，由 ui/vault-boot.js 在渲染任何卡的内容之前调） */
 export function closeGate() { open = false; }
 
-/** 开闸门：保险箱已经封存（解锁了或跳过了）。通知等着的人（render.js 补建楼层前端卡等） */
+/** 开闸门：保险箱已经封存（解锁了或跳过了）。通知登记过的人（onGateOpen：render.js 补建楼层前端卡等） */
 export function openGate() {
   if (open) return;
   open = true;
-  for (const f of waiters.splice(0)) { try { f(); } catch (e) { console.error(e); } }
   for (const f of openHooks) { try { f(); } catch (e) { console.error(e); } }
 }
-
-/** 等闸门打开（开着就立刻好） */
-export const whenGateOpen = () => (open ? Promise.resolve() : new Promise((r) => waiters.push(r)));
 
 /** 登记「闸门打开时」要做的事（render.js 用它补建被挡住的前端卡）。每次打开都调；明文模式下永远不会调 */
 export function onGateOpen(fn) { if (typeof fn === 'function') openHooks.push(fn); }

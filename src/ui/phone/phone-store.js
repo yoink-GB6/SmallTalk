@@ -49,6 +49,7 @@ import { parseTransfer, markLatestReceived, cleanReceived } from '../../phone-tr
 import { parseTakeout, takeoutDelivered, markEarliestTakeoutReceived } from '../../phone-takeout.js';
 import { normalizeQuote } from '../../phone-quote.js';
 import { normalizeForward } from '../../phone-forward.js';   // 转发聊天记录（2026-12-15）
+import { stampAnon, anonRound, newAnonRound, anonStartMessage, anonEndMessage, anonRevealList, ANON_ME } from '../../phone-anon.js';   // 群聊匿名（2026-12-17）
 import { cleanStickerUrl } from '../../phone-data.js';
 import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
@@ -299,8 +300,11 @@ async function updateSession(id, mutate, { newImages = [], calendar = null } = {
         const s = raw && raw.id === id ? normalizeSession(raw) : null;
         if (!s) return [];
         result = s;
-        const next = mutate(s);
-        if (!next || next === s) return [];
+        const next0 = mutate(s);
+        if (!next0 || next0 === s) return [];
+        // 群聊匿名（2026-12-17，phone-anon.js stampAnon）：这个群开着匿名时，这一次新写进来的消息盖上代号、匿名期间新进群的人补抽代号。
+        // 放在这里（所有改会话的写都经过它）而不是各个写函数里：发消息、回复、重新生成、拍一拍、加人、转发进来的……一处都不会漏。没开匿名 = 原对象
+        const next = stampAnon(s, next0);
         result = next;
         index = indexWith(idx, id, sessionIndexEntry(next));
         dropped = droppedPhotoIds(s, next, usedImageIds(phoneMem.record));
@@ -553,6 +557,46 @@ export async function removeGroupMemberFrom(id, cardId) {
         const t = paceFloor(s, Date.now());
         const next = removeGroupMember(s, cardId, t + 1);
         return appendMessages(next, [makeNotice({ id: uid(), kind: 'removed', cards: [cardId], names: [name], at: t })], { now: new Date(), newId: uid });
+    });
+}
+
+/**
+ * 群聊匿名（2026-12-17，phone-anon.js；types.js「补记：群聊匿名」）：开启一轮。
+ * 一次写：group.anon = 新抽的对照表（用户 'me' + 现在每个成员，同一轮不重复，避开成员的名字）+ 一条「匿名已开启」通知条。
+ * 已经开着 / 不是群 = 什么都不写。卡删了的群（只能看）不让开（requireUnlocked）。只读 / 停止保存 / 正在恢复被 updateSession 的闸门挡。
+ * 不发请求（开个匿名不该花钱；角色等用户下一句话时才看到规则）。
+ */
+export async function startAnon(id) {
+    await requireUnlocked(id);
+    const cur = await getSession(id);
+    const avoid = isGroupChat(cur) ? (await cardNames(cur.cards)).filter(Boolean) : [];
+    return updateSession(id, s => {
+        if (!isGroupChat(s) || anonRound(s)) return s;
+        const at = paceFloor(s, Date.now());
+        const next = { ...s, group: { ...s.group, anon: newAnonRound(s.cards, { at, avoid }) } };
+        return appendMessages(next, [anonStartMessage({ id: uid(), at })], { now: new Date(), newId: uid });
+    });
+}
+
+/**
+ * 结束这一轮：reveal = true 时落一张揭晓卡片（谁是谁，名字是这一刻的：用户 = 这个群的「我的姓名」→ 手机网名 →「我」，成员 = 卡名），否则只落「匿名已结束」通知条；
+ * 然后清掉 group.anon。已经发出去的消息上的代号（PhoneMessage.anon）不动——回看那一段仍是面具。没开着 = 什么都不写。卡删了的群也能结束。
+ */
+export async function endAnon(id, { reveal = false } = {}) {
+    const cur = await getSession(id);
+    const round = anonRound(cur);
+    if (!round) return cur;
+    const ids = Object.keys(round.map).filter(k => k !== ANON_ME);
+    const names = new Map();
+    if (reveal) (await cardNames(ids)).forEach((n, i) => names.set(ids[i], n));
+    return updateSession(id, s => {
+        const r = anonRound(s);
+        if (!r) return s;
+        const me = s.myName || phoneMem.record?.profile?.name || '我';
+        const list = reveal ? anonRevealList(r, s.cards, k => (k === ANON_ME ? me : names.get(k) || '已删除的角色')) : null;
+        const { anon: _a, ...group } = s.group;
+        const at = paceFloor(s, Date.now());
+        return appendMessages({ ...s, group }, [anonEndMessage({ id: uid(), at, reveal: list })], { now: new Date(), newId: uid });
     });
 }
 
@@ -930,8 +974,8 @@ export async function receiveTransfer(id, i) {
     return done;
 }
 
-/** 错开气泡时间用的随机数（测试可以换掉，见 phone-pace.js） */
-export const paceClock = { rand: () => Math.random() };
+/** 错开气泡时间用的随机数 */
+const paceClock = { rand: () => Math.random() };
 const paceRand = () => paceClock.rand();
 
 /** 会话换上 / 去掉聊天头像（avatar 见 appendReply）；不用变 = 原对象 */
@@ -997,13 +1041,6 @@ export async function cardAvatarData(cardId) {
     if (!cardId) return '';
     const av = cardId === persist.cardId && state.avatar ? state.avatar : (await store.get(cardKey(cardId)).catch(() => null))?.avatar;
     return typeof av === 'string' && av.startsWith('data:image/') ? av : '';
-}
-
-/** 这个会话自己的聊天背景图（PhoneImage）；没设 / 图不在了 / 坏了 = null（调用方回落到默认背景）。只读 */
-export async function sessionBgImage(id) {
-    await ensurePhoneLoaded();
-    const s = phoneMem.sessions.get(id) ?? await getSession(id);
-    return getImage(s?.chatBg?.img).catch(() => null);
 }
 
 // 「重新生成」以前在发请求之前就把最后一批删了（prepareRegenerate），请求失败时旧回复和收藏就没了（2026-11-29 复核实测）。
@@ -1105,10 +1142,8 @@ async function updateRecord(mutate, extraKeys = []) {
 
 // ── 聊天预设库（2026-12-05，docs/NOTES.md「手机：聊天预设库」；纯逻辑在 phone-data.js / phone-presets.js）──
 
-/** 现在存下来的聊天预设（不含没改过的内置默认）。界面列表用 presetLibraryNow（'default' 永远在第一个） */
+/** 现在存下来的聊天预设（不含没改过的内置默认）。完整的预设库（'default' 永远在第一个）用 phone-data.js presetLibrary(phoneMem.record) */
 export const chatPresets = () => phoneMem.record?.presets ?? [];
-/** 预设库：'default'（存下来的或内置的）+ 其余，都是规范化过的拷贝 */
-export const presetLibraryNow = () => presetLibrary(phoneMem.record);
 
 /**
  * 存一个聊天预设（新建或改）：没有 id = 新建（给新 id）；id 是 'default' = 改默认（存成 id 'default' 的一项）。

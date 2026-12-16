@@ -400,12 +400,14 @@ export const STORE_KEYS = {
     },
     phoneGroup: {
         key: 'phonechat:<sessionId>', what: '群聊（2026-11-30，types.js「群聊」）：会话上的 group {name?: 群名, noDesc?: 不进提示的成员描述（卡 id）, noWi?: 没勾的世界书条目（来源钥匙）, spans?: 成员的在群区间（卡 id → [[加入, 离开|null]]，毫秒）}、'
-            + 'cards = 群成员（2–9 个）、消息上的说话人 from（卡 id）；目录条目上的 group: true / gname。私聊会话上的备注名 title（只影响显示，不进提示；群没有备注）',
+            + 'cards = 群成员（2–9 个）、消息上的说话人 from（卡 id）；目录条目上的 group: true / gname。私聊会话上的备注名 title（只影响显示，不进提示；群没有备注）。'
+            + '群聊匿名（2026-12-17，types.js「补记：群聊匿名」）：开着时 group.anon {at, map: {\'me\' | 卡 id: 代号}}（结束就删）；消息上的 anon（发的时候的代号）、拍一拍通知上的 anonNames、开启 / 结束那两条 system 行上的 anonEvent / anonReveal，都是可选字段、默认不写，随会话进备份 / 镜像',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '群就是一个会话，跟着 phonechat 那一行走：进备份、恢复时并集，判重签名多一个 \'group\' 标记（成员 + 消息，不看群名和勾选）；'
             + '新加的群里成员、说话人、noDesc、spans 的键、noWi 里卡自带条目的钥匙用 maps.cards 换算（映射不到的成员 = 卡不在本机，不进提示）。日历里给群的事项（\'g:<会话 id>\'）按会话 id 的映射换算。'
             + '会发给模型：群的请求里有群名、成员名字、勾了的成员描述、勾了的世界书条目、群消息（「名字：内容」）；成员的私聊请求里带它【在群期间】的群消息（每行「[群聊 群名] 谁：内容」，没起名的群是「[群聊]」「[群聊 2]」）。'
-            + '备注名不发给模型。前端卡和脚本读不到',
+            + '备注名不发给模型。前端卡和脚本读不到。'
+            + '匿名：恢复时 anon.map 和 anonNames 的键（卡 id）一样用 maps.cards 换算；开着匿名时群的请求多一条匿名规则（成员真名 → 代号），匿名期间的消息在历史里只标代号',
     },
     phoneimg: {
         key: 'phoneimg:<imageId>', what: '手机里的一张图（PhoneImage：data URL + 宽高）：一个表情、一张壁纸、个人头像，或聊天里用户发的一张图片（2026-11-29）。静态图超尺寸会缩（表情和头像 512、壁纸 2048、聊天图片 1536），动图（GIF、动态 WebP）原样',

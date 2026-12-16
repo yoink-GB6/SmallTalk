@@ -14,6 +14,7 @@ import { confirmBox, askChoice } from './dialog.js';   // 页内确认框 / 选�
 import { attachCardSwipe, resetCardSwipe, recentTouch } from './card-swipe.js';   // 触屏上卡片左滑 / 右滑露出「新对话」/「删除」（叶子模块）
 import { state, persist } from './state.js';
 import { store } from '../store.js';
+import { pad2 } from '../util-small.js';
 import { cardKey, indexKey } from '../migrate.js';
 import { detectJsonKind } from '../card.js';
 import { exportCardFile } from './export-st.js';
@@ -48,8 +49,7 @@ const timeText = iso => (iso ? new Date(iso).toLocaleString() : '—');
 function dayText(iso) {
     const d = iso ? new Date(iso) : null;
     if (!d || Number.isNaN(d.getTime())) return '';
-    const p = n => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 /** 一批存档里最近的更新时间（ISO 字符串能直接比大小）；没有返回 '' */
 const latestOf = list => list.reduce((m, x) => (typeof x?.updatedAt === 'string' && x.updatedAt > m ? x.updatedAt : m), '');

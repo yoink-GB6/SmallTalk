@@ -15,7 +15,7 @@ import { listEndpoints } from '../llm.js';
 import { isBuiltinId, CLI_TYPES, modelCtxFor } from '../openai-shared.js';
 import { h } from './dom.js';
 import { ui } from './state.js';
-import { openSettings } from './phone/phone.js';   // 警告按钮跳去手机 Settings 的「接口」页（phone.js 不导入本模块，没有循环）
+import { openSettings } from './phone/phone.js';   // 警告按钮跳去手机 Settings 的「接口」页（phone.js 经 apps.js → chat → me.js 绕回导入本模块，是故意保留的循环依赖，只在函数体里调用）
 
 const ADD_EP = '__add_endpoint__';   // 接口下拉里「新增接口」假选项的值
 

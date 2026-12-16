@@ -43,13 +43,15 @@
 //   卡自带世界书的整本开关 worldDisabled 是 SmallTalk 自己的字段、不进卡文件，所以不算。用 cardScripts(card) 比，
 //   于是「缺省跟着 raw」和「写了但一样」判成同一张卡。
 
+import { cloneJson } from './util-small.js';
+
 /** @typedef {import('./types.js').Script} Script */
 /** @typedef {import('./types.js').ScriptFolder} ScriptFolder */
 /** @typedef {import('./types.js').ScriptTree} ScriptTree */
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const UNSAFE = new Set(['__proto__', 'constructor', 'prototype']);
-const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const clone = cloneJson;
 
 /** 酒馆助手的 z.coerce.string 的宽松版：字符串原样，数字 / 布尔转文字，别的（null、对象、数组）当空 */
 const coerceStr = v => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint' ? String(v) : '');

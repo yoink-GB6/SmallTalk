@@ -23,6 +23,7 @@
 
 import { $, h, toast, uid, download } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
+import { selectBar } from './select-bar.js';   // 批量模式那一排按钮（叶子模块，人设页 / 世界书页共用）
 import { state, ui, save, persist, STOPPED_TEXT } from './state.js';
 import { restoreActive } from './backup.js';   // 循环依赖：只在函数体里调用
 import { cardScripts, newScript, parseScriptFile, scriptFileObject, flattenScripts, enabledScriptsOf } from '../scripts.js';
@@ -429,15 +430,18 @@ function renderBar(locked) {
     const tree = cardScripts(state.card);
     const ids = [];
     for (const t of tree) { ids.push(t.id); if (t.type === 'folder') for (const s of t.scripts) ids.push(s.id); }
-    const all = ids.length > 0 && ids.every(id => batch.picked.has(id));
     const n = batch.picked.size;
-    bar.replaceChildren(
-        h('button', { type: 'button', 'data-fk': 'scr-pick-all', disabled: !ids.length, title: '全部勾上；已经全勾时再点就全不选',
-            onclick: () => { batch.picked.clear(); if (!all) for (const id of ids) batch.picked.add(id); renderScriptsTab(true); } }, all ? '全不选' : '全选'),
-        h('button', { type: 'button', 'data-fk': 'scr-batch-export', disabled: !n, title: '每个脚本 / 文件夹导出成一个酒馆助手的脚本文件', onclick: batchExport }, '导出'),
-        h('button', { type: 'button', class: 'danger', 'data-fk': 'scr-batch-delete', disabled: locked || !n, title: locked ? why : null, onclick: batchDelete }, '删除'),
-        h('button', { type: 'button', 'data-fk': 'scr-batch-cancel', onclick: () => { leaveBatch(); renderScriptsTab(true); } }, '取消'),
-        h('span', { class: 'dim', 'data-fk': 'scr-picked' }, `已选 ${n} 个`));
+    bar.replaceChildren(...selectBar({
+        items: ids, picked: batch.picked, rerender: () => renderScriptsTab(true), count: n, unit: '个',
+        delDisabled: locked || !n, onExport: batchExport, onDelete: batchDelete, onCancel: () => { leaveBatch(); renderScriptsTab(true); },
+        attrs: {
+            all: { type: 'button', 'data-fk': 'scr-pick-all' },
+            export: { type: 'button', 'data-fk': 'scr-batch-export', title: '每个脚本 / 文件夹导出成一个酒馆助手的脚本文件' },
+            del: { type: 'button', class: 'danger', 'data-fk': 'scr-batch-delete', title: locked ? why : null },
+            cancel: { type: 'button', 'data-fk': 'scr-batch-cancel' },
+            count: { 'data-fk': 'scr-picked' },
+        },
+    }));
 }
 
 /** 画面签名：这些都没变就不重建（见文件头「重画」） */

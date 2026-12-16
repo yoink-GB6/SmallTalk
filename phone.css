@@ -7,7 +7,10 @@
    · 层级：z-index 19，高于窄屏抽屉（16），低于拖放提示（20）、页内弹框（25，含恢复备份的遮罩和确认框）、提示条（30）。
    · 宽屏（> 900px，和 drawer.js 的断点一致）：浮在页面上的手机形状窗口，位置由 JS 写在 left / top 上（可拖动）；
      窄屏：铺满全屏，没有机身边框。
+   · 层（2026-12-17，见 style.css 开头和 src/types.js「补记：样式的三层」）：整个文件包在 @layer juttu-base 里（默认层，主题压得过、卡也压得过）；
+     带 !important 的声明在文件末尾「层外」；壁纸、成组气泡圆角两小段故意写在 @layer juttu-theme 里（理由见那两处）。
    ═════════════════════════════════════════════════════════════════ */
+@layer juttu-base {
 
 /* ── 顶栏的入口按钮 ── */
 /* 选择器写成 #top-bar #phone-toggle（比 style.css 里按钮的 hover / 主题规则高一档），只留图标，不要边框和 Princesse 的底线 */
@@ -49,9 +52,9 @@
    · 整页都是页面式内容的（Settings、Meetup、Clippings、Ideas）根节点加 .ph-settings，里面所有按钮都不抹。
    加新皮肤时手机里的文字按钮因此只需要装扮公共的 button / .primary / .ghost / .danger（2026-12-07 收拢：原来 Me / Calendar / Reading / Music 各画一套）。 */
 #phone button:not(.ph-settings *, .btn, .linkbtn) {
-  /* 抹掉 style.css 里通用按钮的盒子；box-shadow 用 !important 是为了压住 Princesse 的悬停底线 */
+  /* 抹掉 style.css 里通用按钮的盒子；box-shadow: none !important（压住 Princesse 的悬停底线）在文件末尾「层外」 */
   appearance: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; min-height: 0;
-  font: inherit; color: inherit; text-align: inherit; cursor: pointer; box-shadow: none !important;
+  font: inherit; color: inherit; text-align: inherit; cursor: pointer;
 }
 #phone button:not(.ph-settings *, .btn, .linkbtn):focus-visible { outline: 2px solid var(--ph-focus); outline-offset: 2px; }
 /* 公共的淡底（定义在 style.css 的 :root；这里在 #phone 上再算一遍，señorita 之类在手机里改了 --accent / --panel 的主题才取到手机里的值） */
@@ -281,9 +284,8 @@
 .ph-persist { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 
 /* ── 窄屏：铺满全屏，没有机身 ──
-   JS 在宽屏时把位置写在 left / top 上（内联样式），从宽屏缩到窄屏时它还在，所以这里用 !important 盖掉 */
+   JS 在宽屏时把位置写在 left / top 上（内联样式），从宽屏缩到窄屏时它还在，所以要用 !important 盖掉（那条在文件末尾「层外」） */
 @media (max-width: 900px) {
-  #phone { inset: 0 !important; width: 100% !important; height: 100% !important; }
   .ph-frame { border: 0; border-radius: 0; box-shadow: none; }
   .ph-screen { border-radius: 0; }
   /* 真手机自己有系统状态栏，假的这条不要：藏起来、不占高度（时间仍照常更新，锁屏大时间靠它）。
@@ -329,7 +331,11 @@
    没设图的位置不命中下面的规则，照旧是主题自带的 CSS 壁纸。
    铺法：cover、居中。浅色模式就是原图（不压暗、不加滤镜）；只有深色模式略微暗一点，免得白底图在黑色界面里刺眼。
    选择器带 #phone：压过 Princesse 对 .ph-wall 的覆盖（它也有山茶花 / 光圈的装饰层，换了图就不要那些装饰了）。
-   只有锁屏和桌面两个视图露出 .ph-wall；应用画面（.ph-app）自己有不透明的底色，不会透出壁纸。 */
+   只有锁屏和桌面两个视图露出 .ph-wall；应用画面（.ph-app）自己有不透明的底色，不会透出壁纸。
+   【这一段写在主题层里（2026-12-17）】：用户自己选的壁纸要盖住主题画的壁纸——原来靠选择器带 #phone 的优先级压过主题的 .ph-wall 规则，
+   留在默认层的话主题那条会反过来赢（换了图也还是主题的画）。放进 juttu-theme 后和主题规则之间照旧比优先级（本文件排在主题文件前面），和分层之前一样。 */
+}   /* juttu-base 暂停 */
+@layer juttu-theme {
 #phone[data-view="lock"][data-wall-lock] .ph-wall,
 #phone[data-view="home"][data-wall-home] .ph-wall,
 #phone[data-wall-lock] .wp-preview[data-slot="lock"] .ph-wall,
@@ -348,6 +354,8 @@
   #phone[data-wall-lock] .wp-preview[data-slot="lock"] .ph-wall,
   #phone[data-wall-home] .wp-preview[data-slot="home"] .ph-wall { filter: brightness(.8); }
 }
+}
+@layer juttu-base {   /* 接着是默认层 */
 
 /* Settings「样式」页（2026-12-14，原「锁屏壁纸」「桌面」「风格」三页合一）：
    第一行 .st-tiles 是各主题的预览块（theme.js 画）；下面 .st-seg 两段：左边缩小的手机屏幕预览，右边名字 + 说明 + 「恢复默认」「更换」。
@@ -393,7 +401,7 @@
 /* 颜色全走主题变量（--bot-bg / --user-bg / --accent / --line …），所以默认 / Princesse、浅色 / 深色自动跟着变。
    Princesse 深色下 --user-bg 和 --bot-bg 都是纯黑：气泡靠一圈细线和「我」这边掺一点强调色分开，所以每个气泡都有边框。
    圆角：气泡 = 主题的 --radius-message + 4px（Princesse 是 0，就剩一点点圆，和它的方正调子一致）；头像一律是圆的。 */
-.ph-chat-app [hidden] { display: none !important; }   /* 下面好多元素自己写了 display，hidden 属性要压得过它们 */
+/* .ph-chat-app [hidden] { display: none !important }：下面好多元素自己写了 display，hidden 属性要压得过它们（在文件末尾「层外」） */
 
 /* 桌面 Chat 图标上的未读数（phone.js syncBadges）：和 Settings 的小红点是两个元素 */
 .ph-tile-plate .ph-count {
@@ -432,6 +440,11 @@
 .ph-chat-av-none .ph-ico svg { width: 70%; height: 70%; }
 .ph-chat-av-none .ph-ico { width: 100%; height: 100%; justify-content: center; align-items: center; }
 .ph-chat-av-sm { width: 28px; height: 28px; font-size: 12px; }
+/* 群聊匿名的代号头像（2026-12-17，chat-ui.js anonAvatarEl）：底色由代号算出（--anon-bg，内联给），居中一个 emoji；
+   没有 emoji 的代号画首字（.ph-chat-av-anon-txt，深色字）。大小、圆角跟着 .ph-chat-av 的统一规则走 */
+.ph-chat-av-anon { display: inline-grid; place-items: center; overflow: hidden; line-height: 1; background: var(--anon-bg, var(--panel)); font-size: 18px; user-select: none; -webkit-user-select: none; }
+.ph-chat-av-anon.ph-chat-av-sm { font-size: 15px; }
+.ph-chat-av-anon-txt { font-size: 14px; font-weight: 600; color: #333; }
 
 /* 会话列表 */
 #phone button.ph-chat-row {
@@ -484,11 +497,18 @@
    （2026-12-16 前这里用 :root:not([data-theme=…]) 把 Princesse 排除在外，说它保持自己的方形气泡——其实 Princesse 的 --radius-message 是 0，
    下面 .ph-bub 的圆角 calc(0 + 4px) 本来就是 4px，和这几条设的一样，例外从来没起作用；去掉点名，所有主题共用。
    开头写 :root:root 只是为了和原来 :root:not([…]) 的优先级一样（两个伪类 = (0,2,0)），和别的主题规则谁赢谁输不变。
-   想让组内的角也是别的样子的主题，在自己的文件里用更高的优先级改（bubble gum、mi vida 就是）） */
+   想让组内的角也是别的样子的主题，在自己的文件里用更高的优先级改（bubble gum、mi vida 就是））
+   【这四条写在主题层里（2026-12-17）】：它们一直是靠 (0,7,0) 的优先级压过主题里给 .ph-bub 写的圆角（mi vida 的 .ph-bub { border-radius: 0 } 就输给它们），
+   留在默认层的话主题那条会反过来赢。放进 juttu-theme 后，和主题规则之间照旧比优先级（本文件排在主题文件前面），和分层之前一样；
+   默认层里没有比它们更具体的普通声明，所以对默认样式也没有变化。 */
+}   /* juttu-base 暂停 */
+@layer juttu-theme {
 :root:root .ph-bub-row.them:not(.grp-first) .ph-bub:not(.ph-bub-sticker) { border-top-left-radius: 4px; }
 :root:root .ph-bub-row.them:not(.grp-last) .ph-bub:not(.ph-bub-sticker) { border-bottom-left-radius: 4px; }
 :root:root .ph-bub-row.me:not(.grp-first) .ph-bub:not(.ph-bub-sticker) { border-top-right-radius: 4px; }
 :root:root .ph-bub-row.me:not(.grp-last) .ph-bub:not(.ph-bub-sticker) { border-bottom-right-radius: 4px; }
+}
+@layer juttu-base {   /* 接着是默认层 */
 .ph-bub {
   position: relative; max-width: 74%; box-sizing: border-box; padding: 6px 9px 4px; min-width: 0;
   border-radius: calc(var(--radius-message) + 4px); border: var(--border-width) solid var(--line);
@@ -508,7 +528,7 @@
 .ph-bub-meta-sp.has-star { padding-left: 13px; }   /* 星标（11px 宽 + 间距 2px）的位置 */
 .ph-bub-star .ph-ico svg { width: 11px; height: 11px; fill: currentColor; }
 .ph-bub-star { color: var(--warn); }
-.ph-bub-sticker { padding: 0; background: transparent !important; border-color: transparent !important; }
+.ph-bub-sticker { padding: 0; }   /* 底色 / 边框色透明的 !important 在文件末尾「层外」 */
 .ph-bub-img { display: block; max-width: 120px; max-height: 120px; border-radius: var(--radius-card); }
 .ph-bub-sticker .ph-bub-meta { float: none; display: flex; justify-content: flex-end; margin: 3px 2px 0; }
 /* 图片气泡（2026-11-29）：一张缩略图 + 下面的时间，薄边框；点图看大图 */
@@ -520,15 +540,10 @@
    没有底色 / 边框 / 内边距 / 阴影，就是一张 12px 圆角的图；时间改成叠在图右下角的小药丸。
    为什么集中放这里并全用 !important：五套主题各自给 .ph-bub 画了底色、片边齿孔、像素边、直角（特异性都比这里高，bubble gum 还带 #gm-x），统一压掉比每个主题各写一份稳。
    用 :has 判断「里面还是图」：图加载失败被换成灰色占位后（.ph-bub-imgfail / .ph-bub-missing）自动回到有框的占位块。
-   选中 / 搜索跳转的闪烁原来靠 box-shadow，这里没有框，改成 outline（outline 会跟着圆角走） */
-.ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) {
-  padding: 0 !important; background: none !important; border: 0 !important; box-shadow: none !important; border-radius: 12px !important;
-}
-.ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) > :is(.ph-bub-photo, .ph-bub-img) { border-radius: 12px !important; }
+   选中 / 搜索跳转的闪烁原来靠 box-shadow，这里没有框，改成 outline（outline 会跟着圆角走）。
+   （2026-12-17 起带 !important 的那几项挪到文件末尾「层外」，这里只剩普通声明） */
 .ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) > .ph-bub-meta {
-  position: absolute !important; right: 6px !important; bottom: 6px !important; margin: 0 !important; float: none !important; display: inline-flex !important;
-  padding: 2px 6px; border-radius: 10px; background: rgb(0 0 0 / .45); color: #fff !important; font: 10px/1.2 var(--font-chat) !important;
-  letter-spacing: 0 !important; text-shadow: none !important; pointer-events: none;
+  padding: 2px 6px; border-radius: 10px; background: rgb(0 0 0 / .45); pointer-events: none;
 }
 .ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) > .ph-bub-meta .ph-bub-star { color: #ffd54f; }
 /* 角色搜图还在加载时图是 0×0，去框后会整个看不见：给它一个浅底的最小占位尺寸（object-fit 保证小图不变形） */
@@ -631,7 +646,7 @@ button.ph-chat-pick { display: flex; align-items: center; gap: 10px; width: 100%
 button.ph-chat-pick[aria-checked="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
 .ph-chat-pick > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ph-chat-add-label { display: flex; flex-direction: column; gap: 4px; font-size: var(--font-size-md); font-weight: 600; }
-.ph-chat-add-hint { margin-top: 6px !important; font-size: var(--font-size-sm); }
+.ph-chat-add-hint { font-size: var(--font-size-sm); }   /* margin-top 的 !important 在文件末尾「层外」 */
 .ph-chat-add .ph-chat-blocked { color: var(--bad); }
 
 /* 顶部通知（chat-notify.js）：z-index 24——高于手机，低于页内弹框（25）和提示条（30） */
@@ -651,7 +666,7 @@ button.ph-notice[data-show="1"] { transform: translate(-50%, 0); }
   button.ph-notice { transition: none; }
   .ph-bub-typing i, .ph-bub-flash, .ph-bub.ph-bub-in { animation: none; }
   .ph-bub-flash { box-shadow: 0 0 0 3px var(--accent); }
-  .ph-bub.ph-bub-flash:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) { animation: none; box-shadow: none !important; outline: 3px solid var(--accent); }
+  .ph-bub.ph-bub-flash:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) { animation: none; outline: 3px solid var(--accent); }   /* box-shadow: none !important 在文件末尾「层外」 */
 }
 
 /* ── 群聊（2026-11-30）：成员气泡上方的名字、建群 / 群设定 / 成员弹框 ── */
@@ -682,7 +697,7 @@ button.ph-chat-pick > .ph-grp-tag { margin-left: auto; }
 /* 外壳（Chat 应用）把 .ph-me 放进自己的内容区；这里让它自己能滚、不撑出横向滚动条。
    手机里的按钮都被「#phone button」抹掉了样子，所以这一段的按钮样式都写成 #phone .ph-me button.xxx（比抹掉的那条多一个类，后写的赢）。 */
 .ph-me { scrollbar-width: none; box-sizing: border-box; height: 100%; overflow-y: auto; padding: 16px; min-width: 0; font-size: var(--font-size-md); user-select: text; -webkit-user-select: text; }
-.ph-me [hidden] { display: none !important; }
+/* .ph-me [hidden] { display: none !important }：在文件末尾「层外」 */
 .ph-me-block { margin: 0 0 12px; padding: 8px 10px; border: var(--border-width) solid var(--bad); border-radius: var(--radius-control); color: var(--bad); font-size: var(--font-size-sm); }
 .ph-me-dim, .ph-me-hint { margin: 6px 0; color: var(--dim); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .ph-me-empty { margin: 36px 8px; text-align: center; color: var(--dim); }
@@ -759,7 +774,17 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 
 /* 收藏 */
 .ph-me-fav-group { margin-bottom: 16px; }
-.ph-me-fav-head { margin: 0 0 6px; font-size: var(--font-size-base); font-weight: 600; overflow-wrap: anywhere; }
+/* 组标题行（2026-12-17 起可点：折叠 / 展开这一组；是 div role=button，不吃各主题的按钮规则）：会话头像 + 会话名 + 条数，右边一个小箭头（展开时朝下） */
+.ph-me-fav-head { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 4px 2px; cursor: pointer; user-select: none; -webkit-user-select: none;
+  font-size: var(--font-size-base); font-weight: 600; color: var(--ph-ink); }
+.ph-me-fav-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-me-fav-count { flex: none; color: var(--dim); font-weight: 400; }
+.ph-me-fav-head::after { content: "›"; margin-left: auto; padding-left: 6px; color: var(--dim); font-weight: 400; transition: transform .15s; }
+.ph-me-fav-group.open > .ph-me-fav-head::after { transform: rotate(90deg); }
+.ph-me-fav-group:not(.open) { margin-bottom: 4px; }
+/* 匿名期间的收藏：名字前面一个小代号头像 */
+.ph-me-fav-anon { display: flex; align-items: center; gap: 5px; }
+.ph-me-fav-av.ph-chat-av { width: 16px; height: 16px; font-size: 11px; }
 .ph-me-fav-item { padding: 8px 10px; margin-bottom: 8px; background: var(--panel); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); }
 #phone .ph-me button.ph-me-fav-main { display: block; width: 100%; text-align: left; color: var(--ph-ink); }
 .ph-me-fav-text { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -1159,7 +1184,7 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ph-cal-grow { flex: 1; }
 /* 保存 / 删除：公共按钮（class="btn ph-cal-btn"），这里只管大小 */
 #phone button.ph-cal-btn { min-height: 32px; padding: 0 14px; font-size: 14px; }
-.ph-cal-edit [hidden] { display: none !important; }
+/* .ph-cal-edit [hidden] { display: none !important }：在文件末尾「层外」 */
 /* ═══ Calendar 段结束 ═══ */
 /* （四套非默认主题的手机部分——机身、壁纸、桌面图标、气泡、各应用的补丁——2026-12-16 起在各自的 themes/<id>/theme.css「手机」一节） */
 /* ═══ 默认主题的深色：给新加的手机界面补的一处（2026-11-30）。默认浅色一个像素都不动（这一段只在深色、且没有 data-theme 时生效） ═══ */
@@ -1226,11 +1251,8 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ph-transfer-foot { padding: 4px 12px 5px; font-size: 11px; color: var(--pay-foot-fg); }
 .ph-transfer.takeable { cursor: pointer; }
 .ph-transfer.received .ph-transfer-top { background: var(--pay-done-bg); color: var(--pay-done-fg); }
-.ph-bub.ph-bub-sticker.ph-bub-transfer > .ph-bub-meta {
-  right: 10px !important; bottom: 4px !important; padding: 0 !important; background: none !important; color: var(--pay-foot-fg) !important; font-size: 10px !important;
-}
+/* 时间药丸挪到页脚右侧（.ph-bub.ph-bub-sticker.ph-bub-transfer > .ph-bub-meta，全是 !important）和闪烁时的圆角：在文件末尾「层外」 */
 .ph-bub.ph-bub-sticker.ph-bub-transfer > .ph-bub-meta .ph-bub-star { color: var(--pay-star); }
-.ph-bub.ph-bub-flash.ph-bub-transfer { border-radius: var(--pay-radius) !important; }
 
 /* 外卖卡片（2026-12-03，chat-room.js takeoutCard）：和转账同款的小卡片，五套主题同一套样式。气泡同样带 .ph-bub-sticker（去框）+ .ph-bub-transfer（时间药丸挪到页脚右侧，
    上面那几条规则已经管了 meta 的位置 / 颜色 / 闪烁圆角），这里只管卡片本身。上半：左图（搜到的图 / 默认「狐偷吃外卖」图标）+ 右边物品、金额、备注；页脚：状态行。 */
@@ -1268,8 +1290,7 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ph-tk-table th:nth-child(2) { width: 72px; }
 .ph-tk-table th:nth-child(3) { width: 58px; }
 .ph-tk-table td { padding: 0; border: var(--border-width, 1px) solid var(--line); }
-.ph-tk-table .ph-chat-dlg-input { display: block; width: 100%; min-width: 0; height: 36px; margin: 0; padding: 0 6px; font-size: 14px;
-  border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; }
+.ph-tk-table .ph-chat-dlg-input { display: block; width: 100%; min-width: 0; height: 36px; margin: 0; padding: 0 6px; font-size: 14px; }   /* 去框的 !important 在文件末尾「层外」 */
 .ph-tk-table .ph-chat-dlg-input:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ph-tk-line { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 14px; }
 .ph-tk-line .ph-chat-dlg-input { width: 72px; margin: 0; }
@@ -1412,7 +1433,7 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 /* 锁屏期间（解锁 / 跳过之前）：整页盖一层主题底色，手机（z-index 19）在它上面；宽屏时手机挪到屏幕正中（窄屏本来就铺满） */
 html[data-vault-locked] body::after { content: ""; position: fixed; inset: 0; z-index: 18; background: var(--bg); }
 @media (min-width: 901px) {
-  html[data-vault-locked] #phone { left: 50% !important; top: 50% !important; transform: translate(-50%, -50%); }
+  html[data-vault-locked] #phone { transform: translate(-50%, -50%); }   /* left / top 的 !important 在文件末尾「层外」 */
 }
 /* 指纹：等着被点一下（弹密码页）时照常显示，锁屏看着和平时一样；设密码 / 出提示 / 改密码表单时不显示（vault-boot.js tapLook） */
 html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
@@ -1474,8 +1495,7 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .ph-bub-row.ph-stk-up { margin-top: calc(-6px - var(--border-width)); }   /* 6px = .ph-chat-msgs 的 gap；盖住 .cont 的 -4px */
 /* 一摞里的行高要等于气泡高：头像（32px）/ 头像占位在行里撑高会让接缝处多出空隙，把它们在行高里的占位清掉（头像照常画，只是不再撑高行） */
 .ph-bub-row:is(.ph-stk-up, .ph-stk-dn) > :not(.ph-bub) { margin-bottom: -32px; }
-:root .ph-bub-row.ph-stk-up > .ph-bub { border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
-:root .ph-bub-row.ph-stk-dn > .ph-bub { border-bottom-left-radius: 0 !important; border-bottom-right-radius: 0 !important; }
+/* 相接处的角变直（:root .ph-bub-row.ph-stk-up / -dn > .ph-bub，四个圆角 !important）：在文件末尾「层外」 */
 /* （mi vida 的片边 / 片基、bubble gum 的双层边在一摞里怎么接：2026-12-16 起在各自的 themes/<id>/theme.css「手机」一节末尾；主题文件排在本文件之后，照样压得过各主题按位置改的规则） */
 /* ═══ 连排的文字气泡段结束 ═══ */
 
@@ -1498,7 +1518,7 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .ph-fwd-lines { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .ph-fwd-line { font-size: 12px; line-height: 1.4; color: var(--pay-foot-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ph-fwd-foot { padding: 5px 44px 6px 12px; font-size: 11px; color: var(--pay-foot-fg); border-top: var(--border-width) solid var(--pay-foot-line); }
-.ph-bub.ph-bub-flash.ph-bub-fwd { border-radius: var(--pay-radius) !important; }
+/* 闪烁时的圆角（.ph-bub.ph-bub-flash.ph-bub-fwd，!important）：在文件末尾「层外」 */
 /* （各主题补的造型——Princesse 的金线和标题字、mi vida 的片边齿孔、页脚字体——2026-12-16 起在各自的 themes/<id>/theme.css「手机」一节末尾） */
 /* 点开的详情（页内弹框，挂在 <body> 上）：一条一块「名字 / 内容」，内容照原样换行，整列可滚动 */
 .ph-fwd-list { display: flex; flex-direction: column; gap: 8px; max-height: 55vh; overflow-y: auto; font-size: 14px; }
@@ -1506,11 +1526,20 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .ph-fwd-item:last-child { padding-bottom: 0; border-bottom: 0; }
 .ph-fwd-name { font-size: 12px; color: var(--dim); }
 .ph-fwd-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+/* 群聊匿名结束时的揭晓卡片（2026-12-17，chat-room.js anonRevealCard）：和「聊天记录」卡片一家，同一套 --pay-* 变量，居中放（像通知条） */
+.ph-anon-reveal { align-self: center; width: 224px; max-width: 90%; box-sizing: border-box; margin: 6px 0 2px; padding: 9px 12px 10px; border: var(--pay-border); border-radius: var(--pay-radius);
+  background: var(--pay-card-bg); color: var(--pay-foot-fg); box-shadow: var(--pay-shadow); -webkit-backdrop-filter: var(--pay-blur); backdrop-filter: var(--pay-blur); text-align: left; }
+.ph-anon-reveal-title { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 600; color: var(--pay-items-fg); }
+.ph-anon-reveal-list { display: flex; flex-direction: column; gap: 5px; }
+.ph-anon-reveal-item { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; }
+.ph-anon-reveal-code { flex: none; color: var(--pay-items-fg); }
+.ph-anon-reveal-arrow { flex: none; opacity: .6; }
+.ph-anon-reveal-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 截图展示页：盖住聊天室，原来的消息区 / 输入区只是看不见（visibility，不挪 DOM），底下聊天室的背景照常露出来 */
 .ph-chat-room > .ph-chat-shot { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; cursor: pointer; }
 .ph-chat-room > .ph-chat-shot:focus { outline: none; }
 .ph-chat-room.ph-shooting > :not(.ph-chat-shot) { visibility: hidden; }
-.ph-chat-app[data-shot] > .ph-app-head { display: none !important; }
+/* 截图展示时藏掉标题栏（.ph-chat-app[data-shot] > .ph-app-head，!important）：在文件末尾「层外」 */
 .ph-shot-tip { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 3px 12px; border-radius: var(--radius-pill); font-size: 12px; color: var(--dim);
   background: color-mix(in srgb, var(--panel) 85%, transparent); white-space: nowrap; pointer-events: none; }
 /* ═══ 多选、转发、截图段结束 ═══ */
@@ -1522,9 +1551,59 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
    - 文字气泡右下角那个看不见的「占位」（.ph-bub-meta-sp，见 chat-room.js bubbleRow：靠 data-t 里的字撑出时间的宽度）：
      没收藏 = 不要了；收藏着 = 只留星标的位置（去掉字，padding 还在）。
    截图展示页（.ph-chat-shot）在 .ph-chat-room 里面，一起生效。日期条由 JS 不画，这里不用管；通知条（.ph-bub-sys）照旧。
-   用 !important：表情 / 图片 / 卡片那几条 meta 规则自己带 !important（见上面「表情和图片不带框」「转账卡片」） */
+   用 !important：表情 / 图片 / 卡片那几条 meta 规则自己带 !important（见上面「表情和图片不带框」「转账卡片」）——那三条 display: none 在文件末尾「层外」 */
+.ph-chat-room.ph-notime .ph-bub-meta-sp.has-star::before { content: none; }
+/* ═══ 跟随现实时间关着段结束 ═══ */
+
+}   /* @layer juttu-base 到此为止 */
+
+/* ═══ 层外：带 !important 的声明（2026-12-17）═══
+   为什么不放进层：层里的 !important 会压过所有层外的 !important（卡 / 全局美化写的 !important 都在层外），越靠前的层越强——
+   放进 juttu-base 的话，卡原来压得过的这些 !important 它就压不过了。留在层外，和别处 !important 的比较跟分层之前一模一样（先比优先级、再比先后）。
+   每条都是从上面原处挪过来的（原处留了一句注释；混着普通声明的规则拆成两条），顺序和原来在文件里的先后一样。 */
+/* 手机里的按钮：抹掉阴影（压住 Princesse 的悬停底线；bubble gum / señorita 要给按钮画阴影的地方自己也用 !important、优先级更高） */
+#phone button:not(.ph-settings *, .btn, .linkbtn) { box-shadow: none !important; }
+/* 窄屏铺满全屏：盖掉 JS 在宽屏时写在内联样式里的位置 */
+@media (max-width: 900px) {
+  #phone { inset: 0 !important; width: 100% !important; height: 100% !important; }
+}
+/* Chat 里 hidden 属性要压得过元素自己写的 display */
+.ph-chat-app [hidden] { display: none !important; }
+/* 表情 / 图片气泡不带框（见「去框的图片 / 表情气泡」） */
+.ph-bub-sticker { background: transparent !important; border-color: transparent !important; }
+.ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) {
+  padding: 0 !important; background: none !important; border: 0 !important; box-shadow: none !important; border-radius: 12px !important;
+}
+.ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) > :is(.ph-bub-photo, .ph-bub-img) { border-radius: 12px !important; }
+.ph-bub:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) > .ph-bub-meta {
+  position: absolute !important; right: 6px !important; bottom: 6px !important; margin: 0 !important; float: none !important; display: inline-flex !important;
+  color: #fff !important; font: 10px/1.2 var(--font-chat) !important; letter-spacing: 0 !important; text-shadow: none !important;
+}
+.ph-chat-add-hint { margin-top: 6px !important; }
+@media (prefers-reduced-motion: reduce) {
+  .ph-bub.ph-bub-flash:is(.ph-bub-sticker, .ph-bub-photobox:has(> .ph-bub-photo)) { box-shadow: none !important; }
+}
+.ph-me [hidden] { display: none !important; }
+.ph-cal-edit [hidden] { display: none !important; }
+/* 转账 / 外卖卡片：时间药丸挪到页脚右侧（多叠一个 .ph-bub-transfer，同样 !important、优先级更高，压过上面「不带框」那条）；闪烁时的圆角 */
+.ph-bub.ph-bub-sticker.ph-bub-transfer > .ph-bub-meta {
+  right: 10px !important; bottom: 4px !important; padding: 0 !important; background: none !important; color: var(--pay-foot-fg) !important; font-size: 10px !important;
+}
+.ph-bub.ph-bub-flash.ph-bub-transfer { border-radius: var(--pay-radius) !important; }
+/* 外卖表单表格里的输入框去框 */
+.ph-tk-table .ph-chat-dlg-input { border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; }
+/* 保险箱锁屏期间宽屏手机居中：盖掉内联的位置 */
+@media (min-width: 901px) {
+  html[data-vault-locked] #phone { left: 50% !important; top: 50% !important; }
+}
+/* 连排的文字气泡：相接处的角变直 */
+:root .ph-bub-row.ph-stk-up > .ph-bub { border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
+:root .ph-bub-row.ph-stk-dn > .ph-bub { border-bottom-left-radius: 0 !important; border-bottom-right-radius: 0 !important; }
+/* 转发卡片闪烁时的圆角 */
+.ph-bub.ph-bub-flash.ph-bub-fwd { border-radius: var(--pay-radius) !important; }
+/* 截图展示时藏掉 Chat 的标题栏 */
+.ph-chat-app[data-shot] > .ph-app-head { display: none !important; }
+/* 跟随现实时间关着：藏时间（meta 规则自己带 !important，这里也要） */
 .ph-chat-room.ph-notime .ph-bub-meta time { display: none !important; }
 .ph-chat-room.ph-notime .ph-bub-meta:not(.ph-bub-meta-sp):not(:has(.ph-bub-star)) { display: none !important; }
 .ph-chat-room.ph-notime .ph-bub-meta-sp:not(.has-star) { display: none !important; }
-.ph-chat-room.ph-notime .ph-bub-meta-sp.has-star::before { content: none; }
-/* ═══ 跟随现实时间关着段结束 ═══ */

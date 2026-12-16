@@ -28,8 +28,10 @@
 
 const BUILTIN_NAMES = ['think', 'thinking'];
 
+import { escapeRegExp } from './util-small.js';
+
 /** 正则里的字面量转义（白名单已经筛过，这是第二道保险） */
-const escRe = x => x.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
+const escRe = escapeRegExp;
 
 // 按「追加标签列表」算出这一套：{ openers, anyOpen, anyClose, stripRe }，同一份列表只算一次
 let tagSetKey = null;

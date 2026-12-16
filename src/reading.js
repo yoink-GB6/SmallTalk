@@ -17,6 +17,7 @@
 //      对不上的划线不显示，但【不删】（任务规定）：它还在 bookmeta 里，摘抄页照样列出来。
 //   2. 一条划线最多 MAX_QUOTE 字（防一次把整章划进去、q 把小记录撑大）。
 
+import { pad2 } from './util-small.js';
 import { textsDoc, normalizeHighlights, newHighlight, sliceHighlight, visibleHighlights } from './highlight.js';
 
 /** 单本书的文件大小上限（字节） */
@@ -449,8 +450,7 @@ export function fmtReadAt(ms, now = new Date()) {
     const d = new Date(ms);
     const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
     const diff = Math.round((day(now) - day(d)) / 86400000);
-    const pad = v => String(v).padStart(2, '0');
-    if (diff === 0) return `今天 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (diff === 0) return `今天 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
     if (diff === 1) return '昨天';
     if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日`;
     return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;

@@ -1,12 +1,11 @@
-// 「人设」页最下面（便签下面）的「作者注释」小框（可折叠，默认收起；每个存档一份，标题写明「当前存档」。2026-11-23 从「存档」页挪来）。规则见 src/author-note.js，数据见 types.js ChatRecord.authorNote。
+// 「人设」页最下面（便签下面）的「作者注释」小框（可折叠，默认收起；每个存档一份，标题写明「当前存档」。2026-11-23 从「存档」页挪来，现在由 tab-persona.js 挂载）。规则见 src/author-note.js，数据见 types.js ChatRecord.authorNote。
 //
-// 为什么放在「存档」页：作者注释是「这个存档」的东西（酒馆里写着 Unique to this chat），放在当前存档那一行下面最直观；
-// 「拼装」页是看结果的地方，「记忆」页是另一个功能。
+// 为什么单独成框：作者注释是「这个存档」的东西（酒馆里写着 Unique to this chat），「拼装」页是看结果的地方，「记忆」页是另一个功能。
 //
-// 这个框是【常驻的】一组 DOM（只建一次），和开场白下拉框 #greeting-select 一个做法：「存档」页每次重画时由 tab-archive.js 把它挪进
-// 当前存档那一行的落脚处（mountNoteBox）。这样展开 / 收起的状态、正在打的字都不会因为重画丢掉。
-// 「存档」页在每次落盘后都会重画（楼数要跟着变）；重画会把这个框从页面上摘下来再放回去，焦点和输入法的组字就断了，
-// 所以焦点在框里时 tab-archive.js 先不重画，等焦点离开再补（noteBoxHasFocus / onNoteBoxBlur）。
+// 这个框是【常驻的】一组 DOM（只建一次），和开场白下拉框 #greeting-select 一个做法：「人设」页每次重画时由 tab-persona.js 把它挪进
+// 页面最下面的落脚处（mountNoteBox）。这样展开 / 收起的状态、正在打的字都不会因为重画丢掉。
+// 页面在每次落盘后都会重画；重画会把这个框从页面上摘下来再放回去，焦点和输入法的组字就断了，
+// 所以焦点在框里时 tab-persona.js 先不重新挂载（noteBoxHasFocus），下次重画再挂。
 //
 // 改动立即生效：正文每个字都写进 persist.chatMeta（state.js setAuthorNote，保存本身有防抖），其它控件改完就写；然后刷新预览。
 // 不能改的时候（只读标签页、正在生成、正在恢复备份、已停止保存、正在切换存档）整个框禁用；万一改的那一下条件变了，拒绝并把框恢复成存着的值。
@@ -112,11 +111,6 @@ interval.addEventListener('change', () => {
 
 /** 焦点在框里（包括框头）：tab-archive.js 这时先不重画 */
 export const noteBoxHasFocus = () => box.contains(document.activeElement);
-
-/** 焦点离开框之后调 cb 一次（tab-archive.js 用它补上被推迟的重画） */
-export function onNoteBoxBlur(cb) {
-    box.addEventListener('focusout', e => { if (!box.contains(e.relatedTarget)) setTimeout(cb, 0); });
-}
 
 /**
  * 把框挪进「存档」页当前存档那一行的落脚处，并按现在的存档 / 状态刷新内容和禁用状态。

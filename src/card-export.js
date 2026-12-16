@@ -16,12 +16,13 @@
 
 import { parseCard } from './card.js';
 import { scriptsChanged, writeScriptsInto } from './scripts.js';
+import { cloneJson } from './util-small.js';
 
 /** @typedef {import('./types.js').Card} Card */
 /** @typedef {import('./types.js').WorldEntry} WorldEntry */
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const clone = cloneJson;
 
 /** JSON 语义上的相等：键顺序无关，undefined 的键视同不存在（和 JSON.stringify 的行为一致） */
 function jsonEqual(a, b) {

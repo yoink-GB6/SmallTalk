@@ -8,6 +8,7 @@
 
 import { $, h, toast } from '../dom.js';
 import { fileToPhoneImage } from './pick-image.js';
+import { pad2 } from '../../util-small.js';
 import { setWallpaper, clearWallpaper, phoneWriteBlocked } from './phone-store.js';
 
 /** 两段：slot 是壁纸位置（和数据层 WALLPAPER_SLOTS 一致），name 是段名 */
@@ -20,7 +21,7 @@ const SEGMENTS = [
 function previewContent(slot) {
     if (slot === 'lock') {
         const now = new Date();
-        const hm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const hm = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
         return [h('div', { class: 'wp-prev-time' }, hm), h('div', { class: 'wp-prev-date' }, `${now.getMonth() + 1}月${now.getDate()}日`)];
     }
     return [h('div', { class: 'wp-prev-grid' }, ...Array.from({ length: 6 }, () => h('i')))];

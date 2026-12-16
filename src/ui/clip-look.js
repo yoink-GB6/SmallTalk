@@ -74,15 +74,20 @@ function sheetText(rules) {
             else if (r instanceof CSSMediaRule) out += `@media ${r.media.mediaText} {\n${sheetText(r.cssRules)}}\n`;
             else if (r instanceof CSSSupportsRule) out += `@supports ${r.conditionText} {\n${sheetText(r.cssRules)}}\n`;
             else if (r instanceof CSSKeyframesRule) out += r.cssText + '\n';
-            else if (typeof CSSLayerBlockRule !== 'undefined' && r instanceof CSSLayerBlockRule) out += `@layer ${r.name} {\n${sheetText(r.cssRules)}}\n`;   // 「聊天里的字一律能选」那条在 @layer 里
+            // 样式的三层（2026-12-17）：style.css 整个在 @layer juttu-base { } 里、主题文件在 @layer juttu-theme { } 里（「聊天里的字一律能选」是 juttu-base 里的子层），
+            // 原样带进 shadow；style.css 第一条的层序声明 @layer juttu-base, juttu-theme; 也带上。层外的只有 !important 规则（上面 CSSStyleRule 那支照常处理）
+            else if (typeof CSSLayerBlockRule !== 'undefined' && r instanceof CSSLayerBlockRule) out += `@layer ${r.name} {\n${sheetText(r.cssRules)}}\n`;
+            else if (typeof CSSLayerStatementRule !== 'undefined' && r instanceof CSSLayerStatementRule) out += r.cssText + '\n';
             // @font-face / @property / @import 等：文档级的，shadow 里不用也能用到；跳过
         } catch { /* 一条规则读不出来就跳过 */ }
     }
     return out;
 }
-const SHEET_PRE = '.lk-root { all: initial; display: block; }\n';   // 先把宿主上继承来的字体 / 颜色等全断掉（自定义属性不受 all 影响）
+// 这两段是我们自己的默认样式，所以也写进 juttu-base 层（2026-12-17）：开头那条排在 style.css 所有规则前面、收尾那条排在后面，先后和分层之前一样；
+// 不写进层的话它们会成为 shadow 里"不在层里的普通声明"，压过 style.css 和主题的一切（那是卡的位置）。
+const SHEET_PRE = '@layer juttu-base {\n.lk-root { all: initial; display: block; }\n}\n';   // 先把宿主上继承来的字体 / 颜色等全断掉（自定义属性不受 all 影响）
 // 窗口盒子（限高、滚动、内边距、边框、底色）留给宿主；shadow 里的 .clip-look 只是让"在 .clip-look 里"的选择器（卡 <style> 前缀等）能匹配的锚点
-const SHEET_POST = '.lk-root > .clip-look { margin: 0; max-height: none; overflow: visible; padding: 0; border: 0; border-radius: 0; background: none; cursor: inherit; }\n';
+const SHEET_POST = '@layer juttu-base {\n.lk-root > .clip-look { margin: 0; max-height: none; overflow: visible; padding: 0; border: 0; border-radius: 0; background: none; cursor: inherit; }\n}\n';
 function lookSheet() {
     if (sheetCache !== undefined) return sheetCache;
     sheetCache = null;

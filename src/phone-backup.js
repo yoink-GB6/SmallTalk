@@ -230,6 +230,12 @@ function mapGroup(g, mapCard) {
         }
         out.spans = spans;
     }
+    // 群聊匿名（2026-12-17）：开着匿名时这一轮的对照表 anon.map 的键是卡 id（'me' 不动）；换算后撞在一起的留第一个
+    if (isObj(g.anon) && isObj(g.anon.map)) {
+        const map = {};
+        for (const [k, c] of Object.entries(g.anon.map)) { const to = k === 'me' ? k : mapCard(k); if (!Object.hasOwn(map, to)) map[to] = c; }
+        out.anon = { ...g.anon, map };
+    }
     return out;
 }
 
@@ -580,6 +586,8 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
                 if (n.notice && Array.isArray(n.notice.cards)) n.notice = { ...n.notice, cards: n.notice.cards.map(c => (isNonEmptyStr(c) ? mapCard(c) : c)) };
                 // 拍一拍（2026-12-09）：from / to 里的卡 id 同样换算（'me' 不动）
                 if (n.pat) n.pat = { ...n.pat, from: n.pat.from === 'me' ? 'me' : mapCard(n.pat.from), to: n.pat.to === 'me' ? 'me' : mapCard(n.pat.to) };
+                // 匿名期间的拍一拍（2026-12-17）：anonNames 的键同样是 'me' / 卡 id（代号本身是字，不用换）
+                if (isObj(n.anonNames)) n.anonNames = Object.fromEntries(Object.entries(n.anonNames).map(([k, c]) => [k === 'me' ? k : mapCard(k), c]));
                 // 引用（2026-12-15）：quote.id 是消息 id（恢复时消息 id 不变，照用）；群里被引用的是谁（quote.from，卡 id）同样换算
                 if (n.quote && isNonEmptyStr(n.quote.from)) n.quote = { ...n.quote, from: mapCard(n.quote.from) };
                 if (n.sticker && st.idMap.has(n.sticker)) n.sticker = st.idMap.get(n.sticker);

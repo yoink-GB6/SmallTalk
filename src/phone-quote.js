@@ -12,6 +12,7 @@
 import { parseTransfer } from './phone-transfer.js';
 import { parseTakeout } from './phone-takeout.js';
 import { FORWARD_TOKEN } from './phone-forward.js';
+import { cleanAnonCode } from './phone-anon.js';
 
 /** 快照最多多少个字（按码点）；模型写的片段也不超过这个数 */
 export const QUOTE_TEXT_MAX = 80;
@@ -61,6 +62,9 @@ export function normalizeQuote(q) {
     if (!text.trim()) return null;
     const out = { id: q.id, role: q.role };
     if (q.role === 'assistant' && isNonEmptyStr(q.from) && q.from.length <= 200) out.from = q.from;
+    // anon（2026-12-17，群聊匿名）：被引用的那条是匿名期间发的 = 它的代号（快照，引用条上的名字显示它）；没有 = 不写，形状和以前一样
+    const ac = cleanAnonCode(q.anon);
+    if (ac) out.anon = ac;
     out.text = text;
     return out;
 }
@@ -68,7 +72,7 @@ export function normalizeQuote(q) {
 /** 从一条消息造出它被引用时的 quote（界面选中引用、角色引用找到原消息都走它）；系统行 / 没有 id = null */
 export function quoteOf(m) {
     if (!m || (m.role !== 'user' && m.role !== 'assistant') || !isNonEmptyStr(m.id)) return null;
-    return normalizeQuote({ id: m.id, role: m.role, ...(m.role === 'assistant' && m.from ? { from: m.from } : {}), text: quoteSnapshotText(m) });
+    return normalizeQuote({ id: m.id, role: m.role, ...(m.role === 'assistant' && m.from ? { from: m.from } : {}), ...(m.anon ? { anon: m.anon } : {}), text: quoteSnapshotText(m) });
 }
 
 /**

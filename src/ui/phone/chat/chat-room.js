@@ -36,8 +36,9 @@ import { haptic } from '../../haptics.js';   // 叶子模块：发送键 / 拍�
 import {
     phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, appendKinNotice, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset, patFriend, rpChatChoices, sendForward,
-    setSessionBg, cardAvatarData, wallpaperImage,
+    setSessionBg, cardAvatarData, wallpaperImage, startAnon, endAnon,
 } from '../phone-store.js';
+import { anonRound, anonCodeOf, cleanAnonEvent, normalizeAnonReveal, ANON_ME, ANON_ON_TEXT, ANON_OFF_TEXT } from '../../../phone-anon.js';   // 群聊匿名（2026-12-17）
 import { readBackgroundImage, makePreview, blobUrlOf, paintPreview } from './bg-common.js';   // 聊天背景：和 Me 里的默认背景共用选图规则 / 预览（2026-12-15）
 import { dataUrlToBlob } from '../../../bytes.js';
 import { normalizePat, patText } from '../../../phone-pat.js';
@@ -48,7 +49,7 @@ import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../..
 import { cleanStickerUrl, favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, sortIndex, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL, followsRealTime } from '../../../phone-data.js';
 import { catchUpBeforeFollow } from '../phone-auto.js';   // 换预设前推「已处理到」（2026-12-15）；循环依赖：只在函数体里调用
 import { askChoice } from '../../dialog.js';   // 转账 / 外卖详情：只有一个「关闭」的页内弹框（叶子模块）
-import { openDialog, avatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, LONG_PRESS_MS, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
+import { openDialog, avatarEl, anonAvatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, LONG_PRESS_MS, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
 import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX, cleanKinCard, kinPayNoticeText, kinPayNoticeShown } from '../../../phone-transfer.js';
 import { parseTakeout, takeoutToken, takeoutDueAt, pickTakeoutMinutes, buildTakeoutOrder, takeoutSearchNames, TAKEOUT_ITEMS_MAX, TAKEOUT_NOTE_MAX, TAKEOUT_ROWS_MAX, TAKEOUT_QTY_MAX } from '../../../phone-takeout.js';
@@ -153,6 +154,15 @@ function speakerName(s, from) {
 }
 /** 群里的说话人：没有 from 的（不该有）算第一个成员 */
 const fromOf = (s, m) => m.from || s?.cards?.[0] || '';
+/**
+ * 一条消息界面上显示的「谁说的」（2026-12-17 起统一走这里）：匿名期间发的（PhoneMessage.anon）一律是代号——自己的也是；
+ * 否则照旧：我 = 「我」，群里 = 成员卡名，私聊 = 备注 / 卡名。
+ */
+function msgName(s, m) {
+    if (m?.anon) return m.anon;
+    if (m?.role === 'user') return '我';
+    return groupOn ? speakerName(s, m.from) : nameNow(s);
+}
 
 /**
  * 回复到了、人不在这个会话时的顶部通知内容（phone-auto.js 的自动请求也用它）：标题 = 会话的名字（群 = 群名），
@@ -163,7 +173,8 @@ export async function noticeFor(s, added) {
     const cards = await cardInfo().catch(() => cardInfoCached());
     const text = previewOf(first) || '发来一条消息';
     const group = isGroupChat(s);
-    return { sessionId: s.id, title: chatName(s, cards) || '新消息', text: group && first?.role === 'assistant' ? `${speakerName(s, first.from)}：${text}` : text,
+    // 匿名期间的回复（first.anon）：通知里也只写代号
+    return { sessionId: s.id, title: chatName(s, cards) || '新消息', text: group && first?.role === 'assistant' ? `${first.anon || speakerName(s, first.from)}：${text}` : text,
         avatar: await chatAvatarUrl(s, cards).catch(() => '') };
 }
 
@@ -571,8 +582,16 @@ function bubbleRow(m, i, s, mine, pos) {
         if (nt) return h('div', { class: 'ph-bub-sys ph-bub-notice', 'data-i': i, 'data-fk': `bub-notice:${i}`, 'data-kind': nt.kind }, noticeText(nt.kind, nt.cards.map(c => cardInfoCached().get(c)?.name || '已删除的角色')));
         // 拍一拍（2026-12-09，phone-pat.js）：同样的小灰条，文字按现在的名字现拼（私聊：备注 > 卡名；群：卡名）。没有菜单
         const pt = normalizePat(m.pat);
+        // 匿名期间拍的（anonNames，2026-12-17）：名字处写当时的代号
         if (pt) return h('div', { class: 'ph-bub-sys ph-bub-notice ph-bub-pat', 'data-i': i, 'data-fk': `bub-pat:${i}` },
-            patText(pt, id => (groupOn ? speakerName(s, id) : nameNow(s))));
+            patText(pt, id => m.anonNames?.[id] || (groupOn ? speakerName(s, id) : nameNow(s))));
+        // 群聊匿名开启 / 结束（2026-12-17，phone-anon.js）：同样的小灰条；结束时选了揭晓的，画一张「谁是谁」的卡片
+        const ev = cleanAnonEvent(m.anonEvent);
+        if (ev) {
+            const rv = ev === 'off' ? normalizeAnonReveal(m.anonReveal) : null;
+            if (rv) return anonRevealCard(rv, i);
+            return h('div', { class: 'ph-bub-sys ph-bub-notice ph-bub-anon', 'data-i': i, 'data-fk': `bub-anon:${i}`, 'data-kind': ev }, ev === 'on' ? ANON_ON_TEXT : ANON_OFF_TEXT);
+        }
         // 亲属卡扣款通知（kinpay）：按存下的 content 现算、只显示金额（2026-12-12 以前的通知 content 带收款人，现算时去掉；不改存储）
         if (m.kinpay === true) return h('div', { class: 'ph-bub-sys', 'data-i': i, 'data-fk': `bub-kinpay:${i}` }, kinPayNoticeShown(m.content));
         return h('div', { class: 'ph-bub-sys', 'data-i': i }, m.content);
@@ -586,7 +605,7 @@ function bubbleRow(m, i, s, mine, pos) {
         h('time', null, clockText(m.at)));
     const bub = h('div', {
         class: `ph-bub${sticker ? ' ph-bub-sticker' : ''}${transfer ? ' ph-bub-transfer' : ''}${takeout ? ' ph-bub-takeout' : ''}${forward ? ' ph-bub-fwd' : ''}${photo ? ' ph-bub-photobox' : ''}${fav ? ' ph-bub-faved' : ''}${fading.has(m.id) ? ' ph-bub-in' : ''}${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id, tabindex: 0,
-        'aria-label': `${me ? '我' : groupOn ? speakerName(s, m.from) : nameNow(s)}：${forward ? forwardTitle(m.forward) : m.content}${noTime ? '' : `（${clockText(m.at)}）`}${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
+        'aria-label': `${msgName(s, m)}：${forward ? forwardTitle(m.forward) : m.content}${noTime ? '' : `（${clockText(m.at)}）`}${fav ? '，已收藏' : ''}。长按或右键打开菜单`,
         ...(groupOn && !me ? { 'data-from': fromOf(s, m) } : {}),
     }, node, meta);
     // 引用（PhoneMessage.quote，phone-quote.js）：文字气泡正文上方一小块；名字现算（不存），点它滚到原消息。表情 / 图片 / 转账 / 外卖气泡不画（用户只会挂在文字气泡上，角色那边 splitReply 也只挂文字）
@@ -601,16 +620,30 @@ function bubbleRow(m, i, s, mine, pos) {
     attachQuoteSwipe(bub, m.id);
     if (groupOn && !me) {
         // 群聊：头像用这个成员的（私聊里的聊天头像 > 卡头像），一组里只有第一个气泡左边带头像（和私聊一样），不写名字
+        // 匿名期间发的（m.anon）：代号头像（底色 + emoji），名字也只有代号；双击照样拍一拍（拍到的是这个成员，通知条上写代号）
         const who = fromOf(s, m), nm = speakerName(s, m.from);
-        const av = !pos.first ? avatarGap() : patTarget(namedAvatar(memberAv.get(who) ?? '', nm), who);
+        const av = !pos.first ? avatarGap() : patTarget(m.anon ? anonAvatarEl(m.anon) : namedAvatar(memberAv.get(who) ?? '', nm), who);
         const grow = h('div', { class: `ph-bub-row them${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
         hider.attach(grow);
         return withSelectCheck(grow, m, i);
     }
-    const av = !pos.first ? avatarGap() : me ? mine() : patTarget(avatarEl(locked ? '' : themAv, nameNow(s)), s.cards[0]);
+    // 自己匿名期间发的（m.anon）：右边也是自己这一轮的代号头像（用户定的：自己的也只显示代号）
+    const av = !pos.first ? avatarGap() : me ? (m.anon ? anonAvatarEl(m.anon) : mine()) : patTarget(avatarEl(locked ? '' : themAv, nameNow(s)), s.cards[0]);
     const row = h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
     hider.attach(row);
     return withSelectCheck(row, m, i);
+}
+
+/**
+ * 匿名结束时的揭晓卡片（2026-12-17，PhoneMessage.anonReveal）：居中一张小卡片，标题「匿名已结束 · 揭晓」，下面一行一个「代号头像 代号 → 名字」。
+ * 和转账 / 外卖 / 聊天记录卡片同一套 --pay-* 变量（phone.css「群聊匿名」），五套主题的味道自动带上。没有菜单（同通知条）。名字是揭晓那一刻存下的（快照）
+ */
+function anonRevealCard(list, i) {
+    return h('div', { class: 'ph-anon-reveal', 'data-i': i, 'data-fk': 'anon-reveal' },
+        h('b', { class: 'ph-anon-reveal-title' }, `${ANON_OFF_TEXT} · 揭晓`),
+        h('div', { class: 'ph-anon-reveal-list' }, ...list.map(x => h('div', { class: 'ph-anon-reveal-item', 'data-fk': 'anon-reveal-item', 'data-code': x.code },
+            anonAvatarEl(x.code, { cls: 'ph-chat-av-sm' }), h('span', { class: 'ph-anon-reveal-code' }, x.code), h('span', { class: 'ph-anon-reveal-arrow', 'aria-hidden': 'true' }, '→'),
+            h('span', { class: 'ph-anon-reveal-name' }, x.me ? `${x.name}（我）` : x.name)))));
 }
 
 /**
@@ -815,11 +848,14 @@ function paintLiveRows() {
     const who = k => (groupOn ? `them:${(k < shown.length ? shown[k].from : live.pendingFrom) || s?.cards?.[0] || ''}` : 'them');
     const prevWho = msgs.length > 0 ? speaker(msgs[msgs.length - 1]) : '';
     const first = k => (k === 0 ? prevWho !== who(0) : who(k - 1) !== who(k));   // 接在同一个人上一组后面：不再带头像
+    // 群开着匿名（2026-12-17）：生成中的气泡也画代号头像（写回时会盖上同一个代号；对照表里还没有这个人 = 照旧画真头像，写回时会补抽）
+    const round = groupOn ? anonRound(s) : null;
     const av = k => {
         if (!first(k)) return avatarGap();
         if (!groupOn) return avatarEl(locked ? '' : themAv, nameNow(s));
         const id = who(k).slice(5);
-        return namedAvatar(memberAv.get(id) ?? '', speakerName(s, id));
+        const code = anonCodeOf(round, id);
+        return code ? anonAvatarEl(code) : namedAvatar(memberAv.get(id) ?? '', speakerName(s, id));
     };
     const cls = k => `ph-bub-row them live${first(k) ? ' grp-first' : ' cont'}`;
     const rows = shown.map((b, k) => h('div', { class: cls(k) }, av(k),
@@ -874,7 +910,8 @@ function paintCompose() {
     }
     paintQuote();
     paintSelbar();
-    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout]) b.disabled = !!blocked;
+    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout, el.anon]) b.disabled = !!blocked;
+    paintAnonItem();
     if (blocked || locked) closeMore();
     el.send.disabled = !!blocked || (!locked && !!modelBlock());
     // 发送时的提示（不是错误：比如「这个接口不能看图」）
@@ -1206,6 +1243,8 @@ const MORE_ITEMS = [
     { key: 'photo', fk: 'chat-photo', label: '图片', title: `发图片（一次最多 ${MAX_PHOTOS_PER_SEND} 张，和这次的文字一起发）`, icon: () => icon('chat-image'), run: () => el.photoInput.click() },
     { key: 'transfer', fk: 'chat-transfer', label: '转账', icon: () => icon('chat-transfer'), run: () => doTransfer() },
     { key: 'takeout', fk: 'chat-takeout', label: '外卖', title: '帮对方点外卖', icon: () => foxIcon(() => icon('chat-takeout')), run: () => doTakeout() },
+    // 群聊匿名（2026-12-17，phone-anon.js）：只在群里出现（paintCompose 按 groupOn 藏），开着时这一格的字换成「结束匿名」（paintAnonItem）。界面上不解释机制（用户定的）
+    { key: 'anon', fk: 'chat-anon', label: '匿名', icon: () => icon('chat-anon'), run: () => doAnon() },
 ];
 
 let moreOpen = false;
@@ -1228,6 +1267,49 @@ function closeMore() {
     el.smile.setAttribute('aria-expanded', 'false');
     el.plus.setAttribute('aria-expanded', 'false');
     document.removeEventListener('pointerdown', moreOutside, true);
+}
+
+// ───────────────────────────── 群聊匿名（2026-12-17，phone-anon.js；types.js「补记：群聊匿名」） ─────────────────────────────
+// 「+」面板一格：没开 =「匿名」，点了马上开（phone-store.js startAnon：给群里每个人包括自己抽代号、落一条「匿名已开启」，不发请求）；
+//   开着 =「结束匿名」，点了先用页内弹框问要不要揭晓（揭晓 / 不揭晓 / 取消），再 endAnon（揭晓 = 一张谁是谁的卡片，不揭晓 = 一条「匿名已结束」）。
+// 显示：匿名期间发的消息按消息上存的代号画名字和头像（bubbleRow / msgName）；生成中的气泡按会话上的对照表画（paintLiveRows）。
+
+/** 「匿名」这一格：只在群里出现；字跟着开没开变 */
+function paintAnonItem() {
+    if (!el.anon) return;
+    const s = sessionNow();
+    const on = !!(groupOn && anonRound(s));
+    el.anon.hidden = !groupOn || !!locked;
+    el.anon.dataset.on = on ? '1' : '0';
+    const label = on ? '结束匿名' : '匿名';
+    el.anon.setAttribute('aria-label', label);
+    el.anon.title = label;
+    const span = el.anon.lastElementChild;
+    if (span && span.textContent !== label) span.textContent = label;
+}
+
+let anonBusy = false;
+async function doAnon() {
+    if (!sid || locked || anonBusy) return;
+    const why = phoneWriteBlocked();
+    if (why) { toast(why); return; }
+    const id = sid;
+    const s = sessionNow();
+    if (!isGroupChat(s)) return;
+    anonBusy = true;
+    try {
+        if (!anonRound(s)) {
+            try { await startAnon(id); } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+            if (sid === id) render({ bottom: true });
+            return;
+        }
+        const pick = await askChoice({ fk: 'chat-anon-end', title: '结束匿名', panelClass: 'ph-chat-dlg',
+            body: [h('p', null, '要揭晓这一轮谁是谁吗？')],
+            buttons: [{ text: '取消', value: null, fk: 'anon-end-cancel' }, { text: '不揭晓', value: 'hide', fk: 'anon-end-hide' }, { text: '揭晓', value: 'reveal', fk: 'anon-end-reveal', primary: true }] });
+        if (!pick) return;
+        try { await endAnon(id, { reveal: pick === 'reveal' }); } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+        if (sid === id) render({ bottom: true });
+    } finally { anonBusy = false; }
 }
 
 /**
@@ -1358,8 +1440,10 @@ const detailRow = (k, v, fk) => (v ? h('div', { class: 'ph-detail-row', ...(fk ?
 /** 这条消息是谁发给谁的：[付的人, 收的人]（私聊：我 ↔ 对方的显示名；群：我 → 群名，成员 → 我） */
 function partiesOf(m) {
     const s = sessionNow();
-    const me = payerName(s);
-    const other = groupOn ? speakerName(s, m.from) : nameNow(s);
+    // 匿名期间的（2026-12-17）：发的人写代号；角色转给「我」时，「我」写我当时的代号（这条消息上没有我的代号 = 对照表里现在的，都没有就照旧）
+    const myCode = m.anon && m.role === 'user' ? m.anon : m.anon ? anonCodeOf(anonRound(s), ANON_ME) : '';
+    const me = myCode || payerName(s);
+    const other = m.anon && m.role !== 'user' ? m.anon : groupOn ? speakerName(s, m.from) : nameNow(s);
     if (m.role === 'user') return [me, groupOn ? nameNow(s) : other];
     return [other, me];
 }
@@ -1827,6 +1911,7 @@ async function openBgPanel(id) {
 
 /** 引用里那个人的名字：我 = 手机个人资料里的网名（没有就「我」）；对方 = 私聊的备注 / 卡名，群里按成员的卡名（卡删了 = 已删除的角色） */
 function quoteName(q, s) {
+    if (q.anon) return q.anon;   // 引用的是匿名期间发的（2026-12-17）：快照里的代号
     if (q.role === 'user') return phoneMem.record?.profile?.name || '我';
     return groupOn ? speakerName(s, q.from) : nameNow(s);
 }
@@ -2009,6 +2094,7 @@ function paintSelbar() {
 
 /** 转发里一条消息的说话人名字（照引用 / 转账详情取名的办法）：我 = 这个会话里的「我的姓名」→ 手机网名 →「我」；对方 = 私聊的备注 / 卡名，群里是那个成员的卡名 */
 function forwardName(m, s) {
+    if (m.anon) return m.anon;   // 匿名期间发的（2026-12-17）：转发出去的快照里也是代号
     if (m.role === 'user') return payerName(s);
     return groupOn ? speakerName(s, m.from) : nameNow(s);
 }

@@ -9,9 +9,9 @@
 // 本模块不导入别的 ui 模块，不涉及循环依赖。
 
 import { SIGNAL_SVG, BATTERY_SVG } from './icons.js';
+import { pad2 } from '../../util-small.js';
 
-const pad = n => String(n).padStart(2, '0');
-export const formatClock = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+export const formatClock = d => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 const dateFmt = new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', weekday: 'long' });
 
 /**

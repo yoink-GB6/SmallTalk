@@ -9,7 +9,13 @@
      注意：写进变量（自定义属性）里的相对 url()，Chromium 按"用到这个变量的那条声明所在的表"解析；给 style.css 共用规则用的接口变量要写相对页面的 themes/mivida/…；
    · 分三节：一、RP 页面（原来在 style.css 的「主题」段）；二、聊天里的楼（原来在 style.css 末尾、排在共用 .mes 规则之后的那部分）；三、手机（原来在 phone.css 的各段）。
      三节之间、节内的先后都和原来一样。
+   · 层（2026-12-17，见 style.css 开头和 src/types.js「补记：样式的三层」）：整个文件包在 @layer juttu-theme { } 里——主题层整个压过默认层（style.css、phone.css），
+     不再比优先级；卡 / 全局美化的样式不在层里，整个压过主题。带 !important 的声明一律写在层外（这套现在没有）。
+     宽泛的规则碰到默认样式里专门给某处写的样子时用 :where(:not(那处)) 让开（不加优先级），例：手机里被 phone.css 抹成没样子的按钮
+     #phone button:not(.ph-settings *, .btn, .linkbtn)。下面那些 :not(#mv-x):not(#mv-y) 是分层之前为了压过默认规则抬的优先级，现在对默认规则已经不需要了，
+     但它们还决定着本文件里规则之间谁赢，暂时原样留着。
    ═════════════════════════════════════════════════════════════════ */
+@layer juttu-theme {
 
 /* ═══════════════════════════ 一、RP 页面 ═══════════════════════════ */
 
@@ -201,11 +207,11 @@
 }
 
 /* ── mi vida：字 ── 标题窄体大写（只对西文起作用；中文落到雅黑 / 苹方的粗体），小字等宽（这两样都走主题接口，规则在「主题」段开头） */
-:root[data-theme="mivida"] .brand { font-weight: 600; letter-spacing: .12em; }
+:root[data-theme="mivida"] .brand { font-weight: 600; }   /* 原来还写了 letter-spacing: .12em，一直压不过共用标题规则（(1,2,1)）、从没生效，2026-12-17 分层时删掉（不删会反过来生效） */
 :root[data-theme="mivida"] .section-title { font-weight: 700; }
 :root[data-theme="mivida"] .badge { text-transform: uppercase; }
 /* 格号（楼层号，只在手动模式下有，显示规矩不变）：片边印字的样子——橙色、等宽、拉开字距 */
-:root[data-theme="mivida"] .mes_idx { color: var(--mv-date); letter-spacing: .1em; font-size: 11px; }
+:root[data-theme="mivida"] .mes_idx { color: var(--mv-date); font-size: 11px; }   /* letter-spacing: .1em 同上：一直输给共用小标签规则（(0,4,0)），2026-12-17 删掉 */
 :root[data-theme="mivida"] .mes_idx::before { content: "▸ "; }
 
 /* （聊天里的楼的规则在本文件第二节「聊天里的楼」：它们故意只有 .mes 的优先级，要排在共用的 .mes 规则后面才赢） */
@@ -280,7 +286,7 @@
     repeating-linear-gradient(0deg, var(--mv-pk-crimp) 0 1px, transparent 1px 3px) top right / 3px 100% no-repeat,
     var(--mv-pk-base);
 }
-:root[data-theme="mivida"] :is(button.primary, button.ph-chat-send, button.mu-play) { font-weight: 600; }   /* 不加字距：按钮变宽会挤窄旁边的输入框 */
+:root[data-theme="mivida"] :is(button.primary, button.ph-chat-send, button.mu-play):where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { font-weight: 600; }   /* 不加字距：按钮变宽会挤窄旁边的输入框。手机里的素按钮（发送、播放……）字重照 phone.css 继承，分层后让开 */
 :root[data-theme="mivida"] button:active:not(:disabled):not(.ph-tile, .ph-finger) { transform: translateY(1px); }
 /* 聚焦：蒙版会把往外画的 outline 吃掉，改成往里 3px 的一圈强调色（锯齿最深只吃 1.5px，剩下的看得见） */
 :root[data-theme="mivida"] button:focus-visible:not(#mv-x):not(#mv-y) { outline: none; box-shadow: inset 0 0 0 3px var(--accent); }
@@ -342,7 +348,7 @@
   outline: none; border-color: var(--accent);
   box-shadow: inset 0 0 0 var(--mv-paper-w) var(--mv-paper), inset 0 0 0 calc(var(--mv-paper-w) + 1px) var(--accent), 0 1px 2px var(--mv-paper-drop);
 }
-:root[data-theme="mivida"] :is(input, textarea, select):disabled { opacity: .6; }
+:root[data-theme="mivida"] :is(input, textarea, select):disabled:where(:not(#phone .ph-chat-compose :disabled, #phone .ph-mo-bar :disabled)) { opacity: .6; }   /* 手机聊天 / 朋友圈输入区自己的禁用不透明度（phone.css，原来优先级更高），分层后让开 */
 :root[data-theme="mivida"] ::placeholder { color: var(--dim); opacity: 1; }   /* 浏览器默认的灰色压在暖调的画面上不到 4.5:1 */
 /* select 改了背景后 Chromium 仍画自己的下拉箭头，不用补 */
 
@@ -507,7 +513,7 @@
 :root[data-theme="mivida"] .ph-lock-time { font-family: var(--mv-font-mono); font-weight: 400; letter-spacing: .02em; color: var(--mv-date); text-shadow: var(--mv-date-glow); font-size: 72px; }
 :root[data-theme="mivida"] .ph-lock-date { font-family: var(--mv-font-mono); letter-spacing: .12em; text-transform: uppercase; }
 :root[data-theme="mivida"] #phone .ph-finger { border-radius: 0; }
-:root[data-theme="mivida"] .ph-finger { border-radius: 0; }
+:root[data-theme="mivida"] .ph-finger:where(:not(#phone .ph-finger)) { border-radius: 0; }   /* 一直输给 phone.css 的 #phone .ph-finger（圆的），分层后让开，样子不变 */
 :root[data-theme="mivida"] .ph-finger-ring { border-radius: 0; border-color: var(--mv-fill); }
 
 /* 桌面图标：方形小包装——和按钮同一套（第六轮）：上下两条封边压纹 + 外缘细锯齿、左右平直只有一条细折线、中间一圈被顶出来的圆形压痕、淡的斜高光和拉丝。
@@ -675,3 +681,5 @@
   background-origin: border-box;
 }
 :root[data-theme="mivida"] .ph-fwd-foot { font-family: var(--mv-font-mono); font-size: 10.5px; }
+
+}   /* @layer juttu-theme 到此为止（这套没有带 !important 的声明，所以没有「层外」一节） */

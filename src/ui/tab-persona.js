@@ -19,6 +19,8 @@
 
 import { $, h, toast, uid, download } from './dom.js';
 import { confirmBox } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
+import { buildFindBar, normQuery } from './find-bar.js';   // 搜索栏（叶子模块，Meetup 共用）
+import { selectBar } from './select-bar.js';   // 批量模式那一排按钮（叶子模块，脚本页 / 世界书页共用）
 import { state, ui, save, persist, setPersonaFields, notePersonaInChat, STOPPED_TEXT } from './state.js';
 import { refreshPreview } from './pipeline.js';
 import { renderAll } from './shell.js';
@@ -35,7 +37,7 @@ const view = { open: null, batch: false, picked: new Set() };
 // 搜索栏是模块里常驻的两个节点（输入框所在的一行 + 「没有找到」），重画时不会被换掉，所以打字不丢焦点；
 // 过滤只是给现有的 <details> 藏 / 显并重排（appendChild 把节点挪到列表末尾，按顺序挪一遍就排好了），不重画。
 const search = { open: false, bar: null, input: null, none: null };
-const normQ = s => String(s ?? '').trim().toLowerCase();
+const normQ = normQuery;
 /** 匹配层级：0 = 名字，1 = 备注，2 = 描述，-1 = 不匹配；空关键词 = 0（全匹配、不改顺序） */
 function matchTier(p, q) {
     if (q === '') return 0;
@@ -63,11 +65,8 @@ function applySearch() {
 }
 function buildSearch() {
     if (search.bar) return;
-    search.input = h('input', { type: 'search', class: 'ph-me-input ph-find-input', 'data-fk': 'persona-search-input', placeholder: '搜索人设', 'aria-label': '搜索人设',
-        autocomplete: 'off', enterkeyhint: 'search', oninput: () => applySearch() });
-    const close = h('button', { type: 'button', class: 'btn ph-find-clear', 'data-fk': 'persona-search-close', 'aria-label': '关闭搜索', onclick: () => toggleSearch(false) }, '取消');
-    search.bar = h('div', { class: 'ph-find-bar', 'data-fk': 'persona-search-bar' }, search.input, close);
-    search.none = h('p', { class: 'dim', 'data-fk': 'persona-search-none', hidden: true, style: 'text-align:center;margin:12px 0' }, '没有找到');
+    Object.assign(search, buildFindBar({ fk: 'persona-search', placeholder: '搜索人设', inputLabel: '搜索人设',
+        onInput: () => applySearch(), onClose: () => toggleSearch(false) }));
 }
 function toggleSearch(on) {
     if (on === search.open) return;
@@ -200,15 +199,17 @@ function renderBar(locked) {
     }
     const n = view.picked.size;
     const list = shownPersonas(listPersonas(state));   // 搜索开着时只算看得见的
-    const all = list.length > 0 && list.every(p => view.picked.has(p.id));
-    bar.replaceChildren(
-        h('button', { type: 'button', id: 'persona-pick-all', disabled: !list.length, title: '全部勾上；已经全勾时再点就全不选',
-            onclick: () => { view.picked.clear(); if (!all) for (const p of list) view.picked.add(p.id); renderPersonaTab(); } }, all ? '全不选' : '全选'),
-        h('button', { type: 'button', id: 'persona-export', disabled: !n, title: '把勾选的人设导出成一个酒馆「人设管理 → 备份」文件', onclick: exportPicked }, '导出'),
-        h('button', { type: 'button', id: 'persona-del', disabled: locked || !n, onclick: deletePicked }, '删除'),
-        h('button', { type: 'button', id: 'persona-batch-cancel', onclick: () => { leaveBatch(); renderPersonaTab(); } }, '取消'),
-        h('span', { class: 'dim', 'data-fk': 'persona-picked' }, `已选 ${n} 个`),
-    );
+    bar.replaceChildren(...selectBar({
+        items: list, picked: view.picked, keyOf: p => p.id, rerender: renderPersonaTab, count: n, unit: '个',
+        delDisabled: locked || !n, onExport: exportPicked, onDelete: deletePicked, onCancel: () => { leaveBatch(); renderPersonaTab(); },
+        attrs: {
+            all: { type: 'button', id: 'persona-pick-all' },
+            export: { type: 'button', id: 'persona-export', title: '把勾选的人设导出成一个酒馆「人设管理 → 备份」文件' },
+            del: { type: 'button', id: 'persona-del' },
+            cancel: { type: 'button', id: 'persona-batch-cancel' },
+            count: { 'data-fk': 'persona-picked' },
+        },
+    }));
 }
 
 /** 展开区里名字行最右侧的「当前」标记 / 「用它」按钮（收起的框头上不再放；当前是哪个靠框头的颜色看） */

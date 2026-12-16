@@ -24,6 +24,7 @@ import { normalizePat, cleanPatSuffix } from './phone-pat.js';
 import { cleanRpChat } from './phone-link.js';
 import { normalizeQuote } from './phone-quote.js';
 import { normalizeForward, FORWARD_TOKEN, forwardFavText } from './phone-forward.js';
+import { cleanAnonCode, normalizeAnonNames, cleanAnonEvent, normalizeAnonReveal } from './phone-anon.js';
 export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -892,7 +893,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote', 'forward']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote', 'forward', 'anon', 'anonNames', 'anonEvent', 'anonReveal']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -946,6 +947,11 @@ export function normalizeMessages(list) {
         if (m.role !== 'system' && m.quote !== undefined) { const qt = normalizeQuote(m.quote); if (qt) e.quote = qt; }
         // 转发的聊天记录（2026-12-15，phone-forward.js）：只认用户消息上的 {from, items}；形状不对 = 丢掉这个字段、消息本身留着（会话照常打开，只是那条显示成空气泡）
         if (m.role === 'user' && m.forward !== undefined) { const fw = normalizeForward(m.forward); if (fw) e.forward = fw; }
+        // 群聊匿名（2026-12-17，phone-anon.js）：anon = 气泡发的时候的代号（user / assistant）；anonNames = 拍一拍通知两端的代号（system + pat）；
+        // anonEvent / anonReveal = 匿名开启 / 结束那两条 system 行。形状不对 = 丢掉这个字段、消息本身留着（显示回真名 / 退回普通灰字）
+        if (m.role !== 'system' && m.anon !== undefined) { const c = cleanAnonCode(m.anon); if (c) e.anon = c; }
+        if (m.role === 'system' && e.pat && m.anonNames !== undefined) { const an = normalizeAnonNames(m.anonNames); if (an) e.anonNames = an; }
+        if (m.role === 'system') { const ev = cleanAnonEvent(m.anonEvent); if (ev) { e.anonEvent = ev; const rv = ev === 'off' ? normalizeAnonReveal(m.anonReveal) : null; if (rv) e.anonReveal = rv; } }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -1348,6 +1354,7 @@ export function favoriteItems(session) {
             if (m.sticker) it.sticker = m.sticker;
             if (m.image) it.image = m.image;   // 图片气泡（收藏页画缩略图用）
             if (m.from) it.from = m.from;      // 群聊里是谁说的（2026-11-30；私聊的气泡没有 from）
+            if (m.anon) it.anon = m.anon;      // 匿名期间的消息（2026-12-17）：收藏页也按代号显示名字和头像
             if (h.note) it.note = h.note;
             return it;
         })

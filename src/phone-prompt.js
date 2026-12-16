@@ -42,6 +42,7 @@ import { PAT_RULE, GROUP_PAT_RULE, normalizePat, patPromptLine } from './phone-p
 import { prepareWorldEntries, stripTemplate, stripChatTemplates } from './prompt-template.js';
 import { QUOTE_RULE, quoteHistoryPrefix } from './phone-quote.js';
 import { forwardPromptText, FORWARD_TOKEN } from './phone-forward.js';
+import { anonPromptLine } from './phone-anon.js';
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -192,7 +193,10 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
         // 用亲属卡付的转账（PhoneMessage.payBy）：2026-12-12 起【不进历史】——收款方只知道收到了一笔用户的转账，不知道是谁的卡（phone-transfer.js「亲属卡支付对两头都是遮住的」）。
         // 以前这里会加「（用X的亲属卡支付）」，已有会话的历史文字因此变短一截（内容纠正，提示缓存会断一次）
         // 群聊：成员说的每一行写成「名字：内容」（和要它输出的格式一样，示范比说明管用）；用户的照旧
-        const text = speakerLabel && m.role === 'assistant' ? `${speakerLabel(m.from)}：${raw}` : raw;
+        // 匿名期间的消息（2026-12-17，PhoneMessage.anon，phone-anon.js）：只标代号、不出现真名——成员的行「代号：内容」，用户的行也写成「代号：内容」
+        //   （平时用户的行不标名字；匿名时标上，模型才知道这句是哪个代号说的）。没有 anon 的消息照旧，请求逐字节不变
+        const anonTag = speakerLabel && typeof m.anon === 'string' && m.anon ? m.anon : '';
+        const text = anonTag ? `${anonTag}：${raw}` : speakerLabel && m.role === 'assistant' ? `${speakerLabel(m.from)}：${raw}` : raw;
         const piece = m.image ? { text, image: m.image } : { text };
         piece.src = m;   // 原来那条消息（buildPhonePrompt 找「还没被回过的最后一条用户消息」在哪条历史里，网页正文贴那儿）
         const prev = out[out.length - 1];
@@ -260,10 +264,19 @@ export function buildPhonePrompt(args) {
         ? withNotices.map(m => (m?.role === 'system' && m.kinpay === true ? { role: 'moment', at: m.at, content: kinPayPromptLine(m.content) } : m))
         : withNotices;
     // 拍一拍（2026-12-09，system 行上的 pat，phone-pat.js）：同上，变成历史里的一行「[拍一拍通知] 小雨拍了拍你的脑袋」（私聊里角色 = 「你」；群里名字用提示里的称呼）。没有 = 逐字节不变
+    // 匿名期间的拍一拍（2026-12-17，system 行上的 anonNames）：两端都写代号（用户那端也是代号，不是「我」的名字）
+    const patLine = (pt, m) => {
+        const an = group && m.anonNames && typeof m.anonNames === 'object' ? m.anonNames : null;
+        return an ? patPromptLine(pt, { userName: an.me || userName, nameOf: id => an[id] || noticeName(id) }) : patPromptLine(pt, { userName, nameOf: group ? noticeName : null });
+    };
     const withPats = Array.isArray(withKin) && withKin.some(m => m?.role === 'system' && m.pat)
-        ? withKin.map(m => { const pt = m?.role === 'system' ? normalizePat(m.pat) : null; return pt ? { role: 'moment', at: m.at, content: patPromptLine(pt, { userName, nameOf: group ? noticeName : null }) } : m; })
+        ? withKin.map(m => { const pt = m?.role === 'system' ? normalizePat(m.pat) : null; return pt ? { role: 'moment', at: m.at, content: patLine(pt, m) } : m; })
         : withKin;
-    const timeline = mergeTimeline(withPats, args.momentEvents);
+    // 群聊匿名开启 / 结束（2026-12-17，system 行上的 anonEvent，phone-anon.js anonPromptLine）：同群通知，变成历史里的一行「[群通知] 匿名开始了…」。没有 = 逐字节不变
+    const withAnon = group && Array.isArray(withPats) && withPats.some(m => m?.role === 'system' && m.anonEvent)
+        ? withPats.map(m => { const line = anonPromptLine(m, userName); return line ? { role: 'moment', at: m.at, content: line } : m; })
+        : withPats;
+    const timeline = mergeTimeline(withAnon, args.momentEvents);
     const hist = historyMessages(timeline, preset.history, { stickers, userName, charName, speakerLabel, extraEvents: args.groupEvents, gaps: preset.timeHint });
     // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（phone-queue.js freshUserMessages，2026-12-03：认回复上的 unseen——
     // 回复中用户又发的消息排在那批回复前面，但那次请求没看到它们，仍算新的）
@@ -346,7 +359,8 @@ export function buildPhonePrompt(args) {
             // 2026-12-09：最后再接拍一拍 patRule
             // 2026-12-15：预设不跟随现实时间（timeHint 关着）时不教约定规则（appointRule）——没有「现在」，角色算不出「明天」是几号。
             //   phone-gen.js 那边本来就不会传（它把「约定开着」算成假的，回复里的 [约定:…] 也照「记日程开关关着」处理：行去掉、不存），这里再守一道，纯函数自己说了算
-            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule', 'quoteRule']) if (typeof args[key] === 'string' && args[key] && !(key === 'appointRule' && !preset.timeHint)) out.push(args[key]);
+            // 2026-12-17：最后再接群聊匿名的规则 anonRule（phone-anon.js anonRule；phone-gen.js 只在这个群开着匿名时给，平时 / 自动请求一致）
+            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule', 'quoteRule', 'anonRule']) if (typeof args[key] === 'string' && args[key] && !(key === 'appointRule' && !preset.timeHint)) out.push(args[key]);
             // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
             if (stickers.length) {
                 const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;

@@ -13,6 +13,7 @@
 // 「整体备份」（手机 Settings）：导出就是全部，没有勾选。备份里带 API key（只有网页版能带）时整个文件必须加密，
 // 加密在 src/backup-crypto.js；这里只负责「明文的备份对象」以及识别「这是一个加密的备份」。
 
+import { pad2 } from './util-small.js';
 import { normalizeCard, makeUniqueNamer, buildIndex, indexEntry, isLegacyGlobal, isPristineGlobal, NON_GLOBAL_KEYS, UNSAFE_KEYS, cleanBooks, cleanRegexList, cleanPresetBody } from './migrate.js';
 import { sanitizePreset, isSensitivePresetField, sensitiveCategories } from './preset-sanitize.js';
 import { normalizeBaseUrl, cleanModels, cleanModelCtx, plain, LIMITS, MAX_ENDPOINTS, isBuiltinId, CLI_TYPES, scrub } from './openai-shared.js';
@@ -105,8 +106,7 @@ export const presetSig = rec => JSON.stringify(rec?.preset);
  * @param {{hasKeys?: boolean, encrypted?: boolean, gzip?: boolean}} [opts]   gzip：明文备份压缩了（.json.gz）
  */
 export function backupFileName(date, { hasKeys = false, encrypted = false, gzip = false } = {}) {
-    const p = n => String(n).padStart(2, '0');
-    const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}`;
+    const stamp = `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-${pad2(date.getHours())}${pad2(date.getMinutes())}`;
     const tag = hasKeys ? '-含APIkey-谨慎传播' : encrypted ? '-已加密' : '';
     // 加密的外面是 JSON 容器（可读的头部 + base64），不叫 .gz；hasKeys 一定是加密的，同理
     const ext = gzip && !hasKeys && !encrypted ? '.json.gz' : '.json';

@@ -7,6 +7,7 @@
 // 额外世界书的开关 / 范围 / 绑定的数据规则在 src/books.js；哪些书参与拼装由 pipeline.js allEntries 决定（isBookActiveFor）。
 
 import { $, h, toast } from './dom.js';
+import { selectBar } from './select-bar.js';   // 批量模式那一排按钮（叶子模块，人设页 / 脚本页共用）
 import { confirmBox, promptBox } from './dialog.js';   // 页内确认框 / 输入框（叶子模块，代替原生 confirm / prompt）
 import { state, ui, save, persist } from './state.js';
 import { allEntries, refreshPreview, cardBookActive } from './pipeline.js';
@@ -250,14 +251,18 @@ function worldToolbar(ro) {
     }
     const n = batchSelected().length;
     // 全选只算额外世界书（卡自带那本没有勾选框，批量不含它）
-    const all = state.books.length > 0 && state.books.every(b => batch.sel.has(b));
     return h('span', { class: 'wbook-toolbar', 'data-fk': 'wbook-toolbar' },
-        h('button', { disabled: !state.books.length, 'data-fk': 'wbook-batch-all', title: '全部勾上；已经全勾时再点就全不选',
-            onclick: () => { batch.sel.clear(); if (!all) for (const b of state.books) batch.sel.add(b); renderWorldTab(); } }, all ? '全不选' : '全选'),
-        h('span', { class: 'dim', 'data-fk': 'wbook-batch-count' }, `已选 ${n} 本`),
-        h('button', { disabled: !n, 'data-fk': 'wbook-batch-export', title: '逐本导出成酒馆的世界书 JSON，一本一个文件', onclick: batchExport }, '导出'),
-        h('button', { class: 'danger', disabled: ro || !n, 'data-fk': 'wbook-batch-delete', onclick: batchDelete }, '删除'),
-        h('button', { class: 'ghost', 'data-fk': 'wbook-batch-cancel', onclick: () => { batch.on = false; batch.sel.clear(); renderWorldTab(); } }, '取消'));
+        ...selectBar({
+            items: state.books, picked: batch.sel, rerender: renderWorldTab, count: n, unit: '本', countFirst: true,
+            delDisabled: ro || !n, onExport: batchExport, onDelete: batchDelete, onCancel: () => { batch.on = false; batch.sel.clear(); renderWorldTab(); },
+            attrs: {
+                all: { 'data-fk': 'wbook-batch-all' },
+                count: { 'data-fk': 'wbook-batch-count' },
+                export: { 'data-fk': 'wbook-batch-export', title: '逐本导出成酒馆的世界书 JSON，一本一个文件' },
+                del: { class: 'danger', 'data-fk': 'wbook-batch-delete' },
+                cancel: { class: 'ghost', 'data-fk': 'wbook-batch-cancel' },
+            },
+        }));
 }
 
 /** 选世界书文件（可多选），交给 importFiles；它自己会查只读 / 恢复中 / 停止保存 */

@@ -7,7 +7,12 @@
    · url() 相对本文件写（同目录的图直接写文件名）。例外：写进变量（自定义属性）里的 url()，Chromium 按"用到这个变量的那条声明所在的表"解析——
      给 style.css 共用规则用的接口变量（--deco-image）写相对页面的 themes/princesse/…，只在本文件里用的变量才相对本文件；
    · 分两节：一、RP 页面（原来在 style.css 的「主题」段）；二、手机（原来在 phone.css 的各段）。两节之间、节内的先后都和原来一样。
+   · 层（2026-12-17，见 style.css 开头和 src/types.js「补记：样式的三层」）：整个文件包在 @layer juttu-theme { } 里——主题层整个压过默认层（style.css、phone.css），
+     不再比优先级；卡 / 全局美化的样式不在层里，整个压过主题。带 !important 的声明一律写在文件末尾「层外」一节。
+     所以这里的宽泛规则（button、input……）会压到默认样式里专门给某处写的样子：碰到时用 :where(:not(那处)) 让开（不加优先级），
+     本文件里常用的一处是手机里被 phone.css 抹成没样子的按钮 #phone button:not(.ph-settings *, .btn, .linkbtn)（下面简称"手机里的素按钮"）。
    ═════════════════════════════════════════════════════════════════ */
+@layer juttu-theme {
 
 /* ═══════════════════════════ 一、RP 页面 ═══════════════════════════ */
 
@@ -177,12 +182,13 @@
 }
 
 /* ── Princesse：标题与字 ── 字体和字距走主题接口（--font-heading / --heading-tracking），规则在「主题」段开头 */
-/* 品牌字大写：写成变量，因为共用的标题规则（优先级更高）也设 text-transform。
-   注意：这里和下面表头的 letter-spacing 一直压不过共用标题规则（那条是 (1,2,1)），实际字距是 --heading-tracking；原样留着，不改现在的样子 */
-:root[data-theme="princesse"] .brand { --heading-transform: uppercase; font-weight: 400; letter-spacing: .24em; }
+/* 品牌字大写：写成变量，因为共用的标题规则也设 text-transform。
+   （这里和下面表头原来各写了 letter-spacing（.24em / .04em），一直压不过共用标题规则（那条是 (1,2,1)），实际字距一直是 --heading-tracking；
+   2026-12-17 分层后主题层会反过来压过共用规则，为了样子不变把这两句从来没生效过的删掉了） */
+:root[data-theme="princesse"] .brand { --heading-transform: uppercase; font-weight: 400; }
 :root[data-theme="princesse"] #tabs button.active { font-weight: 600; }
 :root[data-theme="princesse"] .section-title { font-weight: 600; }
-:root[data-theme="princesse"] table.grid th { font-weight: 400; letter-spacing: .04em; }   /* 表头列窄，字距拉太开会折行 */
+:root[data-theme="princesse"] table.grid th { font-weight: 400; }
 /* 引号里的对白：同色（不加别的彩色）。字体不在这里设：这条选择器比卡的 <style>（`.mes_text q`、`.mes_text *`）更具体，
    设了字体会盖掉卡自己指定的字体；q 本来就继承容器的字体（主题的衬线，或卡给祖先元素设的字体）。 */
 :root[data-theme="princesse"] .mes_text q { color: var(--chat-quote); }   /* 没定义 = 继承（同色）；美化设了引号色时用它（ui/theme-link.js） */
@@ -191,26 +197,38 @@
 /* ── Princesse：按钮 ── */
 /* 次要按钮：共用规则 + 上面的 --control-* 变量已经是"透明底 + 一条底线"；悬停时线加粗（用内阴影，不改盒子尺寸） */
 /* （整行可点的那几种按钮——页签、存档页的卡 / 存档名、折叠条、顶栏卡片名、文字链接——本来就没有线，不加） */
-:root[data-theme="princesse"] button:hover:not(:disabled, .primary, #tabs button, .arch-main, .usage-head, .wbook-toggle, .linkbtn) { box-shadow: inset 0 -1px 0 var(--text); }
-/* .ghost 本来就没边框：给一条更淡的发丝底线，悬停时变黑 */
-:root[data-theme="princesse"] button.ghost { border-bottom-color: var(--line); }
-:root[data-theme="princesse"] button.ghost:hover:not(:disabled) { border-bottom-color: var(--text); }
+/* （2026-12-17 分层后，下面这些泛用的按钮规则会压到默认样式里专门写过样子的按钮上——原来它们靠优先级输掉。凡是原来输掉的地方都用 :where(:not(…)) 让开，
+   样子和分层之前一样：顶栏的手机图标 #top-bar #phone-toggle（phone.css 开头）、手机里的素按钮（phone.css「#phone button」那条把盒子抹掉了）） */
+:root[data-theme="princesse"] button:hover:not(:disabled, .primary, #tabs button, .arch-main, .usage-head, .wbook-toggle, .linkbtn):where(:not(#top-bar #phone-toggle)) { box-shadow: inset 0 -1px 0 var(--text); }
+/* .ghost 本来就没边框：给一条更淡的发丝底线，悬停时变黑（手机里的素按钮没有边框，让开） */
+:root[data-theme="princesse"] button.ghost:where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { border-bottom-color: var(--line); }
+:root[data-theme="princesse"] button.ghost:hover:not(:disabled):where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { border-bottom-color: var(--text); }
 /* 危险操作（公共的 button.danger）：这套主题里不用红色（2026-12-08 用户定：黑色更合气质）——字和别的按钮同色，底线用强线 */
-:root[data-theme="princesse"] button.danger:not(:disabled) { color: var(--text); border-color: var(--pr-strong-line); }
-/* 主按钮：黑底白字，四角切角 */
+:root[data-theme="princesse"] button.danger:not(:disabled):where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { color: var(--text); border-color: var(--pr-strong-line); }
+/* 主按钮：黑底白字，四角切角。底色 / 字色 / 边框色 / 左右内边距让开手机里的素按钮，内边距另让开 phone.css 给两处 .btn 写的内边距 */
 :root[data-theme="princesse"] button.primary {
-  background: var(--accent); color: var(--accent-text); border-color: var(--accent);
-  padding-left: 14px; padding-right: 14px; letter-spacing: .08em;
+  letter-spacing: .08em;
   clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
 }
-:root[data-theme="princesse"] button.primary:hover:not(:disabled) { box-shadow: none; background: color-mix(in srgb, var(--accent) 82%, var(--panel)); }
+:root[data-theme="princesse"] button.primary:where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+:root[data-theme="princesse"] button.primary:where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn), #phone .ph-bk-remind button.btn, #phone .ph-chat-notice button.btn)) { padding-left: 14px; padding-right: 14px; }
+:root[data-theme="princesse"] button.primary:hover:not(:disabled):where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { box-shadow: none; background: color-mix(in srgb, var(--accent) 82%, var(--panel)); }
 /* 禁用：不用整体半透明（字会掉到对比度以下），改成灰字 + 虚线底线；主按钮换成浅灰底 */
 /* （:where(:not(…)) 不加优先级：手机长按菜单里禁用的项照旧让给 phone.css 的 .ph-chat-menu button.ph-chat-menu-item:disabled——
-   两条优先级相同，原来那条排在后面赢；主题文件挪到最后之后得在这里让开，2026-12-16 搬家时加的） */
-:root[data-theme="princesse"] button:disabled:where(:not(.ph-chat-menu .ph-chat-menu-item)) { opacity: 1; color: var(--pr-disabled); }
-:root[data-theme="princesse"] button:disabled:not(.primary, #tabs button, .arch-main, .usage-head, .wbook-toggle, .linkbtn) { border-bottom-style: dashed; border-bottom-color: var(--pr-disabled); }
-:root[data-theme="princesse"] button.primary:disabled { background: var(--pr-disabled-bg); border-color: var(--pr-disabled-bg); }
-:root[data-theme="princesse"] :is(select, input, textarea):disabled { color: var(--pr-disabled); border-bottom-style: dashed; }
+   两条优先级相同，原来那条排在后面赢；主题文件挪到最后之后得在这里让开，2026-12-16 搬家时加的）
+   （2026-12-17 分层后另外让开：不透明度让开 phone.css 里给手机按钮 / 输入区写的 :disabled 不透明度；字色让开默认样式里所有专门给按钮写了字色、
+   原来优先级比这条高的规则——页签、顶栏手机图标、手机里的素按钮和 phone.css 里一个个按名字写了字色的手机按钮、保险箱锁屏底下的两个文字按钮） */
+:root[data-theme="princesse"] button:disabled:where(:not(.ph-chat-menu .ph-chat-menu-item)):where(:not(#phone .ph-chat-compose :disabled, #phone .ph-mo-bar :disabled,
+  #phone button.rd-rename:disabled, #phone button.mu-ibtn:disabled, #phone button.ph-mo-del:disabled, #phone button.ph-mo-publish:disabled, #phone .ph-vault-page-foot > button:disabled)) { opacity: 1; }
+:root[data-theme="princesse"] button:disabled:where(:not(.ph-chat-menu .ph-chat-menu-item)):where(:not(#tabs button, #top-bar #phone-toggle, #phone button:not(.ph-settings *, .btn, .linkbtn),
+  #phone .ph-vault-page-foot > button, #phone .ph-screen button.ph-ro, #phone .ph-me button.ph-me-avatar, #phone .ph-me button.ph-me-row, #phone .ph-me button.ph-me-preset-head,
+  #phone .ph-me button.ph-me-fav-main, #phone .ph-chat-notice button.ph-chat-notice-x,
+  #phone button:is(.ph-menu-row, .ph-chat-head-btn, .ph-chat-tab, .ph-bub-regen, .ph-chat-icobtn, .ph-chat-send, .ph-chat-attach-x, .ph-chat-st-tab, .ph-chat-moreitem,
+    .rd-headbtn, .rd-rename, .rd-toc-close, .rd-toc-item, .rd-selbtn, .mu-tab, .mu-ibtn, .mu-ly-line, .mu-play, .mu-bar-btn,
+    .ph-mo-del, .ph-mo-dots, .ph-mo-more, .ph-mo-compose-add, .ph-mo-compose-x, .ph-cal-row))) { color: var(--pr-disabled); }
+:root[data-theme="princesse"] button:disabled:not(.primary, #tabs button, .arch-main, .usage-head, .wbook-toggle, .linkbtn):where(:not(#top-bar #phone-toggle)) { border-bottom-style: dashed; border-bottom-color: var(--pr-disabled); }
+:root[data-theme="princesse"] button.primary:disabled:where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn))) { background: var(--pr-disabled-bg); border-color: var(--pr-disabled-bg); }
+:root[data-theme="princesse"] :is(select, input, textarea):disabled:where(:not(#phone .ph-chat-input, #phone textarea.ph-mo-compose-text, #phone .ph-cal-input)) { color: var(--pr-disabled); border-bottom-style: dashed; }
 
 /* ── Princesse：输入框、下拉框、文本框 ── */
 /* 单行的：共用规则 + 变量已是"透明底 + 底线"。共用规则没覆盖到的密码框 / 搜索框补上同样的样子 */
@@ -222,15 +240,21 @@
 
 /* ── Princesse：焦点 ── */
 /* 一律用金色。输入类：底线变金（再加一条内阴影成 2px，不改尺寸） */
-:root[data-theme="princesse"] :is(select, input[type="text"], input:not([type]), input[type="number"], input[type="password"], input[type="search"], textarea):focus {
-  outline: none; border-bottom-color: var(--pr-gold); box-shadow: inset 0 -1px 0 var(--pr-gold);
-}
+/* （2026-12-17 分层后让开手机里自己画了聚焦样子的输入框：聊天 / 朋友圈输入框、日历的输入框——原来它们的规则优先级更高） */
+:root[data-theme="princesse"] :is(select, input[type="text"], input:not([type]), input[type="number"], input[type="password"], input[type="search"], textarea):focus { outline: none; }
+:root[data-theme="princesse"] :is(select, input[type="text"], input:not([type]), input[type="number"], input[type="password"], input[type="search"], textarea):focus:where(:not(#phone .ph-chat-input, #phone textarea.ph-mo-compose-text, #phone .ph-cal-input)) { border-bottom-color: var(--pr-gold); }
+:root[data-theme="princesse"] :is(select, input[type="text"], input:not([type]), input[type="number"], input[type="password"], input[type="search"], textarea):focus:where(:not(#phone .ph-chat-input)) { box-shadow: inset 0 -1px 0 var(--pr-gold); }
 /* 按钮：底线变金。outline / 内阴影那两项让给手机长按菜单项自己的聚焦样子（phone.css .ph-chat-menu button.ph-chat-menu-item:focus-visible，
-   同优先级、原来排在后面赢；:where 不加优先级，2026-12-16 搬家时拆的） */
-:root[data-theme="princesse"] button:focus-visible { border-bottom-color: var(--pr-gold); }
-:root[data-theme="princesse"] button:focus-visible:where(:not(.ph-chat-menu .ph-chat-menu-item)) { outline: none; box-shadow: inset 0 -1px 0 var(--pr-gold); }
-/* 主按钮被切角，外侧的 outline 会被裁掉：画在里面（离边 4px，切角 6px 时四角也完整） */
-:root[data-theme="princesse"] button.primary:focus-visible { box-shadow: none; outline: 1px solid var(--pr-gold-on-accent); outline-offset: -4px; }
+   同优先级、原来排在后面赢；:where 不加优先级，2026-12-16 搬家时拆的）
+   （2026-12-17 分层后另外让开：底线让开页签、顶栏手机图标、手机里的素按钮和 phone.css 里给几种手机按钮写了边框的；outline 让开顶栏手机图标和手机里的素按钮
+   各自的聚焦框；内阴影让开顶栏手机图标——这些原来都是那边优先级更高） */
+:root[data-theme="princesse"] button:focus-visible:where(:not(#tabs button, #top-bar #phone-toggle, #phone button:not(.ph-settings *, .btn, .linkbtn), #phone .ph-finger,
+  #phone .ph-me button.ph-me-avatar, #phone button:is(.ph-chat-row, .ph-chat-attach-x, .ph-chat-st-tab, .rd-rename, .ph-mo-del, .ph-mo-dots, .ph-mo-more, .ph-mo-compose-add, .ph-mo-compose-x, .ph-cal-row))) { border-bottom-color: var(--pr-gold); }
+:root[data-theme="princesse"] button:focus-visible:where(:not(.ph-chat-menu .ph-chat-menu-item)):where(:not(#top-bar #phone-toggle:focus-visible, #phone button:not(.ph-settings *, .btn, .linkbtn):focus-visible)) { outline: none; }
+:root[data-theme="princesse"] button:focus-visible:where(:not(.ph-chat-menu .ph-chat-menu-item)):where(:not(#top-bar #phone-toggle)) { box-shadow: inset 0 -1px 0 var(--pr-gold); }
+/* 主按钮被切角，外侧的 outline 会被裁掉：画在里面（离边 4px，切角 6px 时四角也完整）。outline 两项让开手机里的素按钮自己的聚焦框 */
+:root[data-theme="princesse"] button.primary:focus-visible { box-shadow: none; }
+:root[data-theme="princesse"] button.primary:focus-visible:where(:not(#phone button:not(.ph-settings *, .btn, .linkbtn):focus-visible)) { outline: 1px solid var(--pr-gold-on-accent); outline-offset: -4px; }
 /* 页签：底线留给"当前页"那条金线，焦点用一圈细金框 */
 :root[data-theme="princesse"] #tabs button:focus-visible { box-shadow: none; outline: 1px solid var(--pr-gold); outline-offset: -4px; }
 /* 其余能聚焦的（勾选框、折叠条、标题按钮、链接……）：金色一圈，走主题接口 --focus-ring（共用规则在「主题」段开头） */
@@ -250,9 +274,12 @@
 :root[data-theme="princesse"] .mes.mes-hidden { opacity: .74; }   /* 原来 .55：灰字会掉到 3:1 以下 */
 :root[data-theme="princesse"] .mes_text pre { border-color: var(--pr-pre-border); background: var(--pr-pre-bg); }
 /* 左边那条让给带色条的 .card.cmp-same / .cmp-diff（style.css，同优先级、原来排在后面赢；主题文件挪到最后之后在这里让开，2026-12-16） */
-:root[data-theme="princesse"] :where(.card, .pitem, .an-box) { border-top-color: transparent; border-right-color: transparent; border-bottom-color: var(--line); }
-:root[data-theme="princesse"] :where(.card:not(.cmp-same, .cmp-diff), .pitem, .an-box) { border-left-color: transparent; }
-:root[data-theme="princesse"] :is(#tab-persona .persona-item, #tab-memory .mem-box) { border-color: transparent; border-bottom-color: var(--line); }   /* 这两条原规则带 id，:where 压不过 */
+/* （2026-12-17 分层后另外让开：当前卡 / 当前存档 / 当前人设的边框色（style.css「主题」段开头的共用规则）、Me 里表情包库各段的 .card.plain（phone.css）——原来都是那边优先级更高） */
+:root[data-theme="princesse"] :where(.card, .pitem, .an-box):where(:not(.arch-card.current, .arch-chat.current, .ph-me-stk-section.card.plain)) { border-top-color: transparent; border-right-color: transparent; }
+:root[data-theme="princesse"] :where(.card, .pitem, .an-box):where(:not(.ph-me-stk-section.card.plain)) { border-bottom-color: var(--line); }
+:root[data-theme="princesse"] :where(.card:not(.cmp-same, .cmp-diff), .pitem, .an-box):where(:not(.arch-card.current, .arch-chat.current, .ph-me-stk-section.card.plain)) { border-left-color: transparent; }
+:root[data-theme="princesse"] :is(#tab-persona .persona-item, #tab-memory .mem-box):where(:not(#tab-persona .persona-item.active)) { border-top-color: transparent; border-right-color: transparent; border-left-color: transparent; }   /* 这两条原规则带 id，:where 压不过 */
+:root[data-theme="princesse"] :is(#tab-persona .persona-item, #tab-memory .mem-box) { border-bottom-color: var(--line); }
 :root[data-theme="princesse"] .an-box { background: var(--panel); }
 :root[data-theme="princesse"] .ep-models { border-width: var(--border-width) 0; }
 /* 表格：去掉外框，表头底下一条黑线 */
@@ -339,7 +366,7 @@
 :root[data-theme="princesse"] .ph-statusbar { font-weight: 400; letter-spacing: .08em; }
 
 :root[data-theme="princesse"] #phone :is(.ph-tile-plate, .ph-finger) {
-  border: 0; border-radius: 0; background: transparent; box-shadow: none !important; transition: none;
+  border: 0; border-radius: 0; background: transparent; transition: none;   /* box-shadow: none !important 在文件末尾「层外」 */
 }
 :root[data-theme="princesse"] :is(.ph-tile-plate, .ph-finger)::before,
 :root[data-theme="princesse"] :is(.ph-tile-plate, .ph-finger)::after {
@@ -429,7 +456,7 @@
   background: transparent; border-style: solid; border-color: var(--control-line); border-width: 0 0 var(--border-width); border-radius: 0; box-shadow: none;
 }
 :root[data-theme="princesse"] #phone button.rd-rename:hover:not(:disabled) {
-  border-color: var(--text); box-shadow: inset 0 -1px 0 var(--text) !important;
+  border-color: var(--text);   /* 内阴影（!important，要压过 phone.css「#phone button」的 box-shadow: none !important）在文件末尾「层外」 */
 }
 /* 禁用：不半透明，换成禁用色 + 虚线底线 */
 :root[data-theme="princesse"] :is(#phone button.rd-rename, #phone button.ph-mo-publish, #phone button.ph-mo-del, #phone button.mu-ibtn):disabled {
@@ -438,7 +465,7 @@
 /* 「发表」：文字按钮，当前项色 */
 :root[data-theme="princesse"] #phone button.ph-mo-publish:not(:disabled) { color: var(--pr-current); letter-spacing: .1em; }
 /* 底部三栏的当前栏、Me 里被按下的那一档：浅色黑、深色金（金色小字在象牙白上不够 4.5:1） */
-:root[data-theme="princesse"] #phone button.ph-chat-tab.on { color: var(--pr-current); box-shadow: inset 0 2px 0 var(--pr-gold) !important; }
+:root[data-theme="princesse"] #phone button.ph-chat-tab.on { color: var(--pr-current); }   /* 上面那条金线（box-shadow !important）在文件末尾「层外」 */
 /* 圆的东西改方：发送、播放、计数、小 × */
 :root[data-theme="princesse"] :is(#phone button.ph-chat-send, #phone button.mu-play, #phone button.ph-chat-attach-x, #phone button.ph-mo-compose-x, .ph-chat-count, .rd-pct, .mu-art) { border-radius: 0; }   /* 计数、标签、封面、图片的圆角走 --radius-pill / --radius-small，Princesse 本来就几乎是 0，不用单补 */
 :root[data-theme="princesse"] #phone button.mu-play { background: var(--accent); color: var(--accent-text); }
@@ -497,3 +524,12 @@
 :root[data-theme="princesse"] .ph-bub-row.me .ph-fwd { box-shadow: inset 2px 0 0 var(--pr-gold); }
 :root[data-theme="princesse"] .ph-fwd-foot { letter-spacing: .08em; }
 :root[data-theme="princesse"] .ph-fwd-title { font-family: var(--pr-font-heading); font-weight: 400; letter-spacing: .04em; }
+
+}   /* @layer juttu-theme 到此为止 */
+
+/* ═══ 层外：带 !important 的声明 ═══
+   不进层的理由同 style.css 末尾那一节：进了层的 !important 会压过卡 / 全局美化写的一切 !important。留在层外，比较规则和分层之前一样。
+   这三条都是要压过 phone.css「#phone button」的 box-shadow: none !important（同样 !important、优先级更高）。 */
+:root[data-theme="princesse"] #phone :is(.ph-tile-plate, .ph-finger) { box-shadow: none !important; }
+:root[data-theme="princesse"] #phone button.rd-rename:hover:not(:disabled) { box-shadow: inset 0 -1px 0 var(--text) !important; }
+:root[data-theme="princesse"] #phone button.ph-chat-tab.on { box-shadow: inset 0 2px 0 var(--pr-gold) !important; }

@@ -9,6 +9,7 @@
 import { entriesForCard } from './books.js';
 import { isGroupChat, isPrivateChat } from './phone-kind.js';
 import { FORWARD_TOKEN } from './phone-forward.js';
+import { normalizeAnonRound } from './phone-anon.js';   // 群聊匿名（2026-12-17）：group.anon 的规范化（phone-anon.js 是叶子，不 import 这里）
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -55,11 +56,14 @@ export function normalizeGroup(g, cards) {
     if (!isObj(g)) return null;
     const out = {};
     for (const [k, v] of Object.entries(g)) {
-        if (k === 'name' || k === 'noDesc' || k === 'noWi' || k === 'spans' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (k === 'name' || k === 'noDesc' || k === 'noWi' || k === 'spans' || k === 'anon' || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
         out[k] = v;
     }
     const name = cleanGroupName(g.name);
     if (name) out.name = name;
+    // 匿名（2026-12-17，phone-anon.js）：这一轮的对照表，只在匿名开着时有；坏了 = 当没开（不写）
+    const anon = normalizeAnonRound(g.anon);
+    if (anon) out.anon = anon;
     const members = new Set(cards);
     const noDesc = uniqStrs(g.noDesc, GROUP_MAX_MEMBERS * 4).filter(id => members.has(id));
     if (noDesc.length) out.noDesc = noDesc;
@@ -245,7 +249,9 @@ const esc = s => s.replace(/[/\-\\^$*+?.()|[\]{}]/g, '\\$&');
  */
 export function speakerOf(line, members, userName) {
     const s = String(line ?? '').trim();
-    const cands = [...(members ?? []).map(m => ({ id: m.id, label: m.label })), ...(isNonEmptyStr(userName) ? [{ user: true, label: userName }] : [])]
+    // userName 也可以是几个名字的数组（2026-12-17 群聊匿名：用户的真名 + 用户这一轮的代号，模型用哪个替用户说话都丢掉）
+    const users = (Array.isArray(userName) ? userName : [userName]).filter(isNonEmptyStr);
+    const cands = [...(members ?? []).map(m => ({ id: m.id, label: m.label })), ...users.map(label => ({ user: true, label }))]
         .filter(c => isNonEmptyStr(c.label)).sort((a, b) => b.label.length - a.label.length);
     for (const c of cands) {
         // 括号半角全角都认：重名的标签是「阿明（2）」，模型常写成半角的「阿明(2)：」
@@ -345,7 +351,8 @@ export function groupEvents(groups, viewer, { userName, names = new Map(), group
             if (m.role !== 'user' && m.role !== 'assistant') continue;
             if (!inSpans(spans, m.at)) continue;
             const from = m.from || g.cards[0];
-            const who = m.role === 'user' ? (userName || '对方') : from === viewer ? '我' : (names.get(from) || '一位群成员');
+            // 匿名期间的消息（2026-12-17，PhoneMessage.anon）：成员私聊里看到的群消息也只有代号（它自己的话仍是「我」——它知道自己的代号）。没有 anon 的照旧
+            const who = m.role === 'assistant' && from === viewer ? '我' : isNonEmptyStr(m.anon) ? m.anon : m.role === 'user' ? (userName || '对方') : (names.get(from) || '一位群成员');
             // 转发的聊天记录（2026-12-15，PhoneMessage.forward）：content 是空串，事件行里只写占位「[聊天记录]」（不展开：一行一件事，展开的全文只在群自己的请求里）
             const text = m.forward ? FORWARD_TOKEN : Array.from(String(m.content ?? '').replace(/\s+/g, ' ').trim()).slice(0, GROUP_EVENT_TEXT_MAX).join('');
             if (!text) continue;

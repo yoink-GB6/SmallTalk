@@ -7,10 +7,10 @@
 //   - 不分大小写、按字面匹配：用户输入的 . * ( 等符号都当普通字符，不是正则。
 //   - 匹配只在字符串上做，几千楼也只是几千次 indexOf，输入时不会卡。
 
-/** 把用户输入变成"按字面匹配"的正则源码：所有正则特殊字符加反斜杠 */
-export function escapeRegExp(s) {
-    return String(s).replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
-}
+import { escapeRegExp } from './util-small.js';
+
+// 把用户输入变成"按字面匹配"的正则源码：escapeRegExp 收在 util-small.js，这里照旧转出（ui/chat-search.js 和单元测试从这里取）
+export { escapeRegExp };
 
 /** 不分大小写的字面匹配正则（逐词高亮用）。关键词为空返回 null */
 export function makeMatcher(query) {

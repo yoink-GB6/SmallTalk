@@ -157,7 +157,7 @@ export {};
  *                                  旧卡是 TavernHelper_characterScriptVariables；scripts.js cardCharacterVars）。写过就以这里为准，哪怕是空表 {}
  * @property {Record<string, Object>} [scripts]   脚本变量，按脚本 id（getVariables({type:'script'})）。没有某个 id = 用卡里那个脚本的 data（初值）。
  *                                  脚本在「脚本」页被删掉后它的这一项留着不管（不影响任何东西，删卡时整条删）
- * @property {Record<string, string>} [storage]   前端卡 / 脚本的 localStorage「小设置」（第 6 期接上，这一期没人写）；值只能是字符串，总长上限 5 MB（STORAGE_LIMIT）
+ * @property {Record<string, string>} [storage]   前端卡 / 脚本的 localStorage「小设置」（第 6 期接上，这一期没人写）；值只能是字符串，总长上限 20 MB（cardvars.js STORAGE_LIMIT；2026-11-23 从 5 MB 放宽）
  *
  * 为什么不放进卡记录：卡记录里有头像（可能几 MB），脚本可能每条消息都写变量；也不该让「玩着玩着」改变卡的内容签名（backup.js cardSig 不看它）。
  * 读入容错（normalizeCardVars）：不是对象 = 没有；某个字段形状不对 = 那个字段没有；变量值过 vars-ops.js sanitize；storage 的非字符串值丢掉、超长从后面截掉。
@@ -2066,7 +2066,7 @@ export {};
  * 上传（界面，规则在 phone-data.js imagePlan / isAnimatedImage）：动图（GIF、带动画的 WebP）一律原样（缩了就不动了），超过 1 MB 拒收；
  *   静态图长边超过 512 像素的等比缩到 512 存 PNG（留透明），不超过的原样（超过 1 MB 拒收）。一个库最多 500 个。名字默认取文件名去扩展名。
  * 删除：目录项和图片在同一个事务里删。已经发过它的消息照旧在，显示成文字「[表情:名字]」（见 PhoneMessage.sticker）。
- * 单独导出 / 导入（界面在 Chat 应用 →「Me」→「表情包库」）：一个 JSON 文件 {format: 'smalltalk-stickers', version: 1, stickers: [{name, desc?, dataUrl}]}（明文，不含 key）；
+ * 单独导出 / 导入（界面在 Chat 应用 →「Me」→「表情包库」）：一个 JSON 文件 {format: 'smalltalk-stickers', version: 1, stickers: [{name, dataUrl}]}（明文，不含 key；旧文件里的 desc 读入时丢掉）；
  *   导入 = 并集，规则同下面「备份和恢复」的表情。
  */
 
@@ -2204,7 +2204,7 @@ export {};
  *                                         RP 的人设（名字和描述）【一概不读】（2026-11-29 用户定的：手机和 RP 的人设分开；手机里的身份只看 profile 和 intro）
  * @property {PhoneMessage[]} messages     这个会话的全部消息（含刚加的用户气泡）
  * @property {WorldEntry[]} worldEntries   这张卡这次参与扫描的条目 = books.js entriesForCard(卡, 卡 id, state.books)（和 RP 的 allEntries 同一条规则）
- * @property {{id: string, name: string, desc?: string}[]} stickers   表情库（PhoneRecord.rules.sticker 为 false 时调用方传 []）。只把名字发给模型（用户定的）
+ * @property {{id: string, name: string}[]} stickers   表情库（PhoneRecord.rules.sticker 为 false 时调用方传 []）。只把名字发给模型（用户定的）
  * @property {WorldInfoSettings} [wi]      世界书扫描设置（调用方给 effectiveWiSettings(state.wi)，和 RP 共用扫描深度）
  * @property {boolean} [webImage]          角色搜图开着（调用方给 ruleOn(record, 'webImage')，2026-12-05 起开关在 PhoneRecord.rules）：系统提示里「怎么回」之后拼一条固定的规则（phone-web.js WEB_IMAGE_RULE）。不给 = 不拼，请求和以前逐字节一致
  * @property {{url: string, text?: string, pending?: true}[]} [webPages]   发网址：这一批用户气泡里的网址的抓取结果，附在【最后一条用户消息】后面（只这一次请求；phone-web.js pagesBlock）。
@@ -2394,7 +2394,7 @@ export {};
  *   不留孤儿的前提：一张图只被一个气泡引用（发送时新 id；恢复备份时每个引用各给一个新 id，见下）。被表情 / 壁纸 / 头像指着的 id 永远不删（usedImageIds 兜底，正常不会撞）。
  *   图片气泡不能编辑（编辑入口去掉；数据层 editBubble 遇到图片气泡抛错）；能收藏（收藏页里显示「[图片]」）；能删。
  *
- * 发给模型（phone-photo.js freshPhotoIds + phone-prompt.js buildPhonePrompt 的 images 参数）：
+ * 发给模型（phone-queue.js freshUserMessages 判断哪些图还没被回过 + phone-prompt.js buildPhonePrompt 的 images 参数；原来的 phone-photo.js freshPhotoIds 2026-12-07 已删）：
  *   「模型只看一次」：一个图片气泡后面（按 messages 的顺序）【还没有任何 assistant 气泡】= 新发的、模型还没回过 → 这一次请求里它作为真正的图片内容发出去；
  *   后面已经有了 assistant 气泡 = 看过了 → 之后的历史里只是一行「[图片]」文字。这样不重复花看图的钱，提示缓存的前缀也不会因为图而变来变去。
  *   重新生成：拼提示前先把要替换的那批去掉（withoutMessageIds），图片后面又没有 assistant 了 → 重新生成的那次请求照样带图。请求失败 / 回复为空时什么都没写，重试也照样带图。
@@ -2471,7 +2471,7 @@ export {};
 //   备份 / 恢复：webimg 跟着会话走（会话整份进备份）；判重签名（phone-backup.js sessionSig）不看它。旧版本页面读到：它本来就按 content 的文字显示。
 //
 // ■ 发网址（让对方「看」网页）
-//   用户这一批还没被回过的气泡（最后一个 assistant 气泡之后的 user 气泡，phone-web.js freshUserTexts；重新生成时同样算新的）里有 http(s) 网址时：
+//   用户这一批还没被回过的气泡（最后一个 assistant 气泡之后的 user 气泡，phone-queue.js freshUserMessages；重新生成时同样算新的）里有 http(s) 网址时：
 //   发请求之前抓（phone-gen.js phoneReply），最多前 2 个网址（extractUrls；不认内网 / 本机 / 没有点的主机名 / 带用户名密码的），并行，15 秒超时。
 //   抓取走第三方「网页转文字」服务 https://r.jina.ai/<网址>（2026-11-29 curl 实测：匿名可用，HTTP 200，access-control-allow-origin 回显请求的 Origin，返回纯文本
 //   「Title: … / URL Source: … / Markdown Content: …」；匿名限速 20 次 / 分钟）。清理成「标题 + 正文」（cleanPageText），截到 8000 字、截断处写「（后面省略）」。
@@ -2521,7 +2521,7 @@ export {};
 // ■ 约定（聊天里说到「明天 / 之后」要做的事）——【2026-11-30 已废弃，改成了看得见的日历，见下面「Calendar」一节】。
 //   这一小节和下面「数据」里 appointments / autoUsage.appts、检查里「先处理到点的约定（最多 3 个）」的规则都不再用：没有偷偷存、没有最多 3 条、没有每天 6 次、没有 tries / failed / 再试一次。
 //   留着只为看懂旧数据（会话上的 appointments 第一次读日历时迁走）。
-//   - 功能开着（总开关开 + 这个好友的开关开）时，每次平时的请求：系统提示里「怎么回」/ 搜图规则之后拼一段固定的规则（phone-auto.js APPOINT_RULE：每次一样的字、一样的位置，不破坏前缀缓存；不写进聊天预设正文），
+//   - 功能开着（总开关开 + 这个好友的开关开）时，每次平时的请求：系统提示里「怎么回」/ 搜图规则之后拼一段固定的规则（phone-calendar.js APPOINT_RULE：每次一样的字、一样的位置，不破坏前缀缓存；不写进聊天预设正文），
 //     并且最后那条 system 里一定有「现在是……」（即使预设关了 timeHint：角色要靠它算日期）。关着时都不拼，请求和以前逐字节一致。
 //     【2026-12-15 改：预设关了 timeHint（跟随现实时间）= 约定当关着算，规则不拼、「现在是……」也不带；见末尾「补记：跟随现实时间」】
 //   - 标记行：角色在回复末尾单独写一行 [约定:2026-11-30 08:00 叫对方起床]（半角 / 全角冒号都认；日期也认 2026/11/30、2026年11月30日；时间 24 小时制 H:MM）。
@@ -3474,7 +3474,7 @@ export {};
 //   流式事件 {id, event: 'delta', text: 增量}（同一块网络数据里的多个事件合成一条，主页面累加成全文再调 onDelta(textSoFar)）、{id, event: 'usage', usage: NormalizedUsage}。
 //   type 白名单：
 //     status                 → {v, stage: 1, endpoints: 个数, imgProviders: 个数}
-//     stage1-plain-keys-REMOVE-IN-STAGE2 （vault-protocol.js STAGE1_PLAIN_KEYS）【过渡用，第 ② 阶段删除】{endpoints?: Endpoint[]（整表替换）, imgProviders?: 图片搜索接口[]（每次搜图递一条，id 是这次调用专用的「原 id 或 draft」#序号，搜完保险箱就删）} → true
+//     stage1-plain-keys-REMOVE-IN-STAGE2 （第 ① 阶段的过渡口，vault-protocol.js STAGE1_PLAIN_KEYS 已在第 ② 阶段删除，现在的白名单看 vault-protocol.js；下面是当时的形状）{endpoints?: Endpoint[]（整表替换）, imgProviders?: 图片搜索接口[]（每次搜图递一条，id 是这次调用专用的「原 id 或 draft」#序号，搜完保险箱就删）} → true
 //     post                   {body: 同 llm-direct.js post 的第一个参数} → 流式，ok(全文)
 //     abort                  {id: 要中止的请求 id} → true（主页面这边按停止时立刻以 AbortError 结束，不等保险箱回话）
 //     fetchModels            {id: 接口 id} → {models, modelsFetchedAt, modelCtx|null}（写存储由主页面 llm-vault.js 在同一个事务里核对「地址和 key 没变」后做）
@@ -3857,6 +3857,50 @@ export {};
 //   Clippings 原貌（src/ui/clip-look.js）：shadow 里挂 style.css 改写版 → 当前主题文件改写版（用 baseURL = 文件地址建，url() 照样对）→ 收尾那几条，先后同主文档。
 //   打包 / 离线缓存：themes/ 整个目录在 scripts/pack-common.mjs PAGE_DIRS 里，.css 一起进网页版、压缩包和 sw.js 的清单；离线切主题照样能取到。
 
+// ═══ 补记：样式的三层（2026-12-17；style.css 开头的层序声明、各样式文件首尾的 @layer 包裹、各文件末尾「层外」一节）═══
+//   规矩：默认 < 主题 < 卡 / 全局美化。由 CSS 层（cascade layers）保证，不靠选择器优先级：
+//     · 默认 = style.css、phone.css：整个文件包在 @layer juttu-base { … } 里（文件首尾各一行，中间不缩进）。
+//     · 主题 = themes/<id>/theme.css：整个文件包在 @layer juttu-theme { … } 里。<link> 本身没法指定层，所以写在文件里；以后「导入主题」由导入程序检查 / 替它包上。
+//     · 卡 / 全局美化 = #custom-style、消息里的 <style>（render.js 作用域化后，原样不进层；卡自己写的 @layer 原样保留）、放行的卡脚本往页面里加的 <style>
+//       （说明书卡星星的 #stx-sky 等）：不进层。
+//     层序写在 style.css 第一条：@layer juttu-base, juttu-theme;（层的先后按名字第一次出现的顺序；style.css 是页面上第一张表，所以由它定。
+//     放在 style.css 里而不是 index.html 的一段 <style> 里，是因为 Clippings 原貌只抄 style.css 进 Shadow DOM，这样 shadow 里也有同样的层序）。
+//   为什么这样就对了（层的规则，普通声明）：不同层之间不比优先级、不比先后，排在后面的层整个压过前面的层；不在任何层里的声明压过所有层；同一层里照旧先比优先级再比先后。
+//     所以主题里一条 (0,1,0) 的规则也压得过 phone.css 里 #phone button… 这种 (1,1,1) 的；卡写一句 button { color } 也压得过主题里 :not(#gm-x) 抬过的规则。
+//   !important 是反过来的：层里的 !important 压过层外的 !important，而且越靠前的层越强（juttu-base 的 !important 会压过 juttu-theme 的、两者都压过卡的）。
+//     为了不让"全局美化压得住的东西"因为分层变少，带 !important 的声明一律【不进层】：写在各文件末尾「层外」一节（和普通声明混在一条规则里的拆成两条，原处留一句注释）。
+//     这样 !important 之间（我们的、主题的、卡的）照旧先比优先级、再比先后（文件顺序 style.css → phone.css → 主题文件 → 卡），和分层之前一模一样；!important 照旧压过一切普通声明。
+//     唯一故意留在层里的 !important：style.css「聊天里的字一律能选」（@layer smalltalk-text-select，现在嵌在 juttu-base 里，全名 juttu-base.smalltalk-text-select）——
+//     它就是要借"层里的 !important 更强"压过卡的禁选，卡写在层外的、写在卡自己 @layer 里的 !important 都压得过（卡的层排在 juttu-base 后面）。
+//     前端卡 iframe 里同一条由 frame-stub.js 用 adoptedStyleSheets 加，那份文档里只有它一个层，不受影响。
+//   两处故意写进主题层的默认规则（phone.css 里用 } @layer juttu-theme { … } @layer juttu-base { 开个口子）：壁纸（用户自己选的锁屏 / 桌面图要盖住主题画的壁纸）、
+//     成组气泡相接处的小圆角（:root:root 那四条）。它们原来就是靠优先级压过主题的；放进 juttu-theme 后和主题规则之间照旧比优先级（phone.css 排在主题文件前面），
+//     默认层里没有比它们更具体的普通声明，所以哪边都和分层之前一样。
+//   进层带来的、有意的变化（这就是要的"全局美化 > 主题 > 默认"）：
+//     · 卡 / 全局美化的普通声明现在压过我们所有的普通声明，不管优先级（以前卡写 button { } 压不过 #phone button…、压不过主题里抬过优先级的规则）。
+//       消息里的 <style> 作用域是 .mes_text 里面，所以这条只影响楼层内容；#custom-style 和放行的卡脚本是整页的。
+//     · 卡自己写的 @layer（Tailwind 之类）以前排在我们所有样式之下，现在它的层排在 juttu-base、juttu-theme 之后，同样压过我们（普通声明）。
+//     · !important 不变（见上）。
+//   分层时为了"样子一个像素不变"做的处理（2026-12-17；清单在 D:\tmp\st-theme-shots\layer-step\ 的报告文件里）：
+//     · 原来"默认规则更具体、所以默认赢"的地方，进层后会翻成主题赢。逐条用 :where(:not(那条默认规则的选择器)) 让开（只让开那几个属性，其余属性拆出来照旧），
+//       让开是精确的：被让开的元素上，那条默认规则本来就压着这条主题规则。主要是三类：手机里被 phone.css 抹成没样子的按钮 #phone button:not(.ph-settings *, .btn, .linkbtn)、
+//       顶栏手机图标 #top-bar #phone-toggle、几处手机里自己画了聚焦 / 禁用样子的输入框和按钮。
+//     · 原来从没生效过的主题声明（主题里写了、但一直被 style.css「主题」段开头的共用规则压着的 .brand / 表头字距、表头大小写）直接删掉——不删会反过来生效。
+//   以后写样式时：
+//     · 默认样式写进 style.css / phone.css 的层块里，主题样式写进主题文件的层块里；不用再为"压过默认"抬优先级（:not(#x)、:root:root、重复类名都不需要了）。
+//     · 主题规则会压过默认规则——哪怕默认那条更具体。主题里宽泛的规则（button、input、:focus-visible、.card……）碰到默认里专门给某处写的样子时，
+//       要么写窄，要么用 :where(:not(那处)) 让开（不加优先级）。
+//     · 真要 !important 的，写在文件末尾「层外」一节，不写在层块里。
+//     · 想让一条默认规则压过主题（像用户自己选的壁纸），放进 juttu-theme（和主题比优先级），不要用 !important。
+//     · @keyframes / @property 放在层里没关系（名字照旧是全局的，同名时排在后面的层赢）；主题仍用自己的前缀，别和别人重名。
+//   谁读这些表、要跟着认层的：
+//     · src/ui/clip-look.js：把 style.css、主题文件逐条改写后挂进 Shadow DOM，@layer 块（CSSLayerBlockRule）和层序声明（CSSLayerStatementRule）原样带上；
+//       它自己的两段（开头的 .lk-root { all: initial }、收尾那几条）也写进 juttu-base，所以 shadow 里是同样的三层、同样的先后。
+//     · render.js 给消息里的 <style> 加作用域：产物不进层（卡自己写了 @layer 的原样保留）。
+//     · page-guard.js / theme.js / topbar-tint.js / theme-link.js 只认节点、换 <link>、读计算样式，不看层，不用改。打包（scripts/pack-*.mjs、bundle-web.mjs）不处理 CSS，原样复制。
+//     · 测试 browser-tests/layer-ui.mjs（结构 + 正面测：主题压默认、卡压主题、!important 的几种组合、聊天文字可选）。
+//   主题文件的格式因此多两条：整个文件包在 @layer juttu-theme { } 里；!important 写在层外。
+
 // ═══ 补记：卡设页可写的字段（2026-12-16；界面 ui/tab-cardinfo.js，纯逻辑 src/card-writer.js cardMetaOf / applyCardMeta / depthPromptOf / applyDepthPrompt）═══
 //   右侧面板「卡设」页是当前卡的编辑处：点「编辑」→ 输入框 →「保存」才写（不是边打字边存）。写的都是卡内容（Card + card.raw），
 //   跟着卡记录进存储 / 备份 / 导出，【不是新的数据类、没有新存储键】（data-inventory.js 不用登记）。
@@ -3873,3 +3917,35 @@ export {};
 //   值和现在一样就不写（不往 raw 里添原来没有的键）；清空 = 写空串 / 空数组（键留着，同写卡页 / 拼装页清空字段的做法）。名字不能为空。
 //   导出（card-export.js exportCardJson 以 raw 为底）自然带着这些改动；前端卡 / 脚本读 raw（getCharData）也看得到。
 //   已知没管：V1 卡（raw 没有 data）只改深度 / 角色、没改正文时，导出不带（V1 没地方放、导出时只有改了正文才升级成 V2）；raw 不是对象的卡 creator / 版本 / 标签存不下。
+
+// ═══ 补记：群聊匿名（2026-12-17；纯逻辑 src/phone-anon.js，写入 ui/phone/phone-store.js startAnon / endAnon / updateSession 里的 stampAnon，
+//     拼提示 phone-prompt.js + ui/phone/phone-gen.js，界面 chat-room.js「群聊匿名」一节，样式 phone.css「代号头像」「揭晓卡片」；只在群里）═══
+//   玩法（用户定的）：群聊「+」面板一格「匿名」（data-fk chat-anon，只在群里出现，开着时字换成「结束匿名」，data-on="1"）。
+//     开启：给群里每个人【包括用户】随机抽一个代号（词 + emoji，词表 phone-anon.js ANON_WORDS，60 个），每次开启重新抽，同一轮不重复、避开成员的名字；
+//       落一条通知条「匿名已开启」；不发请求。卡删了的群（只能看）没有这一格。
+//     结束：页内弹框 chat-anon-end（anon-end-reveal 揭晓 / anon-end-hide 不揭晓 / anon-end-cancel 取消）→ 揭晓 = 一张谁是谁的卡片（anon-reveal / anon-reveal-item），
+//       不揭晓 = 一条「匿名已结束」；然后删掉会话上的对照表。
+//   存储（都是可选字段，默认不写，跟着会话进备份 / 镜像；恢复时卡 id 用 maps.cards 换算，phone-backup.js mapGroup / 消息那段）：
+//     PhoneSession.group.anon? = {at: 开启时刻（毫秒）, map: {'me' | 卡 id: 代号}}：只在匿名开着时存在。读入清洗 phone-anon.js normalizeAnonRound（phone-group.js normalizeGroup 调）：
+//       坏了 = 当没开；代号过 cleanAnonCode（1–12 个字，压成一行），同一个代号只留第一个，最多 37 项。成员走了也留着它的项（被拉回来用回同一个代号、揭晓时也列它）。
+//     PhoneMessage.anon?: string（user / assistant）= 发的时候说话人的代号。
+//     PhoneMessage.anonNames?: {'me' | 卡 id: 代号}（system + pat，拍一拍通知）= 两端当时的代号；这条的 content 也写成代号拼的（列表预览用它）。
+//     PhoneMessage.anonEvent?: 'on' | 'off'（system）= 匿名开启 / 结束那两条；'off' 的可另带 anonReveal?: {code, name, me?: true}[]（揭晓那一刻的名字快照，用户那项 me: true）。
+//     PhoneQuote.anon?: string = 被引用那条的代号快照（引用条上的名字显示它）。favoriteItems 的项多一个 anon。
+//     读入清洗都在 phone-data.js normalizeMessages：形状不对 = 丢掉这个字段、消息本身留着。
+//   盖代号：phone-store.js updateSession 每次写会话前调 stampAnon(改之前, 改之后)：这个群开着匿名时，① 现在的成员里还没代号的（匿名期间进群的）补抽一个没用过的；
+//     ② 这一次新写进来的消息（改之前没有的 id）盖上代号（user → map.me，assistant → map[from]，拍一拍 → 两端）。所有写会话的路都经过 updateSession，所以发消息、回复、
+//     重新生成、自动请求、拍一拍、转发进来的、加人，一处不漏。没开匿名 = 原对象，存储形状不变。已经有代号的不动；匿名结束后再写进来的照旧没有代号。
+//   显示（chat-room.js / chat-find.js / me-favorites.js / 顶部通知）：消息上有 anon = 名字和头像只用代号（自己的也是，气泡仍在右边）；没有 = 照旧。
+//     代号头像 = chat-ui.js anonAvatarEl：由代号算出的底色（anonColor，--anon-bg）+ 居中 emoji，词表里没有 emoji 的画首字；圆角走 .ph-chat-av 那一处统一规则。
+//     生成中的气泡按会话上的对照表画代号头像。转账 / 外卖详情、拍一拍通知条、引用条、转发快照里的名字处一律写代号。不禁用转账 / 外卖 / 拍一拍。
+//     群成员页、群设定、通知条里的入群 / 出群仍是真名（那是用户自己的操作）。
+//   发给模型（仍是一次请求演全群）：
+//     · 匿名规则 anonRule（phone-anon.js）：只在这个群开着匿名时由 phone-gen.js phonePromptFor 放进 args.anonRule，buildPhonePrompt 拼在固定规则最后（quoteRule 之后）；平时 / 自动请求一致。
+//       内容：这一轮的代号（现在的成员 + 用户；匿名期间走了的人不列）、「你扮演的成员各自的代号：真名 = 代号」、用户的代号只说「群里没有人知道是谁」、不许自报 / 点破、每行用代号开头、标记里的名字也用代号。
+//     · 历史：有 anon 的消息写成「代号：内容」（用户的也标代号——平时用户的行不标名字）；匿名期间的拍一拍两端写代号；开启 / 结束那两条变成「[群通知] 匿名开始了…」「[群通知] 匿名结束了（，揭晓身份：…）」，
+//       揭晓里用户那项用提示里「我」的名字。成员私聊里并进来的群消息（phone-group.js groupEvents）同样只写代号（它自己的仍是「我」）。
+//     · 回复：splitReply 的 members 前面多现成员的代号（和「emoji + 代号」）；userName 传 [真名, 用户代号…]，模型替用户说的行丢掉；[踢出:…] 这类标记里写代号也认（idOf 多代号 → 卡 id）。认不出的行照旧归当前说话人。
+//     · 没开过匿名的会话：请求和改动前逐字节一样（anonRule 不给、消息上没有 anon、没有 anonEvent 行）。
+//   已知没管：请求发出时开着匿名、回复写回时已经结束（或反过来）的那一批，按写回那一刻算（没盖 / 盖了代号）；匿名期间的入群 / 出群通知条仍写真名；
+//     模型偶尔写真名开头时按真名认（照样归到那个成员，显示仍是代号）。

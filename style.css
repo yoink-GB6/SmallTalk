@@ -1,3 +1,13 @@
+/* ═══ 样式的三层（2026-12-17；详细规矩见 src/types.js「补记：样式的三层」）═══
+   默认（本文件、phone.css）< 主题（themes/<id>/theme.css）< 卡 / 全局美化写的样式（#custom-style、消息里的 <style>、放行的卡脚本加的 <style>）。
+   靠 CSS 层（@layer）保证，不靠选择器优先级：不同层之间不比优先级，排在后面的层整个压过前面的层；不在任何层里的普通声明压过所有层。
+   所以本文件和 phone.css 整个包在 @layer juttu-base { … } 里，主题文件包在 @layer juttu-theme { … } 里，卡的样式不进层。
+   下面这一行先把两层的先后定死（层的先后按名字第一次出现的顺序，本文件是页面上第一张表；Clippings 原貌把本文件抄进 Shadow DOM 时也带着它）。
+   !important 是反过来的（层里的 !important 压过层外的，越靠前的层越强），所以带 !important 的声明一律不进层，写在文件末尾「层外」一节：
+   这样它们之间、它们和卡的 !important 之间照旧先比优先级、再比先后，和分层之前一样。唯一故意放在层里的是「聊天里的字一律能选」那条（见那里的注释）。 */
+@layer juttu-base, juttu-theme;
+@layer juttu-base {
+
 /* 启动遮盖（index.html 的内联脚本打属性，phone.js openPhoneAtBoot 去掉）：手机自动打开之前不让人先看到没有手机的 RP 界面。
    用 body::before 铺一层页面底色（各主题的 --bg 自己会变）；pointer-events 不拦，就算兜底超时前被点到也不会卡死 */
 html[data-boot-cover] body::before { content: ""; position: fixed; inset: 0; z-index: 2147483000; background: var(--bg); pointer-events: none; }
@@ -379,8 +389,8 @@ textarea { width: 100%; resize: vertical; }
   display: flex; align-items: center; gap: 10px;
   padding: 8px 14px; background: var(--topbar-bg, var(--bg-page)); border-bottom: var(--border-width) solid var(--line);
 }
-#top-bar[data-topbar-tone="light"] { --text: #000000; --dim: #2a2a2a; --accent: #000000; --warn: #000000; --line: rgb(0 0 0 / .35); color: var(--text) !important; }
-#top-bar[data-topbar-tone="dark"] { --text: #ffffff; --dim: #f0eef8; --accent: #ffffff; --warn: #ffffff; --line: rgb(255 255 255 / .45); color: var(--text) !important; }
+#top-bar[data-topbar-tone="light"] { --text: #000000; --dim: #2a2a2a; --accent: #000000; --warn: #000000; --line: rgb(0 0 0 / .35); }   /* color 的 !important 在文件末尾「层外」 */
+#top-bar[data-topbar-tone="dark"] { --text: #ffffff; --dim: #f0eef8; --accent: #ffffff; --warn: #ffffff; --line: rgb(255 255 255 / .45); }
 .brand { font-weight: 700; letter-spacing: .02em; }
 label.inline { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); }
 .health { color: var(--dim); }
@@ -1177,6 +1187,8 @@ details[open] > .scr-head::before { content: '▾'; }
 /* 聊天里的字一律能选（2026-12-14，用户定的：「明明只是文字」）：卡自带的 <style> 写了 user-select: none 也照样能选、能划线。
    只有可点的东西（按钮、链接、summary、表单控件、label、role=button、带 onclick / tabindex 的、可拖动的）和它们里面的字尊重卡的设置；
    图片 / 媒体不动（长按图片照旧）。放在 @layer 里加 !important：层里的 !important 压过所有不在层里的 !important，不管卡的选择器多具体。
+   （2026-12-17 起整个文件包在 juttu-base 里，这一层成了 juttu-base 的子层，名字是 juttu-base.smalltalk-text-select；效果不变：
+   它是我们唯一放在层里的 !important，卡自己写的 @layer 排在 juttu-base 后面，层里的 !important 越靠前越强，所以照样压得过卡在自己层里写的禁选）
    前端卡 iframe 里面同一条规则由桩用 adoptedStyleSheets 加（frame-stub.js hlSelectSheet），两边改一边要改另一边 */
 @layer smalltalk-text-select {
   .mes_text, .mes_text :not(:is(a, button, summary, input, textarea, select, option, label, img, video, audio, canvas, svg, [role="button"], [onclick], [tabindex], [draggable="true"]), :is(a, button, summary, input, textarea, select, option, label, [role="button"], [onclick], [tabindex], [draggable="true"]) *) {
@@ -1233,10 +1245,8 @@ details[open] > .scr-head::before { content: '▾'; }
 .clip-look[aria-busy="true"] { min-height: 2.5em; }
 /* 窗口取到了底色（clip-look.js：data-bg = floor 本楼卡的层 / chat 聊天区的底）时，窗口本身就是这一楼的"面"：
    主题给楼层画的气泡底 / 边框 / 阴影 / 内边距（.mes 等，各主题规则优先级不一，所以用 !important）不再盖在上面，取来的颜色铺满，文字直接落在它上面。
-   卡的 <style> 只能作用在 .mes_text 里面的元素上（前缀要求是后代），碰不到这三层本身，所以这里不会压掉卡的样子。data-bg = default 时保持聊天区的样子 */
-.clip-look:is([data-bg="floor"], [data-bg="chat"]) :is(.mes, .mes_block, .mes_text) { background: transparent !important; }
-.clip-look:is([data-bg="floor"], [data-bg="chat"]) .mes { padding: 0 !important; border: 0 !important; box-shadow: none !important; outline: 0 !important; }
-.clip-look .mes, .clip-look .mes * { pointer-events: none !important; }
+   卡的 <style> 只能作用在 .mes_text 里面的元素上（前缀要求是后代），碰不到这三层本身，所以这里不会压掉卡的样子。data-bg = default 时保持聊天区的样子
+   （这三条全是 !important，2026-12-17 起挪到文件末尾「层外」一节） */
 .clip-look-frontend { padding: 6px 8px; margin: 4px 0; background: var(--panel-2); color: var(--dim); border-radius: var(--radius-control); font-size: var(--font-size-xs); }
 .clip-look-frontend-hl { margin-top: 4px; color: var(--text); font-size: var(--font-size-sm); white-space: pre-wrap; }   /* 划线落在前端卡里：占位下面那行被划的字（clip-look.js frontendLine） */
 ::highlight(st-hl-look) { text-decoration: underline solid var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
@@ -1337,3 +1347,17 @@ details[open] > .scr-head::before { content: '▾'; }
 .su-lb-val { fill: var(--text); opacity: .8; }
 .su-total { text-align: center; font-weight: 600; margin-top: 6px; }
 .su-browser { margin-top: 6px; font-size: var(--font-size-sm); text-align: center; }
+
+}   /* @layer juttu-base 到此为止 */
+
+/* ═══ 层外：带 !important 的声明（2026-12-17）═══
+   为什么不放进上面的层：层里的 !important 会压过所有层外的 !important（卡 / 全局美化写的 !important 都在层外），而且越靠前的层越强——
+   放进去的话，这几条会突然压过卡原来压得过它们的 !important。留在层外，它们和别处 !important 的比较就和分层之前一模一样（先比优先级、再比先后）。
+   每条都是从上面原处挪过来的（混着普通声明的规则拆成了两条，原处留了注释），顺序和原来在文件里的先后一样。 */
+/* 顶栏（见上面「顶栏」）：字色压过直通模式颜色联动内联写的 color */
+#top-bar[data-topbar-tone="light"] { color: var(--text) !important; }
+#top-bar[data-topbar-tone="dark"] { color: var(--text) !important; }
+/* 摘抄的「原貌」（见上面「摘抄的原貌」）：取到底色时不画主题给楼层的气泡底 / 边框 / 阴影 / 内边距；整楼不接指针 */
+.clip-look:is([data-bg="floor"], [data-bg="chat"]) :is(.mes, .mes_block, .mes_text) { background: transparent !important; }
+.clip-look:is([data-bg="floor"], [data-bg="chat"]) .mes { padding: 0 !important; border: 0 !important; box-shadow: none !important; outline: 0 !important; }
+.clip-look .mes, .clip-look .mes * { pointer-events: none !important; }

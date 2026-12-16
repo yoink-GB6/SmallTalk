@@ -9,6 +9,7 @@
 // 为什么没用酒馆格式（.png 卡 / .jsonl 聊天）当恢复依据：酒馆的 .jsonl 装不下划线（serializeChatFile 不写）、卡记录里的开关 / 停在哪个存档也没处放，
 // 拿它恢复会丢东西、还会让判重认不出同一个存档（多出重复的）。要给酒馆用，手机 Settings 里「导出成酒馆目录 zip」照旧能用。
 
+import { pad2 } from './util-small.js';
 import { globalForBackup } from './backup.js';
 import { sanitizePreset, isSensitivePresetField } from './preset-sanitize.js';
 import { safeFileName } from './card-export.js';
@@ -473,8 +474,7 @@ export const keysObjectHasKeys = o => [...(o.endpoints ?? []), ...(o.imgSearch ?
 /** 「已删除」里的路径：已删除/<本地日期 YYYY-MM-DD>/<原路径> */
 export function trashPath(path, now) {
     const d = new Date(now);
-    const p = n => String(n).padStart(2, '0');
-    return `${TRASH_DIR}/${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}/${path}`;
+    return `${TRASH_DIR}/${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}/${path}`;
 }
 
 /** 每日整包该不该写：开着、距上次 ≥ 一天（从没写过 = 该写）、这期间有过改动 */

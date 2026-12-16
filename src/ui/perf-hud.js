@@ -16,6 +16,7 @@
 
 import { state } from './state.js';
 import { isFrameSized } from '../render.js';
+import { pad2 } from '../util-small.js';
 
 export const PERF_HUD_KEY = 'smalltalk.perfHud';
 export const PERF_HUD_LAST_KEY = 'smalltalk.perfHudLast';
@@ -80,7 +81,7 @@ function start() {
         const s = JSON.parse(localStorage.getItem(PERF_HUD_LAST_KEY) || 'null');
         if (s && typeof s === 'object' && Number.isFinite(s.at)) {
             const t = new Date(s.at);
-            const hm = `${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+            const hm = `${pad2(t.getMonth() + 1)}-${pad2(t.getDate())} ${pad2(t.getHours())}:${pad2(t.getMinutes())}`;
             lastLine = `上次离开时（${hm}）：${lineOf({ floors: +s.floors || 0, frames: +s.frames || 0, sized: +s.sized || 0, heapMB: s.heapMB, longMs: s.longMs })}`;
         }
     } catch { /* 坏数据：不显示这一行 */ }

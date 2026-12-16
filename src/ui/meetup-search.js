@@ -8,9 +8,11 @@
 // 只是把名字不匹配的 .arch-card 藏起来（display:none）；展开 / 收起状态、选择模式的勾选都留在原来的集合里，一点没动。
 // 搜索按钮在列表上面那一排按钮的最后一个（tab-archive.js 用 searchButton() 画），点击用文档级的代理接。
 //
-// 本模块是叶子（只导入 dom.js 和 phone.js），不会和 tab-archive.js 绕圈；tab-archive 在顶层调 bindMeetupSearch 把「重画」交进来。
+// 搜索栏本身（输入框 + 取消 + 没有找到）由 find-bar.js 画，人设页共用。
+// 本模块是叶子（只导入 dom.js、find-bar.js 和 phone.js），不会和 tab-archive.js 绕圈；tab-archive 在顶层调 bindMeetupSearch 把「重画」交进来。
 
 import { h } from './dom.js';
+import { buildFindBar, normQuery } from './find-bar.js';
 import { onAppLayers, onPhoneShown, phoneNavChanged } from './phone/phone.js';
 
 let open = false;            // 搜索栏开着
@@ -20,17 +22,14 @@ let bar = null, input = null, none = null;
 /** tab-archive.js 顶层调一次：redraw = 重画这一页（开 / 关搜索栏时用）；writer = 现在是不是写卡页占着这一页 */
 export function bindMeetupSearch(h2) { hooks = { ...hooks, ...h2 }; }
 
-const norm = s => String(s ?? '').trim().toLowerCase();
+const norm = normQuery;
 /** 名字是否匹配关键词（不分大小写的子串；前后空白忽略；空 = 全匹配） */
 export const nameMatches = (name, keyword) => { const k = norm(keyword); return k === '' || norm(name).includes(k); };
 
 function build() {
     if (bar) return;
-    input = h('input', { type: 'search', class: 'ph-me-input ph-find-input', 'data-fk': 'meetup-search-input', placeholder: '搜索角色', 'aria-label': '按名字搜索角色卡',
-        autocomplete: 'off', enterkeyhint: 'search', oninput: () => applyMeetupFilter() });
-    const close = h('button', { type: 'button', class: 'btn ph-find-clear', 'data-fk': 'meetup-search-close', 'aria-label': '关闭搜索', onclick: () => closeMeetupSearch() }, '取消');
-    bar = h('div', { class: 'ph-find-bar', 'data-fk': 'meetup-search-bar' }, input, close);
-    none = h('p', { class: 'dim', 'data-fk': 'meetup-search-none', hidden: true, style: 'text-align:center;margin:12px 0' }, '没有找到');
+    ({ bar, input, none } = buildFindBar({ fk: 'meetup-search', placeholder: '搜索角色', inputLabel: '按名字搜索角色卡',
+        onInput: () => applyMeetupFilter(), onClose: () => closeMeetupSearch() }));
 }
 
 /** 列表上面那一排按钮里的「搜索」（导入、选择、写卡、搜索）：点击由文件末尾的文档级代理接，这里只画；每次重画都重新画一个 */
@@ -86,8 +85,6 @@ export function closeMeetupSearch() {
     applyMeetupFilter();
     phoneNavChanged();
 }
-
-export const meetupSearchOpen = () => open;
 
 // 「搜索」按钮（上面 searchButton 画的，在列表上面那一排最后一个，data-fk="meetup-search"）：点一下开，再点一下关
 document.addEventListener('click', e => {

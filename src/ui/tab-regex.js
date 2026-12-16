@@ -20,6 +20,7 @@
 import { $, h, toast, uid, download, debounce } from './dom.js';
 import { confirmBox, askChoice } from './dialog.js';   // 页内确认框（叶子模块，代替原生 confirm）
 import { state, ui, save, persist, card, preset, STOPPED_TEXT } from './state.js';
+import { pad2 } from '../util-small.js';
 import { allScripts, macroContext } from './pipeline.js';
 import { renderAll } from './shell.js';
 import { keepView } from './keep-view.js';
@@ -170,7 +171,7 @@ function exportGlobalGroup() {
     const list = state.globalRegex ?? [];
     if (!list.length) return;
     const d = new Date();
-    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
     download(`Juttu-全局正则-${stamp}.json`, JSON.stringify(list.map(s => JSON.parse(serializeRegexScript(s))), null, 4));
 }
 
