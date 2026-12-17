@@ -1673,3 +1673,13 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 :is(.ph-guess-thumb, .ph-guess-custom, .ph-guess-line, .ph-guess-pic)[hidden] { display: none; }
 }
 /* ═══ Sphinx 段结束 ═══ */
+
+/* ═══ 最后一批回复的翻页器（2026-12-17，chat-room.js 的 ↻ 那一行）═══
+   「↻  ‹ n / m ›」：箭头就是 ↻ 那个小圆按钮（.ph-bub-regen，样子和主题装扮都沿用），这里只排成一行、给计数一点字号和颜色 */
+@layer juttu-base {
+.ph-bub-regen-row:has(.ph-bub-swipes) { display: flex; align-items: center; gap: 2px; }
+.ph-bub-swipes { display: inline-flex; align-items: center; gap: 0; }
+.ph-bub-swipes .ph-bub-regen { font-size: 18px; line-height: 1; }
+.ph-bub-swipe-count { min-width: 3.2em; text-align: center; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+}
+/* ═══ 翻页器段结束 ═══ */

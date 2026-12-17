@@ -38,7 +38,7 @@ import { restoreActive } from '../backup.js';   // 循环依赖：只在函数�
 import {
     normalizePhoneRecord, normalizeSession, normalizeImage, normalizeChatPreset, normalizeWallpaper, normalizeProfile, newSession, sessionIndexEntry, buildPhoneIndex,
     phoneIndexValid, sortIndex, sessionCardsMissing, makeBubbles, appendMessages, editMessage, deleteMessages, truncateFrom, clearMessages,
-    replaceBatch, toggleFavorite, editFavorites, favoriteItems, markRead, addSticker, addStickerLinks, renameSticker, setStickersFolder, removeStickers, usedImageIds,
+    replaceBatch, lastBatch, toggleFavorite, editFavorites, favoriteItems, markRead, addSticker, addStickerLinks, renameSticker, setStickersFolder, removeStickers, usedImageIds,
     cardsWithSession as cardsWithSessionIn, cleanIntro, cleanMyName, newGroupSession, cleanProfileName, cleanSignature,
     DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, WALLPAPER_SLOTS, builtinPreset, stickerPart,
 } from '../../phone-data.js';
@@ -180,6 +180,7 @@ async function repairGroupFlags(idx) {
 
 /** 恢复备份写完之后：缓存全部作废、从存储重读，通知界面 */
 export async function reloadPhoneFromStore() {
+    dropAllAlts();   // 翻页候选只在内存：恢复备份后全清（恢复中写入被挡，候选里的图来不及删的留成孤儿）
     loading = null;
     phoneMem.loaded = false;
     phoneMem.record = null;
@@ -292,15 +293,15 @@ function indexWith(idx, id, entry) {
  * @param {{newImages?: Object[], calendar?: (rec: Object|null, next: Object) => Object|null}} [o]
  * @returns {Promise<Object|null>} 写完之后的会话（没写就是读到的那份；会话不在了 = null）
  */
-async function updateSession(id, mutate, { newImages = [], calendar = null } = {}) {
+async function updateSession(id, mutate, { newImages = [], calendar = null, alts = null } = {}) {
     guard();
     await ensurePhoneLoaded();
-    let result = null, index = null, dropped = [], calNext;
+    let result = null, index = null, dropped = [], calNext, before = null;
     const wrote = await patchPhone([sessionKey(id), PHONE_INDEX_KEY, ...(calendar ? [CAL_KEY] : [])], ([raw, idx, calRaw]) => {
-        result = null; index = null; dropped = []; calNext = undefined;
+        result = null; index = null; dropped = []; calNext = undefined; before = null;
         const s = raw && raw.id === id ? normalizeSession(raw) : null;
         if (!s) return [];
-        result = s;
+        result = s; before = s;
         const next0 = mutate(s);
         if (!next0 || next0 === s) return [];
         // 群聊匿名（2026-12-17，phone-anon.js stampAnon）：这个群开着匿名时，这一次新写进来的消息盖上代号、匿名期间新进群的人补抽代号。
@@ -309,7 +310,10 @@ async function updateSession(id, mutate, { newImages = [], calendar = null } = {
         const next = guessGate(stampAnon(s, next0));
         result = next;
         index = indexWith(idx, id, sessionIndexEntry(next));
-        dropped = droppedPhotoIds(s, next, usedImageIds(phoneMem.record));
+        // 内存里的翻页候选（altMem）还引用着的图先不删；重说 / 翻页这一次（alts）被换下的那批里的图也先不删（它们马上进候选）。候选被清掉时 releaseAltImages 再删
+        const keep = new Set([...usedImageIds(phoneMem.record), ...altImageIds(id)]);
+        if (alts) for (const x of photoIdsOf(s)) keep.add(x);
+        dropped = droppedPhotoIds(s, next, keep);
         const calOps = [];
         if (calendar) {
             const cur = normalizeCalendar(calRaw);
@@ -325,9 +329,117 @@ async function updateSession(id, mutate, { newImages = [], calendar = null } = {
         for (const img of newImages) phoneMem.images.set(img.id, img);
         for (const x of dropped) phoneMem.images.delete(x);
         if (calNext !== undefined) adoptCalendar(calNext);
+        // 翻页候选（只在内存，见下面「最后一批回复的候选」）：重说 / 翻页这一次由 alts 给出新的候选；别的写 = 最后一批变了就清掉
+        // 这次先留着没删的图（换下那批里的）如果最后没进候选，也在 setAlts 里一起释放
+        // alts 返回 undefined = 这次其实没换最后一批（比如重说只回了隐藏标记）：照别的写处理
+        const ne = alts ? alts(altMem.get(id) ?? null, before, result) : undefined;
+        if (ne !== undefined) setAlts(id, ne, result, before ? [...photoIdsOf(before)] : []);
+        else checkAlts(id, result);
         emit('session', id);
-    }
+    } else if (!result) dropAlts(id);
     return result;
+}
+
+// ───────────────────────────── 最后一批回复的候选（2026-12-17，types.js「补记：最后一批回复的候选」；只在内存） ─────────────────────────────
+// 重说成功后，被换下的那批消息对象留在这里；翻页 = 再做一次「替换最后一批」的写（把当前批换成目标候选，换下来的进候选）。
+// 存储里永远只有正显示的那一批，形状和以前一样（没有任何新字段）：刷新 / 关掉重开 / 换设备 = 候选没了（用户接受的）。
+// 只保留到「下一句话」：每次写会话之后核对最后一批（id 和原文逐条相同）还是不是记下的那批，不是（接了新消息、删 / 改 / 截掉这批、清空）= 清掉。
+// 会话 id → {batches: PhoneMessage[][]（不含正显示的那批，按生成先后）, cur: 正显示的那批在全部里的位置, snap: [[id, content]]（正显示那批的快照）}
+const altMem = new Map();
+/** 最多留几批（含正显示的那批） */
+export const ALTS_MAX = 20;
+const batchSnap = s => { const msgs = s?.messages ?? []; return lastBatch(msgs).map(i => [msgs[i].id, msgs[i].content]); };
+const sameSnap = (a, b) => a.length === b.length && a.every((x, k) => x[0] === b[k][0] && x[1] === b[k][1]);
+/** 一个会话的候选里引用着的图（图片气泡、答案卡片上的图） */
+function altImageIds(id) {
+    const e = altMem.get(id);
+    return e ? e.batches.flatMap(b => [...photoIdsOf({ messages: b })]) : [];
+}
+function setAlts(id, entry, s, extra = []) {
+    const old = [...altImageIds(id), ...extra];
+    if (entry && entry.batches.length && lastBatch(s?.messages ?? []).length) altMem.set(id, { ...entry, snap: batchSnap(s) });
+    else altMem.delete(id);
+    releaseAltImages(id, old);
+}
+function dropAlts(id) {
+    if (!altMem.has(id)) return;
+    const old = altImageIds(id);
+    altMem.delete(id);
+    releaseAltImages(id, old);
+}
+function checkAlts(id, s) {
+    const e = altMem.get(id);
+    if (e && !(s && sameSnap(e.snap, batchSnap(s)))) dropAlts(id);
+}
+/**
+ * 候选不再引用的图：会话本身（现读）也不引用、别的候选也不引用、表情 / 壁纸 / 头像也不指着 = 删掉（另一个小事务，失败只记日志）。
+ * 只读 / 停止保存 / 恢复中不删（留成孤儿：孤儿图不导出、也不自动删，同 phone-data.js orphanImageIds 的说明）
+ */
+function releaseAltImages(id, ids) {
+    const left = new Set(altImageIds(id));
+    const cand = [...new Set(ids)].filter(x => !left.has(x));
+    if (!cand.length || phoneWriteBlocked()) return;
+    let gone = [];
+    patchPhone([sessionKey(id), ...cand.map(imageKey)], ([raw]) => {
+        const s = raw && raw.id === id ? normalizeSession(raw) : null;
+        const used = new Set([...(s ? photoIdsOf(s) : []), ...usedImageIds(phoneMem.record)]);
+        gone = cand.filter(x => !used.has(x));
+        return gone.map(x => ({ del: imageKey(x) }));
+    }).then(() => { for (const x of gone) phoneMem.images.delete(x); }, e => console.warn('翻页候选的图没删成', e?.message ?? e));
+}
+
+/**
+ * 重说写成之后的候选（appendReply 的 alts）：before 里 replaceIds 还在的那几条（按原顺序）= 换下来的旧批；
+ * 原来就有对着这批的候选（记下的快照就是旧批）= 旧批插回它原来的位置，否则从这一批重新开始；新的一批排在最后、成为正显示的。
+ * 总批数超过 ALTS_MAX 丢最旧的。旧批一条都不在了 / 结果里旧批还在（这次没替换）= undefined（照别的写处理）
+ */
+function stashedAlts(prev, before, after, replaceIds) {
+    const want = new Set(replaceIds);
+    const old = (before?.messages ?? []).filter(m => want.has(m.id));
+    if (!old.length || !after || after.messages.some(m => want.has(m.id))) return undefined;
+    const snap = old.map(m => [m.id, m.content]);
+    const full = prev && sameSnap(prev.snap, snap) ? [...prev.batches.slice(0, prev.cur), old, ...prev.batches.slice(prev.cur)] : [old];
+    while (full.length > ALTS_MAX - 1) full.shift();
+    return { batches: full, cur: full.length };
+}
+
+/** 恢复备份重读 / 删会话之后：候选全清（图按规矩释放） */
+function dropAllAlts() { for (const id of [...altMem.keys()]) dropAlts(id); }
+
+/** 翻页器上的「n / m」：没有候选 = null；有 = {n: 正显示第几批（1 起）, m: 一共几批} */
+export function replyAltsOf(id) {
+    const e = altMem.get(id);
+    return e ? { n: e.cur + 1, m: e.batches.length + 1 } : null;
+}
+
+/** 候选里第 t 批（0 起，在全部 m 批里；正显示的那批不在 batches 里）的消息；t 就是当前 = null */
+export function replyAltBatch(id, t) {
+    const e = altMem.get(id);
+    if (!e || !Number.isInteger(t) || t < 0 || t > e.batches.length || t === e.cur) return null;
+    return e.batches[t < e.cur ? t : t - 1];
+}
+
+/**
+ * 翻页：显示第 target 批（0 起）。= 一次「替换最后一批」的写（replaceBatch：当前批换成目标候选里存着的消息对象，同一次写），换下来的那批进候选。
+ * 不发请求、不动任何计数；写回的是已经解析好的消息，【隐藏标记不会再执行一遍】；附带行为和重说一样（换下的那批上的收藏跟着没、开始卡片被换下 = 局结束）。
+ * 只读 / 停止保存 / 正在恢复被闸门挡（抛带原因的错）；没有候选 / 越界 / 就是当前那批 / 最后一批和记下的对不上 = 不写。会话正开着，顺手标已读。
+ */
+export async function flipReplyAlt(id, target) {
+    const e = altMem.get(id);
+    const pick = replyAltBatch(id, target);
+    if (!e || !pick) return getSession(id);
+    let cut = null;
+    return updateSession(id, s => {
+        cut = null;
+        const idx = lastBatch(s.messages);
+        if (!idx.length || !sameSnap(e.snap, batchSnap(s)) || altMem.get(id) !== e) return s;
+        cut = idx.map(i => s.messages[i]);
+        return markRead(replaceBatch(s, cut.map(m => m.id), pick, { now: new Date(), newId: uid }));
+    }, { alts: prev => {
+        if (!cut || prev !== e) return undefined;
+        const full = [...e.batches.slice(0, e.cur), cut, ...e.batches.slice(e.cur)];
+        return { batches: full.filter((_, k) => k !== target), cur: target };
+    } });
 }
 
 /** 调 updateSession 之前先确认会话能聊（卡还在） */
@@ -451,6 +563,8 @@ export async function deleteSession(id) {
         return ops;
     });
     phoneMem.sessions.delete(id);
+    dropAlts(id);   // 翻页候选（内存）跟着没，候选里的图一起删
+    for (const gid of groupsGone) dropAlts(gid);
     for (const g of groupsChanged) phoneMem.sessions.set(g.id, g);
     for (const gid of groupsGone) phoneMem.sessions.delete(gid);
     for (const x of dropped) phoneMem.images.delete(x);
@@ -978,7 +1092,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         n = withReceipts(n, { receipt, takeoutReceipt, kin }, now.getTime(), seen);
         if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
         return markAsRead ? markRead(n) : n;
-    }, { newImages, ...(calendarMarks.length ? { calendar: (rec, s) => (sessionTarget(s) ? addCharEvents(rec, calendarMarks, { cardId: sessionTarget(s), now: now.getTime(), newId: uid }) : rec) } : {}) });   // 群里订的事 = 和这个群约的（对象 'g:<会话 id>'，2026-11-30）
+    }, { newImages, ...(replaceIds.length ? { alts: (prev, before, after) => stashedAlts(prev, before, after, replaceIds) } : {}), ...(calendarMarks.length ? { calendar: (rec, s) => (sessionTarget(s) ? addCharEvents(rec, calendarMarks, { cardId: sessionTarget(s), now: now.getTime(), newId: uid }) : rec) } : {}) });   // 群里订的事 = 和这个群约的（对象 'g:<会话 id>'，2026-11-30）
 }
 
 /**

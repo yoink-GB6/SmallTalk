@@ -36,9 +36,9 @@ import { haptic } from '../../haptics.js';   // 叶子模块：发送键 / 拍�
 import {
     phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, appendKinNotice, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset, patFriend, rpChatChoices, sendForward,
-    startAnon, endAnon, startGuess, revealGuess, abortGuess,
+    startAnon, endAnon, startGuess, revealGuess, abortGuess, flipReplyAlt, replyAltsOf, replyAltBatch,
 } from '../phone-store.js';
-import { anonRound, anonCodeOf, cleanAnonEvent, normalizeAnonReveal, ANON_ME, ANON_ON_TEXT, ANON_OFF_TEXT } from '../../../phone-anon.js';   // 群聊匿名（2026-12-17）
+import { anonRound, anonCodeOf, cleanAnonEvent, normalizeAnonReveal, ANON_ME, ANON_ON_TEXT, ANON_OFF_TEXT, ANON_NAME } from '../../../phone-anon.js';   // 群聊匿名（2026-12-17）
 import { roomBgUrl, openBgPanel } from './room-bg.js';   // 聊天背景：取图 + 会话菜单里的小面板（2026-12-17 从本文件分出去）
 import { WHOLE_STICKER } from '../../../phone-marks.js';
 import { normalizePat, patText } from '../../../phone-pat.js';
@@ -391,13 +391,17 @@ function paceStep() {
     render();
     paceSchedule();
 }
+/** 翻页（最后一批回复的候选，2026-12-17）要放回来的那批消息的 id：paceUpdate 不把它们当新回复 */
+const flipQuiet = new Set();
 /** render 里调（拿到最新的会话之后、画之前）：算出这次该藏哪些消息。返回藏着的 id 集合 */
 function paceUpdate(s, id) {
     const prev = paceSeen?.id === id ? paceSeen.ids : null;
     paceSeen = { id, ids: new Set(s.messages.map(m => m.id)) };
     if (pace && pace.id !== id) paceCancel({ redraw: false });
     if (prev) {
-        const fresh = s.messages.filter(m => !prev.has(m.id));
+        // 翻页翻回来的那批（flipQuiet）不是新回复：不逐条冒、不算「别的写入」
+        const fresh = s.messages.filter(m => !prev.has(m.id) && !flipQuiet.has(m.id));
+        for (const m of s.messages) flipQuiet.delete(m.id);
         if (fresh.length && fresh.some(m => m.role !== 'assistant')) paceCancel({ redraw: false });   // 用户发了消息 / 别的写入：全部显示
         else if (fresh.length && !pace && !paceOff() && ctx.isShowing(id)) {
             const skip = streamed.get(id) ?? 0;
@@ -734,9 +738,23 @@ async function render({ bottom } = {}) {
     const plainQueuedHere = replyQueue.has(id) && !replyQueue.item(id)?.regenerate;
     // 多选中不出 ↻（这时点什么都是在勾选）
     if (!select && !locked && !mineBusyHere && !plainQueuedHere && !paceHidden.size && lastBatch(s.messages).length) {
+        const ro = !!phoneWriteBlocked();
+        // 翻页器（2026-12-17，types.js「补记：最后一批回复的候选」）：重说过的最后一批旁边「‹ n / m ›」，在生成过的几批之间切（纯文字，不发请求）。
+        // 条件在 ↻ 的基础上再严一点：这个会话排着任何回复（含排着的重新生成，它要核对最后一批）时不出；只读时禁用。箭头复用 ↻ 的小圆按钮，到头绕回（同 RP 的候选箭头）
+        // 候选只在内存里（phone-store.js「最后一批回复的候选」）：刷新后就没了
+        const cnt = !replyQueue.has(id) ? replyAltsOf(id) : null;
+        const flip = d => {
+            const t = (cnt.n - 1 + d + cnt.m) % cnt.m;
+            for (const m of replyAltBatch(id, t) ?? []) flipQuiet.add(m.id);
+            return run(() => flipReplyAlt(id, t));
+        };
         nodes.push(h('div', { class: 'ph-bub-regen-row' },
             h('button', { type: 'button', class: 'ph-bub-regen', 'data-fk': 'chat-regen', title: '重新生成（替换最后这一批回复）', 'aria-label': '重新生成',
-                disabled: !!phoneWriteBlocked(), onclick: () => startReply(id, { regenerate: true }) }, icon('chat-regen'))));
+                disabled: ro, onclick: () => startReply(id, { regenerate: true }) }, icon('chat-regen')),
+            cnt ? h('span', { class: 'ph-bub-swipes' },
+                h('button', { type: 'button', class: 'ph-bub-regen', 'data-fk': 'room-swipe-prev', title: '上一批回复', 'aria-label': '上一批回复', disabled: ro, onclick: () => flip(-1) }, '‹'),
+                h('span', { class: 'ph-bub-swipe-count', 'data-fk': 'room-swipe-count', 'aria-live': 'polite' }, `${cnt.n} / ${cnt.m}`),
+                h('button', { type: 'button', class: 'ph-bub-regen', 'data-fk': 'room-swipe-next', title: '下一批回复', 'aria-label': '下一批回复', disabled: ro, onclick: () => flip(1) }, '›')) : null));
     }
     // 就地操作（进 / 退多选、收藏、删一条、备注……）引起的重画：整段重建会让浏览器把 scrollTop 夹回去或按新高度算，画面往下弹。
     // 不贴底、也不是要跳到某条时，重画前记下第一条可见气泡和它离顶边的距离，画完（含底栏出现 / 消失改变了可视高度之后）把同一条挪回原处。
@@ -1249,7 +1267,7 @@ const MORE_ITEMS = [
     { key: 'transfer', fk: 'chat-transfer', label: '转账', icon: () => icon('chat-transfer'), run: () => doTransfer() },
     { key: 'takeout', fk: 'chat-takeout', label: '外卖', title: '帮对方点外卖', icon: () => foxIcon(() => icon('chat-takeout')), run: () => doTakeout() },
     // 群聊匿名（2026-12-17，phone-anon.js）：只在群里出现（paintCompose 按 groupOn 藏），开着时这一格的字换成「结束匿名」（paintAnonItem）。界面上不解释机制（用户定的）
-    { key: 'anon', fk: 'chat-anon', label: '匿名', icon: () => icon('chat-anon'), run: () => doAnon() },
+    { key: 'anon', fk: 'chat-anon', label: ANON_NAME, icon: () => icon('chat-anon'), run: () => doAnon() },
     // 猜猜看（2026-12-17，phone-guess.js）：只在私聊出现（paintGuessItem 按 groupOn 藏）
     { key: 'guess', fk: 'more-guess', label: GUESS_NAME, icon: () => icon('chat-guess'), run: () => doGuess() },
 ];
@@ -1288,7 +1306,7 @@ function paintAnonItem() {
     const on = !!(groupOn && anonRound(s));
     el.anon.hidden = !groupOn || !!locked;
     el.anon.dataset.on = on ? '1' : '0';
-    const label = on ? '结束匿名' : '匿名';
+    const label = on ? `结束 ${ANON_NAME}` : ANON_NAME;
     el.anon.setAttribute('aria-label', label);
     el.anon.title = label;
     const span = el.anon.lastElementChild;
@@ -1310,7 +1328,7 @@ async function doAnon() {
             if (sid === id) render({ bottom: true });
             return;
         }
-        const pick = await askChoice({ fk: 'chat-anon-end', title: '结束匿名', panelClass: 'ph-chat-dlg',
+        const pick = await askChoice({ fk: 'chat-anon-end', title: `结束 ${ANON_NAME}`, panelClass: 'ph-chat-dlg',
             body: [h('p', null, '要揭晓这一轮谁是谁吗？')],
             buttons: [{ text: '取消', value: null, fk: 'anon-end-cancel' }, { text: '不揭晓', value: 'hide', fk: 'anon-end-hide' }, { text: '揭晓', value: 'reveal', fk: 'anon-end-reveal', primary: true }] });
         if (!pick) return;

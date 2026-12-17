@@ -167,9 +167,14 @@ export function normalizeAnonReveal(v) {
 /** 开启 / 结束的那两条 system 行上的 anonEvent：只认 'on' / 'off' */
 export const cleanAnonEvent = v => (v === 'on' || v === 'off' ? v : null);
 
-/** 界面 / 旧页面兜底显示的文字 */
-export const ANON_ON_TEXT = '匿名已开启';
-export const ANON_OFF_TEXT = '匿名已结束';
+/**
+ * 这个功能在界面上的名字（2026-12-17 用户定的：「+」面板那一格、开启 / 结束的字、通知条、揭晓卡片标题、提示都从这里取）。
+ * 只管给用户看的字：发给模型的匿名规则和历史里那几行（anonRule、anonPromptLine）仍写「匿名」（模型要看得懂），内部标识 / 存储字段 / data-fk 都不跟着改
+ */
+export const ANON_NAME = 'Juttu Us';
+/** 界面 / 旧页面兜底显示的文字（开启 / 结束那两条 system 行的 content 也是它：只给界面看，不进发给模型的内容） */
+export const ANON_ON_TEXT = `${ANON_NAME} 已开启`;
+export const ANON_OFF_TEXT = `${ANON_NAME} 已结束`;
 
 /** 开启那条通知（role 'system'，content 是给不认识 anonEvent 的旧页面看的） */
 export const anonStartMessage = ({ id, at }) => ({ id, role: 'system', content: ANON_ON_TEXT, at, anonEvent: 'on' });
