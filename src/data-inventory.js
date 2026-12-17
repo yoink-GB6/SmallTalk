@@ -619,10 +619,8 @@ export const LOCAL_STORAGE_PREFS = {
             + '当前主题也切成 u-<id> 之后才记。记下之后永不再迁（删掉的不会被装回来）。这台设备的记号，不进备份、不进镜像，恢复备份时不动',
         where: 'src/ui/theme.js（全新浏览器）、src/ui/theme-migrate.js（老用户）；键名 src/theme-catalog.js MIGRATED_KEY', default: '没有（老用户：下次启动时迁）',
     },
-    'smalltalk.scriptFloatHidden': {
-        what: '「脚本」页「隐藏悬浮界面」打了勾的卡 id 列表（JSON 数组，最多 200 个；都没勾时不存这个键）。只是这台设备上的显示偏好：脚本照常运行',
-        where: 'src/ui/script-host.js FLOAT_HIDE_KEY', default: '都显示',
-    },
+    // smalltalk.scriptFloatHidden（「脚本」页「隐藏悬浮界面」打了勾的卡 id 列表）：2026-12-17 脚本沙箱 / 悬浮层删了，这个开关一起删了。
+    // 老浏览器里可能还留着这个键，没人读、无害，也不主动清。这张表要求「登记的都在用」（test/data-inventory.test.mjs），所以不再登记
     'smalltalk.guideCardPlaced': {
         what: '说明书卡（「帝pseek」）已经自动放过一次："1"（默认不存）。记下之后启动时永不再自动放，所以删了不会自己回来（要回来用 Meetup「导入」→「导入说明书」）。'
             + '启动时已经有带标识的卡也只记这个、不放。这台设备的记号，不进备份，恢复备份时不动',

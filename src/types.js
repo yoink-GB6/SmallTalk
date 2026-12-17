@@ -109,7 +109,7 @@ export {};
  *   ~L628–640），可能是旧的。酒馆 zip 导入时，卡绑定的书文件一起导进来了，就把卡自带的这份关掉（tavern-convert.js applyWorldRules）。
  *   单独导入一张卡：启用（不写）。同名卡「更新」时保留旧卡的这个开关（archive.js addCard）。
  * @property {ScriptTree[]} [scripts]          酒馆助手脚本（2026-11-23 第 1 期：「脚本」页看、开关、增删、改代码；第 2 期起【运行】：
- *   当前卡启用的脚本在一个沙箱 iframe 里跑，见 ui/script-host.js。运行时数据（脚本变量、角色卡变量）不在这里，在 'cardvars:<cardId>'，见 CardVars）。
+ *   2026-12-17 起只在用户放行（「应用全局美化」）后、在一个和主页面同源的隐藏 iframe 里跑（直通模式，见 ScriptTrust、ui/script-host.js）。运行时数据（脚本变量、角色卡变量）不在这里，在 'cardvars:<cardId>'，见 CardVars）。
  *   【缺省 = 跟着 raw】：没有这个键时，脚本树现场从 raw 解析（src/scripts.js cardScripts / parseCardScripts：
  *   data.extensions.tavern_helper.scripts，对象或 [[k,v]] 数组；没有它才看旧键 TavernHelper_scripts）。parseCard 不写这个键，
  *   所以已导入的卡不用迁移，不用这个功能的卡存储形状不变。用户在「脚本」页第一次改动时才把整棵规范化的树写进来，之后一直有（删光了是 []）。
@@ -157,7 +157,7 @@ export {};
  *                                  旧卡是 TavernHelper_characterScriptVariables；scripts.js cardCharacterVars）。写过就以这里为准，哪怕是空表 {}
  * @property {Record<string, Object>} [scripts]   脚本变量，按脚本 id（getVariables({type:'script'})）。没有某个 id = 用卡里那个脚本的 data（初值）。
  *                                  脚本在「脚本」页被删掉后它的这一项留着不管（不影响任何东西，删卡时整条删）
- * @property {Record<string, string>} [storage]   前端卡 / 脚本的 localStorage「小设置」（第 6 期接上，这一期没人写）；值只能是字符串，总长上限 20 MB（cardvars.js STORAGE_LIMIT；2026-11-23 从 5 MB 放宽）
+ * @property {Record<string, string>} [storage]   以前脚本沙箱里 localStorage 替身存的「小设置」（2026-12-17 沙箱删了，现在没人写也没人读；脚本用的是真 localStorage。字段和已有数据原样留着、照常进备份）；值只能是字符串，总长上限 20 MB（cardvars.js STORAGE_LIMIT；2026-11-23 从 5 MB 放宽）
  *
  * 为什么不放进卡记录：卡记录里有头像（可能几 MB），脚本可能每条消息都写变量；也不该让「玩着玩着」改变卡的内容签名（backup.js cardSig 不看它）。
  * 读入容错（normalizeCardVars）：不是对象 = 没有；某个字段形状不对 = 那个字段没有；变量值过 vars-ops.js sanitize；storage 的非字符串值丢掉、超长从后面截掉。
@@ -181,7 +181,9 @@ export {};
  *
  * 【2026-12-17 起脚本只有两档（用户定的）】不跑（默认，没有有效记录）/ 放行后在主页面里跑（直通模式）。不再有「默认在沙箱里跑」：
  *   盖在聊天区上的沙箱悬浮 iframe 不再创建（script-host.js wanted() 没放行返回 'untrusted'，什么都不建；scriptsRunState() / scriptStatus 给「脚本」区显示「未运行」）。
- *   沙箱那套代码（悬浮区裁剪、postMessage 通道、沙箱 localStorage 替身）暂时留着没有调用方，等用户真机确认后删。
+ *   沙箱那套（悬浮区裁剪、postMessage 通道、沙箱 localStorage / 对话框 / window.open 替身、parent 遮蔽、「隐藏悬浮界面」开关）2026-12-17 已删。
+ *   直通模式下桩把 TavernHelper、SillyTavern、Mvu、eventOn、waitGlobalInitialized、$、_ 等全局也挂到主页面 window 上（同酒馆主页面；卡里 window.parent.X 的写法要用），
+ *   只挂主页面上原来没有的名字、只挂数据属性；名字记在桥的 exposed 上，拆的时候宿主在 page-guard 撤销 / 查残留之前摘掉（不算卡留下的东西）。
  *   不受影响：消息里的前端卡（render.js 每楼一个 sandbox iframe）、宿主自己算的 MVU 第一遍、提示词模板、正则；requestMvu / 世界书事件在没跑脚本时立刻给 null，不空等。
  * 生效条件：有这条记录，且现在每个启用脚本的哈希都在 fp 里（trustCovers）。不满足时（2026-12-17 起，用户定：开和关只能是用户手动）：
  *   - 内存里还是放行确认过的那个卡对象（script-host.js trustSeen；「脚本」区的启用 / 停用、编辑、新建、删除、排序、导入脚本文件、批量、改按钮都是原地改它）
@@ -3574,7 +3576,8 @@ export {};
 //     （所以它也会跟着更新了）。增量随 {kind:'vars'} 走：vars.chatMsgs = {楼号: 一楼}（按楼的绝对值，不是 splice），楼数变少靠 vars.len 截。
 //     data 取自上面的变量副本（不在副本里且 hasData 的楼读到 {}，每个 iframe 记一次日志）。范围写法 / 筛选 / include_swipes 形状只有一份：
 //     script-sync.js chatReadFactory（自包含，两个桩都内联它，宿主 RPC 的 getChatMessages 也用它）。没有 chat（宿主没给）时两者退回 RPC。
-//   · parent 遮蔽：脚本沙箱和前端卡里 window.parent（裸写的 parent）= iframe 自己；top 换不了（不可伪造）。直通模式不遮蔽。安全边界不变（没有 allow-same-origin）。
+//   · parent 遮蔽：前端卡里 window.parent（裸写的 parent）= iframe 自己；top 换不了（不可伪造）。安全边界不变（没有 allow-same-origin）。
+//     脚本（2026-12-17 起只有直通模式）不遮蔽，window.parent.Mvu 一类写法靠桩把全局挂到主页面上（见 ScriptTrust）。
 //   · 复核后（2026-12-11）：updateVariables 有墙钟预算（opts.budgetMs，默认 1500；recomputeFrom 整串 ctx.chainBudgetMs 默认 3000），数学 / 解析都有上限；
 //     「这张卡用 MVU」只看卡自己的书和脚本（mvu-detect.js cardUsesMvu），全局书不算；greetingInit 在副本上算、没算成不动原来的；
 //     脚本 setChatMessages 改正文触发的重算同一楼 2 秒内最多 3 次；requestMvu 超时回 {ok:false, timeout:true}（mvu-sync 记下没补上的楼，下一遍一起算）。

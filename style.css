@@ -1148,19 +1148,15 @@ details[open] > .scr-head::before { content: '▾'; }
 .scr-btn-head { display: flex; align-items: center; gap: 8px; }
 .scr-btn-row { display: flex; align-items: center; gap: 6px; padding-left: 18px; }
 .scr-btn-row .scr-btn-name { flex: 1; min-width: 0; }
-.scr-float { margin-bottom: 8px; font-size: var(--font-size-sm); }
 /* 「允许直接操作页面」（tab-scripts.js trustRow）：开关 + 一行常驻的红色小字；确认框里那段警告也用同一个颜色 */
 .scr-trust { margin-bottom: 8px; font-size: var(--font-size-sm); }
 .scr-trust-warn, .trust-warn { color: var(--bad); }
 .scr-trust-warn { margin-top: 2px; }
 /* 确认框里 key 那句下面的小字提示（trust-confirm.js：网页版没设密码时才有）；「去设置」是 .linkbtn */
 .trust-vault-hint { margin: 4px 0 0; font-size: var(--font-size-sm); opacity: .8; }
-/* 悬浮区（ui/script-host.js「悬浮区」）：沙箱 iframe 盖在聊天区上，透明，按脚本画出的区域裁剪（clip-path 由脚本宿主设）。
-   #sheld 成为它的定位参照，并用 isolation 建自己的层叠上下文：iframe 的 z-index 关在聊天区里，永远在顶栏、右侧面板 / 窄屏抽屉、
-   弹框、模型下拉、提示条之下。高度由宿主算（到输入区上沿为止），不盖输入框和按钮排 */
+/* #sheld 是定位参照、有自己的层叠上下文。原来是给盖在聊天区上的脚本悬浮层用的（2026-12-17 悬浮层已删，.script-sandbox 那条规则一起删了）；
+   这条留着：聊天区里别的绝对定位的东西、聊天区内部的层叠可能已经依赖它，删了会改变画面 */
 #sheld { position: relative; isolation: isolate; }
-.script-sandbox { position: absolute; left: 0; top: 0; width: 100%; height: 0; border: 0; margin: 0; padding: 0; z-index: 1;
-  background: transparent; pointer-events: none; clip-path: inset(0 calc(100% - 1px) calc(100% - 1px) 0); }
 /* 卡 / 脚本发来的提示条：标明来源（文字里），中性样式（虚线色条），和系统自己的成功 / 错误提示区分开 */
 .toast.from-card { border-left-style: dashed; border-left-color: var(--dim); }
 /* 「正则」页下面的脚本区（index.html #tab-scripts 并进 #tab-regex）：和上面的正则分开一点 */

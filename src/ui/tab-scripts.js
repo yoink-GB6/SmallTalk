@@ -28,7 +28,7 @@ import { state, ui, save, persist, STOPPED_TEXT } from './state.js';
 import { restoreActive } from './backup.js';   // 循环依赖：只在函数体里调用
 import { cardScripts, newScript, parseScriptFile, scriptFileObject, flattenScripts, enabledScriptsOf } from '../scripts.js';
 import { safeFileName } from '../card-export.js';
-import { restartScripts, reconcileScripts, scriptStatus, scriptsRunState, floatHidden, setFloatHidden, trustedNow, setTrusted, retrust } from './script-host.js';   // 循环依赖：只在函数体里调用
+import { restartScripts, reconcileScripts, scriptStatus, scriptsRunState, trustedNow, setTrusted, retrust } from './script-host.js';   // 循环依赖：只在函数体里调用
 import { askTrust, inSealedVaultMode, canOfferVaultHint } from './trust-confirm.js';
 import { logLineText, renderMiscLog } from './tab-misc.js';   // 同上
 
@@ -450,7 +450,7 @@ function viewSig() {
     if (!state.card) return 'none';
     if (!cardIds.has(state.card)) cardIds.set(state.card, ++cardSeq);
     const v = cardView();
-    return JSON.stringify([cardIds.get(state.card), scriptsBlocked() ?? '', batch.on, [...batch.picked], [...v.open], cardScripts(state.card), floatHidden(), trustedNow()]);
+    return JSON.stringify([cardIds.get(state.card), scriptsBlocked() ?? '', batch.on, [...batch.picked], [...v.open], cardScripts(state.card), trustedNow()]);
 }
 
 /**
@@ -562,7 +562,6 @@ export function renderScriptsTab(force = false) {
         h('div', { class: 'row scr-bar', 'data-fk': 'scr-bar' }),
         persist.readOnly ? h('div', { class: 'dim scr-note', 'data-fk': 'scr-readonly' }, '只读标签页不运行脚本') : null,
         tree.length ? trustRow(locked) : null,   // 顺序（用户 2026-12-10 定）：小标题 → 一排按钮 → 「应用全局美化」
-        // 「隐藏悬浮界面」（第 5 期，沙箱悬浮区专用）：2026-12-17 起脚本不再在沙箱里跑、没有悬浮界面，这一行不画了（floatHidden / setFloatHidden 留着，第二步随沙箱代码一起删）
         tree.length
             ? h('div', { class: 'plist scr-list', 'data-fk': 'scr-list' }, tree.map(t => (t.type === 'folder' ? folderBox(t, locked) : scriptBox(t, locked))))
             : h('div', { class: 'empty', 'data-fk': 'scr-empty' }, '这张卡没有脚本。'),

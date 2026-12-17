@@ -1,12 +1,13 @@
-// 酒馆助手脚本沙箱里运行的桩（docs/tavern-helper-plan.md §3.1、§3.2、§3.5；宿主一侧是 src/ui/script-host.js）。
+// 酒馆助手脚本 iframe 里运行的桩（docs/tavern-helper-plan.md §3.1、§3.2、§3.5；宿主一侧是 src/ui/script-host.js）。
 //
-// 一张卡一个沙箱（iframe sandbox="allow-scripts …"，绝不给 allow-same-origin），这张卡所有启用的脚本都在里面，共用一个 window（能互通）。
+// 一张卡一个脚本 iframe，这张卡所有启用的脚本都在里面，共用一个 window（能互通）。2026-12-17 起只在用户放行（「应用全局美化」）后建，
+// 是和主页面同源、不设沙箱的隐藏 iframe（直通模式，见下面 BRIDGE）；以前默认的 sandbox iframe（悬浮层、各种替身）已删。
 // scriptStubMain 是【自包含】函数：buildScriptSrcdoc 用 toString() 把它（连同 vars-ops.js / script-sync.js 的两个自包含工厂）
 // 原样内联进 srcdoc，所以函数体里不能引用本模块的任何变量，也不能出现字面的 `</script` 或 `<!--`（test/script-stub.test.mjs 检查）。
 //
 // 启动顺序：
-//   1. srcdoc 的 <head>：本桩（装好消息监听、存储替身、错误转发、全局 API）→ 库（jQuery、lodash、Vue、Font Awesome，和前端卡同一批本地文件）
-//      → 一小段 __smalltalkLibsReady()：包一层 $ / jQuery（找酒馆页面元素的检测），告诉宿主 {kind:'ready'}。
+//   1. srcdoc 的 <head>：本桩（装好桥、错误转发、全局 API）→ 库（lodash、Vue，按需 z / YAML / klona，和前端卡同一批本地文件）
+//      → 一小段 __smalltalkLibsReady()：fetch 本站的 jQuery、绑到主页面上当 $，告诉宿主 {kind:'ready'}。
 //   2. 宿主回 {kind:'boot', ops, scripts}：ops 是整份副本（聊天、各作用域变量、卡、上下文），scripts 是 [{id, name, info, button, code}]。
 //   3. 每个脚本一个 <script type="module" src="blob:…">（代码不经过 HTML 解析，`</script>` 不是问题；报错的 filename 就是这个 blob 地址，
 //      于是知道是哪个脚本）。代码前面加【同一行】前缀 `const {getScriptId, eventOn, …} = __smalltalkApi("<脚本 id>");`（行号不变），
@@ -19,8 +20,8 @@
 //   - 顶层抛错、语法错、顶层 await 之后抛错：window 的 error 事件都能收到，filename = 那个 blob 地址，lineno / colno 对；
 //   - 相对路径的 import（'./x.js'）：解析失败，error 事件的 filename 是 about:srcdoc（不是 blob 地址）→ 按报错里的模块名去脚本代码里找是谁；
 //   - import 外部地址失败（网络不通 / 没有跨域头）：<script> 元素上的 error 事件（没有 message）→ 按元素上的 data-script-id 归属；
-//   - iframe 从 DOM 里移除时，里面会收到 pagehide（之后定时器全停）；unload 不会发。所以拆沙箱不用我们另外派发 pagehide；
-//   - 沙箱里 localStorage / indexedDB.open 都抛 SecurityError，parent.document 抛跨源错误。
+//   - iframe 从 DOM 里移除时，里面会收到 pagehide（之后定时器全停）；unload 不会发。所以拆的时候不用我们另外派发 pagehide。
+//   （这一组当时是在 sandbox iframe 里验的；同源 iframe 里 blob 地址是 blob:http://…，其余照样成立，脚本测试都在直通模式下跑）
 //   Firefox / Safari 手头没有，没验。
 //
 // 同步读（getChatMessages、getVariables、getLastMessageId、getCharData、SillyTavern.getContext()…）直接读本地副本 M。
@@ -31,7 +32,6 @@
 import { FRAME_LIBS, frameLibTag, embedJson } from './render.js';
 import { varOpsFactory } from './vars-ops.js';
 import { chatSyncFactory, chatReadFactory } from './script-sync.js';
-import { STORAGE_LIMIT } from './cardvars.js';
 import { mvuFactory } from './mvu.js';
 import { mvuFormatsFactory } from './mvu-formats.js';
 import { remoteImports, isMvuUrl } from './mvu-detect.js';
@@ -43,14 +43,10 @@ import { remoteImports, isMvuUrl } from './mvu-detect.js';
 export function scriptStubMain(BOOT, LIB) {
     'use strict';
     var W = window;
-    var HOST = W.parent;   // parent 是可以被改掉的属性，先抓住真正的父窗口
+    var HOST = W.parent;   // 主页面（同源）
     var FRAME_ID = BOOT.frameId;
-    // 遮蔽 parent（2026-12，产品负责人定的；和 frame-stub.js 同一做法）：酒馆助手的脚本 iframe 和酒馆同源，卡里大量写
-    // window.parent.Mvu / window.parent.$ / window.parent.SillyTavern / parent.eventOn……沙箱里读真的 parent 只会拿到跨源错误。
-    // 把 window.parent（裸写的 parent 也是它）换成沙箱自己的 window：这些写法拿到的就是这里提供的同名东西；parent.document 是沙箱自己的文档。
-    // 不改变安全边界（没有 allow-same-origin）。桩自己和宿主通信只用上面抓住的 HOST，下面任何地方都不再读 window.parent。
-    // top 是 [LegacyUnforgeable]，换不了：window.top.X 照旧是跨源错误。直通模式不换（同源 iframe，parent 就是真的主页面，和酒馆里一样）。
-    if (BOOT.trusted !== true) { try { Object.defineProperty(W, 'parent', { get: function () { return W; }, set: function () {}, configurable: true, enumerable: true }); } catch (e) { /* 换不了就算了 */ } }
+    // parent 不遮蔽（同酒馆：脚本的 parent 就是主页面）。卡里 window.parent.Mvu / parent.eventOn 一类写法靠下面 expose 把这套全局也挂到主页面上。
+    // （以前沙箱里把 parent 指回沙箱自己；2026-12-17 沙箱删了。消息里的前端卡 frame-stub.js 照旧遮蔽，那是另一回事）
     var V = LIB.varOps;
     var applyOps = LIB.sync.applyOps;
     var hasOwn = Object.prototype.hasOwnProperty;
@@ -62,25 +58,26 @@ export function scriptStubMain(BOOT, LIB) {
     var URL2ID = Object.create(null);    // blob 地址 → 脚本 id
     var booted = false, libsReady = false, bootData = null, appReadyFired = false;
 
-    // 直通模式（「允许直接操作页面」，宿主一侧见 ui/script-host.js 文件头「直通模式」）：iframe 和主页面同源、不设沙箱。
-    // 协议、副本、API 表面和沙箱完全同一套（就是这个函数），只换「传输」：不走 postMessage，宿主把一个桥对象挂在 iframe 元素上
-    // （frameElement.__smalltalkBridge），两边直接调用——宿主 → 这里同步送达（副本补丁、RPC 结果当场生效；事件推迟到微任务里分发，
-    // 免得脚本的回调在宿主自己的代码中间跑），这里 → 宿主由宿主排进微任务处理。同步读之前先让宿主把攒着的改动推过来（fresh），
-    // 所以同步读真的是「现在」的值。只有沙箱才需要的替身（localStorage、原生对话框、新窗口、悬浮区的测量、找酒馆元素的检测）都不装。
-    var TRUSTED = BOOT.trusted === true;
+    // 直通模式（「应用全局美化」，宿主一侧见 ui/script-host.js 文件头「直通模式」）：iframe 和主页面同源、不设沙箱。2026-12-17 起这是唯一的运行方式。
+    // 传输不走 postMessage：宿主把一个桥对象挂在 iframe 元素上（frameElement.__smalltalkBridge），两边直接调用——宿主 → 这里同步送达
+    // （副本补丁、RPC 结果当场生效；事件推迟到微任务里分发，免得脚本的回调在宿主自己的代码中间跑），这里 → 宿主由宿主排进微任务处理。
+    // 同步读之前先让宿主把攒着的改动推过来（fresh），所以同步读真的是「现在」的值。
     var BRIDGE = null;
-    if (TRUSTED) { try { BRIDGE = W.frameElement && W.frameElement.__smalltalkBridge; } catch (e) { BRIDGE = null; } }
+    try { BRIDGE = W.frameElement && W.frameElement.__smalltalkBridge; } catch (e) { BRIDGE = null; }
 
     function post(msg) {
         msg.smalltalk = true;
         msg.frameId = FRAME_ID;
-        // 直通：宿主那边当场做结构化克隆（参数里有函数 / DOM 节点时和 postMessage 一样同步抛 DataCloneError）
-        if (TRUSTED) { if (!BRIDGE) throw new Error('Juttu：找不到宿主'); BRIDGE.receive(msg); return; }
-        HOST.postMessage(msg, '*');
+        // 宿主那边当场做结构化克隆（参数里有函数 / DOM 节点时同步抛 DataCloneError）
+        if (!BRIDGE) throw new Error('Juttu：找不到宿主');
+        BRIDGE.receive(msg);
     }
-    /** 直通模式：同步读之前让宿主把攒着的改动先推过来（同步送达）。沙箱模式什么都不做 */
+    /** 同步读之前让宿主把攒着的改动先推过来（同步送达） */
+    // 事件回调同步执行的那一段里不拉（2026-12-17）：宿主发事件前已经推过一次副本，回调里同步读到的应当是「发事件那一刻」的值（同酒馆：
+    // MESSAGE_SENT 的回调里还没有回复那一楼）；事件推迟到微任务才分发，这时再拉就读到了宿主之后又改过的（多出回复楼）
+    var inEvent = 0;
     function fresh() {
-        if (!TRUSTED || !BRIDGE || !booted) return;
+        if (!BRIDGE || !booted || inEvent > 0) return;
         try { BRIDGE.pull(); } catch (e) { /* 宿主已经拆了 */ }
     }
 
@@ -163,268 +160,10 @@ export function scriptStubMain(BOOT, LIB) {
         try { post({ kind: 'status', scriptId: sid, status: status, text: text ? String(text).slice(0, 500) : '' }); } catch (e) { /* ignore */ }
     }
 
-    // ───────── opaque origin 的存储 / cookie：内存替身（和前端卡一样；按卡持久化是第 6 期）─────────
+    // （以前沙箱里在这里装 localStorage / sessionStorage / cookie 的替身、原生对话框 / window.open / 链接 / 表单的替身；
+    //  直通模式下这些都是浏览器原样的（和主页面同源，同酒馆），2026-12-17 沙箱删了，替身一起删了）
 
-    function makeStorage() {
-        var map = new Map();
-        var api = {
-            getItem: function (k) { k = String(k); return map.has(k) ? map.get(k) : null; },
-            setItem: function (k, v) { map.set(String(k), String(v)); },
-            removeItem: function (k) { map.delete(String(k)); },
-            clear: function () { map.clear(); },
-            key: function (i) { var keys = Array.from(map.keys()); return i in keys ? keys[i] : null; },
-        };
-        Object.defineProperty(api, 'length', { get: function () { return map.size; } });
-        return new Proxy(api, {
-            get: function (t, p) { if (p in t || typeof p !== 'string') return t[p]; return map.has(p) ? map.get(p) : undefined; },
-            set: function (t, p, v) { if (p in t || typeof p !== 'string') return false; map.set(p, String(v)); return true; },
-            deleteProperty: function (t, p) { map.delete(String(p)); return true; },
-            has: function (t, p) { return p in t || map.has(String(p)); },
-            ownKeys: function () { return Array.from(map.keys()); },
-            getOwnPropertyDescriptor: function (t, p) { return map.has(String(p)) ? { value: map.get(String(p)), enumerable: true, configurable: true, writable: true } : undefined; },
-        });
-    }
-    ['sessionStorage'].forEach(function (name) {
-        try { void W[name].length; return; } catch (e) { /* SecurityError：装内存替身 */ }
-        try { Object.defineProperty(W, name, { value: makeStorage(), configurable: true, enumerable: true, writable: false }); } catch (e) { /* ignore */ }
-    });
-    // localStorage（第 6 期，提前做了）：按卡持久化到 cardvars:<卡 id>.storage。宿主在 boot 里给这张卡的整份初值（只这一次传大值），
-    // getItem / key / length 同步读本地；setItem / removeItem / clear 先改本地，300ms 内的改动合并成一次只含改了的键的 RPC（storageWrite）。
-    // 总量上限 STORAGE_LIMIT 个字符（和宿主 cardvars.js 一样），超了 setItem 抛 QuotaExceededError（和真 localStorage 一样）。
-    // 宿主拒绝（只读标签页等）时本地这次的改动只在这次运行里有效，记一条日志。消息里的前端卡还是各自的内存替身（没接这一份）
-    var LS = new Map(), lsTotal = 0, lsPending = null, lsTimer = null;
-    function lsSize(k, v) { return k.length + v.length; }
-    function lsQueue(k, v) {
-        if (!lsPending) lsPending = { set: Object.create(null), del: Object.create(null), clear: false };
-        if (k === null) { lsPending = { set: Object.create(null), del: Object.create(null), clear: true }; }
-        else if (v === null) { delete lsPending.set[k]; lsPending.del[k] = 1; }
-        else { delete lsPending.del[k]; lsPending.set[k] = v; }
-        if (!lsTimer) lsTimer = setTimeout(lsFlush, 300);
-    }
-    function lsFlush() {
-        lsTimer = null;
-        var p = lsPending; lsPending = null;
-        if (!p || !booted) return;
-        rpc('storageWrite', [{ clear: p.clear, set: Object.assign({}, p.set), del: Object.keys(p.del) }], null).then(null, function (err) {
-            log(null, 'warn', 'localStorage 没有存下来：' + (err && err.message) + '（这次运行里照样能读到）');
-        });
-    }
-    W.addEventListener('pagehide', function () { if (lsTimer) { clearTimeout(lsTimer); lsFlush(); } });
-    var lsApi = {
-        getItem: function (k) { k = String(k); return LS.has(k) ? LS.get(k) : null; },
-        setItem: function (k, v) {
-            k = String(k); v = String(v);
-            var old = LS.has(k) ? lsSize(k, LS.get(k)) : 0, next = lsTotal - old + lsSize(k, v);
-            if (next > BOOT.storageLimit) throw new DOMException('Setting the value of \'' + k.slice(0, 50) + '\' exceeded the quota.', 'QuotaExceededError');
-            if (LS.get(k) === v) return;
-            LS.set(k, v); lsTotal = next; lsQueue(k, v);
-        },
-        removeItem: function (k) { k = String(k); if (!LS.has(k)) return; lsTotal -= lsSize(k, LS.get(k)); LS.delete(k); lsQueue(k, null); },
-        clear: function () { if (!LS.size) return; LS.clear(); lsTotal = 0; lsQueue(null, null); },
-        key: function (i) { var keys = Array.from(LS.keys()); i = Number(i); return i >= 0 && i < keys.length ? keys[i] : null; },
-    };
-    Object.defineProperty(lsApi, 'length', { get: function () { return LS.size; } });
-    var lsProxy = new Proxy(lsApi, {
-        get: function (t, p) { if (p in t || typeof p !== 'string') return t[p]; return LS.has(p) ? LS.get(p) : undefined; },
-        set: function (t, p, v) { if (p in t || typeof p !== 'string') return false; lsApi.setItem(p, v); return true; },
-        deleteProperty: function (t, p) { lsApi.removeItem(String(p)); return true; },
-        has: function (t, p) { return p in t || LS.has(String(p)); },
-        ownKeys: function () { return Array.from(LS.keys()); },
-        getOwnPropertyDescriptor: function (t, p) { return LS.has(String(p)) ? { value: LS.get(String(p)), enumerable: true, configurable: true, writable: true } : undefined; },
-    });
-    // 直通模式：脚本拿到的就是真的 localStorage（和主页面同源、同一个存储，和酒馆里一样），不装替身（sessionStorage / cookie 在同源下本来就能用，上面的检测自然跳过）
-    if (!TRUSTED) { try { Object.defineProperty(W, 'localStorage', { value: lsProxy, configurable: true, enumerable: true, writable: false }); } catch (e) { /* ignore */ } }
-    function lsBoot(init) {
-        if (!init || typeof init !== 'object') return;
-        Object.keys(init).forEach(function (k) { var v = init[k]; if (typeof v === 'string' && lsTotal + lsSize(k, v) <= BOOT.storageLimit) { LS.set(k, v); lsTotal += lsSize(k, v); } });
-    }
-    try { void document.cookie; } catch (e) {
-        var jar = new Map();
-        try {
-            Object.defineProperty(document, 'cookie', {
-                configurable: true,
-                get: function () { var out = []; jar.forEach(function (v, k) { out.push(k + '=' + v); }); return out.join('; '); },
-                set: function (s) {
-                    var first = String(s).split(';')[0], eq = first.indexOf('=');
-                    if (eq < 0) return;
-                    var k = first.slice(0, eq).trim(), v = first.slice(eq + 1).trim();
-                    if (/;\s*max-age=0|;\s*expires=Thu, 01 Jan 1970/i.test(String(s))) jar.delete(k); else jar.set(k, v);
-                },
-            });
-        } catch (e2) { /* 放弃 */ }
-    }
-
-    // ───────── 原生对话框 / 新窗口 / 表单：沙箱只有 allow-scripts（render.js SCRIPT_SANDBOX）─────────
-    // 原生的 alert / confirm / prompt 看起来像主页面自己弹的，能骗用户输入 key，所以沙箱不给 allow-modals；这里换成「记一条日志、返回空」，
-    // 免得调用它们的脚本直接报错。window.open 和链接的点击改走宿主（宿主只认 http(s)、自己先问用户、noopener 打开）；表单提交不支持。
-    function noDialog(name, ret) {
-        return function () { logOnce(caller(), 'unsupported', '脚本想弹出原生对话框（' + name + '），Juttu 不支持：可以用 toastr 或在自己的界面里显示'); return ret; };
-    }
-    if (!TRUSTED) { try { W.alert = noDialog('alert', undefined); W.confirm = noDialog('confirm', false); W.prompt = noDialog('prompt', null); W.print = noDialog('print', undefined); } catch (e) { /* ignore */ } }
-    function openViaHost(url) {
-        var href;
-        try { href = new URL(String(url), 'https://invalid.invalid/').href; } catch (e) { return null; }
-        if (!/^https?:/i.test(href) || /^https:\/\/invalid\.invalid\//.test(href)) { logOnce(caller(), 'unsupported', '脚本想打开 ' + String(url).slice(0, 200) + '：只能打开完整的 http / https 链接'); return null; }
-        rpc('openUrl', [href], caller()).then(null, function () {});
-        return null;
-    }
-    // 直通模式：原生对话框、window.open、链接、表单都是浏览器原样的（和酒馆里一样），下面这几个替身只在沙箱里装
-    if (!TRUSTED) try { W.open = function (url) { return openViaHost(url); }; } catch (e) { /* ignore */ }
-    if (!TRUSTED) document.addEventListener('click', function (e) {
-        var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-        if (!a || e.defaultPrevented) return;
-        var raw = a.getAttribute('href') || '';
-        if (raw.charAt(0) === '#' || /^javascript:/i.test(raw)) return;
-        e.preventDefault();   // 不让沙箱自己导航走（那样这张卡的脚本全没了），也开不了新窗口
-        openViaHost(a.href);
-    });
-    if (!TRUSTED) document.addEventListener('submit', function (e) {
-        e.preventDefault();
-        logOnce(caller(), 'unsupported', '脚本的表单想提交，Juttu 不支持（沙箱里不能提交表单；脚本可以自己监听 submit 处理）');
-    });
-
-    // ───────── 悬浮区：量脚本画的东西占的矩形，报给宿主裁剪（第 5 期，宿主一侧见 ui/script-host.js「悬浮区」）─────────
-    // 遍历 body 下所有元素：看得见（不是 display:none / visibility:hidden / 透明度 0）、有尺寸的，取 getBoundingClientRect（已含 transform），
-    // 四周加边距（4px + 阴影的大小，最多 40px）——宁可多裁进来一点，也别把按钮的边裁掉。完全落在已经量过的祖先矩形里的不重复记。
-    // 合并：先去掉被包含的、把重叠的并起来，还多于 32 个就反复合并「并起来面积增加最少」的一对。元素超过 4000 个时只取 body 子元素的外接矩形。
-    // 什么时候量：DOM 变了（MutationObserver）、窗口尺寸变了、过渡 / 动画开始结束、有动画在跑时每 32ms 一次、图片等加载完、每 500ms 兜底一次；
-    //   都合并到一个 16ms 的定时器里（不用 rAF，见 scheduleRegions），变了才发。
-    // 已知漏量：::before / ::after 伪元素超出元素本身的部分、超过 40px 的阴影 / 滤镜、overflow 裁掉的部分（多量，不是漏量）、
-    //   嵌套 iframe 里面的东西超出 iframe 框的部分（浏览器本来也画不出来）；没有显示出来但能接收点击的（opacity:0 的透明遮罩）不算区域。
-    // 拖动：按下（pointerdown）时立刻报「整块」（drag: true），宿主放开裁剪，松开 / 取消 / 宿主说在外面松开了（release）后再量真实区域。
-    var SHADOWS = new WeakMap();
-    var shadowMO = null;
-    if (!TRUSTED) try {   // 直通模式没有悬浮区（脚本直接画在主页面上），这一节的测量都不装
-        var origAttach = Element.prototype.attachShadow;
-        Element.prototype.attachShadow = function () {
-            var root = origAttach.apply(this, arguments);
-            try { SHADOWS.set(this, root); if (shadowMO) shadowMO.observe(root, { subtree: true, childList: true, attributes: true, characterData: true }); scheduleRegions(); } catch (e) { /* ignore */ }
-            return root;
-        };
-    } catch (e) { /* ignore */ }
-    var SKIP_TAGS = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, TEMPLATE: 1, NOSCRIPT: 1, TITLE: 1, BASE: 1 };
-    function shadowPad(cs) {
-        var t = (cs.boxShadow && cs.boxShadow !== 'none' ? cs.boxShadow : '') + ' ' + (cs.filter && cs.filter !== 'none' ? cs.filter : '');
-        var m = t.match(/-?\d+(\.\d+)?px/g);
-        if (!m) return 0;
-        var sum = 0;
-        m.forEach(function (x) { sum += Math.abs(parseFloat(x)); });
-        return Math.min(40, sum);
-    }
-    function measureRegions() {
-        var body = document.body;
-        if (!body) return [];
-        var vw = W.innerWidth, vh = W.innerHeight, out = [], count = 0, tooMany = false;
-        function inside(r, list) {
-            for (var i = 0; i < list.length; i++) { var a = list[i]; if (r[0] >= a[0] && r[1] >= a[1] && r[0] + r[2] <= a[0] + a[2] && r[1] + r[3] <= a[1] + a[3]) return true; }
-            return false;
-        }
-        function walk(el, anc) {
-            for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
-                if (++count > 4000) { tooMany = true; return; }
-                if (SKIP_TAGS[c.tagName]) continue;
-                var cs = getComputedStyle(c);
-                if (cs.display === 'none') continue;
-                if (Number(cs.opacity) === 0) continue;   // 整棵子树都看不见
-                var mine = anc;
-                if (cs.display !== 'contents' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse') {
-                    var b = c.getBoundingClientRect();
-                    if (b.width > 0 && b.height > 0) {
-                        var p = 4 + shadowPad(cs);
-                        var r = [Math.floor(b.left - p), Math.floor(b.top - p), Math.ceil(b.width + 2 * p), Math.ceil(b.height + 2 * p)];
-                        if (r[0] < vw && r[1] < vh && r[0] + r[2] > 0 && r[1] + r[3] > 0 && !inside(r, anc)) { out.push(r); mine = anc.concat([r]); }
-                    }
-                }
-                if (c.firstElementChild) walk(c, mine);
-                // 很多浮窗脚本把界面放进 shadow root（宿主元素自己常常是 0×0）：钻进去量
-                var sr = c.shadowRoot || SHADOWS.get(c);
-                if (sr && sr.firstElementChild) walk(sr, mine);
-                if (tooMany) return;
-            }
-        }
-        walk(body, []);
-        if (tooMany) {
-            out = [];
-            for (var t = body.firstElementChild; t; t = t.nextElementSibling) {
-                if (SKIP_TAGS[t.tagName]) continue;
-                var bb = t.getBoundingClientRect();
-                if (bb.width > 0 && bb.height > 0) out.push([Math.floor(bb.left - 8), Math.floor(bb.top - 8), Math.ceil(bb.width + 16), Math.ceil(bb.height + 16)]);
-            }
-        }
-        return mergeRects(out.map(function (r) {
-            var x1 = Math.max(0, r[0]), y1 = Math.max(0, r[1]), x2 = Math.min(vw, r[0] + r[2]), y2 = Math.min(vh, r[1] + r[3]);
-            return [x1, y1, x2 - x1, y2 - y1];
-        }).filter(function (r) { return r[2] > 0 && r[3] > 0; }));
-    }
-    function union(a, b) { var x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]); return [x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y]; }
-    function overlap(a, b) { return a[0] <= b[0] + b[2] && b[0] <= a[0] + a[2] && a[1] <= b[1] + b[3] && b[1] <= a[1] + a[3]; }
-    function mergeRects(list) {
-        var changed = true;
-        while (changed && list.length > 1 && list.length <= 400) {
-            changed = false;
-            for (var i = 0; i < list.length && !changed; i++) for (var j = i + 1; j < list.length; j++) {
-                if (overlap(list[i], list[j])) { list[i] = union(list[i], list[j]); list.splice(j, 1); changed = true; break; }
-            }
-        }
-        while (list.length > 32) {
-            var best = null, bi = 0, bj = 1;
-            for (var a = 0; a < list.length; a++) for (var b = a + 1; b < list.length; b++) {
-                var u = union(list[a], list[b]), cost = u[2] * u[3] - list[a][2] * list[a][3] - list[b][2] * list[b][3];
-                if (best === null || cost < best) { best = cost; bi = a; bj = b; }
-                if (list.length > 200) break;   // 太多时不求最优，先粗合并
-            }
-            list[bi] = union(list[bi], list[bj]); list.splice(bj, 1);
-        }
-        return list;
-    }
-    var lastRegions = '', regionQueued = false, dragging = false, dragTarget = null, dragPointer = null;
-    function postRegions(rects, drag) {
-        var j = JSON.stringify(rects) + (drag ? 'd' : '');
-        if (j === lastRegions) return;
-        lastRegions = j;
-        try { post({ kind: 'regions', rects: rects, drag: !!drag }); } catch (e) { /* ignore */ }
-    }
-    function scheduleRegions() {
-        if (regionQueued) return;
-        regionQueued = true;
-        // 不用 requestAnimationFrame：覆盖层被裁成空（还没画东西）时浏览器认为这个跨源 iframe 看不见，会暂停它的 rAF（实测），区域就永远报不上来
-        setTimeout(function () {
-            regionQueued = false;
-            if (dragging) return;
-            try { postRegions(measureRegions(), false); } catch (e) { logOnce(null, 'warn', '量悬浮界面的区域出错：' + toText(e)); }
-        }, 16);
-    }
-    function startDrag(e) {
-        if (dragging || (e.pointerType === 'mouse' && e.button !== 0)) return;
-        dragging = true; dragTarget = e.target; dragPointer = e.pointerId;
-        postRegions([[0, 0, W.innerWidth, W.innerHeight]], true);
-    }
-    /** 松开了。fromHost：宿主说指针在覆盖层外面松开了——沙箱没收到 pointerup，替脚本补发一个，免得它的拖动状态卡住 */
-    function endDrag(fromHost) {
-        if (!dragging) return;
-        dragging = false;
-        if (fromHost && dragTarget && dragTarget.isConnected) {
-            try { dragTarget.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, composed: true, pointerId: dragPointer, isPrimary: true, pointerType: 'mouse' })); } catch (e2) { /* ignore */ }
-            try { dragTarget.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, composed: true })); } catch (e3) { /* ignore */ }
-        }
-        dragTarget = null;
-        lastRegions = '';
-        scheduleRegions();
-    }
-    if (!TRUSTED) {
-        W.addEventListener('pointerdown', startDrag, true);
-        W.addEventListener('pointerup', function () { endDrag(false); }, true);
-        W.addEventListener('pointercancel', function () { endDrag(false); }, true);
-    }
-    function watchRegions() {
-        try { shadowMO = new MutationObserver(scheduleRegions); shadowMO.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true }); } catch (e) { /* ignore */ }
-        W.addEventListener('resize', scheduleRegions);
-        ['transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel', 'load'].forEach(function (n) { document.addEventListener(n, scheduleRegions, true); });
-        // 有动画 / 过渡在跑时每 32ms 量一次（同上，不用 rAF）
-        setInterval(function () { if (document.getAnimations && document.getAnimations().length) scheduleRegions(); }, 32);
-        setInterval(scheduleRegions, 500);
-        scheduleRegions();
-    }
+    // （以前沙箱的悬浮区在这里量脚本画的东西占的矩形、报给宿主裁剪、处理拖动；2026-12-17 沙箱删了，一起删了）
 
     // ───────── 错误归属 ─────────
 
@@ -656,14 +395,10 @@ export function scriptStubMain(BOOT, LIB) {
 
     // ───────── 宿主的消息 ─────────
 
-    if (!TRUSTED) W.addEventListener('message', function (e) {
-        if (e.source !== HOST) return;
-        onHost(e.data);
-    });
-    // 直通模式：宿主直接调这个（同步送达）。事件、release 推到微任务里再分发：宿主是在自己的代码中间发的事件（比如生成到一半），
-    // 脚本的回调不能插在那中间跑（postMessage 本来也是异步到达的）；补丁和结果当场生效、不跑脚本的代码，所以不用推迟
-    if (TRUSTED && BRIDGE) BRIDGE.toStub = function (d) {
-        if (d && (d.kind === 'event' || d.kind === 'release')) queueMicrotask(function () { onHost(d); });
+    // 宿主直接调这个（同步送达）。事件推到微任务里再分发：宿主是在自己的代码中间发的事件（比如生成到一半），
+    // 脚本的回调不能插在那中间跑；补丁和结果当场生效、不跑脚本的代码，所以不用推迟
+    if (BRIDGE) BRIDGE.toStub = function (d) {
+        if (d && d.kind === 'event') queueMicrotask(function () { onHost(d); });
         else onHost(d);
     };
     function onHost(d) {
@@ -685,9 +420,8 @@ export function scriptStubMain(BOOT, LIB) {
             });
             applyAll(now);
         } else if (d.kind === 'event') {
-            fire(String(d.name), Array.isArray(d.args) ? d.args : []);
-        } else if (d.kind === 'release') {
-            endDrag(true);
+            inEvent++;
+            try { fire(String(d.name), Array.isArray(d.args) ? d.args : []); } finally { inEvent--; }
         } else if (d.kind === 'mvuRun') {
             mvuRun(d);
         } else if (d.kind === 'boot' && !booted) {
@@ -907,48 +641,19 @@ export function scriptStubMain(BOOT, LIB) {
         return 4294967296 * (2097151 & h2) + (h1 >>> 0);
     }
 
-    // ───────── 找酒馆页面元素：只报告、不改返回值 ─────────
-    // 酒馆里脚本的 $ 是酒馆主页面的 jQuery，下面这些都是酒馆页面上的元素；Juttu 的沙箱里没有它们
-    var TAVERN = [
-        ['#send_textarea', '输入框'], ['#send_but', '发送按钮'], ['#send_form', '输入区'], ['#chat', '聊天区'], ['.mes_text', '楼层的正文'],
-        ['.mes_buttons', '楼层的按钮'], ['.mes', '楼层'], ['#extensionsMenu', '扩展菜单'], ['#qr--bar', '快速回复栏'], ['#leftSendForm', '输入区左边的按钮'],
-        ['#rightSendForm', '输入区右边的按钮'], ['#options', '选项菜单'], ['#top-bar', '顶栏'], ['#top-settings-holder', '顶栏的设置'],
-        ['#character_popup', '角色卡弹窗'], ['#sheld', '聊天栏'], ['#expression-wrapper', '表情立绘'], ['#movingDivs', '浮动面板'],
-        ['#extensions_settings', '扩展设置面板'], ['#extensions_settings2', '扩展设置面板'], ['#form_sheld', '输入区'], ['#chat_header', '聊天区顶部'],
-    ];
-    function tavernHit(sel) {
-        if (typeof sel !== 'string') return null;
-        for (var i = 0; i < TAVERN.length; i++) {
-            var k = TAVERN[i][0], at = sel.indexOf(k);
-            while (at >= 0) {
-                var after = sel.charAt(at + k.length);
-                if (!/[\w-]/.test(after)) return TAVERN[i];
-                at = sel.indexOf(k, at + 1);
-            }
-        }
-        return null;
-    }
-    function domCheck(sel, sid) {
-        var hit = tavernHit(sel);
-        if (!hit) return;
-        if (sid === undefined) sid = caller();
-        logOnce(sid, 'unsupported', '脚本「' + nameOf(sid) + '」想操作酒馆页面的 ' + hit[0] + '（' + hit[1] + '），Juttu 不支持：脚本运行在独立的沙箱里，没有酒馆的页面元素');
-    }
+    // ───────── $ / jQuery ─────────
+    // $ 就是绑着主页面的那份 jQuery 本身（照酒馆助手；装法见 __smalltalkLibsReady）。全局那份 api（GLOBAL = makeApi(null)）在 jQuery 装好之前就建了，
+    // 拿到的是下面的代理（装好以后转给它）。（以前沙箱里这个代理还会检测「找酒馆页面元素」记「不支持」，2026-12-17 沙箱删了，检测一起删了）
     var JQ = null;
     var jqCache = Object.create(null);
     function jqFor(sid) {
-        // 直通模式：$ 就是绑着主页面的那份 jQuery 本身（照酒馆助手），不包检测——主页面上本来就有这些元素，也不该报「不支持」。
-        // 全局那份 api（GLOBAL = makeApi(null)）在 jQuery 装好之前就建了，拿到的还是下面的代理；代理在直通时同样不检测
-        if (TRUSTED && JQ) return JQ;
+        if (JQ) return JQ;
         var k = sid === null ? '\u0000global' : sid;
         if (jqCache[k]) return jqCache[k];
         var p = new Proxy(function () {}, {
             apply: function (t, self, args) {
                 if (!JQ) throw new Error('jQuery 还没加载');
-                var r = JQ.apply(self, args);
-                var sel = args[0];
-                if (!TRUSTED && typeof sel === 'string' && sel.trim().charAt(0) !== '<' && r && r.length === 0) domCheck(sel, sid === null ? undefined : sid);
-                return r;
+                return JQ.apply(self, args);
             },
             get: function (t, prop) { return JQ ? JQ[prop] : undefined; },
             set: function (t, prop, v) { if (JQ) JQ[prop] = v; return true; },
@@ -957,16 +662,6 @@ export function scriptStubMain(BOOT, LIB) {
         jqCache[k] = p;
         return p;
     }
-    // 直通模式不装：脚本查的是主页面（window.parent.document 或 $），查自己这个隐藏文档查不到东西是正常的，不该报「不支持」
-    if (!TRUSTED) ['querySelector', 'querySelectorAll', 'getElementById'].forEach(function (fnName) {
-        var orig = Document.prototype[fnName];
-        Document.prototype[fnName] = function (s) {
-            var r = orig.apply(this, arguments);
-            var empty = fnName === 'querySelectorAll' ? r.length === 0 : !r;
-            if (empty && this === document) domCheck(fnName === 'getElementById' ? '#' + s : s);
-            return r;
-        };
-    });
 
     // ───────── 全局：没实现的、SillyTavern、TavernHelper ─────────
 
@@ -1046,6 +741,7 @@ export function scriptStubMain(BOOT, LIB) {
     impl.initializeGlobal = function (name, value) {
         name = String(name);
         try { Object.defineProperty(W, name, { value: value, configurable: true, writable: true, enumerable: false }); } catch (e) { /* ignore */ }
+        expose(name, value);   // 直通模式：同酒馆，别的脚本经 window.parent[name] 也取得到（见下面 expose）
         fire('global_' + name + '_initialized', []);
     };
     impl.waitGlobalInitialized = function (name) {
@@ -1232,6 +928,23 @@ export function scriptStubMain(BOOT, LIB) {
     });
     function define(name, value, writable) {
         try { Object.defineProperty(W, name, { value: value, configurable: true, writable: writable !== false, enumerable: false }); } catch (e) { /* ignore */ }
+        expose(name, value);
+    }
+    // 直通模式：把脚本的这套全局也挂到主页面 window 上（2026-12-17）。真酒馆里 TavernHelper、SillyTavern、Mvu、$、_ 这些就在酒馆主页面上，
+    // 卡里大量写 window.parent.Mvu / parent.waitGlobalInitialized / window.parent.$；沙箱里靠「parent 指回自己」取到，直通模式不遮蔽 parent
+    // （美化脚本要真的 parent.document），所以挂过去。规矩：
+    //   - 只挂数据属性（值是这个 iframe 里的对象 / 函数）；名字以 __ 开头的不挂（桩自己的内部钩子）；
+    //   - 主页面上已经有这个名字（应用自己的、浏览器自带的）就不挂，不覆盖；
+    //   - 挂了哪些记在宿主给的桥上（BRIDGE.exposed：名字 → 值），拆的时候宿主自己摘（script-host.js teardown），不算卡留下的东西；
+    //   - 这些函数都只经同一套白名单 RPC 找宿主，碰不到 key（和脚本自己调用一样）。
+    function expose(name, value) {
+        if (!BRIDGE || !BRIDGE.exposed || typeof name !== 'string' || name.slice(0, 2) === '__') return;
+        try {
+            var had = BRIDGE.exposed.has(name);
+            if (!had && name in HOST) return;
+            Object.defineProperty(HOST, name, { value: value, configurable: true, writable: true, enumerable: false });
+            BRIDGE.exposed.set(name, value);
+        } catch (e) { /* 挂不上就算了 */ }
     }
     Object.keys(impl).forEach(function (name) { if (name !== '$' && name !== 'jQuery') define(name, impl[name]); });
     Object.keys(BOOT.unimplemented).forEach(function (name) { if (!(name in W)) define(name, unimplemented(name)); });
@@ -1359,7 +1072,6 @@ export function scriptStubMain(BOOT, LIB) {
         if (booted || !libsReady || !bootData) return;
         booted = true;
         applyAll(Array.isArray(bootData.ops) ? bootData.ops : []);
-        lsBoot(bootData.storage);
         var list = Array.isArray(bootData.scripts) ? bootData.scripts : [];
         list.forEach(function (s) {
             var id = String(s.id);
@@ -1406,18 +1118,19 @@ export function scriptStubMain(BOOT, LIB) {
     var libsStarted = false;
     function libsDone() {
         libsReady = true;
-        if (!TRUSTED) watchRegions();
-        if (JQ) { define('$', TRUSTED ? JQ : jqFor(null)); define('jQuery', TRUSTED ? JQ : jqFor(null)); }
+        if (JQ) { define('$', JQ); define('jQuery', JQ); }
+        // 库里的全局（lodash 的 _、按需注入的 z / YAML / klona、Vue）也挂到主页面上（酒馆主页面上有 _；卡里也有经 parent 取 z 的写法）
+        ['_', 'z', 'YAML', 'klona', 'Vue'].forEach(function (n) { if (W[n] !== undefined) expose(n, W[n]); });
         try { post({ kind: 'ready' }); } catch (e) { /* ignore */ }
         maybeStart();
     }
     define('__smalltalkLibsReady', function () {
         if (libsStarted) return;
         libsStarted = true;
-        if (!TRUSTED) { JQ = typeof W.jQuery === 'function' ? W.jQuery : null; libsDone(); return; }
-        // 直通模式：要一份「在这个 iframe 里运行、但绑着主页面 window / document」的 jQuery（酒馆助手里脚本的 $ 是酒馆页面的 jQuery）。
+        // 要一份「在这个 iframe 里运行、但绑着主页面 window / document」的 jQuery（酒馆助手里脚本的 $ 是酒馆页面的 jQuery）。
         // 做法：拿 jQuery 的源码，当成 CommonJS 模块执行，实参 window = 主页面。jQuery 的 UMD 头看到 module.exports 就走 factory(global, true)：
-        //   noGlobal = true，不往主页面挂 window.$ / jQuery（主页面不被污染，拆的时候也不用收拾）；它内部的 document 就是主页面的 document。
+        //   noGlobal = true，jQuery 自己不往主页面挂 window.$；它内部的 document 就是主页面的 document。
+        //   （2026-12-17 起 libsDone 里经 expose 把它作为 $ / jQuery 挂到主页面上，同酒馆；拆的时候宿主摘）
         // 函数对象、事件回调都属于这个 iframe 的 realm：iframe 一移除，它在主页面上注册的监听、MutationObserver、定时器都不会再被调用（原型实测）。
         // $(window) 里的 window 是脚本自己的 window（这个 iframe），所以 $(window).on('pagehide') 在拆的时候能收到。
         // 地址是宿主算好的本站 vendor 文件（同源），不经过任何别的站点
@@ -1467,7 +1180,8 @@ export const SCRIPT_UNIMPLEMENTED = Object.freeze({
 
 /** 脚本能 RPC 到宿主的方法（白名单）。变量的读、聊天的读都在沙箱里同步做，不在这里 */
 export const SCRIPT_BRIDGED = Object.freeze(['setChatMessages', 'setChatMessage', 'createChatMessages', 'deleteChatMessages',
-    'replaceVariables', 'insertOrAssignVariables', 'insertVariables', 'deleteVariable', 'triggerSlash', 'substitudeMacros', 'eventEmit', 'toastr', 'reloadIframe', 'replaceScriptButtons', 'openUrl', 'storageWrite',
+    'replaceVariables', 'insertOrAssignVariables', 'insertVariables', 'deleteVariable', 'triggerSlash', 'substitudeMacros', 'eventEmit', 'toastr', 'reloadIframe', 'replaceScriptButtons',
+    // （openUrl / storageWrite 是沙箱里 window.open / localStorage 替身用的，2026-12-17 沙箱删了，一起删了）
     // 世界书（2026-12，ui/worldbook-host.js）：沙箱里的 getWorldbook / updateWorldbookWith / 旧的 lorebook 接口……都拆成这几个
     'wbGet', 'wbReplace', 'wbCreate', 'wbDelete', 'wbRebindChar', 'wbRebindGlobal', 'wbChat', 'wbSettings', 'wbSetSettings', 'wbListen']);
 
@@ -1504,16 +1218,15 @@ const SCRIPT_LIBS = ['fontawesome', 'jquery', 'lodash', 'vue'];
 const SCRIPT_EXTRA_LIBS = ['zod', 'yaml', 'klona'];
 
 /**
- * 沙箱的 srcdoc（纯函数，Node 里可测）。只有桩和库，【没有】脚本代码——代码在 boot 消息里，用 Blob URL 加载（见 script-stub.js 文件头）。
- * 直通模式（trusted: true，见 types.js ScriptTrust）：BOOT 带 trusted 和 jqueryUrl（桩自己 fetch 来绑到主页面上，见 __smalltalkLibsReady）；
- * 不放 jQuery / Font Awesome 的标签（Font Awesome 由宿主挂到主页面的 <head>，脚本画的图标在主页面上），也不要覆盖层那段透明样式（iframe 是隐藏的）。
- * @param {{frameId: string, assetBase?: string, colorScheme?: string, trusted?: boolean, jqueryUrl?: string}} opts
+ * 脚本 iframe 的 srcdoc（纯函数，Node 里可测）。只有桩和库，【没有】脚本代码——代码在 boot 消息里，用 Blob URL 加载（见 script-stub.js 文件头）。
+ * 直通模式（2026-12-17 起唯一的方式，见 types.js ScriptTrust）：BOOT 带 trusted 和 jqueryUrl（桩自己 fetch 来绑到主页面上，见 __smalltalkLibsReady）；
+ * 不放 jQuery / Font Awesome 的标签（Font Awesome 由宿主挂到主页面的 <head>，脚本画的图标在主页面上）。iframe 是隐藏的，不要任何样式。
+ * colorScheme / trusted 参数留着只为调用方不用改（以前的沙箱覆盖层要它们），现在不起作用。
+ * @param {{frameId: string, assetBase?: string, colorScheme?: string, trusted?: boolean, jqueryUrl?: string, mvu?: boolean, libCode?: string}} opts
  */
-export function buildScriptSrcdoc({ frameId, assetBase, colorScheme = 'light', trusted = false, jqueryUrl = '', mvu = false, libCode = '' }) {
-    const boot = { frameId: String(frameId), unimplemented: SCRIPT_UNIMPLEMENTED, versions: COMPAT_VERSIONS, tavernEvents: TAVERN_EVENTS, storageLimit: STORAGE_LIMIT };
-    if (trusted === true) { boot.trusted = true; boot.jqueryUrl = String(jqueryUrl); }
+export function buildScriptSrcdoc({ frameId, assetBase, jqueryUrl = '', mvu = false, libCode = '' }) {
+    const boot = { frameId: String(frameId), unimplemented: SCRIPT_UNIMPLEMENTED, versions: COMPAT_VERSIONS, tavernEvents: TAVERN_EVENTS, trusted: true, jqueryUrl: String(jqueryUrl) };
     if (mvu === true) boot.mvu = true;
-    const scheme = colorScheme === 'dark' ? 'dark' : 'light';
     // 这张卡用 MVU：把 mvu.js / mvu-formats.js 的自包含工厂内联进来（约 80 KB；只有用 MVU 的卡的沙箱才带），沙箱里的更新流程和宿主同一份代码
     const mvuLib = mvu === true ? `, mvu: (${mvuFactory.toString()})((${mvuFormatsFactory.toString()})())` : '';
     const lib = `{varOps: (${varOpsFactory.toString()})(), sync: (${chatSyncFactory.toString()})(), read: (${chatReadFactory.toString()})()${mvuLib}}`;
@@ -1524,17 +1237,9 @@ export function buildScriptSrcdoc({ frameId, assetBase, colorScheme = 'light', t
     const code = String(libCode ?? '');
     const anyRemote = remoteImports(code).some(x => !isMvuUrl(x.url));
     const extra = FRAME_LIBS.filter(l => SCRIPT_EXTRA_LIBS.includes(l.name) && (anyRemote || (l.when instanceof RegExp && l.when.test(code)))).map(l => l.name);
-    const libs = [...SCRIPT_LIBS, ...extra].filter(n => trusted !== true || (n !== 'jquery' && n !== 'fontawesome'))
+    const libs = [...SCRIPT_LIBS, ...extra].filter(n => n !== 'jquery' && n !== 'fontawesome')
         .map(n => FRAME_LIBS.find(l => l.name === n)).filter(Boolean)
         .map(l => (assetBase === undefined ? frameLibTag(l) : frameLibTag(l, assetBase))).join('\n');
-    if (trusted === true) {
-        return `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n${stub}\n${libs}\n`
-            + `<script>window.__smalltalkLibsReady && window.__smalltalkLibsReady();</script>\n</head>\n<body></body>\n</html>\n`;
-    }
-    return `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1.0">\n`
-        // 覆盖层：透明（color-scheme 和主页面一致，否则 Chromium 给 iframe 画不透明的底）；body 的背景强制透明——脚本 $('body').css('background', …)
-        // 在酒馆里改的是酒馆页面的背景，到这里会铺满整个聊天区，拖动时（裁剪放开）会闪一下。默认文字色跟主题，脚本没设颜色的字也看得见。
-        // html / body 撑满（height:100%）：有的脚本启动时用 document.body.clientHeight > 0 判断「这个文档能不能挂界面」（真卡里的播放器就是），空 body 的高度是 0 会被判成不能用
-        + `<style>:root{color-scheme:${scheme};}html,body{margin:0;padding:0;height:100%;background:transparent!important;}body{color:var(--smalltalk-text,CanvasText);font-family:var(--smalltalk-font,system-ui,sans-serif);}</style>\n${stub}\n${libs}\n`
+    return `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n${stub}\n${libs}\n`
         + `<script>window.__smalltalkLibsReady && window.__smalltalkLibsReady();</script>\n</head>\n<body></body>\n</html>\n`;
 }
