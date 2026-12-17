@@ -43,6 +43,7 @@ import { prepareWorldEntries, stripTemplate, stripChatTemplates } from './prompt
 import { QUOTE_RULE, quoteHistoryPrefix } from './phone-quote.js';
 import { forwardPromptText, FORWARD_TOKEN } from './phone-forward.js';
 import { anonPromptLine } from './phone-anon.js';
+import { GUESS_RULE, guessPromptText } from './phone-guess.js';
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -70,7 +71,9 @@ export function fixedRules({ appoint, webImage, group = false, rules = null }) {
         // 拍一拍（2026-12-09，phone-pat.js）：不跟任何开关、无条件拼（彩蛋；「规则」页不单列）。私聊群聊各一版，平时 / 自动都拼（执行只在平时的请求和重新生成里，phone-gen.js）
         patRule: group ? GROUP_PAT_RULE : PAT_RULE,
         // 引用消息（2026-12-15，phone-quote.js）：私聊群聊同一版文字，排在最后（前面几条的位置不动），平时 / 自动请求都拼；跟 rules.quote 走，但开关只管「教不教」：关了 = 只是不拼这条规则，历史里带引用的消息照写、回复里的标记照解析
-        ...(on('quote') ? { quoteRule: QUOTE_RULE } : {}) };
+        ...(on('quote') ? { quoteRule: QUOTE_RULE } : {}),
+        // 猜猜看（2026-12-17，phone-guess.js）：只在私聊拼，排在引用后面；跟 rules.guess 走，但开关只管教不教模型（关着时用户照样能出题、回复里的标记照常解析）
+        ...(!group && on('guess') ? { guessRule: GUESS_RULE } : {}) };
 }
 
 /** 「对方正在听歌」进请求时的长度上限（按码点）：歌名、歌手各 80，当前那句歌词 100（歌词文件是用户导入的，一行可能很长） */
@@ -187,6 +190,10 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
         // 转发的聊天记录（2026-12-15，PhoneMessage.forward）：content 是空串，历史里换成 phone-forward.js forwardPromptText 那一段（平时 / 自动请求 / 拼装预览都走这里，逐字节一致）。
         // 没有 forward 的消息 = 原样，请求逐字节不变
         if (m.forward) raw = forwardPromptText(m.forward) || raw;
+        // 猜猜看的卡片（2026-12-17，PhoneMessage.guess，phone-guess.js guessPromptText）：按字段现拼的那一行，不读 content。
+        // 用户出题的开始卡片里【没有谜底】（谜底只在会话的 guess 上，这里读不到）；答案卡片才有。没有 guess 的消息 = 原样，请求逐字节不变
+        const gText = m.guess ? guessPromptText(m) : null;
+        if (gText) raw = gText;
         // 引用（2026-12-15，PhoneMessage.quote）：带引用的消息写成「[引用:快照片段]正文」，和教给模型的输出格式一样（群里角色行 = 「名字：[引用:片段]正文」，名字在下面加）。
         // 不看「引用消息」规则开关（用户定的：开关只管教不教模型，即拼不拼 QUOTE_RULE）；没有 quote 的消息 = 空串，请求逐字节不变
         raw = quoteHistoryPrefix(m) + raw;
@@ -197,7 +204,9 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
         //   （平时用户的行不标名字；匿名时标上，模型才知道这句是哪个代号说的）。没有 anon 的消息照旧，请求逐字节不变
         const anonTag = speakerLabel && typeof m.anon === 'string' && m.anon ? m.anon : '';
         const text = anonTag ? `${anonTag}：${raw}` : speakerLabel && m.role === 'assistant' ? `${speakerLabel(m.from)}：${raw}` : raw;
-        const piece = m.image ? { text, image: m.image } : { text };
+        // 用户揭晓时的答案卡片配了图（guess.img）：和图片气泡一样记在 piece 上，「还没被回过」的那一次照发图的规矩给模型看一次（buildPhonePrompt 的 send）
+        const gImg = gText && m.role === 'user' && typeof m.guess?.img === 'string' && m.guess.img ? m.guess.img : '';
+        const piece = m.image ? { text, image: m.image } : gImg ? { text, image: gImg, keepText: true } : { text };
         piece.src = m;   // 原来那条消息（buildPhonePrompt 找「还没被回过的最后一条用户消息」在哪条历史里，网页正文贴那儿）
         const prev = out[out.length - 1];
         if (prev && prev.role === m.role && !prev.moment) { prev.content += '\n' + text; prev.bubbles++; prev.pieces.push(piece); continue; }
@@ -220,7 +229,8 @@ export function photoContent(entry, send) {
     let lines = [], count = 0;
     const flush = () => { if (lines.length) parts.push({ type: 'text', text: lines.join('\n') }); lines = []; };
     for (const p of entry.pieces) {
-        if (p.image && send.has(p.image)) { flush(); parts.push({ type: 'image_url', image_url: { url: send.get(p.image) } }); count++; }
+        // keepText（猜猜看的答案卡片，2026-12-17）：这条的字（谜底那一行）不是「[图片]」占位，图之前照样放
+        if (p.image && send.has(p.image)) { if (p.keepText) lines.push(p.text); flush(); parts.push({ type: 'image_url', image_url: { url: send.get(p.image) } }); count++; }
         else lines.push(p.text);
     }
     flush();
@@ -283,6 +293,8 @@ export function buildPhonePrompt(args) {
     const given = args.images instanceof Map ? args.images : new Map(Object.entries(args.images ?? {}));
     const freshMsgs = freshUserMessages(args.messages);
     const fresh = new Set(freshMsgs.filter(m => typeof m?.image === 'string' && m.image).map(m => m.image));
+    // 猜猜看的答案卡片上的图（用户揭晓那一次，2026-12-17）：同图片气泡，只在它还没被回过时发
+    for (const m of freshMsgs) if (m?.guess?.kind === 'end' && typeof m.guess.img === 'string' && m.guess.img) fresh.add(m.guess.img);
     const send = new Map([...given].filter(([id, url]) => fresh.has(id) && typeof url === 'string' && url));
     const photoOf = hist.map(e => photoContent(e, send));
 
@@ -360,7 +372,8 @@ export function buildPhonePrompt(args) {
             // 2026-12-15：预设不跟随现实时间（timeHint 关着）时不教约定规则（appointRule）——没有「现在」，角色算不出「明天」是几号。
             //   phone-gen.js 那边本来就不会传（它把「约定开着」算成假的，回复里的 [约定:…] 也照「记日程开关关着」处理：行去掉、不存），这里再守一道，纯函数自己说了算
             // 2026-12-17：最后再接群聊匿名的规则 anonRule（phone-anon.js anonRule；phone-gen.js 只在这个群开着匿名时给，平时 / 自动请求一致）
-            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule', 'quoteRule', 'anonRule']) if (typeof args[key] === 'string' && args[key] && !(key === 'appointRule' && !preset.timeHint)) out.push(args[key]);
+            // 2026-12-17：引用后面接猜猜看的规则 guessRule（只私聊，fixedRules 给）
+            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule', 'quoteRule', 'guessRule', 'anonRule']) if (typeof args[key] === 'string' && args[key] && !(key === 'appointRule' && !preset.timeHint)) out.push(args[key]);
             // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
             if (stickers.length) {
                 const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
@@ -426,6 +439,10 @@ export function buildPhonePrompt(args) {
     if (typeof args.kinNote === 'string' && args.kinNote) tailLines.push(args.kinNote);
     // 拍一拍那一次的说明（2026-12-12，phone-gen.js 给 patNote = phone-pat.js patReplyNote）：没有 = 逐字节不变
     if (typeof args.patNote === 'string' && args.patNote) tailLines.push(args.patNote);
+    // 猜猜看（2026-12-17，phone-gen.js 只在【角色出题】的局进行中给 guessNote = phone-guess.js guessNote）：谜底提醒，平时 / 自动请求都带；没有 = 逐字节不变
+    if (typeof args.guessNote === 'string' && args.guessNote) tailLines.push(args.guessNote);
+    // 用户刚偷看过谜底里的一个字（phone-gen.js 只在亲手发的请求里给一次 guessPeekNote = phone-guess.js GUESS_PEEK_NOTE）
+    if (typeof args.guessPeekNote === 'string' && args.guessPeekNote) tailLines.push(args.guessPeekNote);
     // 主动消息 / 约定到点的那次请求的说明（args.autoNote，phone-auto.js proactiveNote / appointNote）：放在整个提示的最末尾，前面的前缀一个字都不动
     if (typeof args.autoNote === 'string' && args.autoNote) tailLines.push(args.autoNote);
     const tail = tailLines.length ? { role: 'system', content: tailLines.join('\n') } : null;

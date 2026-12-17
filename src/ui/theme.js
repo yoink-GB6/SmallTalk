@@ -11,22 +11,33 @@
 // 给当前主题（清单里带 decoPick 的）随机抽一张装饰图，换主题时跟着换（见 pickThemeDecos）。
 // 另外启动"RP 顶栏底色跟着聊天区走"（topbar-tint.js，所有主题都生效；切主题、深浅变化时它自己重算）。
 // 2026-12-17 起还有用户导入的主题（id 以 u- 开头，存在 IndexedDB，挂的是 <style id="theme-sheet"> 而不是 <link>）：见下面「导入的主题」一节；
-// 导出 / 导入 / 删除的界面在 theme-pack-ui.js（用到时才动态加载），纯逻辑在 src/theme-pack.js。
+// 导出 / 导入 / 删除 / 「获取更多主题」的界面在 theme-pack-ui.js（用到时才动态加载），纯逻辑在 src/theme-pack.js。
+// 2026-12-17 第三版：自带的只有默认（src/themes.js THEMES）。上面说的 <link href="themes/<id>/theme.css"> 那条路现在只服务"旧 id 兼容显示"：
+//   smalltalk.theme 还是 mivida 这种以前的自带主题 id（src/theme-catalog.js 的目录）、还没迁成 u-mivida 的时候，照旧按包里的样式文件画出来（不掉回默认）。
+//   老用户的一次性迁移在 ./theme-migrate.js；"老用户"的判断在本模块求值时做（见下面 MIGRATED_KEY 那一段）。
 // 本模块导入的兄弟 ui 模块：topbar-tint.js（不导入任何东西）、dialog.js 和 dom.js（叶子），不涉及循环依赖。
 
-import { THEMES, DEFAULT_THEME, THEME_STORAGE_KEY, THEME_HIDDEN_KEY, THEME_SHEET_ID, THEME_CACHE_KEY, themeSheet, cleanHiddenThemes, themeOrDefault, allThemes, findTheme,
+import { DEFAULT_THEME, THEME_STORAGE_KEY, THEME_SHEET_ID, THEME_CACHE_KEY, themeSheet, themeOrDefault, allThemes, findTheme, isLegacyThemeId,
     setImportedThemes, putImportedTheme, dropImportedTheme, DECO_VAR, DECO_FIT_ATTR, DECO_POS_ATTR, DECO_RAW_ATTR, DECO_ATTRS } from '../themes.js';
+import { isCatalogId, catalogPreview, installedIdOf, MIGRATED_KEY, isOldBrowser } from '../theme-catalog.js';
 import { watchTopbarTint } from './topbar-tint.js';
 import { h, toast } from './dom.js';   // h：建出来的 <link> 算"我们自己的"节点（page-guard.js 撤销直通脚本时不清它）
-import { confirmBox } from './dialog.js';   // 只依赖 dom.js，没有循环
+import { selectBar } from './select-bar.js';   // 选择模式那一排（叶子，只依赖 dom.js）
 import { store } from '../store.js';
 import { isImportedThemeId, themeKey, THEME_KEY_PREFIX, normalizeThemeRecord, resolveThemeText, liteThemeText, themeSwatch } from '../theme-pack.js';
 import { dataUrlToBlob } from '../bytes.js';
 // 主题文件的导出 / 导入 / 删除（界面）在 ./theme-pack-ui.js：用到时才动态加载（它要导入手机存储、状态这些大模块，本模块启动时用不着，也不想多一条循环依赖）
 const packUi = () => import('./theme-pack-ui.js');
-const exportThemeFile = id => packUi().then(m => m.exportThemeFile(id));
 const importThemeFile = f => packUi().then(m => m.importThemeFile(f));
-const deleteImportedTheme = id => packUi().then(m => m.deleteImportedTheme(id));
+const exportThemes = ids => packUi().then(m => m.exportThemes(ids));   // 返回 true = 做完了（退出选择模式）
+const deleteThemes = ids => packUi().then(m => m.deleteThemes(ids));
+const openCatalog = () => packUi().then(m => m.openThemeCatalog());
+
+// ── 一次性迁移的"老用户"判据（2026-12-17，src/theme-catalog.js isOldBrowser；做迁移的是 ./theme-migrate.js，app.js 启动末尾调）──
+// 必须在本模块求值时就看（这时 app.js 的启动代码一行都还没跑，说明书卡那些还没写 localStorage）：
+//   还没有"迁过了"的标记 + 这个浏览器以前没用过 Juttu → 当场记上标记（全新浏览器只有默认，什么都不迁；之后永远不迁）；
+//   老用户 → 不记，留给 theme-migrate.js 在拿到写入权时做。只读 / 写 localStorage，不调兄弟 ui 模块，顶层执行没问题。
+try { if (localStorage.getItem(MIGRATED_KEY) !== '1' && !isOldBrowser(k => localStorage.getItem(k))) localStorage.setItem(MIGRATED_KEY, '1'); } catch { /* 用不了 localStorage：主题本来也记不住，迁不迁都一样 */ }
 
 const readStored = () => { try { return localStorage.getItem(THEME_STORAGE_KEY); } catch { return null; } };
 const writeStored = id => {
@@ -44,7 +55,7 @@ const writeStored = id => {
 // 当前主题是导入的、但存储里没有这套了（被删 / 换了浏览器 / 清了数据）：回到默认主题，记住的选择也改回默认。
 // 登记信息（名字、桌面模式、装饰图、预览色）在 src/themes.js 的导入主题登记里；样式文字只留当前那套的（resolved）。
 // 50 万字：localStorage 配额是整个站点共用的（几 MB），而且内联脚本在第一帧前要同步解析它；再大就存精简版（复核建议从 200 万降下来）
-const CACHE_MAX = 500_000;
+const CACHE_MAX = 650_000;   // 四套原自带主题装成文件后最长的是 señorita（约 57.6 万字）：要让它也存得下完整版，否则迁移后每次打开图都晚一步（2026-12-17 复核）
 let resolved = null;   // {id, text}：当前（或刚挂上的）导入主题拼好的整段样式
 const blobUrls = new Map();   // 装饰图的 data URL → blob: 地址（写进 <html> 行内变量的是短的 blob 地址，不是几百 KB 的 data URL）
 
@@ -77,6 +88,7 @@ function clearThemeCache() { try { localStorage.removeItem(THEME_CACHE_KEY); } c
 function infoOf(rec) {
     const info = { id: rec.id, name: rec.name, imported: true, swatch: themeSwatch(rec.css) };
     if (rec.desk) info.desk = rec.desk;
+    if (rec.preview) info.preview = rec.preview;   // 列表预览图（data URL，画的时候转 blob 地址）；不进首绘缓存
     if (rec.decoPick) {
         info.decoPick = rec.decoPick;
         info.decoData = Object.fromEntries(rec.decoPick.images.map(p => [p.src.slice(4), rec.images[p.src.slice(4)]]));
@@ -254,10 +266,10 @@ export function fillThemeSelect() {
     fillTiles(cur);
 }
 
-// 「样式」页第一行的主题预览块（2026-12-14，取代原来的主题下拉框）：每套主题一块 = 小截图 + 名字，点了就切（走 chooseTheme，和下拉框同一条路）。
-// 预览图是 themes/previews/<id>-light.webp / -dark.webp（真实的手机桌面小截图，各 1–4 KB），按系统深浅用 <picture> 选；
-// 没有图（清单里临时加的测试主题等）就藏掉图、只留名字。图 loading=lazy + decoding=async。
-// 语义：role=radiogroup 里的 role=radio 按钮（aria-checked），键盘 Tab 进来、空格 / 回车选。
+// 「样式」页的主题预览块（2026-12-14，取代原来的主题下拉框）：每套主题一块 = 小截图 + 名字，点了就切（走 chooseTheme，和下拉框同一条路）。
+// 预览图：自带的是 themes/previews/<id>-light.webp / -dark.webp（真实的手机桌面小截图，各 1–4 KB），导入的是主题文件里带的 preview；按系统深浅用 <picture> 选；
+// 自带的没有图（清单里临时加的测试主题等）就藏掉图、只留名字；导入的没有图画色块 + 首字。图 loading=lazy + decoding=async。
+// 语义：role=button（选择模式下 role=checkbox + aria-checked），键盘 Tab 进来、空格 / 回车。
 const TILE_NAMES = { default: '默认' };
 function fillTiles(cur) {
     const box = document.querySelector('#theme-tiles');
@@ -265,110 +277,176 @@ function fillTiles(cur) {
     // 2026-12-16：改成一套主题一行（和下面锁屏 / 桌面图片同一个版式 .st-seg）：左预览，右名字 + 按钮「删除」「应用」（顺序同壁纸行的「恢复默认」「更换」）。
     // 「删除」= 从这个列表里藏起来（自带主题不删文件），藏了的 id 记在 localStorage THEME_HIDDEN_KEY；当前在用的那套永远显示；默认没有删除。
     // 2026-12-17：导入的主题排在自带的后面，样子一样；它们没有预览截图（画几个主色 + 名字首字），右边「删除」是真的删，另外每套（默认除外）多一个「导出」
-    const hidden = readHidden();
-    const shown = allThemes().filter(t => t.id === cur || t.imported || !hidden.includes(t.id));
-    const rows = shown.map(t => {
-        const row = document.createElement('section');
-        row.className = 'st-seg st-theme-row';
-        row.dataset.fk = 'theme-row';
-        row.dataset.themeId = t.id;
-        row.dataset.theme = t.id;
-        if (t.id === cur) row.dataset.on = '1';
-        const b = document.createElement('div');   // 预览框（下面按原来 button 的写法填）
+    // 2026-12-17 第二版（用户定的版式）：这一块在「样式」页锁屏 / 桌面两段的下面——
+    //   一条分隔行，行上「导入主题」「选择」（选择模式下换成共用的批量条 select-bar.js：全选、导出、删除、取消、已选 N 套，顺序同人设页）→
+    //   再一条分隔行 → 主题平铺（按屏幕宽度自适应的网格，每格 = 预览图 + 正下方的名字）。
+    //   平时点一格 = 切到那套（当前那套只用边框高亮，没有徽标 / 「应用」）；选择模式下点一格 = 勾 / 不勾（格子上出勾选框；默认主题不能勾）。
+    //   格子上没有「删除」「导出」按钮：都走选择模式（导出一套 = 一个 .juttu-theme.json，几套 = 一个 zip；删除：自带的藏起来、导入的真删，一次确认整批）。
+    //   藏起来的自带主题界面上不再提供恢复入口（用户定的：以后打算只留默认主题）；藏起来的名单照旧记在 THEME_HIDDEN_KEY。
+    //   格子的 class 仍带 st-theme-row、data-fk="theme-row"、点的那块仍是 data-fk="theme-apply"（老测试 / 脚本按这些找）。
+    // 2026-12-17 第三版：自带的只有默认，别的都是主题文件（导入的 / 「获取更多主题」添加的），「删除」一律真删；隐藏名单不再用。
+    //   当前是"旧 id 兼容显示"（smalltalk.theme 还是 mivida 这种、还没迁成 u-mivida：只读标签页、迁移失败）时，把它补在默认后面让人看得出现在用的是哪套；
+    //   它不能勾选（导出 / 删除都等迁移装成主题文件之后）。
+    const shown = allThemes();
+    if (isLegacyThemeId(cur)) shown.splice(1, 0, findTheme(cur));
+    const ids = new Set(shown.map(t => t.id));
+    for (const id of [...pick.picked]) if (!ids.has(id)) pick.picked.delete(id);   // 被删 / 藏掉的不留在勾选里
+    const cells = shown.map(t => {
+        const cell = document.createElement('section');
+        cell.className = 'st-theme-row st-theme-cell';
+        cell.dataset.fk = 'theme-row';
+        cell.dataset.themeId = t.id;
+        cell.dataset.theme = t.id;
+        if (t.id === cur) { cell.dataset.on = '1'; cell.setAttribute('aria-current', 'true'); }
+        const b = document.createElement('div');   // 预览框
         b.className = 'st-theme-prev';
-        if (t.imported) b.append(swatchOf(t));   // 导入的没有截图：几个主色 + 名字首字
-        else {
+        const pv = previewOf(t);
+        if (pv) {
             const pic = document.createElement('picture');
             pic.className = 'st-tile-pic';
-            if (SAFE_ID.test(t.id)) {
-                const dark = document.createElement('source');
-                dark.media = '(prefers-color-scheme: dark)';
-                dark.srcset = `themes/previews/${t.id}-dark.webp`;
-                const img = document.createElement('img');
-                img.src = `themes/previews/${t.id}-light.webp`;
-                img.alt = '';
-                img.loading = 'lazy';
-                img.decoding = 'async';
-                img.draggable = false;
-                img.addEventListener('error', () => { b.hidden = true; });
-                pic.append(dark, img);
-            } else b.hidden = true;
+            const dark = document.createElement('source');
+            dark.media = '(prefers-color-scheme: dark)';
+            dark.srcset = pv.dark;
+            const img = document.createElement('img');
+            img.src = pv.light;
+            img.alt = '';
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            img.draggable = false;
+            // 默认 / 旧 id 的截图取不到：藏掉图只留名字；导入主题的图坏了：换成色块 + 首字
+            img.addEventListener('error', () => { if (t.imported) pic.replaceWith(swatchOf(t)); else b.hidden = true; });
+            pic.append(dark, img);
             b.append(pic);
-        }
+        } else if (t.imported) b.append(swatchOf(t));   // 导入的、文件里没带预览图（旧文件）：几个主色 + 名字首字
+        else b.hidden = true;
         const name = document.createElement('div');
-        name.className = 'st-seg-name st-tile-name';
+        name.className = 'st-tile-name';
         name.textContent = TILE_NAMES[t.id] ?? t.name;
-        const head = document.createElement('div');
-        head.className = 'st-seg-head';
-        head.append(name);
-        const mkBtn = (fk, text) => {
-            const x = document.createElement('button');
-            x.type = 'button'; x.className = 'btn'; x.dataset.fk = fk; x.textContent = text;
-            return x;
-        };
-        const btns = document.createElement('div');
-        btns.className = 'st-seg-btns';
-        // 右边「删除」「导出」（2026-12-17 加了导出；顺序照壁纸行的「恢复默认」「更换」）；默认主题两个都没有，留一个空位保持各行对齐。
-        // 「删除」：自带的 = 藏起来；导入的 = 真的删掉（存储里那条记录）
-        const out = [];
-        if (t.id === DEFAULT_THEME) { const gap = document.createElement('span'); gap.className = 'st-seg-gap'; out.push(gap); }
-        else {
-            const del = mkBtn('theme-del', '删除');
-            del.addEventListener('click', async () => {
-                if (t.imported) { await deleteImportedTheme(t.id); return; }
-                const ok = await confirmBox(`把「${TILE_NAMES[t.id] ?? t.name}」从列表里藏起来？以后可以在最下面"恢复自带主题"找回来。`, { title: '删除主题', ok: '藏起来', danger: false });
-                if (ok) await hideTheme(t.id);
-            });
-            const exp = mkBtn('theme-export', '导出');
-            exp.addEventListener('click', async () => {
-                exp.disabled = true;
-                try { await exportThemeFile(t.id); } finally { exp.disabled = false; }
-            });
-            out.push(del, exp);
+        // 点的那块（预览 + 名字）
+        const hit = document.createElement('div');
+        hit.className = 'st-theme-pick';
+        hit.dataset.fk = 'theme-apply';
+        hit.setAttribute('role', pick.on ? 'checkbox' : 'button');
+        hit.tabIndex = 0;
+        const canPick = t.id !== DEFAULT_THEME && !t.legacy;
+        let check = null;
+        if (pick.on) {
+            const on = pick.picked.has(t.id);
+            hit.setAttribute('aria-checked', String(on));
+            if (on) cell.dataset.picked = '1';
+            if (!canPick) { hit.setAttribute('aria-disabled', 'true'); cell.dataset.nopick = '1'; }
+            check = document.createElement('input');
+            check.type = 'checkbox';
+            check.className = 'st-theme-check';
+            check.dataset.fk = `theme-pick:${t.id}`;
+            check.checked = on;
+            check.disabled = !canPick || pick.busy;
+            check.tabIndex = -1;
+            check.addEventListener('click', e => e.stopPropagation());
+            check.addEventListener('change', () => togglePick(t.id));
         }
-        // 点这一块（预览 + 名字）就切到这套；当前那套用边框高亮（行上 data-on / aria-current），点了不动。「删除」在块外，不会连带切换
-        const pick = document.createElement('div');
-        pick.className = 'st-theme-pick';
-        pick.dataset.fk = 'theme-apply';
-        pick.setAttribute('role', 'button');
-        pick.tabIndex = 0;
-        if (t.id === cur) row.setAttribute('aria-current', 'true');
-        const choose = async () => {
+        const act = async () => {
+            if (pick.on) { if (canPick && !pick.busy) togglePick(t.id); return; }
             if (t.id === currentTheme()) return;
-            await chooseTheme(t.id);   // 整列重画：焦点还给新的那一行，键盘用户不会被甩出去
+            await chooseTheme(t.id);   // 整块重画：焦点还给新的那一格，键盘用户不会被甩出去
             box.querySelector(`[data-theme-id="${t.id}"] [data-fk="theme-apply"]`)?.focus({ preventScroll: true });
         };
-        pick.addEventListener('click', choose);
-        pick.addEventListener('keydown', e => {
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); }
+        hit.addEventListener('click', act);
+        hit.addEventListener('keydown', e => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(); }
         });
-        pick.append(b, head);
-        btns.append(...out);
-        row.append(pick, btns);
-        return row;
+        hit.append(b, name);
+        if (check) b.append(check);
+        cell.append(hit);
+        return cell;
     });
-    // 列表最下面：「导入主题」（选 .juttu-theme.json 文件），藏过自带主题时旁边再加「恢复自带主题」
-    const foot = document.createElement('div');
-    foot.className = 'st-theme-foot';
-    const imp = document.createElement('button');
-    imp.type = 'button'; imp.className = 'btn'; imp.dataset.fk = 'theme-import'; imp.textContent = '导入主题';
-    const file = document.createElement('input');
-    file.type = 'file'; file.accept = '.json,application/json'; file.hidden = true; file.dataset.fk = 'theme-file';
-    file.addEventListener('change', () => {
-        const f = file.files?.[0];
-        file.value = '';   // 清空：下次选同一个文件也会触发 change
-        if (f) importThemeFile(f);
-    });
-    imp.addEventListener('click', () => file.click());
-    foot.append(imp, file);
-    if (hidden.length) {
-        const re = document.createElement('button');
-        re.type = 'button'; re.className = 'linkbtn'; re.dataset.fk = 'theme-restore'; re.textContent = '恢复自带主题';
-        re.addEventListener('click', () => { writeHidden([]); fillThemeSelect(); });
-        foot.append(re);
+    const grid = document.createElement('div');
+    grid.className = 'st-theme-grid';
+    grid.dataset.fk = 'theme-grid';
+    grid.append(...cells);
+    box.replaceChildren(themeBar(shown), grid);
+}
+
+// ── 选择模式（运行期状态，不持久化；进「样式」页时 tab-misc.js 调 leaveThemeSelect 复位） ──
+const pick = { on: false, picked: new Set(), busy: false };
+function togglePick(id) {
+    if (pick.picked.has(id)) pick.picked.delete(id); else pick.picked.add(id);
+    fillThemeSelect();
+}
+/** 退出选择模式（进页面时、导出 / 删除做完后） */
+export function leaveThemeSelect() {
+    if (!pick.on && !pick.picked.size) return;
+    pick.on = false; pick.picked.clear();
+    fillThemeSelect();
+}
+
+/** 分隔行上的那一排：平时「导入主题」「获取更多主题」「选择」（+ 隐藏的文件框）；选择模式下是共用的批量条 */
+function themeBar(shown) {
+    const bar = document.createElement('div');
+    bar.className = 'st-theme-bar';
+    bar.dataset.fk = 'theme-bar';
+    const mk = (fk, text, attrs = {}) => h('button', { type: 'button', class: 'btn', 'data-fk': fk, ...attrs }, text);
+    if (!pick.on) {
+        // 文件框收 .juttu-theme.json，也收多选导出打的 zip（包里每个主题文件逐个导入）
+        const file = h('input', { type: 'file', accept: '.json,application/json,.zip,application/zip', hidden: true, 'data-fk': 'theme-file' });
+        file.addEventListener('change', () => {
+            const f = file.files?.[0];
+            file.value = '';   // 清空：下次选同一个文件也会触发 change
+            if (f) importThemeFile(f);
+        });
+        bar.append(
+            mk('theme-import', '导入主题', { title: '选一个 .juttu-theme.json 主题文件（或几套主题打成的 zip）装进来', onclick: () => file.click() }),
+            // 2026-12-17：随包带着的几套（src/theme-catalog.js）在这里添加，添加 = 装成一个主题文件（theme-pack-ui.js openThemeCatalog）
+            mk('theme-more', '获取更多主题', { title: '随 Juttu 带着的几套主题，点「添加」装进来', onclick: () => openCatalog() }),
+            mk('theme-select-mode', '选择', { title: '勾选几套主题，一起导出或删除', onclick: () => { pick.on = true; pick.picked.clear(); fillThemeSelect(); } }),
+            file);
+        return bar;
     }
-    rows.push(foot);
-    box.replaceChildren(...rows);
+    const items = shown.filter(t => t.id !== DEFAULT_THEME && !t.legacy);
+    const n = items.filter(t => pick.picked.has(t.id)).length;
+    const run = async fn => {
+        if (pick.busy) return;
+        const list = items.filter(t => pick.picked.has(t.id)).map(t => t.id);
+        if (!list.length) return;
+        pick.busy = true; fillThemeSelect();
+        let done = false;
+        try { done = await fn(list); } finally { pick.busy = false; }
+        if (done) leaveThemeSelect(); else fillThemeSelect();
+    };
+    bar.classList.add('st-theme-bar-on');
+    bar.append(...selectBar({
+        items, picked: pick.picked, keyOf: t => t.id, rerender: fillThemeSelect, count: n, unit: '套',
+        delDisabled: pick.busy || !n,
+        onExport: () => run(exportThemes), onDelete: () => run(deleteThemes), onCancel: leaveThemeSelect,
+        attrs: {
+            all: { type: 'button', class: 'btn', 'data-fk': 'theme-pick-all' },
+            export: { type: 'button', class: 'btn', 'data-fk': 'theme-export', title: '勾了一套：存成一个 .juttu-theme.json；勾了几套：打成一个 zip' },
+            del: { type: 'button', class: 'btn', 'data-fk': 'theme-del', title: '删掉勾选的主题（默认主题删不了）' },
+            cancel: { type: 'button', class: 'btn', 'data-fk': 'theme-select-cancel' },
+            count: { 'data-fk': 'theme-picked' },
+        },
+    }));
+    if (pick.busy) for (const b of bar.querySelectorAll('button')) b.disabled = true;
+    return bar;
+}
+
+/** 一套主题的预览图地址 {light, dark}（缺一张用另一张）；没有 = null。默认和旧 id 是 themes/previews/ 下的小截图，导入的是文件里带的（转成 blob 地址） */
+function previewOf(t) {
+    if (!t.imported) return t.id === DEFAULT_THEME ? { light: 'themes/previews/default-light.webp', dark: 'themes/previews/default-dark.webp' } : catalogPreview(t.id);
+    const p = t.preview;
+    if (!p || (!p.light && !p.dark)) return null;
+    const light = blobOf(p.light ?? p.dark), dark = blobOf(p.dark ?? p.light);
+    return light && dark ? { light, dark } : null;
+}
+/** data URL → blob: 地址（同一张只转一次，和装饰图共用缓存） */
+function blobOf(data) {
+    let href = blobUrls.get(data);
+    if (!href) {
+        const blob = dataUrlToBlob(data);
+        href = blob ? URL.createObjectURL(blob) : '';
+        if (href) blobUrls.set(data, href);
+    }
+    return href;
 }
 
 /** 导入主题的预览块：上面是页面底色 + 名字首字（字用文字色），下面一条是面板色和强调色；样式里取不到颜色就用当前界面的面板色 */
@@ -388,22 +466,11 @@ function swatchOf(t) {
     return box;
 }
 
-// ── 隐藏名单：这台设备的界面偏好（localStorage THEME_HIDDEN_KEY，JSON 数组；空 = 不存键；读入时清洗，坏数据当没有）
-function readHidden() { try { return cleanHiddenThemes(localStorage.getItem(THEME_HIDDEN_KEY)); } catch { return []; } }
-function writeHidden(ids) {
-    const list = cleanHiddenThemes(ids);
-    try { if (list.length) localStorage.setItem(THEME_HIDDEN_KEY, JSON.stringify(list)); else localStorage.removeItem(THEME_HIDDEN_KEY); } catch { /* 记不住就算了 */ }
-}
-/** 藏起一套自带主题；藏的正是当前在用的就先切回默认（切换走 chooseTheme，不自己碰 data-theme） */
-async function hideTheme(id) {
-    if (id === DEFAULT_THEME || !THEMES.some(t => t.id === id)) return;
-    if (currentTheme() === id) await chooseTheme(DEFAULT_THEME);
-    writeHidden([...readHidden(), id]);
-    fillThemeSelect();
-}
-const SAFE_ID = /^[a-z0-9_-]+$/i;
+// 隐藏名单（smalltalk.themeHidden）2026-12-17 起界面不再读写：只在一次性迁移时读一次（theme-migrate.js）
 function fillOne(sel, cur) {
-    sel.replaceChildren(...allThemes().map(t => {
+    const list = allThemes();
+    if (isLegacyThemeId(cur)) list.splice(1, 0, findTheme(cur));   // 同 fillTiles：旧 id 兼容显示时当前那套也在
+    sel.replaceChildren(...list.map(t => {
         const o = document.createElement('option');
         o.value = t.id; o.textContent = t.name; o.selected = t.id === cur;
         return o;
@@ -530,7 +597,12 @@ export function initTheme() {
 
 /** 用户选了一个主题：生效、记住、让别的下拉框跟着变（主题文件的界面 theme-pack-ui.js 删当前主题前也用它切回默认） */
 export async function chooseTheme(value) {
-    const next = themeOrDefault(value);
+    // 旧 id（目录里的 mivida 这种，2026-12-17 前的自带主题）：装成主题文件了就换成那套（u-mivida）；没装的不能"选"（它不在列表里）——
+    // 只有它正是当前的兼容显示时原样不动（列表里点当前那格本来就不会走到这里）
+    let want = value;
+    if (isCatalogId(want) && findTheme(installedIdOf(want))?.imported) want = installedIdOf(want);
+    if (isLegacyThemeId(want) && want !== currentTheme()) { fillThemeSelect(); return; }
+    const next = themeOrDefault(want);
     const ok = await applyTheme(next);   // 要等样式文件加载好才真的换；失败（已提示）/ 被之后的一次切换顶掉 = false，不记
     if (ok) {
         writeStored(next);

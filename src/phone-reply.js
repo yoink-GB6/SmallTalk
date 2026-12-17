@@ -22,6 +22,7 @@ import { parseTransfer, stripReceiptToken, isReceiptTokenPrefix, stripKinToken, 
 import { parseTakeout, stripTakeoutReceiptToken, isTakeoutReceiptTokenPrefix } from './phone-takeout.js';
 import { stripPatToken, isPatTokenPrefix, isPatEchoLine } from './phone-pat.js';
 import { parseQuoteMark } from './phone-quote.js';
+import { stripGuessTokens, isGuessTokenPrefix, isGuessEchoLine } from './phone-guess.js';
 
 /** 一行里的表情标记：[表情:名字] 或 [表情：名字]（全角冒号）。名字里不能有 ] 和换行 */
 export const STICKER_TOKEN = /\[表情[:：]\s*([^\]\n]*?)\s*\]/g;
@@ -166,7 +167,13 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     const fallback = group ? (group.some(m => m.id === lastSpeaker) ? lastSpeaker : group[0].id) : null;
     let cur = null;
     let carryQ = null;   // 单独一行的引用标记，等着挂到下一个气泡上：{q: 片段, who: 说话人（群里）}
+    // 猜猜看（2026-12-17，phone-guess.js）：[出题:谜底] / [揭晓] 在行里任何位置一律去掉、永远不显示；私聊里记下来（index = 卡片插在这批第几个气泡前面），
+    // 执不执行由 phone-gen.js / phone-store.js 定。群里写了就当普通隐藏标记丢掉。标记前面这行已经有字的，卡片放在这行的气泡后面（after，等这行切完再定位置）
+    const guessMarks = [];
+    let guessAfter = [];
+    const flushGuessAfter = () => { for (const g of guessAfter) guessMarks.push({ ...g, index: bubbles.length }); guessAfter = []; };
     for (const line0 of lines) {
+        flushGuessAfter();
         let raw0 = line0;
         if (group) {
             const sp = speakerOf(raw0, group, userName);
@@ -191,7 +198,9 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         const pt = stripPatToken(kt.line);
         if (pt.pat) pats.push(group ? { from: cur ?? fallback } : {});
         if (pt.suffix !== null && !group) patSuffix = pt.suffix;
-        const cm = stripChatMomentTokens(pt.line);
+        const gt = stripGuessTokens(pt.line);
+        if (!group) for (const g of gt.marks) { const { after, ...mk } = g; if (after) guessAfter.push(mk); else guessMarks.push({ ...mk, index: n0 }); }
+        const cm = stripChatMomentTokens(gt.line);
         for (const mk of cm.marks) momentMarks.push(group ? { ...mk, from: cur ?? fallback } : mk);
         let raw = cm.line;
         // 群里演绎的成员变动（2026-12-03，phone-group.js「演绎里的成员变动」）：[踢出:…] / [退群] / [拉进群:…] / [申请进群:…] 一律去掉不显示；
@@ -215,7 +224,7 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         }
         if (!line || isTagLine(line)) continue;
         // 朋友圈（2026-11-29）：历史里有「[朋友圈] ……」这种事件行，模型偶尔会照抄一行到聊天回复里——这种行不是聊天，不变成气泡
-        if (isMomentEchoLine(line) || isGroupEchoLine(line) || isTimeGapLine(line) || line.startsWith('[群通知]') || isPatEchoLine(line)) continue;   // 拍一拍那一行（「[拍一拍通知] …」，2026-12-09）同理   // 群消息事件行（「[群聊 …] …」，2026-11-30）、历史里的时间分隔行（「—— 过了 5 小时 ——」，2026-12-03）同理
+        if (isMomentEchoLine(line) || isGroupEchoLine(line) || isTimeGapLine(line) || line.startsWith('[群通知]') || isPatEchoLine(line) || isGuessEchoLine(line)) continue;   // 拍一拍那一行（「[拍一拍通知] …」，2026-12-09）同理   // 群消息事件行（「[群聊 …] …」，2026-11-30）、历史里的时间分隔行（「—— 过了 5 小时 ——」，2026-12-03）同理
         // 这一行要挂的引用：自己开头写的 > 上一行单独写的标记（同一个说话人才接）；用过 / 这一行不是文字气泡（转账、外卖、搜图、纯表情）= 丢掉
         const wantQ = qfrag || (carryQ && carryQ.who === (group ? (cur ?? fallback) : null) ? carryQ.q : '');
         carryQ = null;
@@ -230,6 +239,7 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         }
         if (group) for (let i = n0; i < bubbles.length; i++) bubbles[i].from = cur ?? fallback;
     }
+    flushGuessAfter();
     // 第 5 步：不硬卡 maxBubbles（模型常多一两条，丢了反而怪）；太多了才把多出来的并进最后一个
     // maxBubbles === null = 预设里「一次最多几条」没填 = 不限：不并（max_tokens 才是真正的上限）
     const cap = Math.max((Number(maxBubbles) || 0) * 2, MIN_HARD_CAP);
@@ -253,9 +263,11 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     if (pending) pending = stripChatMomentTokens(pending).line.trim();   // 写完整了的聊天朋友圈标记先去掉（这行还没完，不执行）
     if (pending && stripKinToken(pending).kin) pending = '';   // 写完整了的亲属卡标记（这行还没完，不执行）
     if (pending && stripPatToken(pending).line === '') pending = '';   // 写完整了的拍一拍标记（同上）
+    if (pending) pending = stripGuessTokens(pending).line.trim();   // 写完整了的猜猜看标记先去掉（这行还没完，不执行）
+    if (isGuessTokenPrefix(pending)) pending = '';                   // 「[出题:苹」「[揭」：写到一半，同样不交出去
     if (isAvatarTokenPrefix(pending) || isReceiptTokenPrefix(pending) || isTakeoutReceiptTokenPrefix(pending) || isChatMomentTokenPrefix(pending) || isKinTokenPrefix(pending) || isPatTokenPrefix(pending)) pending = '';   // 「[换」「[搜图换头」：换头像标记写到一半，同样不交出去
     if (group && pending) { pending = stripMemberTokens(pending).line.trim(); if (isMemberTokenPrefix(pending)) pending = ''; }   // 成员变动标记写到一半，同样不交出去
     const extra = { ...(receipts ? { receipts } : {}), ...(takeoutReceipts ? { takeoutReceipts } : {}), ...(momentMarks.length ? { momentMarks } : {}), ...(kin ? { kin } : {}),
-        ...(pats.length ? { pats } : {}), ...(patSuffix !== null ? { patSuffix } : {}) };
+        ...(pats.length ? { pats } : {}), ...(patSuffix !== null ? { patSuffix } : {}), ...(guessMarks.length ? { guessMarks } : {}) };
     return group ? { bubbles, pending, appointments, avatar, pendingFrom, memberMarks, ...extra } : { bubbles, pending, appointments, avatar, ...extra };
 }

@@ -20,7 +20,7 @@
 import { store } from '../../store.js';
 import { uid } from '../dom.js';
 import { patchPhone } from '../state.js';
-import { phoneWriteBlocked } from './phone-store.js';
+import { phoneWriteGuard } from './phone-store.js';
 import { IMGSEARCH_KEY, MAX_PROVIDERS, TEST_QUERY, normalizeProviders, publicProvider, validateProvider, imgSearchForBackup, planImgSearchImport, templateHost } from '../../phone-imgsearch.js';
 import { fetchProvider } from './web-image.js';
 import { vaultInfo } from '../../vault-state.js';   // 保险箱模式（纯模块）
@@ -66,7 +66,7 @@ export async function imgSearchCount() {
  * @param {{skipGuard?: boolean}} [o]  skipGuard：恢复备份时用（那时 restoreActive 还是真的，patchPhone 自己仍会挡只读 / 停止保存）
  */
 async function mutate(fn, { skipGuard = false } = {}) {
-    if (!skipGuard) { const why = phoneWriteBlocked(); if (why) throw new Error(why); }
+    if (!skipGuard) phoneWriteGuard();
     let wrote = false;
     await patchPhone([IMGSEARCH_KEY], ([raw]) => {
         const next = fn(normalizeProviders(raw));
@@ -89,7 +89,7 @@ async function mutate(fn, { skipGuard = false } = {}) {
 export async function saveImgSearch(draft, id) {
     if (inVault()) {
         // 保险箱模式：表单里的模板 / 名字交给保险箱；key 在保险箱自己的框里填（含「测试」）。取消 = {cancelled: true}，表单留着
-        const why = phoneWriteBlocked(); if (why) throw new Error(why);
+        phoneWriteGuard();
         const v = validateProvider({ ...draft, apiKey: undefined });
         if (!v.ok) throw new Error(v.error);
         const b = await vb();
@@ -126,7 +126,7 @@ export const deleteImgSearch = id => (inVault() ? vaultMutate('delete', id) : mu
 
 /** 保险箱模式下的删 / 开关 / 挪（保险箱改它的表、交回新密文） */
 async function vaultMutate(op, id, extra = {}) {
-    const why = phoneWriteBlocked(); if (why) throw new Error(why);
+    phoneWriteGuard();
     await (await vb()).imgMutate(op, id, extra);
     emit();
     return true;

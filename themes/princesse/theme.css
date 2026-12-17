@@ -222,7 +222,7 @@
   #phone button.rd-rename:disabled, #phone button.mu-ibtn:disabled, #phone button.ph-mo-del:disabled, #phone button.ph-mo-publish:disabled, #phone .ph-vault-page-foot > button:disabled)) { opacity: 1; }
 :root[data-theme="princesse"] button:disabled:where(:not(.ph-chat-menu .ph-chat-menu-item)):where(:not(#tabs button, #top-bar #phone-toggle, #phone button:not(.ph-settings *, .btn, .linkbtn),
   #phone .ph-vault-page-foot > button, #phone .ph-screen button.ph-ro, #phone .ph-me button.ph-me-avatar, #phone .ph-me button.ph-me-row, #phone .ph-me button.ph-me-preset-head,
-  #phone .ph-me button.ph-me-fav-main, #phone .ph-chat-notice button.ph-chat-notice-x,
+  #phone .ph-chat-notice button.ph-chat-notice-x,
   #phone button:is(.ph-menu-row, .ph-chat-head-btn, .ph-chat-tab, .ph-bub-regen, .ph-chat-icobtn, .ph-chat-send, .ph-chat-attach-x, .ph-chat-st-tab, .ph-chat-moreitem,
     .rd-headbtn, .rd-rename, .rd-toc-close, .rd-toc-item, .rd-selbtn, .mu-tab, .mu-ibtn, .mu-ly-line, .mu-play, .mu-bar-btn,
     .ph-mo-del, .ph-mo-dots, .ph-mo-more, .ph-mo-compose-add, .ph-mo-compose-x, .ph-cal-row))) { color: var(--pr-disabled); }

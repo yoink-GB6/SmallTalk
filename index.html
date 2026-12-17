@@ -103,6 +103,7 @@ addEventListener('unhandledrejection',function(e){
 <link rel="stylesheet" href="phone.css">
 <!-- 当前主题自己的样式（themes/<id>/theme.css，2026-12-16 起每套非默认主题一个文件）：排在 style.css、phone.css 之后、#custom-style 之前。
      上面那段内联脚本已经设好了 data-theme；这里用 document.write 写出一个解析器插入的 <link>，所以它和上面两张表一样阻塞首次绘制（不会先画默认主题再闪成目标主题）。
+     （2026-12-17 第三版起自带的只有默认，这条 <link> 只服务"旧 id 兼容显示"：smalltalk.theme 还是 mivida 这种、还没迁成 u-mivida 时照旧画出来，见 src/theme-catalog.js）
      不导入模块、不知道主题清单：只认 [a-z0-9_-]{1,32} 的 id，默认主题（没有 data-theme）不写。文件取不到（404 / 离线没缓存）时页面照常，
      src/ui/theme.js 初始化时再按清单校验：不认识的 id 当默认、摘掉这个 link；之后换主题也是 theme.js 换这个 link（id 固定 theme-sheet，同一时间最多一个）。
      导入的主题（id 以 u- 开头，2026-12-17）没有文件：样式在 IndexedDB 里，等它就晚了，所以从 localStorage['smalltalk.themeCache']（src/themes.js THEME_CACHE_KEY，
@@ -246,15 +247,15 @@ addEventListener('unhandledrejection',function(e){
          data-page 的值要和 apps.js 的 SETTINGS_PAGES 一一对应 -->
     <div id="tab-misc" class="tab">
       <section class="ph-set-page" data-page="style" hidden>
-        <!-- 「样式」页（原来的「锁屏壁纸」「桌面」「风格」三页合成一页）：
-             第一行 #theme-tiles 是各主题的预览块（src/ui/theme.js 用 src/themes.js 的清单画；点了立即生效并记进 localStorage，不进存储 / 备份）；
-             #theme-select 是同步着的隐藏下拉框（屏幕外，不可聚焦、读屏不读）：只为让按 id 找它的脚本和测试照旧能用，真正的入口是预览块；
-             下面 #misc-rest-style 由 src/ui/phone/wallpaper-pages.js 画（renderMiscTab 登记）：锁屏、桌面两段壁纸 -->
+        <!-- 「样式」页（原来的「锁屏壁纸」「桌面」「风格」三页合成一页；2026-12-17 用户定的顺序）：
+             最上面 #misc-rest-style 由 src/ui/phone/wallpaper-pages.js 画（renderMiscTab 登记）：锁屏、桌面两段壁纸；
+             下面 #theme-tiles 由 src/ui/theme.js 画：分隔行上「导入主题」「选择」→ 分隔行 → 主题平铺（点一格立即生效并记进 localStorage）；
+             #theme-select 是同步着的隐藏下拉框（屏幕外，不可聚焦、读屏不读）：只为让按 id 找它的脚本和测试照旧能用，真正的入口是预览块 -->
+        <div id="misc-rest-style" class="misc-rest"></div>
         <div id="theme-tiles" class="st-tiles" role="group" aria-label="界面风格" data-fk="theme-tiles"></div>
         <div class="row theme-row st-sync" aria-hidden="true">
           <select id="theme-select" title="界面主题" tabindex="-1"></select>
         </div>
-        <div id="misc-rest-style" class="misc-rest"></div>
       </section>
       <!-- 「接口」页：原来右侧面板的 #tab-provider 整个搬到这里（id 和里面的 #chat-model / #provider-panel 都没变；
            去掉了 class="tab"，现在是 Settings 的一个下一页）。内容由 tab-provider.js 的 renderProviderTab 画 -->

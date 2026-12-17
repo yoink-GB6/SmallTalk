@@ -175,12 +175,6 @@ function exportGlobalGroup() {
     download(`Juttu-全局正则-${stamp}.json`, JSON.stringify(list.map(s => JSON.parse(serializeRegexScript(s))), null, 4));
 }
 
-const when = s => (s.markdownOnly && s.promptOnly ? '显示 + 发送' : s.markdownOnly ? '仅显示' : s.promptOnly ? '仅发送' : '永久改写原文');
-const depthText = s => {
-    const a = s.minDepth != null && s.minDepth >= -1 ? s.minDepth : null;
-    const b = s.maxDepth != null && s.maxDepth >= 0 ? s.maxDepth : null;
-    return a == null && b == null ? '' : `深度 ${a ?? 0}–${b ?? '∞'}`;
-};
 
 /** 一条脚本的行（头部 + 展开后的编辑区） */
 function scriptItem(s, list, i, locked) {   // 移动按钮在展开后的编辑区里（scriptEditor）
@@ -194,9 +188,7 @@ function scriptItem(s, list, i, locked) {   // 移动按钮在展开后的编辑
             onchange: guarded(e => { s.disabled = !e.target.checked; applyNow(); keepView($('#tab-regex'), renderRegexTab); }) }),
         nameEl,
         errBadge,
-        h('span', { class: 'badge' }, (Array.isArray(s.placement) ? s.placement : []).map(p => PLACEMENT_NAMES[p] ?? p).join(' / ')),
-        h('span', { class: `badge ${s.markdownOnly || s.promptOnly ? '' : 'bad'}` }, when(s)),
-        depthText(s) ? h('span', { class: 'badge' }, depthText(s)) : null,
+        // 作用于 / 范围 / 楼层深度的小标签 2026-12-17 起不在收起行上了：展开后编辑区里本来就有对应的勾选框和下拉框
         // 排序：六个点的把手按住拖（drag-sort.js，只在本组里拖）。原来的「↑ ↓」留在 DOM 里但不显示（.sort-kbd），脚本 / 测试仍可 .click()
         dragHandle(locked || list.length < 2),
         h('button', { class: 'ghost sort-kbd', 'data-fk': 're-up', title: '上移（顺序就是执行顺序）', disabled: locked || i === 0, onclick: () => moveScript(list, i, -1) }, '↑'),
@@ -299,7 +291,8 @@ export function renderRegexTab() {
         if (!g.list.length) { kids.push(h('div', { class: 'empty' }, '新增or拖入JSON')); continue; }
         const listEl = h('div', { class: 'plist' }, g.list.map((s, i) => scriptItem(s, g.list, i, locked)));
         // 每组一个独立的列表、各挂各的拖动排序：只能在本组里拖，拖不到别组（跨组用「移到…」）
-        attachDragSort(listEl, { item: '.re-item', handle: '.drag-handle', canDrag: () => !regexBlocked(), onMove: (from, to) => moveScriptTo(g.list, from, to) });
+        attachDragSort(listEl, { item: '.re-item', handle: '.drag-handle', canDrag: () => !regexBlocked(), onMove: (from, to) => moveScriptTo(g.list, from, to),
+            ids: () => [...g.list], scope: () => (groups().some(x => x.list === g.list) ? g.list : null) });
         kids.push(listEl);
     }
     tab.replaceChildren(...kids);

@@ -50,6 +50,7 @@ import { parseTakeout, takeoutDelivered, markEarliestTakeoutReceived } from '../
 import { normalizeQuote } from '../../phone-quote.js';
 import { normalizeForward } from '../../phone-forward.js';   // 转发聊天记录（2026-12-15）
 import { stampAnon, anonRound, newAnonRound, anonStartMessage, anonEndMessage, anonRevealList, ANON_ME } from '../../phone-anon.js';   // 群聊匿名（2026-12-17）
+import { guessGate, guessOf, cleanGuessAnswer, guessStartMessage, guessEndMessage, planGuessMarks } from '../../phone-guess.js';   // 私聊猜猜看（2026-12-17）
 import { cleanStickerUrl } from '../../phone-data.js';
 import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
@@ -304,7 +305,8 @@ async function updateSession(id, mutate, { newImages = [], calendar = null } = {
         if (!next0 || next0 === s) return [];
         // 群聊匿名（2026-12-17，phone-anon.js stampAnon）：这个群开着匿名时，这一次新写进来的消息盖上代号、匿名期间新进群的人补抽代号。
         // 放在这里（所有改会话的写都经过它）而不是各个写函数里：发消息、回复、重新生成、拍一拍、加人、转发进来的……一处都不会漏。没开匿名 = 原对象
-        const next = stampAnon(s, next0);
+        // 猜猜看（2026-12-17，phone-guess.js guessGate）：进行中那一局的开始卡片不在了（删了 / 清空 / 往后全删 / 重新生成换掉了）= 局跟着没。没有局 = 原对象
+        const next = guessGate(stampAnon(s, next0));
         result = next;
         index = indexWith(idx, id, sessionIndexEntry(next));
         dropped = droppedPhotoIds(s, next, usedImageIds(phoneMem.record));
@@ -712,6 +714,119 @@ function withPatSuffix(s, sfx) {
 }
 
 /**
+ * 猜猜看（2026-12-17，phone-guess.js）：回复里的 [出题:…] / [揭晓] 按现读的会话排（planGuessMarks），卡片（role assistant，带同一个 gen：重新生成时和这批气泡一起被换掉）
+ * 插在 msgs 里标记指的位置。只在私聊。返回 {msgs, guess}：guess = undefined（局不用动）| null（结束了）| 新开的局（mid = 开始卡片的 id）。
+ * 现在进行中的局如果它的开始卡片正要被重新生成换掉（replaceIds），当作没有局（随后 guessGate 也会把它去掉）。
+ * @param {Object} s   现读的会话
+ * @param {Object[]} msgs   这批新消息（私聊里和气泡一一对应）
+ * @param {{kind: string, answer?: string, index: number}[]} marks
+ * @param {string[]} replaceIds
+ * @param {{gen: string, at: number}} o   at = 没有后续气泡时卡片的时间
+ */
+function withGuessCards(s, msgs, marks, replaceIds, { gen, at }) {
+    if (!marks.length || !isPrivateChat(s)) return { msgs, guess: undefined };
+    let cur = guessOf(s);
+    if (cur && replaceIds.includes(cur.mid)) cur = null;
+    const plan = planGuessMarks(cur, marks);
+    if (!plan.cards.length) return { msgs, guess: undefined };
+    const cards = plan.cards.map(c => ({ ...c, id: uid(), index: Math.max(0, Math.min(msgs.length, Number.isInteger(c.index) ? c.index : msgs.length)) }));
+    const out = [];
+    let startMsg = null;
+    for (let i = 0; i <= msgs.length; i++) {
+        for (const c of cards) {
+            if (c.index !== i) continue;
+            // 时间：前面有消息 = 它 + 1 毫秒；这批的最前面 = 下一个气泡 - 1 毫秒；一个气泡都没有 = 给的 at（气泡之间隔着秒级，顺序不会乱）
+            const t = out.length ? out[out.length - 1].at + 1 : i < msgs.length ? msgs[i].at - 1 : at;
+            const m = c.kind === 'start' ? guessStartMessage({ id: c.id, by: 'char', at: t }) : guessEndMessage({ id: c.id, by: 'char', at: t, answer: c.answer });
+            if (gen) m.gen = gen;
+            if (plan.next && c === cards[plan.next.startCard]) startMsg = m;
+            out.push(m);
+        }
+        if (i < msgs.length) out.push(msgs[i]);
+    }
+    const guess = plan.next && startMsg ? { by: 'char', answer: plan.next.answer, at: startMsg.at, mid: startMsg.id } : plan.changed ? null : undefined;
+    return { msgs: out, guess };
+}
+
+/** 会话的 guess 换成 g（undefined = 不动；null = 去掉） */
+function withGuess(s, g) {
+    if (g === undefined) return s;
+    if (g) return { ...s, guess: g };
+    if (s.guess === undefined) return s;
+    const { guess: _g, ...rest } = s;
+    return rest;
+}
+
+/**
+ * 用户出题（猜猜看 A，2026-12-17）：会话上记下这一局（by 'me'，谜底文字 + 可选一张图）+ 一张开始卡片（role user，卡片上没有谜底），同一次写。【不发请求】（界面接着 startReply）。
+ * img = {dataUrl, w, h}（pick-image.js fileToPhoneImage 处理过的，和发图片同一套）→ 存成新的一条 phoneimg:，guess.img 指过去；文字和图至少有一样。
+ * 只在私聊；已经有进行中的局 = 拒绝（抛错）。卡删了 / 只读 / 停止保存 / 正在恢复被挡。
+ */
+export async function startGuess(id, { answer = '', img = null } = {}) {
+    await requireUnlocked(id);
+    const a = cleanGuessAnswer(answer);
+    let image = null;
+    if (img) {
+        image = normalizeImage({ id: uid(), dataUrl: img.dataUrl, w: img.w, h: img.h });
+        if (!image) throw new Error('只能用 PNG、JPEG、WebP、GIF 图片');
+    }
+    if (!a && !image) throw new Error('谜底要写几个字或者选一张图');
+    let why = '';
+    const r = await updateSession(id, s => {
+        why = '';
+        if (!isPrivateChat(s)) { why = '只有私聊里能玩'; return s; }
+        if (guessOf(s)) { why = '已经有一局在进行了'; return s; }
+        const now = new Date();
+        const at = paceFloor(s, now.getTime());
+        const mid = uid();
+        const next = { ...s, guess: { by: 'me', answer: a, ...(image ? { img: image.id } : {}), at, mid } };
+        return markRead(appendMessages(next, [guessStartMessage({ id: mid, by: 'me', at })], { now, newId: uid }));
+    }, { newImages: image ? [image] : [] });
+    if (why) throw new Error(why);
+    return r;
+}
+
+/**
+ * 用户揭晓自己出的题：一张答案卡片（role user，谜底 + 图），去掉会话上的局，同一次写。图从会话的 guess 挪到卡片上（同一个 id，不删不复制）。
+ * 【不发请求】（界面接着 startReply：这一次模型才看到谜底）。没有进行中的、用户出题的局 = 抛错。
+ */
+export async function revealGuess(id) {
+    await requireUnlocked(id);
+    let why = '';
+    const r = await updateSession(id, s => {
+        why = '';
+        const g = guessOf(s);
+        if (!g || g.by !== 'me') { why = '这一局已经结束了'; return s; }
+        const now = new Date();
+        const at = paceFloor(s, now.getTime());
+        const { guess: _g, ...rest } = s;
+        return markRead(appendMessages(rest, [guessEndMessage({ id: uid(), by: 'me', at, answer: g.answer, img: g.img })], { now, newId: uid }));
+    });
+    if (why) throw new Error(why);
+    return r;
+}
+
+/**
+ * 用户中止角色出的题（小面板「中止游戏」，2026-12-17 用户定的）：直接出一张角色这边的答案卡片（guess.stopped: true，写谜底），去掉会话上的局，同一次写。
+ * 【不发请求】、不问确认：用户下次说话时模型从历史里那行「对方中止了游戏」看到。卡片算已读（用户自己点出来的）。没有进行中的、角色出题的局 = 抛错。
+ */
+export async function abortGuess(id) {
+    await requireUnlocked(id);
+    let why = '';
+    const r = await updateSession(id, s => {
+        why = '';
+        const g = guessOf(s);
+        if (!g || g.by !== 'char') { why = '这一局已经结束了'; return s; }
+        const now = new Date();
+        const at = paceFloor(s, now.getTime());
+        const { guess: _g, ...rest } = s;
+        return markRead(appendMessages(rest, [guessEndMessage({ id: uid(), by: 'char', at, answer: g.answer, stopped: true })], { now, newId: uid }));
+    });
+    if (why) throw new Error(why);
+    return r;
+}
+
+/**
  * 用户发消息：输入框的文字按「一行一个气泡」（PHONE_CHOICES.sendMode）加进去。空输入不加（界面接着调 phone-gen.js phoneReply = 「让 TA 接着说」）。
  * 整行恰好是「[表情:名字]」且库里有这个名字的那一行发成表情气泡（phone-reply.js userParts，2026-11-29）；库里没有的照普通文字。
  * photos（2026-11-29，types.js「发图片」）：已经按 imagePlan({kind: 'photo'}) 处理好的图 {dataUrl, w?, h?}[]（pick-image.js fileToPhoneImage 的结果），一次最多 MAX_PHOTOS_PER_SEND 张。
@@ -786,7 +901,10 @@ export async function sendUserSticker(id, stickerId) {
  *     和气泡在同一次写里；旧头像图（不再被这个会话引用）由 updateSession 在同一个事务里删掉。parts 为空时同样不换。
  *   avatarSeen：这次请求带了「对方刚换了头像」的提醒（值 = 那次换头像的时间）：记到会话上，下一次就不再带。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false, takeoutReceipt = false, kin = null, seen = null, pats = [], patSuffix = null } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false, takeoutReceipt = false, kin = null, seen = null, pats = [], patSuffix = null, guessMarks = [] } = {}) {
+    // guessMarks（2026-12-17，phone-guess.js「猜猜看」）：[{kind: 'start'|'end', answer?, index}]——这次回复里的 [出题:…] / [揭晓]（index = 插在这批第几个气泡前面）。
+    //   在【这个事务里】按现读的会话排（withGuessCards）：开局 / 结束和气泡一起写，卡片在标记的位置。只有标记没有气泡也写。只有平时的请求 / 重新生成给（phone-gen.js 判断）
+    const gMarks = Array.isArray(guessMarks) ? guessMarks.filter(m => m && (m.kind === 'start' || m.kind === 'end')) : [];
     // pats（2026-12-09，phone-pat.js「拍一拍」）：[{from: 卡 id, name: 显示名}]——这次回复里 [拍一拍] 的人；在同一次写里各写一条拍一拍通知，放在这批新气泡的【最前面】
     //   （「阿明 拍了拍你」再接它说的话；最后一条仍是回复，↻ 照常能用），只有标记没有气泡也写（接在末尾）。只有平时的请求 / 重新生成给（phone-gen.js 判断）。
     // patSuffix：[拍一拍后缀:…] 设的角色后缀（'' = 清掉；null = 没写）；只动私聊
@@ -799,7 +917,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
     //   在【这个事务里】按现读的会话排（planMemberMarks）：变动和气泡一起写，通知条在它出现的位置；被踢 / 退群的人这批里后面的话丢掉。只有标记没有气泡也写。
     const marks = members?.marks?.length && at == null ? members.marks : [];
     // takeoutReceipt（2026-12-03，phone-takeout.js）：回复里有 [收到外卖] → 同一次写里把「这次请求看到了的、已到送达时间的、还没确认的最早一单」标成已确认；没有就忽略
-    if (!parts.length && !marks.length && !receipt && !takeoutReceipt && !kin && !patList.length && patSfx === null) return getSession(id);
+    if (!parts.length && !marks.length && !receipt && !takeoutReceipt && !kin && !patList.length && patSfx === null && !gMarks.length) return getSession(id);
     const now = new Date();
     const newImages = avatar?.img ? [avatar.img] : [];
     return updateSession(id, s => {
@@ -822,6 +940,9 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
                 const pm = patList.length ? patNotices(n0, patList, replaceIds, paceFloor(n0, now.getTime())) : [];
                 if (pm.length) n0 = appendMessages(n0, pm, { now, newId: uid });
                 n0 = withPatSuffix(n0, patSfx);
+                // 猜猜看：只有标记、没有气泡——卡片接在末尾（时间同上）
+                const gc = withGuessCards(n0, [], gMarks, replaceIds, { gen, at: paceFloor(n0, now.getTime()) });
+                if (gc.msgs.length) n0 = withGuess(appendMessages(n0, gc.msgs, { now, newId: uid }), gc.guess);
                 return markAsRead && n0 !== s ? markRead(n0) : n0;
             }
             const times = replyTimes(plan.items.map(x => x.bubble ?? { notice: true }), { now: now.getTime(), lastAt: sessionLastAt(s, { skipIds: skip }), start: oldFirst, rand: paceRand });
@@ -841,6 +962,9 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         // 请求发出去之后才写进来的用户消息（2026-12-03，本会话回复中也能发）：新气泡记下 unseen，这些消息仍算「还没被回过」（phone-queue.js freshUserMessages），
         // 排着的下一次请求里图和网页照样给模型。没有 = 不写字段（平时的回复存储形状不变）
         const unseen = unseenUserIds(base.messages, seen);
+        // 猜猜看（2026-12-17）：卡片插在标记的位置（这时 msgs 和 parts 一一对应：群里不执行，成员变动的通知条只在群里）；局的变化在 replaceBatch 之后写上
+        const gc = withGuessCards(base, msgs, gMarks, replaceIds, { gen, at: msgs.length ? msgs[msgs.length - 1].at + 1 : paceFloor(base, now.getTime()) });
+        msgs = gc.msgs;
         if (unseen.length) msgs = msgs.map(m => (m.role === 'assistant' ? { ...m, unseen } : m));
         // 拍一拍（2026-12-09）：通知放在这批新气泡最前面，时间比第一条早几毫秒（第一条本来就不早于会话最后一条 + 几秒，顺序不会乱）
         if (patList.length && msgs.length) {
@@ -848,6 +972,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
             if (pm.length) msgs = [...pm, ...msgs];
         }
         let n = replaceBatch(base, replaceIds, msgs, { now, newId: uid });
+        n = withGuess(n, gc.guess);
         n = withPatSuffix(n, patSfx);
         n = withChatAvatar(n, avatar);
         n = withReceipts(n, { receipt, takeoutReceipt, kin }, now.getTime(), seen);

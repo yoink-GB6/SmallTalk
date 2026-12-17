@@ -7,7 +7,7 @@
 // 卡里的名字、消息原文都是不可信内容：一律经 h() 当文字放进去（textContent），不拼 innerHTML。
 // UI 模块之间有故意保留的循环依赖：这个文件顶层只放声明，从兄弟 ui 模块导入的函数只在函数体里调用。
 
-import { h } from '../../dom.js';
+import { h, toast } from '../../dom.js';
 import { state, persist } from '../../state.js';
 import { listCards } from '../../archive.js';
 import { displayAvatar, onThumbReady } from '../../card-thumbs.js';   // 循环依赖：只在函数体里调用
@@ -16,16 +16,16 @@ import { pushLayer } from '../../nav-history.js';   // 后退键：小菜单算�
 import { avatarImage, phoneMem, getImage } from '../phone-store.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
 import { groupDisplayName, gridAvatarSources, gridLayout } from '../../../phone-group.js';
+import { pad2 } from '../../../util-small.js';
 import { anonEmoji, anonInitial, anonColor } from '../../../phone-anon.js';   // 群聊匿名的代号头像（2026-12-17）
 
 // ───────────────────────────── 时间 ─────────────────────────────
 
-const pad = n => String(n).padStart(2, '0');
 const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 const yesterdayOf = d => new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
 
 /** 气泡右下角的小字：几点几分（24 小时制） */
-export const clockText = at => { const d = new Date(at); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+export const clockText = at => { const d = new Date(at); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 
 /** 一天的「钥匙」：跨天插日期行时比它 */
 export const dayKey = at => { const d = new Date(at); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
@@ -232,6 +232,15 @@ export async function chatAvatarUrl(s, cards) {
 // 外壳、确认框、文字框都在公共模块 src/ui/dialog.js（2026-12-08 收成一份，RP 侧也用它）。这里原样转出口，
 // 手机里各处从 chat-ui.js 导入的写法不用改；默认的 data-fk（pc-confirm / pc-ok / pc-text-dialog……）和面板 class ph-chat-dlg 不变。
 export { askConfirm, askText, openDialog } from '../../dialog.js';
+
+/** 跑一个写操作：store 抛的 Error 一律 toast（界面不留半截）。done = 成功后弹的提示（可不给）；出错返回 undefined */
+export async function run(fn, done) {
+    try { const r = await fn(); if (done) toast(done); return r; }
+    catch (e) { toast(e?.message ?? String(e), 'error'); return undefined; }
+}
+
+/** 把一段【写死的】内联 SVG 字符串包成 <span class="ph-transfer-ico">（转账 / 外卖卡片的小图标用；不要传含用户内容的字符串，这里用 innerHTML） */
+export const svgNode = html => { const s = h('span', { class: 'ph-transfer-ico' }); s.innerHTML = html; return s; };
 
 // ───────────────────────────── 小菜单 ─────────────────────────────
 

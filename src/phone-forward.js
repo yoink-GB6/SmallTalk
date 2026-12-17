@@ -15,6 +15,8 @@
 
 import { parseTransfer } from './phone-transfer.js';
 import { parseTakeout } from './phone-takeout.js';
+import { WHOLE_STICKER } from './phone-marks.js';   // 整条恰好是一个 [表情:名字]（同 chat-room.js 用的那条）
+import { GUESS_TOKEN } from './phone-guess.js';   // 猜猜看的卡片只转占位（2026-12-17）
 
 /** 一条转发在各处的短形式：会话列表预览、通知、引用快照、群消息事件行、「对方又发了这些」…… */
 export const FORWARD_TOKEN = '[聊天记录]';
@@ -24,8 +26,6 @@ export const FORWARD_END = '[转发结束]';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
-// 整条恰好是一个表情标记「[表情:名字]」（同 chat-room.js WHOLE_TOKEN；[^\]\n]* 不跨行、不回溯成灾）
-const WHOLE_STICKER = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
 
 /**
  * 一条原消息在转发里的文字：
@@ -39,6 +39,7 @@ const WHOLE_STICKER = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
 export function forwardItemText(m, { stickerName = null } = {}) {
     if (!m) return '';
     if (normalizeForward(m.forward)) return FORWARD_TOKEN;
+    if (m.guess) return GUESS_TOKEN;   // 猜猜看的卡片（2026-12-17）：只转占位，谜底不跟着走
     if ((isStr(m.image) && m.image) || m.webimg) return '[图片]';
     const c = isStr(m.content) ? m.content : '';
     const tr = parseTransfer(c);

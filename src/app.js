@@ -171,5 +171,6 @@ refreshEndpoints();   // 读接口列表 → 「预设」页顶部 / 记忆页�
 import('./ui/phone/phone-auto.js').then(m => m.initPhoneAuto());   // 手机的主动消息 / 约定：就绪后检查一次、回到页面时再查（规则见 types.js「主动消息、约定」）
 import('./ui/backup-remind.js').then(m => m.initBackupRemind());   // 提醒备份：就绪后判断一次，该提醒就在手机锁屏 / 桌面上放一条小横幅（规则见 types.js「一键备份、提醒备份」）
 import('./ui/mirror.js').then(m => m.initMirror());   // 镜像文件夹（types.js「镜像文件夹」）：开着就查权限、对账；之后跟着存储的变更通知写
+import('./ui/theme-migrate.js').then(m => m.initThemeMigration());   // 老用户一次性把以前的四套自带主题装成主题文件（types.js「补记：只有默认是自带的」）；只读标签页不做，失败下次再试
 import('./ui/guide-card.js').then(m => m.initGuideCard());   // 说明书卡（types.js「说明书卡」）：这个浏览器还没自动放过、也没有这张卡就放一张（老用户只加不切）；不挡启动、不发模型请求
 import('./ui/perf-hud.js').then(m => m.initPerfHud());   // 诊断开关「显示性能数字」（杂项页，默认关；关着什么都不做）

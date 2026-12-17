@@ -56,6 +56,14 @@ import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
 import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName, normalizeNotice, noticeText, memberChangeNote, formerMembers } from '../../phone-group.js';
 import { phoneTimeText } from '../../phone-auto.js';
 import { anonRound, anonRule, anonSpeakers, anonUserLabels, ANON_ME } from '../../phone-anon.js';   // 群聊匿名（2026-12-17）
+import { guessOf, guessNote, GUESS_PEEK_NOTE } from '../../phone-guess.js';   // 私聊猜猜看（2026-12-17）
+
+/**
+ * 猜猜看的「偷看了还没告诉模型」（2026-12-17，用户定的：偷看要让模型知道）：会话 id → 那一局的 mid。只在内存里（刷新就丢，无所谓），不写存储。
+ * 聊天室点「偷看」时记（markGuessPeeked）；下一次用户亲手发的请求里带一次 GUESS_PEEK_NOTE，真发出去时删掉（phoneReply）。
+ */
+const guessPeeks = new Map();
+export function markGuessPeeked(sessionId, mid) { if (sessionId && mid) guessPeeks.set(sessionId, mid); }
 import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds, ruleOn as presetRuleOn, followsRealTime } from '../../phone-data.js';
 import { isPhotoMessage, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
@@ -395,6 +403,15 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     // 平时 / 自动请求一致（前缀照旧相同）；没开匿名 = 不放这个参数，请求逐字节不变。仍是一次请求演全群（用户定的做法一）
     const anon = gp ? anonRound(session) : null;
     if (anon) args.anonRule = anonRule(anon, gp.group.members);
+    // 猜猜看（2026-12-17，phone-guess.js）：【角色出题】的局进行中 → 最后一条 system 悄悄带一句谜底提醒（平时 / 自动请求都带；第一条 system 和历史不动）。
+    // 用户出题的局绝不带（谜底只在会话的 guess 上，别处都读不到）；没有局 = 不放，请求逐字节不变
+    const gm = !isGroup ? guessOf(session) : null;
+    // 重新生成时传进来的会话已经去掉了要被换掉的那批：开始卡片就在那批里（这一局是被换掉的那条回复开的）= 当没有局
+    if (gm?.by === 'char' && session.messages.some(m => m.id === gm.mid)) {
+        args.guessNote = guessNote(gm.answer);
+        // 用户偷看过（markGuessPeeked，只在内存里）：亲手发的请求带一次「对方刚才偷看了一个字」；消耗在 phoneReply 真发出去时（预览不消耗），自动请求不带
+        if (!auto && guessPeeks.get(session.id) === gm.mid) args.guessPeekNote = GUESS_PEEK_NOTE;
+    }
     if (appoint) args.forceTime = true;   // 只动最后那条 system；自动请求的说明里自己带时间
     if (!auto) {
         try { await ensureCalendarLoaded(); } catch { /* 日历读不出来：当没有日程 */ }
@@ -467,6 +484,8 @@ export async function phonePromptFor(session, { auto = null } = {}) {
     if (mctx) args.modelCtx = mctx;
     // 自动请求不带图（图只在用户发它的那一次请求里给模型看；自动请求不是那一次）
     const fresh = new Set(freshMsgs.filter(isPhotoMessage).map(m => m.image));
+    // 猜猜看：用户揭晓时答案卡片上的图（还没被回过的那一次）照图片气泡的规矩读出来给模型看一次（2026-12-17）
+    for (const m of freshMsgs) if (m.guess?.kind === 'end' && typeof m.guess.img === 'string' && m.guess.img) fresh.add(m.guess.img);
     if (fresh.size) {
         if (!canSeeImages(modelRef?.endpoint)) notes.push(NO_VISION_NOTE);
         else {
@@ -558,6 +577,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         const g = ctx.args.group;
         stickers = ctx.args.stickers; maxBubbles = g ? groupMaxBubbles(ctx.args.preset.maxBubbles) : ctx.args.preset.maxBubbles; charName = g ? '' : ctx.args.cards[0].name ?? '';
         const prompt = buildPhonePrompt(ctx.args);
+        if (ctx.args.guessPeekNote) guessPeeks.delete(sessionId);   // 猜猜看：「偷看了」这一句这次带上了，下次不再带
         // 群聊：切气泡时按「名字：」认说话人（members），认不出的规则见 phone-reply.js splitReply
         // quote：回复里的 [引用:…] 恒认，不看「引用消息」规则开关（开关只管第一条 system 里拼不拼 QUOTE_RULE；phone-quote.js；平时 / 重新生成 / 自动请求一样认——它只改显示，不花钱、不改别的状态）
         const opts = { stickers, maxBubbles, charName, webImage: ctx.args.webImage, quote: true, ...(ctx.args.webSources ? { webSources: ctx.args.webSources } : {}),
@@ -630,7 +650,12 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
                 .map(from => ({ from, name: g ? (g.labels.get(from) || '') : (session.title || charName) }))
             : [];
         const patSuffix = !auto && !g && typeof split.patSuffix === 'string' ? split.patSuffix : null;
-        if (!bubbles.length && !memberMarks.length && !receipt && !takeoutReceipt && !momentMarks.length && !kin && !pats.length && patSuffix === null) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
+        // 猜猜看（2026-12-17，phone-guess.js）：[出题:…] / [揭晓] 同 [收款]——平时的请求和重新生成里执行，自动请求（主动消息、日历……）只去掉不执行；只在私聊（群里 splitReply 不记）。
+        // 不看「猜猜看」规则开关（开关只管教不教模型）。位置换算成去掉 [不发] 行之后的下标；真正开局 / 结束在 appendReply 的事务里按现读的会话定（planGuessMarks）
+        const guessMarks = !auto && !g && split.guessMarks?.length
+            ? split.guessMarks.map(m => ({ ...m, index: split.bubbles.slice(0, m.index).filter(b => !isSkipBubble(b)).length }))
+            : [];
+        if (!bubbles.length && !memberMarks.length && !receipt && !takeoutReceipt && !momentMarks.length && !kin && !pats.length && patSuffix === null && !guessMarks.length) return { ok: false, added: 0, replaced: 0, aborted, error: error ?? (aborted ? undefined : '回复是空的'), notes };
         // 旧的一批里期间被用户删掉的 id 不算（replaceBatch 只删还在的）
         const before = await getSession(sessionId);
         const still = new Set((before?.messages ?? []).map(m => m.id));
@@ -647,7 +672,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
         } : null;
         // 被作废了（cancelPhoneReply：清空 / 删除这个会话）：收到的也不写。从这里到 appendReply 发起写入之间没有 await
         if (phoneGen.discard) return { ok: false, added: 0, replaced: 0, aborted: true, notes };
-        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members, receipt, takeoutReceipt, kin, seen, pats, patSuffix,
+        await appendReply(sessionId, bubbles, { markAsRead: markAsRead && (!auto || member), replaceIds, calendarMarks, avatar, avatarSeen: ctx.avatarNoteAt, members, receipt, takeoutReceipt, kin, seen, pats, patSuffix, guessMarks,
             ...(auto && !member ? { auto: true, at: auto.at } : {}) });
         // 气泡写成了（被拒会在上一句抛错）才去点赞 / 评论：另一个事务（朋友圈是另一条记录），失败了只记日志——气泡已经存下，不能因为朋友圈写不进去当整次失败
         if (momentMarks.length) {

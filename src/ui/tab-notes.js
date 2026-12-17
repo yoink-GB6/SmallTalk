@@ -167,7 +167,7 @@ function renderList(root) {
     if (!el) return;
     el.replaceChildren(...list.map((n, i) => noteItem(n, i, list, locked)));
     // 列表容器不重建（筛选打字只换里面的行），所以拖动排序只挂一次（attachDragSort 自己认 data-drag-sort，重复调用不重复挂）
-    attachDragSort(el, { item: '.note-item', handle: '.drag-handle', canDrag: () => !notesBlocked(), onMove: (from, to) => doMoveTo(from, to) });
+    attachDragSort(el, { item: '.note-item', handle: '.drag-handle', canDrag: () => !notesBlocked(), onMove: (from, to) => doMoveTo(from, to), ids: () => visible().map(n => n.id) });
     $('[data-fk="notes-clear-done"]', root).disabled = locked || !countNotes(notes()).done;
 }
 

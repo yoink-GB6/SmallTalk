@@ -590,7 +590,7 @@ export function isStreamOptionsRejection(status, text) {
 }
 
 /**
- * 读 chat-completions 响应体的「判别 + 解析」状态机（网页版直连用；server.mjs 的 handleOpenAI 里是同样逻辑的内联写法）。
+ * 读 chat-completions 响应体的「判别 + 解析」状态机（网页版直连 llm-direct.js 和本地版 server.mjs handleOpenAI 共用，2026-12-17 起只有这一份）。
  * 判别：首个非空白字符是 { → 上游无视了 stream:true，返回的是一整块 JSON；否则当 SSE 流。
  * 只把正文增量交给 onText；推理内容（reasoning_content 等）不转发；data: [DONE] 或事件里的 error 让 stopped 变成 true。
  * @param {(text: string) => void} onText

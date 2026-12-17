@@ -9,6 +9,7 @@
 import { entriesForCard } from './books.js';
 import { isGroupChat, isPrivateChat } from './phone-kind.js';
 import { FORWARD_TOKEN } from './phone-forward.js';
+import { escapeRegExp } from './util-small.js';
 import { normalizeAnonRound } from './phone-anon.js';   // 群聊匿名（2026-12-17）：group.anon 的规范化（phone-anon.js 是叶子，不 import 这里）
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -235,8 +236,8 @@ export function itemLabel(item) {
 
 // ═══════════════════════════ 回复：认说话人 ═══════════════════════════
 
-// 正则转义：和 worldinfo.js escapeRegex（照酒馆 utils.js）同一套字符，含 / 和 -（2026-12-07 补齐。下面的正则不带 u 标志、名字也不进字符类，少了这两个其实不出错，补齐只是免得以后改用法时踩坑）
-const esc = s => s.replace(/[/\-\\^$*+?.()|[\]{}]/g, '\\$&');
+// 正则转义用共用的 escapeRegExp（util-small.js；和 worldinfo.js escapeRegex、照酒馆 utils.js 同一套字符，含 / 和 -）
+const esc = escapeRegExp;
 
 /**
  * 一行开头是不是「名字：」（全角半角冒号都认；名字可以被 ** ** 或【】包着；冒号前后可以有空白）。

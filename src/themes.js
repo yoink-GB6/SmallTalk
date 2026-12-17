@@ -1,23 +1,23 @@
-// 主题清单（纯数据，没有逻辑，也不导入任何模块）。
+// 主题清单（纯数据，没有逻辑；只导入同样是纯数据的 ./theme-catalog.js）。
 //
-// 一套主题 = 这里的一项登记 + 一个样式文件 themes/<id>/theme.css + 同目录里它用到的图（2026-12-16 起；以前样式夹在 style.css / phone.css 中间）。
-//   样式文件里每条规则都以 `:root[data-theme="<id>"]` 开头（覆盖「主题接口」变量和颜色 / 圆角 / 阴影 / 字体等公共变量，加上这套自己的造型规则；
-//   深色写在 prefers-color-scheme 媒体查询里），url() 相对样式文件写。只有当前主题的那个文件在页面上（<link id="theme-sheet">，排在 style.css、phone.css 之后）。
+// 【2026-12-17 起 Juttu 自带的主题只有「默认」一套】（用户定的）。别的主题一律是"主题文件"：用户导入的、或在样式页「获取更多主题」里添加的
+//   （存在 IndexedDB theme:u-<id>，登记在下面「导入的主题」一节）。以前的四套自带主题 Princesse、mi vida、señorita、bubble gum 挪到了 ./theme-catalog.js（"可获取的主题"），
+//   包里照旧带着它们的样式和图，老用户升级时一次性装成主题文件（src/ui/theme-migrate.js）。契约见 src/types.js「补记：只有默认是自带的」。
 // 'default' 是「现在的样子」：<html> 上不设 data-theme、不挂样式文件，直接用 style.css / phone.css 里 :root 的值，浅色 / 深色跟随系统。
 //
-// 加一个新主题要改两处（别的地方都不用动）：
-//   1. 这里加一项 { id, name }（桌面要连包 / 全息面板的再写 desk 字段、角落要装饰图的写 decoPick，见下面 ThemeInfo）；id 只用小写字母、数字、_ -，不许以 u- 开头（那是导入的主题用的）；
-//   2. 新建 themes/<id>/theme.css（照现有四套的样子写，图放同一个目录；themes/ 整个目录已在打包和离线缓存的白名单里）。
+// 加一套新皮肤 = 做一个主题文件（.juttu-theme.json，格式见 src/types.js「补记：主题文件（导出 / 导入）」）给人导入，不用改代码；
+//   想随包带着、出现在「获取更多主题」里，就照 ./theme-catalog.js 开头的说明加一项。
 //
 // 选了哪个存在 localStorage['smalltalk.theme']（「这台设备的界面偏好」，不进 IndexedDB、不进整体备份，登记见 data-inventory.js 末尾）。
-// 页面一打开就是对的主题靠 index.html <head> 里的两小段内联脚本：样式表之前设 data-theme；phone.css 之后写出当前主题的 <link id="theme-sheet">（阻塞首次绘制，不闪）。
-// 那两段脚本不导入本模块、不校验 id，所以：值不在这个清单里时，后面 src/ui/theme.js 初始化时会把它当默认、去掉 data-theme、摘掉那个 link。
-// 运行中换主题、谁挂 / 换 / 摘样式文件：src/ui/theme.js applyTheme（先加载好新文件再换 data-theme）。契约见 src/types.js「补记：主题文件」。
+// 页面一打开就是对的主题靠 index.html <head> 里的两小段内联脚本：样式表之前设 data-theme；phone.css 之后挂当前主题的样式
+//   （u- 开头的从首绘缓存建 <style>；别的 id 写 <link href="themes/<id>/theme.css">——这条现在只服务"旧 id 兼容显示"，见 ./theme-catalog.js 开头）。
+// 运行中换主题、谁挂 / 换 / 摘样式：src/ui/theme.js applyTheme。
 
 /**
  * @typedef {{src: string, fit: 'corner' | 'width', mode?: 'light' | 'dark', pos?: 'left' | 'right', raw?: boolean}} DecoImage
  * @typedef {{id: string, name: string, desk?: 'plain' | 'joined' | 'panels', decoPick?: {images: DecoImage[]}}} ThemeInfo
- * 样式文件不写在这里：按约定是 themes/<id>/theme.css（下面的 themeSheet(id)；默认主题没有）。
+ * 登记信息长这样的有三种来源：下面的 THEMES（只有默认）、导入的主题（imported: true，图在 decoData 里）、./theme-catalog.js 的目录（旧 id 兼容显示时用，legacy: true）。
+ * 样式不写在这里：导入的在存储里；目录里的按约定是 themes/<id>/theme.css（下面的 themeSheet(id)）；默认主题没有。
  * desk（可选）：手机桌面的布局装饰模式，由 src/ui/phone/desk.js 读（样子在那套主题的 theme.css「手机」一节里）；不写 = 'plain'。
  *   'plain'  = 图标各自独立，什么装饰都不加；
  *   'joined' = 同一行左右紧挨着的图标互相连包（给图标标 data-join-l / data-join-r，现在只有 mi vida 用）；
@@ -46,52 +46,16 @@
  *   只许字母、数字、_ - . / 组成的相对路径（theme.js 会再校验一遍），文件要放在 themes/ 下才会被打包、进离线缓存。
  */
 
-/** @type {ThemeInfo[]} 第一项必须是默认主题 */
+import { CATALOG, isCatalogId } from './theme-catalog.js';   // 纯数据（"可获取的主题"目录），不导入任何模块
+
+/** @type {ThemeInfo[]} 第一项必须是默认主题（2026-12-17 起也只有它） */
 export const THEMES = [
     { id: 'default', name: '默认（跟随系统）' },
-    // 象牙白 + 纯白 + 近黑，一点琥珀金；方正、切角、只留底线；也跟随系统深浅（深色是黑漆底）。素材在 themes/princesse/
-    // 深色版右侧面板里的装饰图（鸡尾酒）：每次打开随机一张（浅色版是固定的山茶花，不在这里）。
-    // 换图 / 加图：把文件放进 themes/princesse/，命名 cocktail-N.png（纯黑 + 透明底，也可以 .svg），再在下面这个数组里增删一项并选好摆法。
-    { id: 'princesse', name: 'Princesse', decoPick: { images: [
-        { src: 'themes/princesse/cocktail-1.png', fit: 'corner' },   // 马天尼杯 + 冲剂袋：贴左下角
-        { src: 'themes/princesse/cocktail-2.png', fit: 'width' },    // 带纵深的一整幅场景（酒单卡片、桌面、两只杯子）：宽度铺满、贴底
-    ] } },
-    // 胶卷 / 印样：浅色是看片台（乳白底 + 胶卷盒的暖黄），深色是暗房（近黑底 + 安全灯的暗红）。设想见 docs/theme-film-plan.md
-    // decoPick：动植物"印样"（每次打开随机一张）。第七轮（2026-11-30）起像 Princesse 的花那样直接摆在右侧面板（窄屏是抽屉）的角落，
-    //   手机锁屏 / 桌面去掉了原来那条胶片片条，印样同样淡淡地贴在壁纸的下角（同一个 pos）。现在五张：
-    //   仙人掌、拉弓的鸟是重新画的简笔线描（SVG）；狐狸、海獭、沙漠猫是用户自己抠好的铅笔素描（2026-11-30 第四轮），
-    //   处理成"只有 alpha 有信息"的 PNG：亮的地方透明、越暗越不透明（直接换算 + 拉一点色阶），所以浅色的毛、底色都透掉，
-    //   只剩笔触和暗部，像压印；颜色由主题给（浅色片边墨色、深色安全灯红）。原图和处理脚本不进仓库。
-    // 加图：把文件放进 themes/mivida/（黑色线条 / 色块 + 透明底的 SVG，或只有 alpha 的 PNG，当 mask 用、颜色跟主题走；几 KB 到四十 KB），再在下面 images 里加一项：
-    //   { src: 'themes/mivida/xxx.svg', fit: 'corner', pos: 'right' }
-    //   corner = 角落里完整露出的一小幅（适合单只动物 / 一枝植物），pos 选左下（默认）或右下；width = 宽度铺满面板底边的一条横幅（适合宽的全景图）。
-    //   样子在 themes/mivida/theme.css 的「印样」（几何变量；corner 的画法是 style.css「主题」段开头的共用规则）和同一文件「手机」一节的「壁纸」。
-    { id: 'mivida', name: 'mi vida', desk: 'joined', decoPick: { images: [
-        // mode：用户 2026-11-30 定的——铅笔素描 PNG 在浅色下好看、深色下像底片，所以三张素描只在白天抽；两张线描留给夜晚。
-        { src: 'themes/mivida/cactus.svg', fit: 'width', mode: 'dark' },       // 沙漠：大小几株仙人掌 + 远山的天际线 + 一点像光的云
-        { src: 'themes/mivida/fox-bird.png', fit: 'corner', mode: 'light' },    // 洞口探头的白狐狸，头顶站着一只小圆鸟（素描）；左边的草窝被裁在图边，贴左边最顺
-        // 海獭放右下：两只举起的手和交通锥都偏向画面右上，贴右边时人物朝着面板里面；也免得三张都挤在左下
-        { src: 'themes/mivida/otter-cone.png', fit: 'corner', mode: 'light', pos: 'right' },  // 水里举着双手的海獭，头上扣着交通锥（素描）
-        { src: 'themes/mivida/sandcat.png', fit: 'corner', mode: 'light' },     // 趴着的沙漠猫 + 身下一点影子和几道沙纹（素描）
-        { src: 'themes/mivida/birds.svg', fit: 'corner', mode: 'dark' },       // 两只鸟拉弓（一只拉弦，一只长脖子弯成弓、叼着第三只当箭）
-    ] } },
-    // 雪山 / 夜空 / 一点墨西哥的热色：深色是夜空蓝黑 + 雪白的字，浅色是白里带蓝的雪原，玫红为主、万寿菊橙为辅。设想见 docs/theme-altitude-plan.md
-    // 素材在 themes/senorita/：雪山（用户的照片描成色块再清理；第十二轮起是上好色、带纹理的整张图，面板浅色 / 手机浅色 / 深色三份）和白天的大星体；做法见 themes/senorita/theme.css 第一节末尾
-    { id: 'senorita', name: 'señorita' },
-    // 骇客 + 游戏宅：复古游戏机、像素、故障、霓虹、口香糖泡泡。深色是近黑的深紫蓝底 + 霓虹紫（主）/ 电光蓝 / 泡泡糖粉，浅色是白天的游戏机外壳（淡灰紫）。
-    // 只用通用的视觉语言，不出现任何具体游戏 / 角色的名字、形象、标志。手机锁屏 / 桌面是网格地平线（themes/bubblegum/grid.svg + CSS）。
-    // decoPick：右侧面板左下角的像素小物件（每次打开随机一个），themes/bubblegum/ 下用方块拼的 SVG（只有 alpha 有信息，当 mask 用，颜色跟主题走）。
-    // 加图：画成同样的像素 SVG 放进 themes/bubblegum/，在下面加一项 { src, fit: 'corner' }（只用 corner：贴面板左下角，尺寸见 themes/bubblegum/theme.css 的 --deco-*）。
-    { id: 'bubblegum', name: 'bubble gum', desk: 'panels', decoPick: { images: [
-        { src: 'themes/bubblegum/bubble.svg', fit: 'corner' },     // 吹大的口香糖泡泡 + 亮斑 + 几颗碎泡和闪光
-        { src: 'themes/bubblegum/gamepad.svg', fit: 'corner' },    // 游戏手柄：十字键、两个圆钮、选择 / 开始
-        // 戴紫墨镜、拿着几块全息面板的手绘小猫（用户给的图，2026-11-30 第七轮换掉原来的像素小猫）：自带颜色，raw = 按原图显示、不当 mask；
-        // 浅色用去了底的原色版，深色用把线条亮度抬高的版本（原图的深蓝线在近黑底上看不清）。处理脚本和原图不进仓库。
-        { src: 'themes/bubblegum/cat.png', fit: 'corner', mode: 'light', raw: true },
-        { src: 'themes/bubblegum/cat-dark.png', fit: 'corner', mode: 'dark', raw: true },
-        { src: 'themes/bubblegum/handheld.svg', fit: 'corner' },   // 竖的老式掌机，屏幕里一颗像素心
-    ] } },
+    // 2026-12-17 以前这里还有 Princesse、mi vida、señorita、bubble gum 四项，挪到了 ./theme-catalog.js（连同各自的说明注释）
 ];
+// 旧 id 兼容显示用的登记信息：目录里的每一套各一份，带 legacy: true（只在 findTheme 查不到别的时候兜底，不进 allThemes 列表）
+const LEGACY = CATALOG.map(t => ({ ...t, legacy: true }));
+const legacyOf = id => LEGACY.find(t => t.id === id);
 
 // 装饰图在 <html> 上的公共名字（见上面 decoPick 的说明）。src/ui/theme.js 写它们，src/ui/page-guard.js 把它们算作"我们自己的"
 // （「应用全局美化」撤销时不当成脚本动过的东西）。样式表里写死的是同样的名字，改名要两边一起改。
@@ -118,30 +82,40 @@ export const THEME_CACHE_KEY = 'smalltalk.themeCache';
 let importedThemes = [];
 /** 换掉整份导入主题的登记（theme.js 读完存储后调） */
 export function setImportedThemes(list) { importedThemes = Array.isArray(list) ? list.filter(t => t && typeof t.id === 'string' && t.id.startsWith('u-')) : []; }
-/** 登记 / 换掉一套导入的主题 */
-export function putImportedTheme(info) { if (info?.id?.startsWith('u-')) importedThemes = [...importedThemes.filter(t => t.id !== info.id), info]; }
+/** 登记 / 换掉一套导入的主题（已登记的原地换，不挪到最后——切到它时 theme.js 也会重登记一次，挪了列表顺序就跟着乱） */
+export function putImportedTheme(info) {
+    if (!info?.id?.startsWith('u-')) return;
+    const i = importedThemes.findIndex(t => t.id === info.id);
+    importedThemes = i < 0 ? [...importedThemes, info] : importedThemes.map((t, j) => (j === i ? info : t));
+}
 export function dropImportedTheme(id) { importedThemes = importedThemes.filter(t => t.id !== id); }
-/** 自带 + 导入的（自带在前，导入的按登记的先后） */
+/** 样式页列出来的：自带（只有默认）+ 导入的（按登记的先后）。不含旧 id 兼容显示的那套（theme.js 画列表时当前是它才单独补上） */
 export const allThemes = () => [...THEMES, ...importedThemes];
-export const findTheme = id => allThemes().find(t => t.id === id);
+/** 按 id 查登记信息：自带 / 导入的；都没有、而 id 是目录里的旧 id → 目录那份（legacy: true，旧 id 兼容显示时用：桌面模式、装饰图照旧） */
+export const findTheme = id => allThemes().find(t => t.id === id) ?? legacyOf(id);
+/** 是不是"旧 id 兼容显示"：id 是目录里的旧 id（它从来不会出现在 allThemes 里） */
+export const isLegacyThemeId = id => !!legacyOf(id) && !allThemes().some(t => t.id === id);
 
-/** id 在清单里（自带或已登记的导入主题）就原样返回，否则当默认 */
-export const themeOrDefault = id => (allThemes().some(t => t.id === id) ? id : DEFAULT_THEME);
+/** id 在清单里（自带、已登记的导入主题、或目录里的旧 id——兼容显示）就原样返回，否则当默认 */
+export const themeOrDefault = id => (findTheme(id) ? id : DEFAULT_THEME);
 
 /** 页面上挂当前主题样式文件的那个 <link> 的 id（index.html 的内联脚本写死了同一个名字） */
 export const THEME_SHEET_ID = 'theme-sheet';
 const SHEET_ID_RE = /^[a-z0-9_-]{1,32}$/;
 /**
- * 这套主题的样式文件（相对页面的路径，约定 themes/<id>/theme.css）。默认主题、不在清单里的、id 不合格式的 = null（不挂文件）。
- * 和 index.html 内联脚本的拼法一致（那里不查清单，只查格式）
+ * 这套主题在包里的样式文件（相对页面的路径，约定 themes/<id>/theme.css）。2026-12-17 起只有目录里的旧 id 有（旧 id 兼容显示；
+ * THEMES 里临时加的测试主题也算）；默认主题、导入的主题、不认识的、id 不合格式的 = null（不挂文件）。和 index.html 内联脚本的拼法一致（那里不查清单，只查格式）
  */
-export const themeSheet = id => (id !== DEFAULT_THEME && SHEET_ID_RE.test(String(id)) && THEMES.some(t => t.id === id) ? `themes/${id}/theme.css` : null);
+export const themeSheet = id => (id !== DEFAULT_THEME && SHEET_ID_RE.test(String(id)) && (isCatalogId(id) || THEMES.some(t => t.id === id)) ? `themes/${id}/theme.css` : null);
 
-/** 样式页「删除」藏起来的自带主题 id 列表放在 localStorage 这个键里（JSON 数组；空 = 不存这个键） */
+/**
+ * 以前样式页「删除」藏起来的自带主题 id 列表（localStorage，JSON 数组）。2026-12-17 起界面不再写它（删除一律真删）；
+ * 只在一次性迁移时读一次：藏起来的那几套不装（src/ui/theme-migrate.js）。键留着不清
+ */
 export const THEME_HIDDEN_KEY = 'smalltalk.themeHidden';
 
-/** 清洗读出来的隐藏名单（JSON 文本或已解析的值）：不是数组 → 空；丢掉不认识的 id、'default'、非字符串、重复项。纯函数 */
-export function cleanHiddenThemes(raw, themes = THEMES) {
+/** 清洗读出来的隐藏名单（JSON 文本或已解析的值）：不是数组 → 空；丢掉不认识的 id（默认按目录认）、'default'、非字符串、重复项。纯函数 */
+export function cleanHiddenThemes(raw, themes = CATALOG) {
     let v = raw;
     if (typeof v === 'string') { try { v = JSON.parse(v); } catch { return []; } }
     if (!Array.isArray(v)) return [];

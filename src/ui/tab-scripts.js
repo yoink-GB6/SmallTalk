@@ -466,17 +466,20 @@ let trustAsking = false;
  * 所以两边的核对条件、提示、重画完全一样。调用方先查过 scriptsBlocked()。
  * 没点「打开」（不用 / 取消 / Esc / 点遮罩 / 后退）= 什么都不做、不提示、不记任何东西。
  * @param {boolean} fromImport  true = 导入后程序主动问的（确认框多一句为什么问，取消按钮叫「不用」）
+ * @param {boolean} [byUser]  勾选框这次是不是用户真的点出来的（click 事件的 isTrusted，见 trustRow）。保险箱模式下手动开不弹框，
+ *   这条不弹框的路只认真的点击：页面上的代码（开着全局美化的卡的脚本、它塞进主页面的代码）用 .click() / jQuery 的
+ *   .trigger('click') 点到这个勾选框时 isTrusted 为假，那样就照常弹确认框，不悄悄打开（2026-12-17）
  */
-async function askAndTrust(fromImport) {
+async function askAndTrust(fromImport, byUser = false) {
     if (trustAsking || !state.card) return;
     const cardAtStart = state.card;
     const names = enabledScriptsOf(cardScripts(state.card)).map(s => displayName(s));
     trustAsking = true;
     let yes;
     try {
-        // 保险箱模式（key 已加密、主页面读不到）：手动开直接应用不弹框；导入后主动问的框保留、只是没有「能读到 key」那句
+        // 保险箱模式（key 已加密、主页面读不到）：用户真的点勾选框（byUser）就直接应用不弹框；导入后主动问的框保留、只是没有「能读到 key」那句
         const sealed = await inSealedVaultMode();
-        yes = (sealed && !fromImport) ? true : await askTrust({ cardName: state.card.name || '(未命名)', scriptNames: names, fromImport, noKeyWarn: sealed,
+        yes = (sealed && !fromImport && byUser) ? true : await askTrust({ cardName: state.card.name || '(未命名)', scriptNames: names, fromImport, noKeyWarn: sealed,
             vaultHint: !sealed && await canOfferVaultHint() });
     } finally { trustAsking = false; }
     if (yes !== true) return;
@@ -514,14 +517,20 @@ export function offerTrustAfterImport(target) {
 
 function trustRow(locked) {
     const on = trustedNow();
+    // 这次勾选是不是用户真的点出来的：看 click 事件的 isTrusted，不看 change 的——页面代码 box.click() 时 Chrome 发的 change 也是 isTrusted 的，
+    // 只有 click 分得清（用户点那几个字时浏览器转给勾选框的 click、键盘空格也都是真的）。click 先于 change 到，change 里取用后清掉
+    let clickByUser = false;
     const box = h('input', { type: 'checkbox', 'data-fk': 'scr-trust', checked: on, disabled: locked,
+        onclick: e => { clickByUser = e.isTrusted === true; },
         onchange: async e => {
+            const byUser = clickByUser;
+            clickByUser = false;
             const want = e.target.checked;
             e.target.checked = on;   // 先恢复成原样：确认之后由重画画出真正的状态
             const why = scriptsBlocked();
             if (why) { toast(why, 'error'); return; }
             if (!want) { setTrusted(false); toast('已关闭「应用全局美化」，脚本回到沙箱里运行', 'ok'); renderScriptsTab(true); return; }
-            await askAndTrust(false);
+            await askAndTrust(false, byUser);
         } });
     return h('div', { class: 'scr-trust', 'data-fk': 'scr-trust-row' },
         h('label', { class: 'inline', title: '不勾脚本也会运行，只是关在沙箱里、改不了页面本身；勾上后这张卡的脚本能直接改整个页面（和酒馆里一样）。只记在这台设备上' }, box, '应用全局美化'));   // 能读到什么写在确认框里（trust-confirm.js），页面上不再常驻红字（用户 2026-12-10 定）

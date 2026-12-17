@@ -357,34 +357,50 @@
 }
 @layer juttu-base {   /* 接着是默认层 */
 
-/* Settings「样式」页（2026-12-14，原「锁屏壁纸」「桌面」「风格」三页合一）：
-   第一行 .st-tiles 是各主题的预览块（theme.js 画）；下面 .st-seg 两段：左边缩小的手机屏幕预览，右边名字 + 说明 + 「恢复默认」「更换」。
+/* Settings「样式」页（2026-12-14，原「锁屏壁纸」「桌面」「风格」三页合一；2026-12-17 用户定的顺序）：
+   最上面 .st-seg 两段（锁屏、桌面）：左边缩小的手机屏幕预览，右边名字 + 说明 + 「恢复默认」「更换」；
+   下面 .st-tiles 是主题（theme.js 画）：分隔行 .st-theme-bar（上下两条线，行上「导入主题」「获取更多主题」「选择」/ 选择模式的批量条）→ 主题平铺 .st-theme-grid。
    颜色只用页面通用变量（--line / --accent / --panel / --text / --bad），五套主题各自覆盖这些变量，所以各主题下不用另写。
    #theme-select 是同步着的隐藏下拉框：挪到屏幕外（仍有盒子，按 id 找它的脚本照常能用），不可聚焦、读屏不读。 */
 .st-sync { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
-/* 主题列表：一套一行，版式同下面的 .st-seg（左预览、右名字 + 按钮）；预览框宽 96px 同壁纸预览，图是 140:287 的桌面小截图 */
 .st-tiles { position: relative; display: flex; flex-direction: column; margin: 0 0 6px; }
-.st-tiles > .st-seg:first-child { border-top: 0; }
-.st-theme-prev { flex: none; width: 96px; box-sizing: border-box; overflow: hidden; border: 2px solid var(--ph-bezel); border-radius: calc(var(--ph-r) * .35); background: var(--bg); }
+.st-theme-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.st-theme-bar .btn[disabled] { opacity: .45; cursor: not-allowed; }
+/* 平铺：按宽度自适应几列；每格 = 预览图 + 正下方的名字 */
+.st-theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 16px 12px; padding: 14px 0 4px; }
+.st-theme-cell { min-width: 0; }
+.st-theme-pick { display: flex; flex-direction: column; align-items: stretch; gap: 6px; cursor: pointer; }
+.st-theme-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.st-theme-prev { position: relative; box-sizing: border-box; overflow: hidden; border: 2px solid var(--ph-bezel); border-radius: calc(var(--ph-r) * .35); background: var(--bg); }
 .st-theme-prev[hidden] { display: none; }
 .ph-settings .st-tile-pic { display: block; width: 100%; aspect-ratio: 140 / 287; background: var(--panel); }
 .ph-settings .st-tile-pic[hidden] { display: none; }
 .ph-settings .st-tile-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.st-theme-row[data-on="1"] .st-tile-name { font-weight: 700; }
-/* 点这块（预览 + 名字）切主题；当前那套的预览框描强调色边框 */
-.st-theme-pick { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 14px; cursor: pointer; }
-.st-theme-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.st-tile-name { text-align: center; font-size: var(--font-size-md); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 当前那套：预览框描强调色边框、名字加粗（没有徽标） */
 .st-theme-row[data-on="1"] .st-theme-prev { border-color: var(--accent); }
-.st-seg-gap { flex: none; }
-.st-theme-foot { padding: 10px 0 2px; border-top: 1px solid var(--line); text-align: center; font-size: var(--font-size-md); }
-/* 主题文件（2026-12-17，src/ui/theme-pack-ui.js）：列表底下「导入主题」按钮和「恢复自带主题」链接排一行；
-   导入的主题没有截图，预览框里画几个主色（上面页面底色 + 名字首字，下面一条面板色和强调色；颜色由 theme.js 写在行内，取不到时用这里的底） */
-.st-theme-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 16px; }
+.st-theme-row[data-on="1"] .st-tile-name { font-weight: 700; }
+/* 选择模式：预览框右上角一个勾选框；勾上的格子描强调色虚线外框；默认主题不能勾，变淡 */
+.ph-settings .st-theme-check { position: absolute; top: 6px; right: 6px; z-index: 1; margin: 0; width: 18px; height: 18px; accent-color: var(--accent); }
+.st-theme-row[data-picked="1"] .st-theme-prev { outline: 2px dashed var(--accent); outline-offset: 2px; }
+.st-theme-row[data-nopick="1"] .st-theme-pick { opacity: .45; cursor: default; }
+/* 导入的主题没带预览图（旧文件）时，预览框里画几个主色（上面页面底色 + 名字首字，下面一条面板色和强调色；颜色由 theme.js 写在行内，取不到时用这里的底） */
 .ph-settings .st-tile-swatch { position: relative; display: flex; flex-direction: column; width: 100%; aspect-ratio: 140 / 287; background: var(--panel); }
 .ph-settings .st-tile-swatch > b { flex: 1 1 auto; display: grid; place-items: center; font-size: 30px; line-height: 1; color: var(--text); }
 .ph-settings .st-tile-band { flex: none; display: flex; height: 26%; }
 .ph-settings .st-tile-band > i { flex: 1 1 0; }
+/* 「获取更多主题」弹框（2026-12-17 第三版，theme-pack-ui.js openThemeCatalog；挂在 <body> 上的 .bk-panel，不在手机里，所以不用 #phone 的变量）：
+   每格 = 预览图 + 名字 + 「添加」/「已添加」（.btn），按宽度自适应几列 */
+.st-cat-panel { width: min(560px, calc(100vw - 24px)); }
+.st-cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 14px 12px; }
+.st-cat-cell { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; }
+.st-cat-pic { display: block; box-sizing: border-box; width: 100%; aspect-ratio: 140 / 287; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.st-cat-pic[hidden] { display: none; }
+.st-cat-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.st-cat-name { text-align: center; font-size: var(--font-size-md); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-cat-cell .btn[disabled] { opacity: .55; cursor: default; }
 .st-segs { display: flex; flex-direction: column; margin-top: 4px; }
+.st-segs > .st-seg:first-child { border-top: 0; padding-top: 4px; }   /* 锁屏一段在页首（2026-12-17 起），上面不画线 */
 .st-seg { display: flex; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
 .st-seg-side { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .st-seg-name { font-weight: 600; }
@@ -792,8 +808,20 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 /* 匿名期间的收藏：名字前面一个小代号头像 */
 .ph-me-fav-anon { display: flex; align-items: center; gap: 5px; }
 .ph-me-fav-av.ph-chat-av { width: 16px; height: 16px; font-size: 11px; }
-.ph-me-fav-item { padding: 8px 10px; margin-bottom: 8px; background: var(--panel); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); }
-#phone .ph-me button.ph-me-fav-main { display: block; width: 100%; text-align: left; color: var(--ph-ink); }
+.ph-me-fav-item { margin-bottom: 8px; background: var(--panel); border: var(--border-width) solid var(--line); border-radius: var(--radius-card); }
+.ph-me-fav-row { padding: 8px 10px; }
+.ph-me-fav-main { display: block; width: 100%; text-align: left; color: var(--ph-ink); }
+/* 收藏行的触屏滑动（card-swipe.js，和 Meetup 存档行同一套，style.css「触屏滑动」）：左滑露出右边的「删除」（.arch-swipe-end）、右滑露出左边的「跳转」（.arch-swipe-start）。
+   按钮平时（任何设备）不显示，留在 DOM 里给脚本点；没有鼠标的设备上才绝对定位到行盒子左右两侧外面，.ph-me-fav-item 把它们藏住，行平移多少露出多少；滑开时 item 上有 data-swipe */
+@media not all and (hover: hover) and (pointer: fine) {
+  .ph-me-fav-item { overflow: hidden; overflow: clip; }
+  .ph-me-fav-row { position: relative; touch-action: pan-y; transition: transform .2s ease; }
+  .ph-me-fav-row:is(.arch-swiping, .arch-swipe-instant) { transition: none; }
+  .ph-me-fav-row > .arch-swipe-act { display: flex; align-items: center; justify-content: center; position: absolute; top: 0; bottom: 0; width: 72px; margin: 0; padding: 0; box-sizing: border-box; border-radius: 0; visibility: hidden; transition: visibility 0s linear .2s; }
+  .ph-me-fav-row > .arch-swipe-end { left: 100%; }
+  .ph-me-fav-row > .arch-swipe-start { right: 100%; }
+  .ph-me-fav-item[data-swipe] > .ph-me-fav-row > .arch-swipe-act { visibility: visible; transition-delay: 0s; }
+}
 .ph-me-fav-text { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .ph-me-fav-sticker { width: 40px; height: 40px; object-fit: contain; flex: none; }
 .ph-me-fav-photo { width: 72px; height: 72px; object-fit: cover; flex: none; border-radius: var(--radius-control); border: var(--border-width) solid var(--line); }
@@ -1614,3 +1642,27 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .ph-chat-room.ph-notime .ph-bub-meta time { display: none !important; }
 .ph-chat-room.ph-notime .ph-bub-meta:not(.ph-bub-meta-sp):not(:has(.ph-bub-star)) { display: none !important; }
 .ph-chat-room.ph-notime .ph-bub-meta-sp:not(.has-star) { display: none !important; }
+
+/* ═══ 私聊 Sphinx（猜东西，2026-12-17，chat-room.js guessCard、chat/guess-form.js、src/phone-guess.js）═══
+   开始 / 答案卡片 .ph-guess-card：和转账 / 「聊天记录」卡片一家，同一套 --pay-* 变量，五套主题的味道自动带上；
+   气泡带 .ph-bub-sticker.ph-bub-transfer，所以时间药丸落在页脚右侧、闪烁圆角都沿用转账那几条（层外的 !important 不用新加）。
+   出题表单 / 小面板是页内弹框，按钮用公共的 .btn / 弹框按钮，单选沿用外卖表单的 .ph-tk-opt。 */
+@layer juttu-base {
+.ph-guess-card { width: 224px; max-width: 100%; box-sizing: border-box; border: var(--pay-border); border-radius: var(--pay-radius); overflow: hidden; background: var(--pay-card-bg); color: var(--pay-foot-fg);
+  text-align: left; box-shadow: var(--pay-shadow); -webkit-backdrop-filter: var(--pay-blur); backdrop-filter: var(--pay-blur); }
+.ph-guess-top { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px 9px; }
+.ph-guess-top > svg { flex: none; color: var(--pay-items-fg); }
+.ph-guess-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ph-guess-title { font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--pay-items-fg); overflow-wrap: anywhere; }
+.ph-guess-sub { font-size: 12px; line-height: 1.3; color: var(--pay-foot-fg); }
+.ph-guess-pic { display: block; width: calc(100% - 24px); max-height: 180px; margin: 0 12px 10px; object-fit: cover; border-radius: 8px; cursor: zoom-in; }
+.ph-guess-foot { padding: 5px 44px 6px 12px; font-size: 11px; color: var(--pay-foot-fg); border-top: var(--border-width) solid var(--pay-foot-line); }
+.ph-guess-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 14px; }
+.ph-guess-custom { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.ph-guess-word { font-size: 18px; letter-spacing: .04em; overflow-wrap: anywhere; }
+.ph-guess-mask { display: block; margin-top: 6px; letter-spacing: .12em; }
+.ph-guess-thumb { display: block; max-width: 100%; max-height: 160px; margin-top: 6px; border-radius: 8px; object-fit: contain; }
+/* 弹框挂在 <body> 上，不在 .ph-chat-app 里：hidden 要自己写（上面几条 display 会压过浏览器默认的 [hidden]） */
+:is(.ph-guess-thumb, .ph-guess-custom, .ph-guess-line, .ph-guess-pic)[hidden] { display: none; }
+}
+/* ═══ Sphinx 段结束 ═══ */

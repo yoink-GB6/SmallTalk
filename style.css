@@ -964,8 +964,8 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .re-msg.bad { color: var(--bad); }
 .re-placements { gap: 4px 12px; }
 .re-try-out { min-height: 1.4em; max-height: 14em; overflow: auto; white-space: pre-wrap; word-break: break-word; }
-.re-item > header { flex-wrap: wrap; }
-.re-item > header .name { flex: 1 1 8em; }
+.re-item > header .drag-handle { margin-left: 6px; }   /* 收起行：开关 + 名字（省略号截断）+ 最右把手，和预设页一样一行不换行 */
+.re-item > header .badge.bad { flex: none; }
 .re-body .row > label.inline { flex-wrap: wrap; max-width: 100%; }
 
 /* ── 删卡 / 删预设时「自带的启用正则怎么办」弹框（src/ui/regex-delete.js），2026-11-22 追加 ── */

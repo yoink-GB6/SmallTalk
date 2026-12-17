@@ -25,6 +25,7 @@ import { cleanRpChat } from './phone-link.js';
 import { normalizeQuote } from './phone-quote.js';
 import { normalizeForward, FORWARD_TOKEN, forwardFavText } from './phone-forward.js';
 import { cleanAnonCode, normalizeAnonNames, cleanAnonEvent, normalizeAnonReveal } from './phone-anon.js';
+import { normalizeSessionGuess, normalizeMessageGuess, GUESS_TOKEN } from './phone-guess.js';   // 私聊「猜猜看」（2026-12-17）
 export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -159,7 +160,7 @@ export const STICKER_HINT = '可以发表情包：单独一行写 [表情:名字
  * RULE_IDS：程序规则那六条；ALL_RULE_IDS：再加表情（sticker）和两个网络开关（webImage / webPage），一共九个，全在 PhoneRecord.rules 上。
  * 旧数据（开关在 'default' 预设上：stickers / webImage / webPage 为 false、rules.<id> 为 false、更旧的 rules.sticker）读入时搬过来，见 legacyRulesFrom。
  */
-export const RULE_IDS = Object.freeze(['transfer', 'takeout', 'appoint', 'avatar', 'moment', 'member', 'quote']);   // 2026-12-15 加了 quote（引用消息）
+export const RULE_IDS = Object.freeze(['transfer', 'takeout', 'appoint', 'avatar', 'moment', 'member', 'quote', 'guess']);   // 2026-12-15 加了 quote（引用消息）；2026-12-17 加了 guess（猜猜看，只私聊）
 export const ALL_RULE_IDS = Object.freeze(['sticker', ...RULE_IDS, 'webImage', 'webPage']);
 /** 这条规则开着吗。holder = PhoneRecord（看它的 rules；没有 rules / 没写这一项 = 开） */
 export const ruleOn = (holder, id) => holder?.rules?.[id] !== false;
@@ -878,6 +879,8 @@ export function orphanImageIds(rec, imageIds, sessions = [], moments = null) {
         for (const m of Array.isArray(s?.messages) ? s.messages : []) if (isNonEmptyStr(m?.image)) used.add(m.image);
         if (isNonEmptyStr(s?.chatAvatar?.img)) used.add(s.chatAvatar.img);   // 角色的聊天头像（2026-11-29）
         if (isNonEmptyStr(s?.chatBg?.img)) used.add(s.chatBg.img);           // 会话自己的聊天背景（2026-12-15）
+        if (isNonEmptyStr(s?.guess?.img)) used.add(s.guess.img);             // 猜猜看（2026-12-17）：进行中那一局的图、答案卡片上的图
+        for (const m of Array.isArray(s?.messages) ? s.messages : []) if (isNonEmptyStr(m?.guess?.img)) used.add(m.guess.img);
     }
     // 朋友圈里用户帖子的图（'phonemoments' 的 posts[].images，2026-11-29）：要清理时也要把朋友圈记录传进来，不然它们全算孤儿
     for (const p of Array.isArray(moments?.posts) ? moments.posts : []) for (const id of Array.isArray(p?.images) ? p.images : []) if (isNonEmptyStr(id)) used.add(id);
@@ -893,7 +896,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote', 'forward', 'anon', 'anonNames', 'anonEvent', 'anonReveal']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote', 'forward', 'anon', 'anonNames', 'anonEvent', 'anonReveal', 'guess']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -952,6 +955,8 @@ export function normalizeMessages(list) {
         if (m.role !== 'system' && m.anon !== undefined) { const c = cleanAnonCode(m.anon); if (c) e.anon = c; }
         if (m.role === 'system' && e.pat && m.anonNames !== undefined) { const an = normalizeAnonNames(m.anonNames); if (an) e.anonNames = an; }
         if (m.role === 'system') { const ev = cleanAnonEvent(m.anonEvent); if (ev) { e.anonEvent = ev; const rv = ev === 'off' ? normalizeAnonReveal(m.anonReveal) : null; if (rv) e.anonReveal = rv; } }
+        // 猜猜看（2026-12-17，phone-guess.js）：开始 / 答案卡片上的 {kind, by, answer?, img?}；只认 user / assistant。形状不对 = 丢掉这个字段（显示成「[猜猜看]」灰字气泡）
+        if (m.role !== 'system' && m.guess !== undefined) { const g = normalizeMessageGuess(m.guess); if (g) e.guess = g; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -966,7 +971,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix', 'chatBg']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix', 'chatBg', 'guess']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /**
@@ -1060,6 +1065,9 @@ export function normalizeSession(s) {
     // 角色自己的拍一拍后缀（2026-12-09，phone-pat.js）：角色用 [拍一拍后缀:…] 设的；只在私聊上
     const ps = cleanPatSuffix(s.patSuffix);
     if (ps && !group) out.patSuffix = ps;
+    // 猜猜看（2026-12-17，phone-guess.js）：进行中的那一局；只在私聊上、而且开始卡片（guess.mid）还在消息里才算（不在 = 这一局已经没了，丢掉字段）
+    const gs = !group ? normalizeSessionGuess(s.guess) : null;
+    if (gs && messages.some(m => m.id === gs.mid && m.guess?.kind === 'start')) out.guess = gs;
     return keepUnknown(out, s, SESSION_KNOWN);
 }
 
@@ -1175,6 +1183,7 @@ export const PREVIEW_MAX = 40;
 export function previewOf(m) {
     if (!m) return '';
     if (m.forward) return FORWARD_TOKEN;   // 转发的聊天记录（2026-12-15）：content 是空串，列表 / 通知上显示「[聊天记录]」
+    if (m.guess) return GUESS_TOKEN;       // 猜猜看的卡片（2026-12-17）：只显示占位，谜底不上列表 / 通知
     if (m.image || m.webimg) return PHOTO_TOKEN;
     { const t = parseTransfer(m.content); if (t) return `[转账] ¥${t.text}`; }
     if (parseTakeout(m.content)) return '[外卖]';

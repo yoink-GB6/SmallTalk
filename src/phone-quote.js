@@ -13,6 +13,7 @@ import { parseTransfer } from './phone-transfer.js';
 import { parseTakeout } from './phone-takeout.js';
 import { FORWARD_TOKEN } from './phone-forward.js';
 import { cleanAnonCode } from './phone-anon.js';
+import { GUESS_TOKEN } from './phone-guess.js';
 
 /** 快照最多多少个字（按码点）；模型写的片段也不超过这个数 */
 export const QUOTE_TEXT_MAX = 80;
@@ -39,6 +40,7 @@ export const QUOTE_RULE = '想针对之前的某一句话回复时，可以在�
 export function quoteSnapshotText(m) {
     if (!m) return '';
     if (m.forward) return FORWARD_TOKEN;   // 转发的聊天记录（2026-12-15，phone-forward.js）：content 是空串，引用快照写「[聊天记录]」
+    if (m.guess) return GUESS_TOKEN;       // 猜猜看的卡片（2026-12-17）：只写占位，谜底不进快照
     if (typeof m.image === 'string' && m.image) return '[图片]';
     if (m.webimg) return '[图片]';
     const c = String(m.content ?? '');

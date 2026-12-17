@@ -13,15 +13,15 @@ import { cardInfo, askConfirm, chatName } from './chat-ui.js';
 import { isPrivateChat, isGroupTarget } from '../../../phone-kind.js';
 import { sayError } from './me-common.js';
 import { WHAT_MAX, HOUR_N_MIN, HOUR_N_MAX } from '../../../phone-calendar.js';
+import { pad2 } from '../../../util-small.js';
 
 /** 删了卡（或者删了好友）的人在「给谁」里的名字（2026-11-30 用户定的文案，和朋友圈一致） */
 export const NOT_FRIEND = '还不是好友';
 /** 删掉了的群（或群里成员的卡都删了）在「给谁」和议程里的名字（2026-11-30） */
 export const NOT_GROUP = '群聊已删除';
 
-const pad = n => String(n).padStart(2, '0');
-const dateValue = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-const timeValue = t => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const dateValue = t => { const d = new Date(t); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
+const timeValue = t => { const d = new Date(t); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 /** date + time 输入框的值 → 本地时间的毫秒；不完整 = NaN */
 function readWhen(date, time) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.value), n = /^(\d{2}):(\d{2})/.exec(time.value);

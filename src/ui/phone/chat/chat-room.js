@@ -31,28 +31,31 @@
 
 import { h, toast } from '../../dom.js';
 import { attachImageZoom } from './image-zoom.js';   // 看大图的手势（缩放 / 拖动 / 单击关 / 双击放大），和朋友圈共用
-import { icon, iconSvg } from '../icons.js';
+import { icon } from '../icons.js';
 import { haptic } from '../../haptics.js';   // 叶子模块：发送键 / 拍一拍的震动反馈
 import {
     phoneMem, getSession, getImage, loadStickerImg, sessionLocked, phoneWriteBlocked, onPhoneChange, sendUserText, receiveTransfer, receiveTakeout, setTakeoutPic, appendKinNotice, editBubble, deleteBubble, truncateBubbles,
     toggleBubbleFavorite, markSessionRead, setSessionOptions, clearSessionMessages, deleteSession, editPhoneFavorites, setSessionPreset, patFriend, rpChatChoices, sendForward,
-    setSessionBg, cardAvatarData, wallpaperImage, startAnon, endAnon,
+    startAnon, endAnon, startGuess, revealGuess, abortGuess,
 } from '../phone-store.js';
 import { anonRound, anonCodeOf, cleanAnonEvent, normalizeAnonReveal, ANON_ME, ANON_ON_TEXT, ANON_OFF_TEXT } from '../../../phone-anon.js';   // 群聊匿名（2026-12-17）
-import { readBackgroundImage, makePreview, blobUrlOf, paintPreview } from './bg-common.js';   // 聊天背景：和 Me 里的默认背景共用选图规则 / 预览（2026-12-15）
-import { dataUrlToBlob } from '../../../bytes.js';
+import { roomBgUrl, openBgPanel } from './room-bg.js';   // 聊天背景：取图 + 会话菜单里的小面板（2026-12-17 从本文件分出去）
+import { WHOLE_STICKER } from '../../../phone-marks.js';
 import { normalizePat, patText } from '../../../phone-pat.js';
 import { onDoubleTap } from '../../double-tap.js';   // 双击对方头像 = 拍一拍（叶子模块）
 import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预设」面板里的编辑器（和 Me 里同一个）
-import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail, linkedMemoryFor } from '../phone-gen.js';
+import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail, linkedMemoryFor, markGuessPeeked } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { cleanStickerUrl, favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, sortIndex, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL, followsRealTime } from '../../../phone-data.js';
 import { catchUpBeforeFollow } from '../phone-auto.js';   // 换预设前推「已处理到」（2026-12-15）；循环依赖：只在函数体里调用
 import { askChoice } from '../../dialog.js';   // 转账 / 外卖详情：只有一个「关闭」的页内弹框（叶子模块）
-import { openDialog, avatarEl, anonAvatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, LONG_PRESS_MS, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl } from './chat-ui.js';
+import { openDialog, avatarEl, anonAvatarEl, cardInfo, cardInfoCached, clockText, dayKey, dayLabel, askConfirm, askText, popupMenu, menuBelow, onLongPress, LONG_PRESS_MS, copyText, myAvatarUrl, themAvatarUrl, chatName, chatAvatarUrl, memberAvatarUrl, svgNode, run } from './chat-ui.js';
+import { foxIcon, askTakeout } from './takeout-form.js';   // 外卖下单表单和狐狸图（2026-12-17 从本文件分出去）
+import { askGuessForm, openMyGuessPanel, openCharGuessPanel } from './guess-form.js';   // 猜猜看的出题表单 / 进行中的小面板（2026-12-17）
+import { GUESS_NAME, GUESS_MAX_QUESTIONS, guessOf, normalizeMessageGuess, pickPeekPos } from '../../../phone-guess.js';
 import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
 import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX, cleanKinCard, kinPayNoticeText, kinPayNoticeShown } from '../../../phone-transfer.js';
-import { parseTakeout, takeoutToken, takeoutDueAt, pickTakeoutMinutes, buildTakeoutOrder, takeoutSearchNames, TAKEOUT_ITEMS_MAX, TAKEOUT_NOTE_MAX, TAKEOUT_ROWS_MAX, TAKEOUT_QTY_MAX } from '../../../phone-takeout.js';
+import { parseTakeout, takeoutToken, takeoutDueAt, takeoutSearchNames, TAKEOUT_ITEMS_MAX } from '../../../phone-takeout.js';
 import { searchWebImage } from '../web-image.js';
 import { normalizeNotice, noticeText } from '../../../phone-group.js';
 import { openGroupSettings, openGroupMembers } from './group-dialogs.js';
@@ -66,7 +69,7 @@ import { normalizeQuote, quoteOf } from '../../../phone-quote.js';   // 引用�
 import { buildForward, normalizeForward, forwardTitle, forwardPreviewLines, forwardCopyText } from '../../../phone-forward.js';   // 多选 → 转发（2026-12-15）
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
-const WHOLE_TOKEN = /^\[表情[:：]\s*([^\]\n]*?)\s*\]$/;
+const WHOLE_TOKEN = WHOLE_STICKER;   // 整条恰好是一个 [表情:名字]（phone-marks.js，和 phone-forward.js 同一条）
 
 let ctx = null;
 let sid = null;              // 现在打开的会话 id（没开 = null）
@@ -496,6 +499,8 @@ function webImageContent(m, onFail) {
 function bubbleContent(m, onFail) {   // onFail：图没拿到 / 加载失败时调用（整行不显示）
     // 转发的聊天记录（2026-12-15）：一张「聊天记录」小卡片。和转账 / 外卖一样不带气泡框（sticker: true），时间药丸挪到页脚右侧（transfer: true）
     if (m.forward) return { node: forwardCard(m), sticker: true, transfer: true, forward: true };
+    // 猜猜看的开始 / 答案卡片（2026-12-17）：同转账卡片那套（没有气泡框、时间药丸在页脚右侧）
+    { const g = normalizeMessageGuess(m.guess); if (g) return { node: guessCard(g, m), sticker: true, transfer: true }; }
     if (m.image) return photoContent(m, onFail);
     if (m.webimg) return webImageContent(m, onFail);
     const tr = parseTransfer(m.content);
@@ -910,8 +915,9 @@ function paintCompose() {
     }
     paintQuote();
     paintSelbar();
-    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout, el.anon]) b.disabled = !!blocked;
+    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout, el.anon, el.guess]) b.disabled = !!blocked;
     paintAnonItem();
+    el.guess.hidden = groupOn || !!locked;   // 猜猜看只在私聊
     if (blocked || locked) closeMore();
     el.send.disabled = !!blocked || (!locked && !!modelBlock());
     // 发送时的提示（不是错误：比如「这个接口不能看图」）
@@ -1232,7 +1238,6 @@ function closeViewer() {
 /** 转账图标：圆里一对方向相反的箭头（内联 SVG，不用图片文件）。固定字符串，不含用户内容 */
 const TRANSFER_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M7.5 9.5h9m-2.5-2.5 2.5 2.5-2.5 2.5M16.5 14.5h-9m2.5-2.5-2.5 2.5 2.5 2.5"/></svg>';
 const CHECK_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12.3 2.7 2.7L16 9.6"/></svg>';
-const svgNode = html => { const s = h('span', { class: 'ph-transfer-ico' }); s.innerHTML = html; return s; };
 
 /**
  * 「+」面板里的格子，一条一格（要加新项：在这里加一条，fk 沿用 / 新起一个 data-fk，run 写点了以后做什么；不用动别处）。
@@ -1245,6 +1250,8 @@ const MORE_ITEMS = [
     { key: 'takeout', fk: 'chat-takeout', label: '外卖', title: '帮对方点外卖', icon: () => foxIcon(() => icon('chat-takeout')), run: () => doTakeout() },
     // 群聊匿名（2026-12-17，phone-anon.js）：只在群里出现（paintCompose 按 groupOn 藏），开着时这一格的字换成「结束匿名」（paintAnonItem）。界面上不解释机制（用户定的）
     { key: 'anon', fk: 'chat-anon', label: '匿名', icon: () => icon('chat-anon'), run: () => doAnon() },
+    // 猜猜看（2026-12-17，phone-guess.js）：只在私聊出现（paintGuessItem 按 groupOn 藏）
+    { key: 'guess', fk: 'more-guess', label: GUESS_NAME, icon: () => icon('chat-guess'), run: () => doGuess() },
 ];
 
 let moreOpen = false;
@@ -1310,6 +1317,95 @@ async function doAnon() {
         try { await endAnon(id, { reveal: pick === 'reveal' }); } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
         if (sid === id) render({ bottom: true });
     } finally { anonBusy = false; }
+}
+
+// ───────────────────────────── 猜猜看（2026-12-17，phone-guess.js；types.js「补记：猜猜看」） ─────────────────────────────
+// 「+」面板一格（只在私聊）。点了看这个会话现在有没有进行中的局：
+//   没有 → 出题表单（guess-form.js askGuessForm）→ startGuess（局 + 开始卡片）→ 照常让对方回（模型只知道「我想好了」，不知道谜底）；
+//   自己出的 → 小面板看自己的谜底，「揭晓」→ revealGuess（答案卡片）→ 照常让对方回（这一次模型才看到谜底）；
+//   对方出的 → 小面板只说「对方想好了」，谜底遮着；「偷看」露一个字（位置记在 guessPeekPos，只在内存里；同一局只露这一个），
+//     并记下「偷看了还没告诉模型」（phone-gen.js markGuessPeeked：下一次亲手发的请求带一句，不说是哪个字）。偷看本身不写存储、不发请求。
+// 输赢靠聊天自然结束（二十问用完 / 猜中，角色写 [揭晓]），没有「认输」；对方出的题面板上有「中止游戏」（直接出答案卡片、不发请求，abortGuess）。
+// 两种小面板都没有「取消」：点外面 / Esc / 后退键关。表单点了「想好了」之后「+」面板已经收起（点格子时 closeMore）。
+
+/** 偷看露的位置：'会话 id:开始卡片 id' → 谜底里第几个字（只在内存里，刷新后重抽无所谓） */
+const guessPeekPos = new Map();
+let guessBusy = false;
+async function doGuess() {
+    if (!sid || locked || guessBusy || sending) return;
+    const why = phoneWriteBlocked();
+    if (why) { toast(why); return; }
+    const id = sid;
+    const s = sessionNow();
+    if (!isPrivateChat(s)) return;
+    guessBusy = true;
+    try {
+        const g = guessOf(s);
+        if (g?.by === 'char') {
+            const key = `${id}:${g.mid}`;
+            const pick = await openCharGuessPanel({ answer: g.answer, peekPos: guessPeekPos.get(key) ?? -1, onPeek: () => {
+                let p = guessPeekPos.get(key);
+                if (p === undefined) { p = pickPeekPos(g.answer); guessPeekPos.set(key, p); markGuessPeeked(id, g.mid); }
+                return p;
+            } });
+            // 「中止游戏」：直接出角色这边的答案卡片、局结束；不发请求（用户下次说话时模型从历史里看到是对方中止的），不问确认
+            if (pick === 'abort') {
+                try { await abortGuess(id); } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+                if (sid === id) render({ bottom: true });
+            }
+            return;
+        }
+        if (g?.by === 'me') {
+            const img = g.img ? await getImage(g.img).catch(() => null) : null;
+            const pick = await openMyGuessPanel({ answer: g.answer, imgUrl: img?.dataUrl ?? '' });
+            if (pick !== 'reveal' || sid !== id) return;
+            if (modelBlock()) { paintCompose(); return; }
+            await writeThenReply(id, () => revealGuess(id));
+            return;
+        }
+        if (modelBlock()) { paintCompose(); return; }
+        const form = await askGuessForm();
+        if (!form || sid !== id || phoneWriteBlocked()) return;
+        await writeThenReply(id, () => startGuess(id, form));
+    } finally { guessBusy = false; }
+}
+/** 写一张卡片，再像发了一条消息一样让对方回（同 doTransfer：忙就排队；写不成 = toast、不发） */
+async function writeThenReply(id, write) {
+    if (sending) return;
+    sending = true;
+    sendingId = id;
+    try {
+        try { await write(); } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
+        toBottom();
+        sendingId = null;
+        startReply(id);
+    } finally { sending = false; sendingId = null; pumpQueue(); }
+}
+
+/** 问号图标（卡片左上）：固定字符串，不含用户内容 */
+const GUESS_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.7 9.4a2.4 2.4 0 1 1 3.3 2.2c-.7.3-1 .8-1 1.5v.5"/><path d="M12 16.6h.01" stroke-width="2.4"/></svg>';
+
+/**
+ * 开始 / 答案卡片：上半图标 + 一行大字 + 一行小字，答案卡片有图就在下面放一张缩略图（点了看大图），页脚「猜猜看」；时间药丸由转账那段规则落在页脚右侧。
+ * 开始卡片上【永远没有谜底】（消息上本来就不存）。没有点击动作。
+ */
+function guessCard(g, m) {
+    const start = g.kind === 'start';
+    const title = start ? '我想好了，来猜吧' : g.answer || '（看图）';
+    const sub = start ? `你来提问，最多 ${GUESS_MAX_QUESTIONS} 问` : g.stopped ? '游戏中止 · 谜底揭晓' : '谜底揭晓';
+    const card = h('div', { class: `ph-guess-card ${start ? 'start' : 'end'}`, 'data-fk': start ? 'msg-guess-start' : 'msg-guess-end', 'data-by': g.by,
+        'aria-label': start ? `${GUESS_NAME}开始：${title}` : `${GUESS_NAME}揭晓：${g.answer || '一张图'}` },
+        h('div', { class: 'ph-guess-top' }, svgNode(GUESS_SVG),
+            h('div', { class: 'ph-guess-txt' }, h('b', { class: 'ph-guess-title', 'data-fk': start ? 'guess-start-title' : 'guess-end-answer' }, title), h('span', { class: 'ph-guess-sub' }, sub))),
+        h('div', { class: 'ph-guess-foot' }, GUESS_NAME));
+    if (!start && g.img) {
+        const img = h('img', { class: 'ph-guess-pic', alt: '谜底的图', draggable: false, 'data-fk': 'guess-end-img', hidden: true });
+        img.decoding = 'async';
+        getImage(g.img).then(x => { if (x) { img.src = x.dataUrl; img.hidden = false; } }, () => {});
+        img.addEventListener('click', e => { e.stopPropagation(); if (img.src) openViewer(img.src, { cors: false }); });
+        card.insertBefore(img, card.lastChild);
+    }
+    return card;
 }
 
 /**
@@ -1491,100 +1587,7 @@ function openTakeoutDetail(m) {
 
 // ───────────────────────────── 外卖 ─────────────────────────────
 
-/** 默认图标「狐偷吃外卖」：一只狐狸耳朵从毛茸茸的弧线上冒出来（icons.js 的 chat-takeout，和「+」面板里是同一个）；单色线条，跟随文字色。固定字符串，不含用户内容 */
-const TAKEOUT_SVG = iconSvg('chat-takeout');
-
-/**
- * 狐狸耳朵图（img/fox-ear.webp，168px 的压缩小图，一张图靠 CSS 缩放给三处用：卡片默认图 / 「+」面板 / 下单弹框标题）。
- * 尺寸由 phone.css 的 .ph-fox 定死（防抖动）；加载失败时退回上面那个线条 SVG（别出碎图）。fallback 可换成别的后备节点（「+」面板里用 icon()）。
- */
-const FOX_SRC = 'img/fox-ear.webp';
-function foxIcon(fallback = () => svgNode(TAKEOUT_SVG)) {
-    const img = h('img', { class: 'ph-fox', alt: '', draggable: false, 'data-fk': 'takeout-fox' });
-    img.decoding = 'async';
-    img.addEventListener('error', () => img.replaceWith(fallback()), { once: true });
-    img.src = FOX_SRC;
-    return img;
-}
-
-/**
- * 外卖表单（页内弹框，「欢迎下单狐偷吃外卖」）：一个物品表格（表头「购买物品 / 单价 / 个数」只出现一次，最多 TAKEOUT_ROWS_MAX 行）、
- * 多久送达（两个单选：闪送 ＜10 分钟 / 常规 20–30 分钟，默认常规；下单时程序在范围里随机一个整数分钟）、备注、最下面一排「到付」（可切换）+ 取消 + 下单。校验不过不关、在表单里就地写原因。
- * 表格怎么用（2026-12-12 用户定的，像填表）：
- *   - 最后一行里按回车 = 加一行、光标到新行的「购买物品」（这一行还空着就不加）；别的行里按回车 = 跳到下一行同一栏；
- *   - 空行不算（名字和单价都空 = 没有这一行，buildTakeoutOrder 本来就跳过）；在空行的「购买物品」里按退格 = 删掉这一行、光标回上一行（只剩一行时不删）；
- *   - 没有「＋」按钮，表单里也不显示合计（合计只在发出去的外卖卡片上显示；下单时程序照旧按分算）。
- * 返回 {items, amount, minutes, note, cod}（amount = 合计）；取消 = null。
- */
-function askTakeout() {
-    const { overlay, panel, close, result } = openDialog('takeout-form', '欢迎下单狐偷吃外卖');
-    panel.firstChild.prepend(foxIcon());   // 标题旁的狐狸耳朵
-    const inp = (fk, attrs) => h('input', { class: 'ph-chat-dlg-input', 'data-fk': fk, enterkeyhint: 'next', ...attrs });   // enterkeyhint：手机键盘上的回车键显示成「下一项」
-    const tbody = h('tbody');
-    const table = h('table', { class: 'ph-tk-table', 'data-fk': 'takeout-table' },
-        h('thead', null, h('tr', null, h('th', { scope: 'col' }, '购买物品'), h('th', { scope: 'col' }, '单价'), h('th', { scope: 'col' }, '个数'))), tbody);
-    const rows = [];   // [{row, name, price, qty}]
-    const err = h('p', { class: 'ph-tk-err', role: 'alert', 'data-fk': 'takeout-err', hidden: true });
-    const isEmpty = r => !r.name.value.trim() && !r.price.value.trim();
-    const removeRow = r => { rows.splice(rows.indexOf(r), 1); r.row.remove(); sync(); };
-    const addRow = () => {
-        const r = {
-            name: inp('takeout-item', { type: 'text', 'aria-label': '购买物品', placeholder: rows.length ? '' : '比如 奶茶' }),
-            price: inp('takeout-price', { type: 'number', inputmode: 'decimal', min: '0.01', step: '0.01', 'aria-label': '单价', placeholder: '0.00' }),
-            // 个数空着 = 1（parseTakeoutQtyInput），不预先填 1：这样「整行清空 = 没有这一行」看得出来
-            qty: inp('takeout-qty', { type: 'number', inputmode: 'numeric', min: '1', max: String(TAKEOUT_QTY_MAX), step: '1', placeholder: '1', 'aria-label': '个数' }),
-        };
-        r.row = h('tr', { class: 'ph-tk-row', 'data-fk': 'takeout-row' }, h('td', null, r.name), h('td', null, r.price), h('td', null, r.qty));
-        rows.push(r); tbody.append(r.row);
-        for (const [col, i] of [r.name, r.price, r.qty].entries()) {
-            i.addEventListener('input', sync);
-            i.addEventListener('keydown', e => {
-                if (e.isComposing || e.keyCode === 229) return;   // 输入法还在选字：回车 / 退格是给输入法的
-                const k = rows.indexOf(r);
-                if (e.key === 'Enter') {
-                    e.preventDefault();
-                    if (k < rows.length - 1) { [rows[k + 1].name, rows[k + 1].price, rows[k + 1].qty][col].focus(); return; }
-                    if (isEmpty(r) || rows.length >= TAKEOUT_ROWS_MAX) return;   // 最后一行还空着 / 到上限：不加
-                    addRow(); rows[rows.length - 1].name.focus();
-                } else if (e.key === 'Backspace' && col === 0 && rows.length > 1 && isEmpty(r) && !r.qty.value.trim()) {
-                    e.preventDefault();
-                    const prev = rows[k - 1] ?? rows[k + 1];
-                    removeRow(r);
-                    prev.name.focus();
-                }
-            });
-        }
-    };
-    // 多久送达：两个原生单选（<label> 里包 <input type=radio>，data-fk 在 label 上，点 label 就选中；样子吃各主题对单选框的现成规则）；默认「常规」
-    let speed = 'normal';
-    const speedBtn = (key, fk, label, range) => h('label', { class: 'ph-tk-opt', 'data-fk': fk, 'data-speed': key },
-        h('input', { type: 'radio', name: 'ph-tk-speed', value: key, checked: key === speed, onchange: () => { speed = key; } }), label, h('small', null, range));
-    const speedBtns = [speedBtn('fast', 'takeout-speed-fast', '闪送', '＜10 分钟'), speedBtn('normal', 'takeout-speed-normal', '常规', '20–30 分钟')];
-    const note = inp('takeout-note', { type: 'text', maxLength: TAKEOUT_NOTE_MAX, placeholder: `（可不写，最多 ${TAKEOUT_NOTE_MAX} 字）`, 'aria-label': '备注' });
-    let cod = false;
-    // 到付：原生勾选框，同样包在 <label> 里
-    const codBtn = h('label', { class: 'ph-tk-opt ph-tk-cod', 'data-fk': 'takeout-cod', title: '货到付款：由收的人付钱' },
-        h('input', { type: 'checkbox', onchange: e => { cod = e.target.checked; } }), '到付');
-    const cancel = h('button', { type: 'button', 'data-fk': 'takeout-cancel', onclick: () => close(null) }, '取消');
-    const order = () => buildTakeoutOrder(rows.map(r => ({ name: r.name.value, price: r.price.value, qty: r.qty.value })));
-    const sync = () => { err.hidden = true; };   // 一改输入就把上次的提示收掉（合计不在表单里显示了）
-    const ok = h('button', { type: 'button', class: 'primary', 'data-fk': 'takeout-ok', onclick: () => {
-        const o = order();
-        if (o.error) { err.textContent = o.error; err.hidden = false; return; }
-        close({ items: o.items, amount: o.total, minutes: pickTakeoutMinutes(speed), note: note.value, cod });   // 下单这一刻才在档位范围里随机分钟
-    } }, '下单');
-    addRow();
-    panel.append(h('div', { class: 'bk-body imp-body', 'data-fk': 'takeout-body' },
-        table,
-        h('div', { class: 'ph-tk-line ph-tk-speeds', role: 'radiogroup', 'aria-label': '多久送达' }, '多久送达：', ...speedBtns),
-        h('label', { class: 'ph-tk-line ph-tk-grow' }, '备注：', note),
-        err),
-        h('div', { class: 'bk-foot' }, codBtn, cancel, ok));
-    note.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } });
-    document.body.append(overlay);
-    rows[0].name.focus();
-    return result;
-}
+// 外卖下单表单（askTakeout）和狐狸图（foxIcon）在 takeout-form.js；这里是下单之后的事：发、搜配图、画卡片。
 
 /** 点「外卖」格子：弹表单 → 确认后等同于用户发了一条内容为 [外卖:物品|金额|分钟|备注|到付] 的消息（写入、触发回复、排队都走现成的路径，同 doTransfer）。输入框里的草稿不动 */
 async function doTakeout() {
@@ -1809,99 +1812,16 @@ function indexOf(mid) {
     return s ? s.messages.findIndex(m => m.id === mid) : -1;
 }
 
-/** 跑一个写操作：store 抛的 Error 一律 toast（界面不留半截） */
-async function run(fn, done) {
-    try { const r = await fn(); if (done) toast(done); return r; }
-    catch (e) { toast(e?.message ?? String(e), 'error'); return undefined; }
-}
-
 // ───────────────────────────── 聊天背景（2026-12-15，types.js「补记：按会话的聊天背景」） ─────────────────────────────
 // 取图顺序：这个会话自己的 chatBg → Me →「聊天设置」里的默认图（--ph-wall-chat，wallpaper.js 维护）→ 主题自带的背景。
 // 做法：会话自己的图只设在聊天室根节点 el.pane 上（--ph-room-bg + data-room-bg），CSS 写成 var(--ph-room-bg, var(--ph-wall-chat, none))，
 //   所以不去碰 #phone 上全局的 --ph-wall-chat（Me 里的预览和别的会话在用它）；离开 / 换会话时这里重新按新会话的设，截图展示页在 el.pane 里自然跟着。
-// 为什么转 blob 地址：同 wallpaper.js，图可能有几 MB，data URL 整段塞进 CSS 变量每次样式计算都带着。只缓存最近几张。
-// 缓存最近几张（图片 id → blob 地址），别只留一张：切会话时上一个会话的重画可能还在路上，只留一张会把正在显示的那张回收掉
-const roomBgCache = new Map();
-const ROOM_BG_KEEP = 4;
-
-/** 这个会话自己的背景图的 blob 地址；没设 / 图不在了 / 坏了 = ''（回落到默认背景，不让会话打不开） */
-async function roomBgUrl(s) {
-    const imgId = s?.chatBg?.img ?? '';
-    if (!imgId) return '';
-    if (roomBgCache.has(imgId)) return roomBgCache.get(imgId);
-    const img = await getImage(imgId).catch(() => null);
-    const url = img ? blobUrlOf(img.dataUrl) : '';
-    if (!url) return '';
-    roomBgCache.set(imgId, url);
-    while (roomBgCache.size > ROOM_BG_KEEP) { const [k, u] = roomBgCache.entries().next().value; roomBgCache.delete(k); URL.revokeObjectURL(u); }
-    return url;
-}
+// 取图（roomBgUrl，带 blob 地址缓存）和「聊天背景」小面板（openBgPanel）在 room-bg.js；这里只有「挂到根节点上」，因为要用 el.pane。
 
 /** 把背景挂到聊天室根节点上（url = '' 去掉） */
 function applyRoomBg(url) {
     if (url) { el.pane.style.setProperty('--ph-room-bg', `url("${url}")`); el.pane.setAttribute('data-room-bg', '1'); }
     else { el.pane.style.removeProperty('--ph-room-bg'); el.pane.removeAttribute('data-room-bg'); }
-}
-
-/**
- * 会话菜单「聊天背景」的小面板（页内弹框，私聊群聊一样）：预览 + 选择图片 / 用角色卡的图（只私聊）/ 恢复默认。点了立刻生效、面板留着，点「关闭」才收。
- * 选图和缩放、大小限制和 Me 里的默认背景是同一套（bg-common.js readBackgroundImage）；「用角色卡的图」存的是副本（卡的原图过同一套处理后另存成新的一条 phoneimg），不是引用。
- * 只读 / 停止保存 / 正在恢复时点三个按钮都被拒（toast 原因，不选文件、不写）；面板本身只读时也能打开看。
- */
-async function openBgPanel(id) {
-    const s0 = phoneMem.sessions.get(id) ?? await getSession(id);
-    if (!s0) return;
-    const grp = isGroupChat(s0);
-    const cardData = grp ? '' : await cardAvatarData(s0.cards[0]);
-    const { overlay, panel, close, result } = openDialog('room-bg-dialog', '聊天背景');
-    const status = h('p', { class: 'dim', 'data-fk': 'room-bg-status' });
-    const preview = makePreview('room-bg-preview');
-    const denied = () => { const why = phoneWriteBlocked(); if (why) toast(why, 'error'); return !!why; };
-    const input = h('input', { type: 'file', accept: 'image/*', hidden: true, 'data-fk': 'room-bg-input' });
-    const save = async (make, done) => {
-        const ok = await run(async () => { await setSessionBg(id, await make()); return true; }, done);
-        if (ok) paint();
-    };
-    input.addEventListener('change', async () => {
-        const file = input.files?.[0];
-        input.value = '';   // 清掉：同一张图再选一次也要能触发 change
-        if (!file || denied()) return;
-        save(() => readBackgroundImage(file), '聊天背景换好了');
-    });
-    const pick = h('button', { type: 'button', class: 'btn primary', 'data-fk': 'room-bg-pick', onclick: () => { if (!denied()) input.click(); } }, '选择图片');
-    const fromCard = grp ? null : h('button', { type: 'button', class: 'btn', 'data-fk': 'room-bg-card', disabled: !cardData,
-        title: cardData ? '' : '这张角色卡没有图片',
-        onclick: () => {
-            if (denied()) return;
-            save(async () => {
-                const blob = dataUrlToBlob(cardData);
-                if (!blob) throw new Error('这张角色卡的图读不出来');
-                return readBackgroundImage(new File([blob], 'card', { type: blob.type }));   // 过和选图同一套处理（缩放、大小上限），存成新的一条
-            }, '聊天背景换好了');
-        } }, '用角色卡的图');
-    const reset = h('button', { type: 'button', class: 'btn', 'data-fk': 'room-bg-reset', onclick: () => { if (!denied()) save(() => null, '已恢复默认'); } }, '恢复默认');
-    let url = '', seq = 0;
-    async function paint() {
-        const n = ++seq;
-        const s = phoneMem.sessions.get(id) ?? await getSession(id);
-        const own = s?.chatBg?.img ? await getImage(s.chatBg.img).catch(() => null) : null;
-        const def = own ? null : await wallpaperImage('chat').catch(() => null);
-        if (n !== seq) return;
-        const old = url;
-        url = blobUrlOf((own ?? def)?.dataUrl ?? '');
-        paintPreview(preview, url);
-        if (old) URL.revokeObjectURL(old);
-        status.textContent = own ? '现在用的是单独为这个聊天选的图片。' : def ? '没有单独设置：用的是默认的聊天背景（Me →「聊天设置」里设的）。' : '没有单独设置：跟随默认的聊天背景 / 主题。';
-        reset.disabled = !own;
-    }
-    panel.append(h('div', { class: 'bk-body imp-body' },
-        preview, status,
-        h('div', { class: 'ph-me-btnrow' }, pick, fromCard, reset, input),
-        h('p', { class: 'dim' }, '只影响这一个聊天。没有单独设置的聊天用 Me →「聊天设置」里的默认背景。')),
-        h('div', { class: 'bk-foot' }, h('button', { type: 'button', 'data-fk': 'room-bg-close', onclick: () => close(null) }, '关闭')));
-    document.body.append(overlay);
-    await paint();
-    result.then(() => { seq++; if (url) URL.revokeObjectURL(url); url = ''; });
 }
 
 // ───────────────────────────── 引用消息（2026-12-15，phone-quote.js） ─────────────────────────────
@@ -2236,7 +2156,7 @@ function bubbleMenu(mid, at) {
     // 图片气泡：没有「复制」「编辑」（原文只是「[图片]」这个占位）；删除时图片跟着删（数据层）
     const photo = !!m.image;
     const fwd = !!m.forward;   // 转发的聊天记录（2026-12-15）：没有「编辑」（定格的快照）；「复制」复制全部条目的纯文字
-    const noText = photo || !!m.webimg || fwd;   // 搜来的图（webimg）同样没有复制 / 编辑：原文只是「[图片:关键词]」
+    const noText = photo || !!m.webimg || fwd || !!m.guess;   // 猜猜看的卡片（2026-12-17）同样没有复制 / 编辑   // 搜来的图（webimg）同样没有复制 / 编辑：原文只是「[图片:关键词]」
     popupMenu(at, [
         // 引用（2026-12-15，phone-quote.js）：和触屏左滑同一个入口 startQuote；系统行（群通知、扣款、拍一拍）本来就没有菜单。卡删了 / 只读时不能发消息，置灰
         { label: '引用', fk: 'msg-quote', disabled: !!(blocked || locked), why: blocked || (locked ? '角色卡已删除，不能发消息' : ''), onclick: () => { if (gone() >= 0) startQuote(mid); } },

@@ -25,6 +25,7 @@ import { changelogSection } from './changelog-ui.js';   // 「更新日志」折
 import { pwaSection, versionSection } from './pwa-ui.js';       // 「安装到主屏幕」（只在网页版显示）和「版本与更新」两块（逻辑在 pwa-ui.js / src/pwa.js）
 import { renderProviderTab } from './tab-provider.js';   // 「接口」页（和 tab-provider.js 有循环依赖：这里只在函数体里调用）
 import { renderStylePage } from './phone/wallpaper-pages.js';   // 「样式」页的锁屏 / 桌面壁纸两段（只依赖 phone-store，没有循环）
+import { leaveThemeSelect } from './theme.js';   // 「样式」页主题块的选择模式复位（只在函数体里调用）
 import { hapticsSupported, hapticsOn, setHaptics, haptic } from './haptics.js';   // 「震动反馈」开关（叶子模块）
 import { perfHudOn, setPerfHud } from './perf-hud.js';   // 「显示性能数字」开关（诊断用，默认关）
 
@@ -111,6 +112,7 @@ export function renderMiscTab(page = 'all', force = false) {
     if (page === 'about' || page === 'all') renderAboutPage();
     if (page === 'provider') renderProviderTab(force);
     if (page === 'style' || page === 'all') renderStylePage();   // 主题块是静态的（theme.js 画）；这里画锁屏 / 桌面两段壁纸
+    if (page === 'style' && force) leaveThemeSelect();   // 进「样式」页（app.js 的 onSettingsPage 传 force）：主题的选择模式复位；平时的后台重画不动它
 }
 
 function renderBackupPage() {

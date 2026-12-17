@@ -15,6 +15,7 @@
 import { phoneTimeText, lastActivityAt, autoSettings, friendAutoOn, SKIP_TOKEN, unansweredAutoBatches, AUTO_MAX_UNANSWERED, liveChat } from './phone-auto.js';
 import { isPrivateChat, isGroupTarget, sessionTarget } from './phone-kind.js';
 import { PACE_LEAD_MAX, PACE_SPAN_MAX } from './phone-pace.js';
+import { pad2 } from './util-small.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string';
@@ -329,7 +330,6 @@ export function agendaView(events, sessions, { now, cardIds }) {
 // ═══════════════════════════ 给人 / 给模型看的文字 ═══════════════════════════
 
 const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-const pad2 = n => String(n).padStart(2, '0');
 /** 「12月1日 星期二 08:00」（不是今年的带上年份） */
 export function shortWhen(t, now = new Date()) {
     const d = new Date(t);

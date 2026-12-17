@@ -5,8 +5,10 @@
 // 要「现在几点」「随机数」的函数都从参数拿（now / rand），测试可以随便造时间，不用真等。
 
 // 不 import 别的模块：phone-calendar.js、phone-reply.js、phone-prompt.js 都要 import 这里，反过来会成环。
-// 唯一的例外是 phone-kind.js（私聊 / 群聊的判断，2026-11-30 拉群）：它自己不 import 任何东西，不会成环。
+// 唯一的例外是 phone-kind.js（私聊 / 群聊的判断，2026-11-30 拉群）和 util-small.js（补零的小函数）：它们自己不 import 任何东西，不会成环。
 import { isGroupChat, isPrivateChat } from './phone-kind.js';
+import { pad2 } from './util-small.js';
+import { SKIP_TOKEN, SKIP_LINE } from './phone-marks.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyStr = v => typeof v === 'string' && v !== '';
@@ -14,7 +16,6 @@ const HOUR = 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
 
 const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-const pad2 = n => String(n).padStart(2, '0');
 /**
  * 「2026年11月28日 星期六 21:03」：按 now 的本地时间，自己拼，不靠宏（宏的日期格式是照酒馆的，不一定是中文）。
  * 平时请求末尾的「现在是……」（phone-prompt.js 从这里 re-export）和主动消息 / 约定的说明用的是同一个写法。
@@ -51,9 +52,8 @@ export const SIM_LATEST_MS = MINUTE;
 /** autoUsage.who 最多记几个会话 id（一天最多问 10 次，50 足够；防坏数据把它撑大） */
 export const USAGE_WHO_MAX = 50;
 
-/** 模型不想发时回的那一行 */
-export const SKIP_TOKEN = '[不发]';
-
+// [不发] 的常量在 phone-marks.js（原处 re-export，别处照旧从这里 import）
+export { SKIP_TOKEN };
 // ═══════════════════════════ 发给模型的固定文字 ═══════════════════════════
 
 /**
@@ -134,8 +134,7 @@ export function autoKindOn(record, kind) {
 
 /** 本地日期 'YYYY-MM-DD'（每日次数按它翻日） */
 export function localDay(now) {
-    const p = n => String(n).padStart(2, '0');
-    return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+    return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
 }
 
 const countOf = v => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
@@ -281,7 +280,6 @@ export function autoBaseAt(desired, session) {
 
 // ═══════════════════════════ 回复里的 [不发] ═══════════════════════════
 
-const SKIP_LINE = /^[[［【]\s*不发\s*[\]］】]$/;
 /** 这一个气泡是不是 [不发]（全角括号也认） */
 export const isSkipBubble = b => typeof b?.content === 'string' && SKIP_LINE.test(b.content.trim());
 

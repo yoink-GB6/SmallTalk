@@ -431,7 +431,8 @@ export function renderCardInfoTab() {
     });
     // 开场白单独装进一个容器：拖动排序只认它的直接子元素（每条开场白一块），资料 / 设定那些块不参与
     const greetList = h('div', { class: 'cardinfo-greets', 'data-fk': 'cardinfo-greets' }, ...greetBlocks);
-    attachDragSort(greetList, { item: '.cardinfo-field', handle: '.drag-handle', onMove: (from, to) => moveGreeting(from, to) });
+    attachDragSort(greetList, { item: '.cardinfo-field', handle: '.drag-handle', onMove: (from, to) => moveGreeting(from, to),
+        ids: () => (state.card ? greetingList(state.card) : []), scope: () => persist.cardId });
 
     const guideNote = isGuideCard(c)
         ? h('div', { class: 'dim cw-note', 'data-fk': 'cardinfo-guide-note' }, '这是内置的说明书，网站更新时会被换成新版，在这里的修改不会保留；想要自己的版本请导出后另存一张。')

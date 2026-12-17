@@ -186,7 +186,7 @@ export {};
  * 和 2026-12-10 起的「导入单张卡后主动问」（importer.js importFiles → tab-scripts.js offerTrustAfterImport；脚本像要改页面才问，
  * script-trust.js scriptsWantPage；不用 = 什么都不记）。两条路共用 tab-scripts.js askAndTrust，确认后再核对当前卡和 scriptsBlocked()。
  * 例外（2026-12-12）：「保险箱模式」（trust-confirm.js inSealedVaultMode：vaultInfo.mode === 'vault' 且本机没有明文 key 并存，解锁或跳过都算）下
- * key 主页面读不到，勾选框直接应用、不弹框；导入后主动问的框保留但没有「能读到 API key」那句（trust-warn）。其余情况原样。
+ * key 主页面读不到，勾选框直接应用、不弹框（只认用户真的点：click 事件 isTrusted；页面代码点出来的照常弹框，2026-12-17）；导入后主动问的框保留但没有「能读到 API key」那句（trust-warn）。其余情况原样。
  *
  * script-host.js 给界面的接口：
  *   trustedNow(cardId = 当前卡) → boolean   有记录且覆盖当前启用的脚本（只读，不删记录）
@@ -3772,7 +3772,7 @@ export {};
 // ═══ 补记：样式页主题列表与隐藏名单（2026-12-16；src/ui/theme.js、src/themes.js）═══
 //   样式页的主题是一套一行（左预览、右「删除」「应用」，版式同锁屏 / 桌面图片）。「删除」对自带主题 = 藏起来，不删文件。
 //   localStorage['smalltalk.themeHidden'] = 被藏主题 id 的 JSON 数组；空 = 不存这个键。读入经 cleanHiddenThemes 清洗（非数组 / 不认识的 id / 'default' / 重复都丢）。
-//   「默认」没有删除；当前在用的那套永远显示（即使在名单里）；删当前的 = 先切回默认再藏；隐藏的 #theme-select 仍含全部主题；列表尾「恢复自带主题」清空名单。
+//   「默认」没有删除；当前在用的那套永远显示（即使在名单里）；删当前的 = 先切回默认再藏；隐藏的 #theme-select 仍含全部主题；列表尾「恢复自带主题」清空名单（2026-12-17 删掉了这个入口，版式也改成网格 + 选择模式，见「补记：主题文件」末尾）。
 //   和 smalltalk.theme 同类：这台设备的界面偏好，不进备份、不进镜像。
 
 // ═══ 补记：主题接口变量（2026-12-16；style.css :root「主题接口」一段 + 「主题」段开头的共用规则）═══
@@ -3942,7 +3942,7 @@ export {};
 //     群成员页、群设定、通知条里的入群 / 出群仍是真名（那是用户自己的操作）。
 //   发给模型（仍是一次请求演全群）：
 //     · 匿名规则 anonRule（phone-anon.js）：只在这个群开着匿名时由 phone-gen.js phonePromptFor 放进 args.anonRule，buildPhonePrompt 拼在固定规则最后（quoteRule 之后）；平时 / 自动请求一致。
-//       内容：这一轮的代号（现在的成员 + 用户；匿名期间走了的人不列）、「你扮演的成员各自的代号：真名 = 代号」、用户的代号只说「群里没有人知道是谁」、不许自报 / 点破、每行用代号开头、标记里的名字也用代号。
+//       内容：这一轮的代号（现在的成员 + 用户；匿名期间走了的人不列）、「你扮演的成员各自的代号：真名 = 代号」、用户的代号只说「群里没有人知道是谁」、别人可以猜某个代号是谁、互相试探，但任何人不许自报 / 承认 / 否认身份（2026-12-17 用户定的，原来是「不许猜、不许点破」）、每行用代号开头、标记里的名字也用代号。
 //     · 历史：有 anon 的消息写成「代号：内容」（用户的也标代号——平时用户的行不标名字）；匿名期间的拍一拍两端写代号；开启 / 结束那两条变成「[群通知] 匿名开始了…」「[群通知] 匿名结束了（，揭晓身份：…）」，
 //       揭晓里用户那项用提示里「我」的名字。成员私聊里并进来的群消息（phone-group.js groupEvents）同样只写代号（它自己的仍是「我」）。
 //     · 回复：splitReply 的 members 前面多现成员的代号（和「emoji + 代号」）；userName 传 [真名, 用户代号…]，模型替用户说的行丢掉；[踢出:…] 这类标记里写代号也认（idOf 多代号 → 卡 id）。认不出的行照旧归当前说话人。
@@ -3951,7 +3951,7 @@ export {};
 //     模型偶尔写真名开头时按真名认（照样归到那个成员，显示仍是代号）。
 
 // ───────────────────────────── 补记：主题文件（导出 / 导入，2026-12-17） ─────────────────────────────
-// 纯逻辑 src/theme-pack.js；界面 src/ui/theme-pack-ui.js（样式页每行「导出」、列表下面「导入主题」、导入的主题的「删除」）；挂样式 / 登记 / 首绘缓存 src/ui/theme.js。
+// 纯逻辑 src/theme-pack.js；界面 src/ui/theme-pack-ui.js（样式页分隔行上的「导入主题」、选择模式的「导出」「删除」）；挂样式 / 登记 / 首绘缓存 / 样式页画法 src/ui/theme.js。
 //
 // 主题文件（.juttu-theme.json，一个主题一个文件；不带任何脚本，别的字段一律忽略）：
 //   { format: 'smalltalk-theme', version: 1, exportedAt?: ISO,
@@ -3961,7 +3961,16 @@ export {};
 //     decoPick?: { images: [{ src: 'img:<名字>', fit: 'corner' | 'width', mode?: 'light' | 'dark', pos?: 'left' | 'right', raw?: true }] },   // 同 ThemeInfo.decoPick，图换成表里的名字
 //     css: string,                // 进 @layer juttu-theme 的部分（不带 @layer 外壳）
 //     cssOuter?: string,          // 层外的部分（带 !important 的声明；见「补记：样式的三层」——进了层的 !important 会压过卡的 !important）
-//     images: { [名字]: 'data:<image/png|jpeg|gif|webp|avif|svg+xml 或 font/woff2|woff|ttf|otf>;base64,…' } }
+//     images: { [名字]: 'data:<image/png|jpeg|gif|webp|avif|svg+xml 或 font/woff2|woff|ttf|otf>;base64,…' },
+//     preview?: { light?: 'data:image/<png|jpeg|gif|webp|avif>;base64,…', dark?: 同 } }   // 2026-12-17 补：样式页列表的预览图（version 仍是 1；没有 = 画首字）
+//   preview：自带主题导出时带 themes/previews/<id>-light.webp / -dark.webp；导入的主题导出时原样带上。不合格的那张静默丢掉（不拒收整个文件），
+//     计入整个文件 20 MB 的上限。只用来画列表（转成 blob: 地址，缺一张用另一张），不进挂到页面上的样式、不进首绘缓存 smalltalk.themeCache。
+//   导入时（只在从文件 / zip 导入，存进 IndexedDB 之前；读档和从备份恢复不做）把 css 里带 !important 的声明挪到 cssOuter 末尾（hoistImportant）：
+//     原规则删掉这些声明（删空了整条不留），层外补「同一个选择器 { 这些声明 }」，外面的 @media / @supports / @container / @scope / @starting-style 原样套上；
+//     @keyframes / @font-face / @layer 等别的 @ 块、CSS 嵌套（规则里有 { }）的那条规则不动；没有 !important = 两段原样。
+//     线性扫描，条件块最多 16 层、总步数上限 4000 万；超了 / 挪完层外超过 300 万字 = 整份原样不挪，导入提示里说一句。
+//   zip：几套主题打成的包（选择模式导出几套时出的就是它；条目 = 各自的 .juttu-theme.json，文件名撞了加 (2)）。「导入主题」选到 zip（开头 PK 或扩展名 .zip）时
+//     包里每个 .juttu-theme.json 逐个走单文件流程；别的条目跳过；条目超过 64 个或主题文件解压总量超过 64 MB 整包拒收（theme-pack-ui.js ZIP_LIMITS）。
 //   样式里引用图写 url("img:<名字>")；名字只用 [A-Za-z0-9_.-]，≤ 80 字。没被样式和装饰图用到的图导入时丢掉。
 //   上限（theme-pack.js LIMITS）：整个文件 20 MB；css、cssOuter 各 300 万字；图 64 张；装饰图 32 项。超了整个拒绝并说原因。
 //   自带主题导出：取 themes/<id>/theme.css，顶层 @layer juttu-theme { … } 里面 = css、其余（开头说明注释 + 层外一节）= cssOuter；
@@ -3976,7 +3985,7 @@ export {};
 //   · 导入的文字只当样式：挂页面用 <style>.textContent，Clippings 原貌用 CSSStyleSheet.replaceSync；从不执行、不拼 HTML。
 //
 // 存储：IndexedDB 键 theme:<id>，值 ThemeRecord（data-inventory.js STORE_KEYS.theme，内容类）：
-//   { v: 1, id: 'u-…', name, desk?, decoPick?, css, cssOuter?, images, importedAt: ISO }
+//   { v: 1, id: 'u-…', name, desk?, decoPick?, css, cssOuter?, images, preview?, importedAt: ISO }
 //   id = 'u-' + 文件 id 清洗（小写、只留 [a-z0-9_-]、≤ 28 字，空 = theme）；自带主题的 id 不许以 u- 开头（所以永远撞不上；index.html 也靠这个前缀认"导入的"）。
 //   样式里的前缀在导入时从文件 id 改成新 id（rewriteThemeId：只改值正好是旧 id 的 [data-theme=…]）。同 id 已有：名字也相同 → 页内弹框（fk st-confirm）：覆盖（st-ok）/ 另存一套（st-no，u-…-2）/ 取消；
 //   名字不同 → 不问，直接另存一套（中文名的 id 都清洗成 u-theme，默认覆盖容易盖掉另一套）。
@@ -3995,4 +4004,77 @@ export {};
 //     按 id 对得上就建 <style id="theme-sheet" data-theme-id data-theme-lite?>；theme.js 模块求值时按 name / desk 临时登记（桌面在 initTheme 之前就画了，要先答对 themeDesk）；
 //     整段 > 50 万字存精简版（lite：长的 data URL 换成 1×1 透明 GIF），启动后 theme.js 换成完整的。
 //   · Clippings 原貌：clip-look.js lookThemeSheet 认 <style>（没有 href，缓存按元素），同样逐条改写进 shadow。
-//   · 列表预览：导入的没有截图，画 swatch（样式里第一次出现的 --bg / --panel / --accent / --text 的直接颜色值）+ 名字首字。
+//   · 列表预览：导入的用记录里的 preview；没有（旧文件）才画 swatch（样式里第一次出现的 --bg / --panel / --accent / --text 的直接颜色值）+ 名字首字。
+//   · 样式页（2026-12-17 第二版）：锁屏 / 桌面两段在上 → 分隔行「导入主题」「选择」→ 主题网格（预览 + 正下方名字，点一格切换）。
+//     选择模式（只在内存，进页面复位）：点格子勾选（默认主题不能勾），批量条 select-bar.js；导出一套 = .juttu-theme.json、几套 = zip（Juttu主题-YYYYMMDD.zip）；
+//     删除一次确认整批：自带的藏起来（smalltalk.themeHidden，界面上不再有恢复入口）、导入的真删；里面有当前主题先回默认。
+//     （2026-12-17 第三版改了：自带的只有默认，删除一律真删，见下一节）
+
+// ───────────────────────────── 补记：只有默认是自带的（2026-12-17 第三版；和上面各主题小节冲突的以这里为准） ─────────────────────────────
+// 用户定的：Juttu 自带的主题只有「默认」。Princesse、mi vida、señorita、bubble gum 不再是自带主题，而是主题文件——和别人做了导入的主题完全同一种东西
+//   （theme:u-<id> 记录、能导出、能真的删除，删了回默认）。
+//   · src/themes.js THEMES 只剩 { id: 'default' }。四套的登记信息（id、name、desk、decoPick）挪到 src/theme-catalog.js CATALOG（"可获取的主题"），
+//     样式和图照旧随包带着（themes/<id>/theme.css、themes/<id>/*、themes/previews/<id>-light|dark.webp；打包 / 离线缓存白名单不变）。
+//   · 样式页分隔行：「导入主题」「获取更多主题」(fk theme-more)「选择」。「获取更多主题」= 弹框（dialog.js openShell，fk theme-catalog，格子 theme-cat:<id>，
+//     按钮 theme-cat-add:<id>，关闭 theme-catalog-close）：目录里每套一格（预览图 + 名字 + 「添加」；已有 theme:u-<id> 的是灰着的「已添加」）。
+//     「添加」= theme-pack-ui.js addCatalogTheme：取包里的样式、图、两张预览图（theme-pack.js packBuiltinTheme，strict：缺一张就整套不装）→ parseThemeFile →
+//     saveParsedTheme（和导入文件同一条写入路径：写闸 → makeThemeRecord → store.set → adoptImportedTheme）存成 theme:u-<原 id>。不自动切换。
+//     已经有 u-<id> 的不覆盖（当成功）。取不到（离线又没缓存等）→ toast 原因，什么都不写。
+//   · 删除：选择模式的「删除」对所有非默认主题都是真删（确认框一句：删了要重新导入文件（或在「获取更多主题」里添加）才能再用）。默认勾不了。
+//   · smalltalk.themeHidden：界面不再读写；只在迁移时读一次（藏起来的不装）。键留着不清。
+//
+// 老用户一次性迁移（src/ui/theme-migrate.js；纯判断 src/theme-catalog.js planThemeMigration / migrationOutcome）：
+//   · 谁算老用户（isOldBrowser）：localStorage 里有 smalltalk.theme / themeHidden / guideCardPlaced / deskLayout / backupState / firstRunGuideOff 任一个。
+//     判断在 src/ui/theme.js 模块求值时同步做（那时 app.js 启动代码还没跑，说明书卡还没写 guideCardPlaced——新版本第一次打开时也会写它，晚了就分不清）。
+//     不是老用户 → 当场记 smalltalk.themeMigrated = '1'（全新浏览器只有默认，永远不迁）；是 → 留给 theme-migrate.js。
+//   · 何时：app.js 启动末尾 initThemeMigration（不 await）。只读 / 被顶掉写入权 / 停止保存 / 恢复中（phoneWriteBlocked）不迁。
+//   · 迁什么：CATALOG 四套里 themeHidden 藏起来的不装（当前在用的那套例外），theme:u-<id> 已有的跳过不覆盖；每套走 addCatalogTheme。
+//     smalltalk.theme 是旧 id 且它的 u- 记录在了 → 用 theme.js chooseTheme('u-<id>') 切过去（写 smalltalk.theme 和首绘缓存 smalltalk.themeCache）；
+//     切之前再查写闸、再看 smalltalk.theme 还是不是那个旧 id（用户这期间自己换了就不动）。
+//   · 失败：一套失败不影响别套；只有当前那套装成了才改 smalltalk.theme；有任何一套没装成 / 没切成 → 不记标记，下次启动再试（装成的跳过）。
+//     全部装成且切成了才记 smalltalk.themeMigrated = '1'，之后永不再迁（用户删掉某套不会被装回来）。
+//   · 整体备份 / 镜像：迁过去的就是普通主题记录，跟着现有的走（会让备份变大：四套合计一两 MB）；旧备份里没有主题，恢复不受影响；
+//     恢复带回来的 u-<id> 按现有并集规矩（本机已有的 id 跳过）。
+//
+// 旧 id 兼容显示（迁移前、只读标签页、迁移失败的人：smalltalk.theme 还是 princesse / mivida / senorita / bubblegum）：
+//   · index.html 内联脚本照旧按 id 写 <link href="themes/<id>/theme.css">（它本来就不查清单）；
+//   · src/themes.js：findTheme(旧 id) 查不到别的时返回目录那份（legacy: true，desk / decoPick 照旧）；themeOrDefault 认旧 id；themeSheet 只对目录 id（和 THEMES 里临时加的测试主题）给路径；
+//     isLegacyThemeId(id) = 是目录 id 且不在 allThemes 里。allThemes() 不含旧 id。
+//   · src/ui/theme.js：applyTheme / followThemeAttr 照旧能挂包里的样式文件；样式页列表当前是旧 id 时把它补在默认后面（勾选不了）；
+//     chooseTheme(旧 id)：装成 u-<id> 了就换成它，没装的不能选（除非正是当前）。
+//   · 认主题 id 的地方：样式里按 :root[data-theme="<旧 id>"] 写的选择器在装成主题文件时改成 u-<id>（rewriteThemeId，原来的导出 / 导入就这么做）；
+//     desk.js / pickThemeDecos 走 findTheme 的登记信息（导入的有 desk / decoPick / decoData）；style.css、phone.css、topbar-tint.js、clip-look.js、
+//     说明书卡（presets/guide-card.json）都不点名任何主题 id。
+
+// ═══ 补记：猜猜看（界面名 Sphinx，2026-12-17；纯逻辑 src/phone-guess.js，写入 ui/phone/phone-store.js startGuess / revealGuess / appendReply 的 guessMarks / updateSession 里的 guessGate，
+//     拼提示 phone-prompt.js + ui/phone/phone-gen.js，界面 chat-room.js「猜猜看」一节 + chat/guess-form.js，样式 phone.css 末尾「私聊 Sphinx」；只在私聊）═══
+//   头一句（契约）：【用户出题的局进行中，谜底（文字和图）不出现在任何发给模型的内容里】——平时请求、重新生成、自动请求、「拼装」预览、历史、固定规则都没有；
+//     谜底只存在会话的 guess 上，发给模型的东西一律不读它（只有角色出题的局才由 phone-gen.js 读出来放进最后一条 system 的提醒）。揭晓那一次起答案卡片才带谜底。
+//   名字：界面上的名字只有一个常量 phone-guess.js GUESS_NAME（现在是 'Sphinx'），格子、卡片、表单、占位文字、规则文案里的游戏名都从它来；内部标识一律 guess。
+//   存储（可选字段，默认不写，跟着会话进备份 / 镜像）：
+//     PhoneSession.guess? = {by: 'me'|'char', answer: string, img?: 图片 id（只 by 'me'）, at: 开始时刻, mid: 开始卡片那条消息的 id}——只在进行中存在。
+//       清洗 normalizeSessionGuess：answer 压成一行、≤ 40 字；by 'me' 时 answer 可以是 ''（但要有 img），by 'char' 必须有 answer；不合格 = 没有局。
+//       只在私聊上认，而且开始卡片（mid）还在消息里才算（normalizeSession 读入时查、guessGate 每次写会话时查：删开始卡片 / 清空 / 往后全删 / 重新生成换掉了它 = 局跟着没）。
+//     PhoneMessage.guess? = {kind: 'start'|'end', by: 'me'|'char', answer?（只 end）, img?（只 end 且 by 'me'）}（user / assistant）：两种卡片。
+//       content 固定是占位 `[${GUESS_NAME}]`（现在「[Sphinx]」）：列表预览、引用快照、转发、收藏、搜索、通知、旧页面看到的都是它；开始卡片上永远没有谜底（清洗时丢掉）。
+//       by 'me' 的卡片是 role user，by 'char' 的是 role assistant（带这批回复的 gen：重新生成时和气泡一起被换掉）。
+//     图：phone-photo.js photoIdsOf 把会话 guess.img 和卡片 guess.img 都算作这个会话引用的图（谁引用谁删）；备份进 phone.photos，恢复时换新 id、备份里没带图就去掉 img（只有图的进行中的局随之不成立）。
+//   用户出题（A）：「+」面板 more-guess → 表单 guess-form（guess-mode-random / guess-word / guess-reroll，guess-mode-custom / guess-text / guess-img-pick / guess-img-file / guess-img-preview / guess-img-clear，guess-err，guess-cancel / guess-ok）
+//     → startGuess（局 + role user 的开始卡片，同一次写）→ startReply。进行中再点格子 → 小面板 guess-panel（guess-answer / guess-answer-img，guess-panel-cancel / guess-reveal）；
+//     「揭晓」→ revealGuess（role user 的答案卡片，图从会话挪到卡片上）→ startReply。
+//   角色出题（B）：回复里的 [出题:谜底] / [揭晓]（行里任何位置；半角 / 全角括号、【】、中英文冒号都认）由 splitReply 一律去掉、私聊里记成 guessMarks {kind, answer?, index}；
+//     phone-gen.js 只在平时的请求 / 重新生成里交给 appendReply（自动请求只去掉不执行；不看规则开关）；appendReply 在事务里按现读的会话排（planGuessMarks）：
+//     没有局时 [出题:X] 开局（role assistant 的开始卡片放在标记的位置），已有局（谁出的都一样）/ X 空 = 静默丢掉；有角色出题的局时 [揭晓] 出答案卡片（在标记的位置）、结束，否则静默丢掉。
+//     进行中点格子 → 小面板：guess-ready「对方想好了」+ guess-mask（每个字一个●，空白原样）+ guess-peek「偷看」+ guess-abort「中止游戏」；没有「认输」、没有「取消」（两种小面板都靠点外面 / Esc / 后退键关）。
+//     「中止游戏」→ phone-store.js abortGuess：直接出一张角色这边的答案卡片（guess.stopped: true），局结束；不发请求、不问确认，历史里写「[Sphinx结束｜对方中止了游戏，谜底公布：X]」。
+//     用户出题的小面板只有「揭晓」。
+//     「偷看」：露出谜底里随机一个字，一局只露这一个（位置在聊天室内存里，重开面板还是它）；不写存储、不发请求；
+//       并记一个「待告知」（phone-gen.js markGuessPeeked，内存）：下一次【用户亲手发的】请求最后一条 system 里带一次 GUESS_PEEK_NOTE，真发出去才消耗；自动请求不带也不消耗，预览不消耗。
+//   发给模型：
+//     · 固定规则 GUESS_RULE（fixedRules 的 guessRule，排在 quoteRule 之后，只私聊，平时 / 自动请求一致；跟 PhoneRecord.rules.guess 走，默认开，Me 规则开关 rule-guess）。
+//       开关只管教不教：关着时用户照样能出题、回复里的标记照常解析。规则关着且没有局 = 请求和没有这个功能时逐字节一样。
+//     · 历史：卡片按 guessPromptText 写一行（用户出题开始 =「[Sphinx开始｜我心里想好了一个东西，你来提问猜它是什么]」，角色出题开始 =「[Sphinx开始｜你出的题，谜底已经想好]」，
+//       结束 =「[Sphinx结束｜我公布了谜底：X]」/「[Sphinx结束｜谜底公布：X]」）；用户答案卡片的图按「还没被回过」的规矩给模型看一次（不能看图的通道只有文字）。
+//     · 角色出题的局进行中：最后一条 system 带 guessNote（谜底 + 最多 20 问 + 猜中或用完写 [揭晓]），平时 / 自动请求都带；用户出题的局绝不带。
+//     · splitReply 丢掉模型照抄的「[Sphinx…」行。
+//   已知没管：重新生成换掉了带 [揭晓] 的那批，结束了的局不恢复；一条回复里标记写在行中间时卡片按「前面有字 = 放在这行后面」粗略定位。

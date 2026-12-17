@@ -23,6 +23,7 @@ import {
     normalizeChatRules, legacyRulesFrom, globalPresetId, FIXED_BLOCKS,
 } from './phone-data.js';
 import { isGroupChat, isGroupTarget, targetSessionId, groupTarget } from './phone-kind.js';
+import { guessImageIds } from './phone-guess.js';   // 猜猜看的图（2026-12-17）：进 phone.photos，恢复时换新 id
 import { mergeHighlights } from './highlight.js';
 import { MOMENTS_KEY, normalizeMoments, momentsForBackup, momentsImageIds, planMomentsImport, momentsSummaryBits } from './phone-moments.js';
 import { makeUniqueNamer } from './migrate.js';
@@ -123,7 +124,7 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
     let legacySeq = 0;
     const cal = calendarForBackup(migrateAppointments(calendar, sessions, { newId: () => `legacy-${++legacySeq}` }).rec);
     if (cal) out.calendar = cal;
-    const photoIds = [...new Set([...sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : []), ...(s.chatBg?.img ? [s.chatBg.img] : [])]),
+    const photoIds = [...new Set([...sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : []), ...(s.chatBg?.img ? [s.chatBg.img] : []), ...guessImageIds(s)]),
         ...momentsImageIds(moments)])].filter(id => images.has(id));
     if (photoIds.length) {
         if (stickers) out.photos = photoIds.map(id => ({ id, ...inlineImage(images.get(id)) }));
@@ -596,6 +597,12 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
                     n.image = newImageId();
                     if (img) { out.images.push({ ...img, id: n.image }); summary.photosAdded++; } else summary.photosMissing++;
                 }
+                // 猜猜看的答案卡片上的图（2026-12-17）：同聊天头像，另给新 id；备份里没带图 = 去掉 img（卡片只剩文字）
+                if (isObj(n.guess) && isNonEmptyStr(n.guess.img)) {
+                    const img = photoData.get(n.guess.img);
+                    const { img: _i, ...g } = n.guess;
+                    if (img) { const nid = newImageId(); out.images.push({ ...img, id: nid }); n.guess = { ...g, img: nid }; } else n.guess = g;
+                }
                 return n;
             }),
             readAt: lastAt,   // 恢复进来的都算已读
@@ -623,6 +630,12 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         if (s.chatBg) {
             const img = photoData.get(s.chatBg.img);
             if (img) { const nid = newImageId(); out.images.push({ ...img, id: nid }); rec.chatBg = { img: nid }; } else delete rec.chatBg;
+        }
+        // 进行中的猜猜看那一局的图（2026-12-17）：同上；备份里没带图 = 去掉 img（只有图没有字的局随之不成立，读档时 normalizeSessionGuess 丢掉整局）
+        if (s.guess?.img) {
+            const img = photoData.get(s.guess.img);
+            const { img: _i, ...g } = s.guess;
+            if (img) { const nid = newImageId(); out.images.push({ ...img, id: nid }); rec.guess = { ...g, img: nid }; } else if (g.answer) rec.guess = g; else delete rec.guess;
         }
         out.sessions.push(rec);
         bySig.set(sig, { session: rec, isNew: true });

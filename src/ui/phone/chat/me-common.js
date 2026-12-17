@@ -4,6 +4,7 @@
 
 import { h, toast } from '../../dom.js';
 import { phoneWriteBlocked } from '../phone-store.js';
+import { pad2 } from '../../../util-small.js';
 
 /** store 函数抛的 Error 一律把 message 当提示条弹出来（message 是写给人看的原因） */
 export function sayError(e) {
@@ -41,9 +42,9 @@ export function applyBlocked(root) {
 /** 时间戳 → 「3/14 09:05」（今年）或「2025/3/14 09:05」 */
 export function fmtTime(ms) {
     if (!Number.isFinite(ms) || ms <= 0) return '';
-    const d = new Date(ms), p = n => String(n).padStart(2, '0');
+    const d = new Date(ms);
     const day = d.getFullYear() === new Date().getFullYear() ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
-    return `${day} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    return `${day} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 // 两个小图标：默认头像（人形）和铅笔。和 icons.js 同一种画法（描边、currentColor、自己画的通用图形）。

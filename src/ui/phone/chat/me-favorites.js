@@ -1,7 +1,7 @@
 // 「Me」→「收藏」：手机聊天里收藏的消息，按好友分组，一条一行（文字或表情、时间、备注）。
-// 单击一行跳到那条消息——这一页【只做这一件事】（2026-12-15 用户定的：去掉每行的「备注」「删除」两个按钮）。
-// 收藏、取消收藏、写 / 改备注都在聊天室里做（长按菜单「收藏 / 取消收藏 / 备注」、触屏右滑），这一页只读；已经写过的备注照旧显示成一行纯文字。
-// 所以这一页不写任何数据：没有「现在不能改」的说明条，只读标签页里和平时一样。
+// 点一行不再跳转（2026-12-17 用户定的）：触屏左滑（右侧露出）「删除」、右滑（左侧露出）「跳转」，鼠标右键菜单「跳转 / 删除」（同 Meetup 存档行）。
+// 「删除」= 取消收藏这一条（不写别的）。收藏、写 / 改备注仍在聊天室里做；已经写过的备注照旧显示成一行纯文字。
+// 没有「现在不能改」的说明条：只读标签页里点「删除」才 toast 原因，其余和平时一样。
 // 消息被删了，收藏静默跟着没（数据层的事），所以这里不用管「指向的消息不在了」。
 //
 // 按会话分组折叠（2026-12-17，用户定的）：每组一个标题行（会话头像 + 会话名 + 条数），点它折叠 / 展开。
@@ -10,8 +10,10 @@
 //   折起的组不画里面的行（收藏多的时候页面轻一点）。
 // 群聊匿名期间发的消息（2026-12-17，PhoneMessage.anon）：那一条的名字写代号，前面一个小的代号头像（同聊天室）。
 
-import { h } from '../../dom.js';
-import { phoneMem, listFavorites, getImage, loadStickerImg } from '../phone-store.js';
+import { h, toast } from '../../dom.js';
+import { attachCardSwipe, resetCardSwipe, recentTouch } from '../../card-swipe.js';   // 触屏左右滑露出「删除」/「跳转」（叶子模块；Meetup 存档行同一套）
+import { openImportMenu, closeImportMenu } from '../../import-menu.js';
+import { phoneMem, listFavorites, getImage, loadStickerImg, editPhoneFavorites, phoneWriteBlocked } from '../phone-store.js';
 import { fmtTime } from './me-common.js';
 import { groupDisplayName } from '../../../phone-group.js';
 import { avatarEl, anonAvatarEl, cardInfo, cardInfoCached, chatAvatarUrl } from './chat-ui.js';
@@ -101,9 +103,32 @@ export function makeFavorites(nav) {
             ? h('div', { class: 'ph-me-fav-meta ph-me-fav-anon', 'data-fk': 'me-fav-anon' }, anonAvatarEl(it.anon, { cls: 'ph-me-fav-av' }), `${it.anon} · ${fmtTime(it.at)}`)
             : h('div', { class: 'ph-me-fav-meta' }, `${it.role === 'user' ? '我' : (g.group && it.from && names.get(it.from)) || friend} · ${fmtTime(it.at)}`);
         const noteLine = it.note ? h('div', { class: 'ph-me-fav-note', 'data-fk': 'me-fav-note' }, `备注：${it.note}`) : null;
-        const main = h('button', { class: 'ph-me-fav-main', type: 'button', title: '跳到这条消息', onclick: () => nav.openSession(g.sessionId, it.index) },
-            text, meta, noteLine);
-        return h('div', { class: 'ph-me-fav-item', 'data-id': it.id, 'data-index': String(it.index) }, main);
+        // 点一条不跳转（2026-12-17 用户定的）：内容只是展示（div，不是 button）。跳转 / 删除两个动作和 Meetup 存档行一样做：
+        //   触屏右滑露出「跳转」（.arch-swipe-start）、左滑露出「删除」（.arch-swipe-end），手势由 card-swipe.js 管（同时只有一行滑开）；
+        //   鼠标右键弹菜单「跳转 / 删除」（import-menu.js）；两个按钮平时不显示（phone.css），留在 DOM 里给脚本 .click()。
+        const main = h('div', { class: 'ph-me-fav-main' }, text, meta, noteLine);
+        const goJump = () => { resetCardSwipe(); closeImportMenu(); nav.openSession(g.sessionId, it.index); };
+        // 删除 = 取消收藏这条（不加确认框，同聊天室里取消收藏）。只读 / 停止保存时 toast 原因；删完重画，组空了组自己消失
+        const goDel = async () => {
+            resetCardSwipe(); closeImportMenu();
+            const why = phoneWriteBlocked();
+            if (why) { toast(why); return; }
+            try { await editPhoneFavorites([{ sessionId: g.sessionId, remove: [it.id] }]); } catch (e) { toast(e?.message || '没能取消收藏'); return; }
+            await render();
+        };
+        const head = h('div', { class: 'ph-me-fav-row' }, main,
+            h('button', { class: 'ghost arch-swipe-act arch-swipe-start', type: 'button', 'data-fk': 'fav-go', title: '跳到这条消息', onclick: goJump }, '跳转'),
+            h('button', { class: 'btn danger arch-swipe-act arch-swipe-end', type: 'button', 'data-fk': 'fav-del', title: '取消收藏这条', onclick: goDel }, '删除'));
+        attachCardSwipe(head);   // 要在别的点击监听之前挂
+        head.addEventListener('contextmenu', e => {
+            if (e.pointerType === 'touch' || recentTouch()) return;
+            e.preventDefault();
+            openImportMenu(head, [
+                { label: '跳转', fk: `ctx-fav-go:${it.id}`, title: '跳到这条消息', onSelect: goJump },
+                { label: '删除', fk: `ctx-fav-del:${it.id}`, title: '取消收藏这条', danger: true, onSelect: goDel }],
+            { at: { x: e.clientX, y: e.clientY } });
+        });
+        return h('div', { class: 'ph-me-fav-item', 'data-id': it.id, 'data-index': String(it.index) }, head);
     }
 
     return { el, render, sync: () => render() };

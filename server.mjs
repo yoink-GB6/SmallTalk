@@ -15,11 +15,11 @@ import {
 import { runCli } from './server/cli-common.mjs';
 import { findCodex, codexArgs, codexEnv, codexInstructions, createCodexReader, codexFinish, isSafeModelName } from './server/cli-codex.mjs';
 import {
-  FIRST_BYTE_TIMEOUT_MS, MODELS_TIMEOUT_MS, scrub, extractErrorMessage, eventErrorText,
-  pickParams, toUpstreamMessages, createSseParser, contentOf, normalizeUsage, isStreamOptionsRejection, STREAM_OPTIONS, applyPromptCache, isMessageContent, hasImageContent,
+  FIRST_BYTE_TIMEOUT_MS, MODELS_TIMEOUT_MS, scrub, extractErrorMessage,
+  pickParams, toUpstreamMessages, isStreamOptionsRejection, STREAM_OPTIONS, applyPromptCache, isMessageContent, hasImageContent,
   parseModelList, parseModelCtx, isRunpodProxyUrl, gatewayRetryable, GATEWAY_FIRST_BYTE_MS, GATEWAY_SLOW_MS,
 } from './server/openai.mjs';
-import { cleanModelCtx } from './src/openai-shared.js';
+import { cleanModelCtx, createCompletionReader } from './src/openai-shared.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 5178;
@@ -228,57 +228,32 @@ async function handleOpenAI(res, ep, body, raw) {
     return fail(502, `上游返回 HTTP ${up.status}${msg ? '：' + msg : ''}`, retryOk({ status: up.status }));
   }
 
-  let started = false, stop = false, streamErr = null, usage = null;
+  let started = false;
   const emit = (t) => {
     if (!t) return;
     if (!started) { started = true; res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' }); }
     res.write(t);
   };
-  const onEvent = (data) => {
-    if (stop) return;
-    const d = data.trim();
-    if (d === '[DONE]') { stop = true; return; }
-    let o; try { o = JSON.parse(d); } catch { return; } // 单个坏事件跳过
-    if (o && o.error) { streamErr = eventErrorText(o.error, apiKey); stop = true; return; }
-    const u = normalizeUsage(o && o.usage); if (u) usage = u;   // 最后一块（choices 为空）带 usage；每块都带累计值的上游，后来的覆盖前面的
-    emit(contentOf(o));
-  };
 
-  // 判别：首个非空白字符是 { → 上游无视了 stream:true，返回的是一整块 JSON；否则当 SSE 流
+  // 判别（首个非空白字符是 { → 上游无视了 stream:true，返回的是一整块 JSON；否则当 SSE 流）和事件解析都在共享的读取器里
+  // （src/openai-shared.js createCompletionReader，网页版直连用的是同一份）；这里只管读字节、写给页面
   const reader = up.body.getReader();
   const dec = new TextDecoder('utf-8'); // stream 模式：被拆开的多字节字符会等下一块
-  const sse = createSseParser(onEvent);
-  let mode = null, whole = '', pending = '';
-  const feed = (text) => {
-    if (!text) return;
-    if (!mode) {
-      pending += text;
-      const first = pending.trimStart()[0];
-      if (!first) return;
-      mode = first === '{' ? 'json' : 'sse';
-      text = pending; pending = '';
-    }
-    if (mode === 'json') whole += text; else sse.push(text);
-  };
+  const cr = createCompletionReader(emit, apiKey);
   let readErr = null;
   try {
-    while (!stop) {
+    while (!cr.stopped) {
       const { done, value } = await reader.read();
       if (done) break;
-      feed(dec.decode(value, { stream: true }));
+      cr.feed(dec.decode(value, { stream: true }));
     }
-    if (!stop) feed(dec.decode());
+    if (!cr.stopped) cr.feed(dec.decode());
   } catch (e) { readErr = e; }
-  if (stop) reader.cancel().catch(() => {});
+  if (cr.stopped) reader.cancel().catch(() => {});
   if (res.destroyed) return;
 
-  if (mode === 'sse' && !stop && !readErr) sse.end();
-  if (mode === 'json' && !readErr) {
-    let o = null; try { o = JSON.parse(whole); } catch {}
-    if (!o) streamErr = '上游返回的内容不是合法 JSON';
-    else if (o.error) streamErr = eventErrorText(o.error, apiKey);
-    else { usage = normalizeUsage(o.usage) ?? usage; emit(contentOf(o)); }
-  }
+  if (!readErr) cr.finish();
+  const streamErr = cr.error, usage = cr.usage;
   if (started) { putUsage(usageId, usage); return res.end(); }   // 先存用量再结束响应：页面读完流立刻来取，不能取空 // 已经开始流式：出任何问题都只是结束
   if (readErr) return fail(502, `读取上游响应失败：${upstreamFailText(readErr, apiKey)}`, retryOk({ networkError: true }));   // 响应头到了、一个字没收到就断了
   if (streamErr) return fail(502, `上游报错：${streamErr}`);

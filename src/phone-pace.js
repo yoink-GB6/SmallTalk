@@ -9,6 +9,8 @@
 // 只影响【新写入】的气泡；旧数据不动、不迁移；不新增存储字段（PhoneMessage.at 照旧是毫秒数）。
 // 「要随机数」的函数从参数拿 rand（测试可以固定）。
 
+import { pad2 } from './util-small.js';   // 叶子模块（不导入任何东西）
+
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
 /** 同一个会话里相邻两次写入之间至少隔多久（毫秒）：「新气泡不早于会话最后一条 + 1 秒」 */
@@ -130,7 +132,6 @@ export const TIME_GAP_MIN = 60 * 60 * 1000;
 export const QUICK_REPLY_MS = 60 * 1000;
 
 const WEEK = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-const p2 = n => String(n).padStart(2, '0');
 
 /** 一段时长的人话：「不到一分钟」「25 分钟」「3 小时 20 分钟」「7 小时」「2 天 3 小时」 */
 export function durationText(ms) {
@@ -146,7 +147,7 @@ export function durationText(ms) {
 /** 历史里的时间分隔行：「—— 过了 5 小时 · 12月3日 星期三 21:05 ——」（日期时间是后一个气泡的本地时间） */
 export function gapLineText(prevAt, at) {
     const d = new Date(at);
-    return `—— 过了 ${durationText(at - prevAt)} · ${d.getMonth() + 1}月${d.getDate()}日 ${WEEK[d.getDay()]} ${p2(d.getHours())}:${p2(d.getMinutes())} ——`;
+    return `—— 过了 ${durationText(at - prevAt)} · ${d.getMonth() + 1}月${d.getDate()}日 ${WEEK[d.getDay()]} ${pad2(d.getHours())}:${pad2(d.getMinutes())} ——`;
 }
 
 /** 模型照抄的时间分隔行：不变成气泡（phone-reply.js） */

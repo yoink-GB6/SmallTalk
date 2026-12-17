@@ -11,6 +11,8 @@
 
 import { cleanWebImg, parseSourced, BUILTIN_SOURCES } from './phone-web.js';
 import { stripThinking } from './reasoning.js';
+import { pad2 } from './util-small.js';
+import { SKIP_TOKEN, SKIP_LINE, MARK_L, MARK_R, MARK_C } from './phone-marks.js';
 import { isPrivateChat } from './phone-kind.js';   // 群聊不参与朋友圈（2026-11-30 拉群：群不是朋友圈里的角色，成员各自作为好友照旧参与）
 import { localDay, phoneTimeText, simulatedAt, MOMENTS_KEEP_DEFAULT, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX, momentsSettings } from './phone-auto.js';
 
@@ -74,8 +76,8 @@ export const WHO_MAX = 50;
 export const EVENT_PREFIX = '[朋友圈]';
 /** 帖子在事件 / 列表里的摘要最长几个字 */
 export const EXCERPT_MAX = 12;
-/** 模型什么都不想做时回的那一行（和主动消息同一个写法） */
-export const SKIP_TOKEN = '[不发]';
+/** 模型什么都不想做时回的那一行（和主动消息同一个写法；常量在 phone-marks.js，这里 re-export） */
+export { SKIP_TOKEN };
 
 // ═══════════════════════════ 规范化 ═══════════════════════════
 
@@ -701,7 +703,6 @@ export function bumpRound(rec, cardId, now) {
 
 // ═══════════════════════════ 发给模型的「朋友圈」请求 ═══════════════════════════
 
-const pad2 = n => String(n).padStart(2, '0');
 const shortTime = t => { const d = new Date(t); return `${d.getMonth() + 1}月${d.getDate()}日 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 
 /**
@@ -802,7 +803,7 @@ export function mentionHint(atNames) {
 
 // ═══════════════════════════ 回复里的动作标记 ═══════════════════════════
 
-const L = '[［【', R = '\\]］】', C = '[:：]';
+const L = MARK_L, R = MARK_R, C = MARK_C;   // 括号字符类在 phone-marks.js
 const BODY = `([^${R}\\n]+)`;
 const RE_POST = new RegExp(`^[${L}]\\s*发朋友圈\\s*${C}${BODY}[${R}]$`);
 // 配图（2026-11-30）：同角色搜图可以指定来源——[配图@必应:关键词] / [配图:必应:关键词]；「配图」后面那一整段交给 phone-web.js parseSourced
@@ -810,7 +811,7 @@ const RE_IMG = new RegExp(`^[${L}]\\s*配图\\s*([@＠:：][^${R}\\n]*)[${R}]$`)
 const RE_COMMENT = new RegExp(`^[${L}]\\s*评论\\s*${C}\\s*[#＃【]?\\s*(\\d+)\\s*】?\\s*${C}${BODY}[${R}]$`);
 const RE_REPLY = new RegExp(`^[${L}]\\s*回复\\s*${C}\\s*[#＃【]?\\s*(\\d+)\\s*[-－—–]\\s*(\\d+)\\s*】?\\s*${C}${BODY}[${R}]$`);
 const RE_LIKE = new RegExp(`^[${L}]\\s*点赞\\s*${C}\\s*[#＃【]?\\s*(\\d+)\\s*】?\\s*[${R}]$`);
-const RE_SKIP = new RegExp(`^[${L}]\\s*不发\\s*[${R}]$`);
+const RE_SKIP = SKIP_LINE;   // 和 new RegExp(`^[${L}]\s*不发\s*[${R}]$`) 同一条（phone-marks.js）
 // 一行里可以有好几个标记（2026-12-03，如 [点赞:1][评论:1:好看]）：在每个「像标记的开头」处，用上面这几条的「粘在这个位置、不要求到行尾」版试
 const sticky = re => new RegExp(re.source.replace(/^\^/, '').replace(/\$$/, ''), 'y');
 const MARKS = [['post', RE_POST], ['img', RE_IMG], ['comment', RE_COMMENT], ['reply', RE_REPLY], ['like', RE_LIKE], ['skip', RE_SKIP]].map(([t, re]) => [t, sticky(re)]);

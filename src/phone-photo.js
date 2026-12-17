@@ -10,6 +10,7 @@
 
 import { isBuiltinId } from './openai-shared.js';
 import { PHOTO_TOKEN } from './phone-data.js';
+import { guessImageIds } from './phone-guess.js';
 
 const isNonEmptyStr = v => typeof v === 'string' && v !== '';
 
@@ -36,6 +37,8 @@ export function photoIdsOf(session) {
     for (const m of Array.isArray(session?.messages) ? session.messages : []) if (isPhotoMessage(m)) out.add(m.image);
     if (isNonEmptyStr(session?.chatAvatar?.img)) out.add(session.chatAvatar.img);
     if (isNonEmptyStr(session?.chatBg?.img)) out.add(session.chatBg.img);   // 这个会话自己的聊天背景（2026-12-15）：换图 / 恢复默认 / 删好友时旧图同一个事务删掉
+    // 猜猜看（2026-12-17）：用户出题时配的图——进行中挂在会话的 guess 上，揭晓后挂在答案卡片上；删答案卡片 / 删开始卡片（局没了）/ 清空 / 删好友时同一个事务删掉
+    for (const id of guessImageIds(session)) out.add(id);
     return out;
 }
 

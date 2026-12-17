@@ -396,7 +396,9 @@ export const STORE_KEYS = {
             + 'avatarSeen（「对方刚换了头像」已经告知到哪一次）：都跟着会话进备份，判重签名不看；头像的图进 phone.photos（同一个勾），恢复时换新 id、备份里没带图就去掉聊天头像；已经存在的会话恢复时不动它的头像。'
             + '换头像 / 换回 / 删好友时旧头像图同一个事务删掉（phone-photo.js photoIdsOf 把它算作这个会话引用的图）。'
             + '按会话的聊天背景（2026-12-15，types.js「补记：按会话的聊天背景」）：chatBg {img}，待遇和 chatAvatar 完全一样（图另存一份在 phoneimg:，进 phone.photos、同一个勾，恢复时换新 id、备份里没带图就去掉，已存在的会话不动；'
-            + '换图 / 恢复默认 / 删好友时旧图同一个事务删掉，清空聊天记录不动；不发给模型）',
+            + '换图 / 恢复默认 / 删好友时旧图同一个事务删掉，清空聊天记录不动；不发给模型）。'
+            + '私聊的猜东西小游戏（界面名 Sphinx，2026-12-17，types.js「补记：猜猜看」）：进行中的局 guess {by, answer, img?, at, mid}（结束 / 开始卡片没了就删）、两种卡片消息上的 guess {kind, by, answer?, img?}，'
+            + '都是可选字段、默认不写，随会话进备份 / 镜像；图进 phone.photos（同一个勾），恢复时换新 id、没带图就去掉 img。用户出题的局进行中谜底不发给模型，揭晓后答案卡片才带谜底',
     },
     phoneGroup: {
         key: 'phonechat:<sessionId>', what: '群聊（2026-11-30，types.js「群聊」）：会话上的 group {name?: 群名, noDesc?: 不进提示的成员描述（卡 id）, noWi?: 没勾的世界书条目（来源钥匙）, spans?: 成员的在群区间（卡 id → [[加入, 离开|null]]，毫秒）}、'
@@ -557,9 +559,10 @@ export const STORE_KEYS = {
             + '生成失败记 failed、不再试、列表一直画占位。不进备份 / 镜像 / 酒馆导出；删卡时一起删；「清空所有数据」时跟着删；不算「数据变了」',
     },
     theme: {
-        key: 'theme:<id>', what: '用户导入的一套主题（2026-12-17，types.js「补记：主题文件（导出 / 导入）」）：ThemeRecord {v: 1, id: u-…, name, desk?, decoPick?, css, cssOuter?, images: {名字: data URL}, importedAt}。'
-            + '只有样式和图，没有脚本；没导入过主题的人没有这种键',
-        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '样式页每行的「导出」（.juttu-theme.json，自带主题也能导出）/ 列表下面的「导入主题」（同 id 已有时问覆盖还是另存）',
+        key: 'theme:<id>', what: '用户导入的一套主题（2026-12-17，types.js「补记：主题文件（导出 / 导入）」）：ThemeRecord {v: 1, id: u-…, name, desk?, decoPick?, css, cssOuter?, images: {名字: data URL}, preview?: {light?, dark?}（列表预览图，2026-12-17 补）, importedAt}。'
+            + '只有样式和图，没有脚本；没导入过主题的人没有这种键。2026-12-17 第三版起自带的只有默认：Princesse 等四套也是这种记录（u-princesse…），'
+            + '来自样式页「获取更多主题」的「添加」或老用户升级时的一次性迁移（src/ui/theme-migrate.js，标记 localStorage smalltalk.themeMigrated）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '样式页选择模式的「导出」（一套 = .juttu-theme.json、几套 = 一个 zip）/ 分隔行上的「导入主题」（收 .juttu-theme.json 或 zip；同 id 同名时问覆盖还是另存）/「获取更多主题」（随包带着的几套）',
         how: '进整体备份顶层的 themes（整条记录原样，buildBackup；没有就没有这个字段，备份和以前逐字相同）。恢复（theme-pack.js planThemeImport）：按 id 取并集——本机已有这个 id 的跳过、本机那套不改，'
             + '备份里新的原样加进来（空浏览器同样）；每条先过 normalizeThemeRecord（同导入的清洗：外链 url 去掉、括号要配对、只认已知字段），坏的跳过并计入跳过。'
             + '和别的新记录同一个事务写、读回核对、出错一起撤。进镜像（主题/<主题名>.json，整条记录）。读档容错：坏记录当没有，当前主题指着它就回默认主题。'
@@ -598,7 +601,7 @@ export const LOCAL_STORAGE_PREFS = {
         where: 'src/ui/drawer.js', default: '展开',
     },
     'smalltalk.theme': {
-        what: '界面主题的 id（src/themes.js 清单里的一项，或导入的主题 u-…（2026-12-17，那套不在了就回默认）；默认主题不存这个键）',
+        what: '界面主题的 id（导入的主题 u-…（2026-12-17，那套不在了就回默认）；默认主题不存这个键。老用户还没迁移时可能是 princesse / mivida / senorita / bubblegum：照旧按包里的样式显示，迁移后改成 u-<id>）',
         where: 'src/ui/theme.js；index.html <head> 里有一小段内联脚本在样式表之前读它，首屏就是对的主题', default: 'default（跟随系统的默认样式）',
     },
     'smalltalk.themeCache': {
@@ -607,8 +610,14 @@ export const LOCAL_STORAGE_PREFS = {
         where: 'src/ui/theme.js（writeThemeCache / clearThemeCache）；键名 src/themes.js THEME_CACHE_KEY；index.html <head> 的内联脚本读', default: '没有（当前主题不是导入的）',
     },
     'smalltalk.themeHidden': {
-        what: '样式页「删除」藏起来的自带主题 id 列表（JSON 数组；没藏就不存这个键）。只是这台设备的界面偏好：主题本身都还在，「恢复自带主题」清掉它。不进备份、不进镜像',
-        where: 'src/ui/theme.js（readHidden / writeHidden）；清洗在 src/themes.js cleanHiddenThemes', default: '都显示',
+        what: '以前样式页「删除」藏起来的自带主题 id 列表（JSON 数组；没藏就不存这个键）。2026-12-17 第三版起界面不再读写（自带的只有默认，删除一律真删）；'
+            + '只在老用户一次性迁移时读一次：藏起来的那几套不装成主题文件。键留着不清。不进备份、不进镜像',
+        where: 'src/ui/theme-migrate.js 读；清洗在 src/themes.js cleanHiddenThemes', default: '没有',
+    },
+    'smalltalk.themeMigrated': {
+        what: '主题一次性迁移做完了（或判定不用迁）："1"（2026-12-17 第三版）。全新浏览器在 src/ui/theme.js 模块求值时当场记上；老用户等以前的四套自带主题都装成主题文件、'
+            + '当前主题也切成 u-<id> 之后才记。记下之后永不再迁（删掉的不会被装回来）。这台设备的记号，不进备份、不进镜像，恢复备份时不动',
+        where: 'src/ui/theme.js（全新浏览器）、src/ui/theme-migrate.js（老用户）；键名 src/theme-catalog.js MIGRATED_KEY', default: '没有（老用户：下次启动时迁）',
     },
     'smalltalk.scriptFloatHidden': {
         what: '「脚本」页「隐藏悬浮界面」打了勾的卡 id 列表（JSON 数组，最多 200 个；都没勾时不存这个键）。只是这台设备上的显示偏好：脚本照常运行',

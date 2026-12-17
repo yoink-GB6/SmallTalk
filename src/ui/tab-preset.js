@@ -227,7 +227,8 @@ export function renderPresetTab() {
         list.append(item);
     });
     // 落下：从 from 挪到 to（和点「↑ ↓」走同一个 moveItemTo，只存一次、重画一次）
-    attachDragSort(list, { item: '.pitem', handle: '.drag-handle', onMove: (from, to) => moveItemTo(from, to) });
+    attachDragSort(list, { item: '.pitem', handle: '.drag-handle', onMove: (from, to) => moveItemTo(from, to),
+        ids: () => activeOrder().map(o => o.identifier), scope: () => preset() });
     kids.push(list);
     tab.replaceChildren(...kids);
 }

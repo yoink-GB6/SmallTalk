@@ -38,13 +38,22 @@ export function h(tag, props, ...kids) {
     return el;
 }
 
-export function toast(text, kind = '') {
+/**
+ * 弹一条提示。opts 可选：action { label, onClick } = 提示里带一个 .linkbtn 动作按钮（点了先收掉提示再调 onClick，如「撤销」）；
+ * ms = 停留多久（默认出错 8 秒、其余 3.5 秒）。返回 { dismiss }：提前收掉这一条（没有也行，过时自己消失）
+ */
+export function toast(text, kind = '', opts = {}) {
     const el = h('div', { class: `toast ${kind}` }, text);
+    const dismiss = () => el.remove();
+    if (opts.action) {
+        el.append(' ', h('button', { class: 'linkbtn', 'data-fk': 'toast-action', onclick: () => { dismiss(); opts.action.onClick?.(); } }, opts.action.label));
+    }
     const box = $('#toasts');
     box.append(el);
     // 同屏最多 6 条：多出来的把最早的挪走（卡 / 脚本用循环狂弹提示时，页面不能堆几万个节点卡死；见 frame-host.js toastr 的限频）
     while (box.children.length > 6) box.firstElementChild.remove();
-    setTimeout(() => el.remove(), kind === 'error' ? 8000 : 3500);
+    setTimeout(dismiss, opts.ms ?? (kind === 'error' ? 8000 : 3500));
+    return { dismiss };
 }
 
 export function debounce(fn, ms) {

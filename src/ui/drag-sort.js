@@ -24,9 +24,15 @@
 //   · 把手上的 click 一律吞掉：把手可能在 <summary> / 能点开的行头里，拖完松手不能顺带把条目展开 / 折起。
 //   · 拖动中 <body> 带 .drag-sorting：禁止选字（style.css）、抽屉横滑看到它就不接管；shell.js 的 renderInspector 用 whenSortIdle 把这段时间的后台重画推到松手后。
 //   · 减少动态效果（prefers-reduced-motion）时，让位不做过渡动画（style.css）。
-// 本模块是叶子：只依赖浏览器接口和 haptics.js（也是叶子），不导入任何别的 ui 模块。
+// 撤销（2026-12-17）：拖动真的改了顺序后弹「已调整顺序」+「撤销」（约 6 秒）。调用方多给两个可选项就开启：
+//   ids()：返回这个列表【此刻】的顺序（元素用 === 比较：id 字符串或对象本身；要从数据读，不能读 DOM——重画后 DOM 是新的）
+//   scope()：可选，返回"这是哪一份列表"的标记（卡 id、预设对象、某一组的数组……用 === 比）；撤销时标记变了 = 换了卡 / 预设，拒绝
+//   撤销 = 用拖动前的顺序，一步步再调同一个 onMove（和拖动落盘同一条路，各页自己的只读 / 生成中检查照旧生效）。
+//   只能撤最近一次：再拖一次，旧提示收掉、旧撤销作废；撤销期间列表成员有增删就拒绝（「列表变了，撤不回去了」）。
+// 本模块是叶子：只依赖浏览器接口、haptics.js、icons.js、dom.js（都是叶子），不导入任何别的 ui 模块。
 
 import { haptic } from './haptics.js';
+import { toast } from './dom.js';   // 叶子模块：撤销提示
 import { icon } from './phone/icons.js';   // 线条图标集（叶子模块）
 
 /**
@@ -69,11 +75,55 @@ function scrollParentOf(el) {
     return document.scrollingElement || document.documentElement;
 }
 
+const UNDO_MS = 6000;
+/** 最近一次可撤销的拖动（只有一个）：{ before, scope, ids, scopeOf, onMove, note } */
+let undoable = null;
+
+const sameSeq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+/** 两个数组元素相同（不管顺序；重复的按个数算） */
+function sameMembers(a, b) {
+    if (a.length !== b.length) return false;
+    const rest = [...b];
+    for (const x of a) { const i = rest.indexOf(x); if (i < 0) return false; rest.splice(i, 1); }
+    return true;
+}
+
+/** 拖动落下后：顺序真的变了就弹「已调整顺序 · 撤销」，并让它成为唯一可撤销的那一次 */
+function offerUndo(before, o) {
+    let after;
+    try { after = o.ids(); } catch { return; }
+    if (sameSeq(before, after)) return;                                  // 被拒绝 / 没变：不弹
+    undoable?.note?.dismiss();
+    const tok = { before, scope: o.scopeOf ? o.scopeOf() : undefined, ...o, note: null };
+    undoable = tok;
+    tok.note = toast('已调整顺序', '', { ms: UNDO_MS, action: { label: '撤销', onClick: () => undoMove(tok) } });
+}
+
+function undoMove(tok) {
+    if (undoable !== tok) return;                                        // 已经有更新的一次拖动
+    undoable = null;
+    let cur;
+    try { cur = tok.ids(); } catch { cur = null; }
+    if (!cur || (tok.scopeOf && tok.scopeOf() !== tok.scope) || !sameMembers(cur, tok.before)) {
+        toast('列表变了，撤不回去了', 'error');
+        return;
+    }
+    const target = tok.before;
+    for (let i = 0; i < target.length; i++) {
+        cur = tok.ids();
+        if (cur[i] === target[i]) continue;
+        const j = cur.indexOf(target[i], i);
+        if (j < 0) break;
+        tok.onMove(j, i);                                                // 同一条写入路径；被拒绝时它自己会提示
+        if (tok.ids()[i] !== target[i]) break;                           // 没挪成（只读 / 生成中……）：不硬来
+    }
+}
+
 /**
  * @param {HTMLElement} listEl
- * @param {{item: string, handle: string, onMove: (from: number, to: number) => void, canDrag?: (index: number) => boolean}} opts
+ * @param {{item: string, handle: string, onMove: (from: number, to: number) => void, canDrag?: (index: number) => boolean, ids?: () => any[], scope?: () => any}} opts
  */
-export function attachDragSort(listEl, { item, handle, onMove, canDrag }) {
+export function attachDragSort(listEl, { item, handle, onMove, canDrag, ids, scope }) {
     if (!listEl || listEl.dataset.dragSort) return;
     listEl.dataset.dragSort = '1';
     const itemsOf = () => [...listEl.children].filter(el => el.matches(item));
@@ -235,7 +285,11 @@ export function attachDragSort(listEl, { item, handle, onMove, canDrag }) {
         listEl.classList.remove('drag-sort-active');
         document.body.classList.remove('drag-sorting');
         try {
-            if (commit && a.to !== a.from && listEl.isConnected) onMove(a.from, a.to);
+            if (commit && a.to !== a.from && listEl.isConnected) {
+                const before = ids ? ids() : null;
+                onMove(a.from, a.to);
+                if (before) offerUndo(before, { ids, scopeOf: scope, onMove });
+            }
         } finally {
             // 拖动期间推迟的后台重画：onMove 之后再跑（onMove 一般已经重画过，这里再画一次也只是同样的内容）
             for (const fn of afterSort.splice(0)) { try { fn(); } catch (err) { console.error(err); } }

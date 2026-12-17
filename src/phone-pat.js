@@ -49,9 +49,6 @@ export function normalizePat(p) {
     return out;
 }
 
-/** 这条消息是不是（认得出的）拍一拍通知 */
-export const isPatMessage = m => m?.role === 'system' && !!normalizePat(m.pat);
-
 /**
  * 界面上那条小灰字（也是写进 content 的文字）：
  *   我拍别人：「你拍了拍 阿明的脑袋」；别人拍我：「阿明 拍了拍你的肩膀」。
