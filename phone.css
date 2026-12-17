@@ -1459,6 +1459,13 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .fb-attach-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .fb-attach-list > .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .fb-attach-none { font-size: 12px; }
+/* 「从 Juttu 中选择」页（2026-12-17）：上面两个勾选项，下面一列「头像 + 名字 + 勾」的行；全局 / 预设行没勾「正则」时置灰 */
+.fb-jp-kinds { display: flex; gap: 16px; }
+.fb-jp-kind, .fb-jp-row { display: flex; align-items: center; gap: 8px; cursor: pointer; min-width: 0; }
+.fb-jp-list { display: flex; flex-direction: column; gap: 6px; }
+.fb-jp-row .ph-chat-av { flex: none; }
+.fb-jp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-jp-off { opacity: .45; cursor: default; }
 .ph-view[data-view="feedback"] .ph-app-title { cursor: default; user-select: none; -webkit-user-select: none; }
 /* ═══ Feedback 段结束 ═══ */
 

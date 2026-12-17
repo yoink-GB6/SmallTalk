@@ -159,30 +159,35 @@ const fileNameOf = item => safeFileName(`酒馆助手脚本-${item.name || '未�
 const exportItem = item => download(fileNameOf(item), JSON.stringify(scriptFileObject(item), null, 2));
 
 /** 导入酒馆助手导出的脚本 / 文件夹 JSON（可多选）：加在最外层末尾，导入的先关着（酒馆助手也这样）、id 换新 */
+/**
+ * 把这些文件当脚本文件导入当前卡（脚本页「导入」选完文件后走这里；Feedback 附件的「导入」也走这里）。
+ * 现在不能改脚本（没有卡 / 只读 / 生成中……）→ 提示原因、什么都不做；导入的一律先关着。
+ * @param {File[]} files
+ */
+export const importScriptFiles = guarded(async files => {
+    if (!files.length) return;
+    const why = scriptsBlocked();   // 选文件这段时间里可能开始了生成 / 恢复
+    if (why) { toast(why, 'error'); return; }
+    const cardAtStart = state.card;
+    const got = [], bad = [];
+    for (const f of files) {
+        try {
+            const items = parseScriptFile(JSON.parse(await f.text()), uid);
+            if (items) got.push(...items); else bad.push(`「${f.name}」不是酒馆助手的脚本文件`);
+        } catch (e) { bad.push(`「${f.name}」读不出来：${e.message}`); }
+    }
+    if (state.card !== cardAtStart || scriptsBlocked()) { toast('读文件期间换了卡或开始了别的操作，没有导入', 'error'); return; }
+    if (got.length) {
+        ownTree().push(...got);
+        commit();
+    }
+    const n = got.reduce((k, t) => k + (t.type === 'folder' ? t.scripts.length : 1), 0);
+    if (got.length) toast(`已导入 ${n} 个脚本${got.some(t => t.type === 'folder') ? '（含文件夹）' : ''}，导入的先关着`, 'ok');
+    for (const b of bad) toast(b, 'error');
+});
 const importFiles = guarded(() => {
     const input = h('input', { type: 'file', accept: '.json,application/json', multiple: true });
-    input.addEventListener('change', async () => {
-        const files = [...input.files];
-        if (!files.length) return;
-        const why = scriptsBlocked();   // 选文件这段时间里可能开始了生成 / 恢复
-        if (why) { toast(why, 'error'); return; }
-        const cardAtStart = state.card;
-        const got = [], bad = [];
-        for (const f of files) {
-            try {
-                const items = parseScriptFile(JSON.parse(await f.text()), uid);
-                if (items) got.push(...items); else bad.push(`「${f.name}」不是酒馆助手的脚本文件`);
-            } catch (e) { bad.push(`「${f.name}」读不出来：${e.message}`); }
-        }
-        if (state.card !== cardAtStart || scriptsBlocked()) { toast('读文件期间换了卡或开始了别的操作，没有导入', 'error'); return; }
-        if (got.length) {
-            ownTree().push(...got);
-            commit();
-        }
-        const n = got.reduce((k, t) => k + (t.type === 'folder' ? t.scripts.length : 1), 0);
-        if (got.length) toast(`已导入 ${n} 个脚本${got.some(t => t.type === 'folder') ? '（含文件夹）' : ''}，导入的先关着`, 'ok');
-        for (const b of bad) toast(b, 'error');
-    });
+    input.addEventListener('change', () => importScriptFiles([...input.files]));
     input.click();
 });
 

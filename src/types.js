@@ -3397,7 +3397,7 @@ export {};
 //   页面里：FeedbackMessage 多一个可选的 attach = {name, size（字数）}，只在 has_attach === true 时有（老库返回 = 没有这个键，形状不变）。
 //     api.send(token, content, attach?) / api.adminReply(pass, thread, content, attach?) / api.attach(token, id) / api.adminAttach(pass, id)。
 //   已选未发的附件只在内存（feedback-app.js S.attach），不存本机、不进备份；下载 = 点了才取正文、直接存成文件（safeAttachFileName：只留安全字符，只会是 .json / .txt），
-//     正文绝不放进页面、绝不自动导入。附件里像有密钥（looksLikeSecret）时发前问一句，默认取消。
+//     正文绝不放进页面、只在用户点了气泡上的「导入」时才经各类现成的导入入口导入（绝不自动）。附件里像有密钥（looksLikeSecret）时发前问一句，默认取消。【补记 2026-12-17】入口「附件」（访客 / 管理员一样）先问来源：「从文件中上传」（系统选文件）/「从 Juttu 中选择」（attach-pick.js：勾「正则」「脚本」＋ 行：「全局正则」、带正则的预设「预设：名」、角色卡（顺序 = Meetup 的 listCards），「添加附件」要类别和行都勾了才亮）。一项 = 那一项自己的标准导出（正则 = 整组导出的 JSON 数组，脚本 = scriptFileObject 的 JSON 数组）；多项 = 合集 {format:'smalltalk-attach-bundle', version:1, items:[{card, kind:'regex'|'scripts', name, text}]}，名 Juttu附件合集-N项.json，总长超 ATTACH_TEXT_MAX 不添加（feedback.js makeAttachBundle / parseAttachBundle / bundleFiles，项数 ≤ BUNDLE_ITEMS_MAX 200，形状不对当普通文件）。下载合集 = 拆成各项文件打成 .zip。预设只取 extensions.regex_scripts 那一组，预设本体和连接信息不进附件。气泡上「下载」旁有「导入」（attach-import.js）：单个附件弹「导入到：正则（全局）/ 脚本（选一张卡）/ 世界书 / 主题」（猜中的排第一标「（看着像）」，调 importer.js importFiles / theme-pack-ui.js importThemeFile；脚本再弹选卡列表：当前卡 = tab-scripts.js importScriptFiles，别的卡 = archive.js appendCardScripts(cardId, items)，走和 replaceCardContent 给非当前卡写记录同一条路（op + store.set + invalidateArchiveTab），不切卡；导入的脚本先关着，放行指纹只算启用的脚本所以不受影响）；合集不问去处：regex → 全局组，scripts → 共用一次选卡。
 // ═════════════════════════════ 保险箱（vault；2026-12-11 第 ② 阶段：给 key 设密码；src/vault/、src/llm-vault.js、src/vault-state.js、src/vault-migrate.js、src/ui/vault-*.js） ═════════════════════════════
 // 【第 ② 阶段现行契约，和下面第 ① 阶段的记录冲突时以这里为准】设计 docs/vault-plan.md（末尾「第 ② 阶段实现记录」）。
 //

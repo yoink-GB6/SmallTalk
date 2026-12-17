@@ -32,6 +32,7 @@ import { renderAll } from './shell.js';
 import { invalidateArchiveTab } from './tab-archive.js';
 import { askRegexFate, moveAndFlush, undoMove, refreshRegexViews, moveSummary } from './regex-delete.js';
 import { enabledScripts } from '../regex-move.js';
+import { cardScripts } from '../scripts.js';
 import { restoreActive } from './backup.js';   // 循环依赖（backup.js 导入本文件）：只在函数体里调用
 import { cardVarsKey } from '../cardvars.js';
 import { blankCard, uniqueCardName, isPristineBlank, BLANK_CARD_NAME } from '../card-writer.js';
@@ -977,6 +978,29 @@ export const replaceCardContent = async (cardId, parsed, avatar, { quiet = false
             await store.set(cardKey(cardId), rec);
             invalidateArchiveTab();
         }
+        done = true;
+    });
+    return ok && done;
+};
+
+/**
+ * 往【另一张】卡（不是当前卡）的脚本末尾追加几项脚本（Feedback 附件「导入」选了别的卡时用，ui/phone/feedback/attach-import.js）。
+ * 和 replaceCardContent 给非当前卡写记录是同一条路：op（生成中 / 只读 / 停止保存 / 上一个操作没做完时拒绝并提示）→ 读记录 → store.set(cardKey) → invalidateArchiveTab；
+ * 不切卡、不碰内存里的 state.card。第一次改这张卡的脚本时把「跟着 raw」的树整份写进 card.scripts（和脚本页 ownTree 一样）。
+ * items 是 scripts.js parseScriptFile 产出的（新 id、先关着）；信任指纹只看启用的脚本，所以放行过的卡导入后仍是放行状态。
+ * 目标其实是当前卡 = 不处理（返回 false），调用方走脚本页的 importScriptFiles。
+ * @returns {Promise<boolean>} 真的写进去了 = true
+ */
+export const appendCardScripts = async (cardId, items) => {
+    if (!Array.isArray(items) || !items.length || cardId === persist.cardId) return false;
+    let done = false;
+    const ok = await op(async () => {
+        const rec = await store.get(cardKey(cardId));
+        if (!rec?.card) return;   // 这期间被删了
+        if (!Array.isArray(rec.card.scripts)) rec.card.scripts = structuredClone(cardScripts(rec.card));
+        rec.card.scripts.push(...items);
+        await store.set(cardKey(cardId), rec);
+        invalidateArchiveTab();
         done = true;
     });
     return ok && done;

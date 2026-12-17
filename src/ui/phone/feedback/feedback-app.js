@@ -19,26 +19,26 @@
 // 接缝：apps.js 遇到 'feedback' 调 buildFeedbackBody() 要内容区、标题的 onclick 是 feedbackTitleTap。
 //
 // 附件（2026-12-16）：一条消息可以带一个 {name, text}（访客把自己的正则 / 脚本发给站长；站长回复也能带一个发回去）。
-//   入口「附件」(fb-attach)：访客弹框里「选文件」或从自己的库里挑（全局正则、当前卡的正则、当前卡的脚本，转成和各自「导出」一样的 JSON）；
-//   管理员只有选文件。选好后输入框上方一行「附件：名字（N 字）」+ 取消，只在内存里（不存本机、不进备份），发出去 / 切视图就清掉。
+//   入口「附件」(fb-attach)（访客和管理员一样，2026-12-17）：先选「从文件中上传」或「从 Juttu 中选择」；后者见 attach-pick.js
+//   （勾「正则」「脚本」+ 勾「全局正则」/ 带正则的预设 / 角色卡，选多项时装成合集，下载时拆成 zip）。选好后输入框上方一行「附件：名字（N 字）」+ 取消，只在内存里（不存本机、不进备份），发出去 / 切视图就清掉。
 //   没写字只有附件也能发（自动填「[附件] 名字」）。附件里像有密钥时先问一句（默认取消）。
-//   气泡上只显示「附件：名字」+「下载」：点了才去取正文、直接存成文件。【附件正文绝不放进页面、绝不自动导入】；名字也只当纯文字。
-//   从库里挑要读应用的数据：和 chat-ui.js / me-model.js 一样直接 import ui/state.js 的 state（只在函数体里读），
-//   加上纯数据模块 scripts.js / regex-edit.js / card-export.js 里和「导出」按钮同一套的序列化函数。
+//   气泡上只显示「附件：名字」+「下载」+「导入」：点了才去取正文；下载 = 直接存成文件，导入 = 交给 attach-import.js 经各类现成的导入入口导入。
+//   【附件正文绝不放进页面、只在用户点了「导入」时才导入】；名字也只当纯文字。
+//   从 Juttu 里挑要读应用的数据：全在 attach-pick.js（直接读 ui/state.js 的 state 和存储，只读）。
 import { h, toast, download } from '../../dom.js';
 import { setPtr, bindPullRefresh } from '../pull-refresh.js';
 import { onAppHome, onAppBack, onPhoneShown, onAppLayers, phoneNavChanged, setAppBadge, isPhoneOpen, phoneView } from '../phone.js';
 import { clockText, dayKey, dayLabel, listTime } from '../chat/chat-ui.js';
-import { openDialog, askConfirm } from '../../dialog.js';
+import { openDialog, askConfirm, askChoice } from '../../dialog.js';
 import {
     feedbackApi, refuseContent, timeline, shortCode, visitorUnread, visitorLatest, adminUnread, adminLatest, PASS_MIN,
     refuseAttach, attachOnlyContent, isAttachOnlyText, looksLikeSecret, safeAttachFileName, errorText, ATTACH_TEXT_MAX,
+    parseAttachBundle, bundleFiles,
 } from '../../../feedback.js';
 import { loadToken, ensureToken, loadAdmin, saveAdmin, clearAdmin, loadSeen, saveSeen } from './feedback-store.js';
-import { state } from '../../state.js';   // 循环依赖：只在函数体里读（「从库里选附件」用）
-import { cardScripts, scriptFileObject } from '../../../scripts.js';
-import { serializeRegexScript, regexFileName } from '../../../regex-edit.js';
-import { safeFileName } from '../../../card-export.js';
+import { importAttach } from './attach-import.js';   // 附件上的「导入」
+import { openJuttuPicker } from './attach-pick.js';   // 「从 Juttu 中选择」页（读应用的数据都在那个文件里）
+import { buildZip } from '../../../zip.js';
 
 const BOOT_DELAY_MS = 1500;   // 启动后等一会儿再拉（亮红点用），不和页面启动抢网络
 const TAPS = 5, TAP_WINDOW_MS = 3000;
@@ -387,19 +387,44 @@ const nChars = s => Array.from(s).length;
 function attachLine(name, msg) {
     return h('div', { class: 'fb-attach-line', 'data-fk': 'fb-attach-line' },
         h('span', { class: 'fb-attach-name' }, `附件：${name}`),
-        msg ? h('button', { type: 'button', class: 'btn fb-attach-get', 'data-fk': 'fb-attach-get', onclick: e => getAttach(msg, e.currentTarget) }, '下载') : null);
+        msg ? h('button', { type: 'button', class: 'btn fb-attach-get', 'data-fk': 'fb-attach-get', onclick: e => getAttach(msg, e.currentTarget) }, '下载') : null,
+        msg ? h('button', { type: 'button', class: 'btn fb-attach-import', 'data-fk': 'fb-attach-import', onclick: e => importFromAttach(msg, e.currentTarget) }, '导入') : null);
 }
 
-/** 点「下载」：这时才去取正文，取到直接存成文件（文件名清洗过、只会是 .json / .txt）。正文不进页面、不导入 */
-async function getAttach(m, btn) {
-    if (btn.disabled) return;
+/** 取附件正文（下载和导入共用）：成功返回 r（r.attach = {name, text}），失败 / 视图已换 / 口令失效返回 null（已提示）。正文不进页面 */
+async function fetchAttachBody(m, btn, failText) {
+    if (btn.disabled) return null;
     btn.disabled = true;
     const gen = S.gen, admin = isAdmin();
     const r = admin ? await S.api.adminAttach(loadAdmin(), m.id) : await S.api.attach(ensureToken(), m.id);
     btn.disabled = false;
-    if (gen !== S.gen) return;
-    if (admin && r.code === 'denied') { deniedLogout(); return; }
-    if (!r.ok) { toast(`没下载成：${r.error}`, 'error'); return; }
+    if (gen !== S.gen) return null;
+    if (admin && r.code === 'denied') { deniedLogout(); return null; }
+    if (!r.ok) { toast(`${failText}：${r.error}`, 'error'); return null; }
+    return r;
+}
+
+/** 点「导入」：取回正文，交给 attach-import.js（弹选择 / 合集逐项）经各类现成的导入入口导入。只有点了才导 */
+async function importFromAttach(m, btn) {
+    const r = await fetchAttachBody(m, btn, '没取到附件');
+    if (!r) return;
+    await importAttach({ name: r.attach.name || m.attach?.name || 'attachment.json', text: r.attach.text });
+}
+
+/** 点「下载」：这时才去取正文，取到直接存成文件（文件名清洗过、只会是 .json / .txt）。正文不进页面、不导入 */
+async function getAttach(m, btn) {
+    const r = await fetchAttachBody(m, btn, '没下载成');
+    if (!r) return;
+    // 合集（「从 Juttu 中选择」选了多项）：每项存成各自的文件、打成一个 zip；不是合集（或形状不对 / 项数超限）= 照旧存成单个文件。
+    // 解析只是 JSON.parse + 形状检查，正文不放进页面、不导入
+    const items = parseAttachBundle(r.attach.text);
+    if (items) {
+        try {
+            const zip = await buildZip(bundleFiles(items).map(f => ({ name: f.name, data: new TextEncoder().encode(f.text) })));
+            download(safeAttachFileName(r.attach.name || m.attach?.name).replace(/\.(json|txt)$/i, '') + '.zip', zip);
+            return;
+        } catch (e) { console.error(e); }   // 打包失败就退回存成单个文件
+    }
     download(safeAttachFileName(r.attach.name || m.attach?.name), new Blob([r.attach.text], { type: 'text/plain;charset=utf-8' }));
 }
 
@@ -424,47 +449,18 @@ async function onFilePicked() {
     takeAttach(f.name, text);
 }
 
-/** 从自己的库里能挑的：全局正则、当前卡的正则、当前卡的脚本（脚本 / 文件夹）。每项的 make() 产出和对应「导出」按钮同样的文件名和 JSON */
-function libraryGroups() {
-    const regexItems = list => (Array.isArray(list) ? list : []).filter(s => s && typeof s === 'object').map(s => ({
-        label: s.scriptName || '未命名', make: () => ({ name: regexFileName(s), text: serializeRegexScript(s) }),
-    }));
-    const card = state.card;
-    const cardName = card?.name ? `「${card.name}」` : '';
-    return [
-        { title: '全局正则', kind: 'global-regex', items: regexItems(state.globalRegex) },
-        { title: `当前卡${cardName}的正则`, kind: 'card-regex', items: card ? regexItems(card.regexScripts) : [] },
-        { title: `当前卡${cardName}的脚本`, kind: 'card-script', items: card ? cardScripts(card).filter(t => t && typeof t === 'object').map(t => ({
-            label: `${t.type === 'folder' ? '文件夹：' : ''}${t.name || '未命名'}`,
-            make: () => ({ name: safeFileName(`酒馆助手脚本-${t.name || '未命名'}`, 'json'), text: JSON.stringify(scriptFileObject(t), null, 2) }),
-        })) : [] },
-    ];
-}
-
-/** 点「附件」：管理员直接选文件；访客弹框（选文件 + 从库里挑） */
-function openAttach() {
-    if (isAdmin()) { el.file.click(); return; }
-    const shell = openDialog('fb-attach-dlg', '附件');
-    const pickFile = h('button', { type: 'button', class: 'btn primary', 'data-fk': 'fb-attach-choose', onclick: () => { shell.close(null); el.file.click(); } }, '选文件（.json / .txt）');
-    const groups = libraryGroups().map(g => h('div', { class: 'fb-attach-group', 'data-kind': g.kind },
-        h('div', { class: 'fb-attach-gtitle dim' }, g.title),
-        g.items.length
-            ? h('div', { class: 'fb-attach-list' }, g.items.map((it, i) => h('button', {
-                type: 'button', class: 'btn fb-attach-pick', 'data-fk': 'fb-attach-pick', 'data-kind': g.kind, 'data-i': String(i),
-                onclick: () => {
-                    let made;
-                    try { made = it.make(); } catch { toast('这一条导不出来', 'error'); return; }
-                    if (takeAttach(made.name, made.text)) shell.close(true);
-                },
-            }, it.label)))
-            : h('div', { class: 'dim fb-attach-none' }, '没有')));
-    shell.panel.append(
-        h('div', { class: 'bk-body imp-body fb-attach-body' },
-            h('p', { class: 'dim' }, '可以把自己的正则或脚本发给站长。只发文字内容，对方点「下载」才拿到。'),
-            pickFile, ...groups),
-        h('div', { class: 'bk-foot' }, h('button', { type: 'button', 'data-fk': 'fb-attach-cancel', onclick: () => shell.close(null) }, '取消')));
-    document.body.append(shell.overlay);
-    pickFile.focus();
+/** 点「附件」（访客和管理员一样）：先问来源——「从文件中上传」= 系统选文件；「从 Juttu 中选择」= attach-pick.js 的选择页 */
+async function openAttach() {
+    const src = await askChoice({
+        fk: 'fb-attach-src', title: '附件',
+        buttons: [
+            { text: '取消', value: null, fk: 'fb-attach-src-cancel' },
+            { text: '从文件中上传', value: 'file', fk: 'fb-attach-src-file' },
+            { text: '从 Juttu 中选择', value: 'juttu', fk: 'fb-attach-src-juttu', primary: true },
+        ],
+    });
+    if (src === 'file') el.file.click();
+    else if (src === 'juttu') openJuttuPicker(takeAttach);
 }
 
 /** 输入框上方那一行「附件：名字（N 字）」+ 取消 */

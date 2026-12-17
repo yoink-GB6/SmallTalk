@@ -177,6 +177,58 @@ const SECRET_RES = [
 ];
 export const looksLikeSecret = text => typeof text === 'string' && SECRET_RES.some(re => re.test(text));
 
+// ───────────────────────────── 附件合集（2026-12-17）─────────────────────────────
+// 服务端一条消息只收一个文本附件，所以「从 Juttu 中选择」选了多项时，把各项的标准导出内容装进一个 JSON 文本（合集）当作那一个附件。
+// 形状：{format:'smalltalk-attach-bundle', version:1, items:[{card, kind:'regex'|'scripts', name, text}]}；text 是该项导出文件的原文（字符串）。
+export const BUNDLE_FORMAT = 'smalltalk-attach-bundle';
+export const BUNDLE_ITEMS_MAX = 200;        // 认合集时最多收这么多项（再多当普通文件，不卡页面）
+const BUNDLE_KINDS = new Set(['regex', 'scripts']);
+
+/**
+ * 把选中的各项装成一个附件 {name, text}：只有一项 = 那一项自己（名字、内容原样）；多项 = 合集（名字「Juttu附件合集-N项.json」）。
+ * 没有项 → {ok:false, code:'empty'}；合集超过 ATTACH_TEXT_MAX → {ok:false, code:'attach_too_big', over: 超出的字数}。
+ * @param {{card: string, kind: 'regex'|'scripts', name: string, text: string}[]} items
+ */
+export function makeAttachBundle(items) {
+    const list = (Array.isArray(items) ? items : []).filter(it => it && typeof it.text === 'string' && it.text);
+    if (!list.length) return { ok: false, code: 'empty' };
+    if (list.length === 1) return { ok: true, attach: { name: String(list[0].name ?? ''), text: list[0].text } };
+    const text = JSON.stringify({ format: BUNDLE_FORMAT, version: 1, items: list.map(it => ({ card: String(it.card ?? ''), kind: it.kind, name: String(it.name ?? ''), text: it.text })) }, null, 2);
+    const n = cps(text).length;
+    if (n > ATTACH_TEXT_MAX) return { ok: false, code: 'attach_too_big', over: n - ATTACH_TEXT_MAX };
+    return { ok: true, attach: { name: `Juttu附件合集-${list.length}项.json`, text } };
+}
+
+/** 认合集：能解析、format 对、items 形状对（每项 kind 合法、name / text 是字符串、text 非空）且不超过 BUNDLE_ITEMS_MAX 项 → 返回 items；否则 null（当普通文件存） */
+export function parseAttachBundle(text) {
+    if (typeof text !== 'string' || text.length > ATTACH_TEXT_MAX * 4 || !text.includes(BUNDLE_FORMAT)) return null;
+    let o;
+    try { o = JSON.parse(text); } catch { return null; }
+    if (!o || typeof o !== 'object' || o.format !== BUNDLE_FORMAT || !Array.isArray(o.items)) return null;
+    if (!o.items.length || o.items.length > BUNDLE_ITEMS_MAX) return null;
+    const out = [];
+    for (const it of o.items) {
+        if (!it || typeof it !== 'object' || !BUNDLE_KINDS.has(it.kind) || typeof it.name !== 'string' || typeof it.text !== 'string' || !it.text) return null;
+        out.push({ card: typeof it.card === 'string' ? it.card : '', kind: it.kind, name: it.name, text: it.text });
+    }
+    return out;
+}
+
+/** 合集 → zip 里的文件：[{name, text}]。文件名过 safeAttachFileName（只会是安全字符的 .json / .txt）；同名加 (2)、(3) */
+export function bundleFiles(items) {
+    const used = new Set(), out = [];
+    for (const it of items) {
+        const base = safeAttachFileName(it.name);
+        const m = /^(.*)(\.(?:json|txt))$/.exec(base);
+        const stem = m ? m[1] : base, ext = m ? m[2] : '';
+        let name = base, n = 1;
+        while (used.has(name.toLowerCase())) name = `${stem}(${++n})${ext}`;
+        used.add(name.toLowerCase());
+        out.push({ name, text: it.text });
+    }
+    return out;
+}
+
 /**
  * 访客的时间线：消息和公告按时间合在一起（公告是所有人都看得到的卡片）。
  * @returns {{kind: 'msg'|'post', at: number, item: object}[]}
