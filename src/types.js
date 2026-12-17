@@ -179,12 +179,20 @@ export {};
  * @property {string} id      卡 id
  * @property {string[]} fp    打开开关那一刻启用脚本的代码指纹（每个 content 的 SHA-256 十六进制，去重排序；script-trust.js scriptFingerprint）
  *
- * 生效条件：有这条记录，且现在每个启用脚本的哈希都在 fp 里（trustCovers）。不满足 → script-host 删掉记录、提示一次，脚本回到沙箱。
+ * 【2026-12-17 起脚本只有两档（用户定的）】不跑（默认，没有有效记录）/ 放行后在主页面里跑（直通模式）。不再有「默认在沙箱里跑」：
+ *   盖在聊天区上的沙箱悬浮 iframe 不再创建（script-host.js wanted() 没放行返回 'untrusted'，什么都不建；scriptsRunState() / scriptStatus 给「脚本」区显示「未运行」）。
+ *   沙箱那套代码（悬浮区裁剪、postMessage 通道、沙箱 localStorage 替身）暂时留着没有调用方，等用户真机确认后删。
+ *   不受影响：消息里的前端卡（render.js 每楼一个 sandbox iframe）、宿主自己算的 MVU 第一遍、提示词模板、正则；requestMvu / 世界书事件在没跑脚本时立刻给 null，不空等。
+ * 生效条件：有这条记录，且现在每个启用脚本的哈希都在 fp 里（trustCovers）。不满足时（2026-12-17 起，用户定：开和关只能是用户手动）：
+ *   - 内存里还是放行确认过的那个卡对象（script-host.js trustSeen；「脚本」区的启用 / 停用、编辑、新建、删除、排序、导入脚本文件、批量、改按钮都是原地改它）
+ *     或者是说明书卡（isGuideCard，升版换了对象）→ 按现在启用的脚本重记 fp，照旧放行；
+ *   - 否则（卡内容被从外面整个换掉：导入同名卡「更新那张卡」、恢复备份 / 镜像、酒馆 zip 覆盖——这些都换成新的卡对象）→ 删掉记录、提示一次
+ *     「这张卡被导入 / 恢复换成了不同的脚本，已关闭…」，这张卡的脚本停止运行。只有这一种自动关。
  * 用户自己在「脚本」区保存代码时，如果保存前信任有效，保存后按新代码重记（tab-scripts.js saveDraft）——是用户自己写的，不算「没看过的新代码」。
  * 删卡时删记录（archive.js deleteCard → forgetTrust）。
  * 打开只有两条路，都要用户在确认框（trust-confirm.js askTrust）里点「打开」：「脚本」区的勾选框（界面叫「应用全局美化」），
- * 和 2026-12-10 起的「导入单张卡后主动问」（importer.js importFiles → tab-scripts.js offerTrustAfterImport；脚本像要改页面才问，
- * script-trust.js scriptsWantPage；不用 = 什么都不记）。两条路共用 tab-scripts.js askAndTrust，确认后再核对当前卡和 scriptsBlocked()。
+ * 和 2026-12-10 起的「导入单张卡后主动问」（importer.js importFiles → tab-scripts.js offerTrustAfterImport；2026-12-17 起有启用的脚本就问，
+ * 框里多一句「这张卡带脚本，不应用就不会运行」（trust-why）；以前只在 script-trust.js scriptsWantPage 猜它要改页面时问；不用 = 什么都不记）。两条路共用 tab-scripts.js askAndTrust，确认后再核对当前卡和 scriptsBlocked()。
  * 例外（2026-12-12）：「保险箱模式」（trust-confirm.js inSealedVaultMode：vaultInfo.mode === 'vault' 且本机没有明文 key 并存，解锁或跳过都算）下
  * key 主页面读不到，勾选框直接应用、不弹框（只认用户真的点：click 事件 isTrusted；页面代码点出来的照常弹框，2026-12-17）；导入后主动问的框保留但没有「能读到 API key」那句（trust-warn）。其余情况原样。
  *

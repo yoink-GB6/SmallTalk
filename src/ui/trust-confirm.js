@@ -69,10 +69,12 @@ export async function askTrust(o = {}) {
         ? h('p', { class: 'trust-vault-hint', 'data-fk': 'trust-vault-hint' }, '给 key 设个密码后，这张卡的脚本就读不到 key 了。',
             h('button', { type: 'button', class: 'linkbtn', 'data-fk': 'trust-goto-vault', onclick: () => { goVault = true; cancel(); } }, '去设置'))
         : null;
+    // 导入后主动问（2026-12-17 起有启用的脚本就问）：多一句为什么问——没放行的卡脚本不运行
+    const why = o.fromImport ? h('p', { class: 'imp-question', 'data-fk': 'trust-why' }, '这张卡带脚本，不应用就不会运行。') : null;
     // 外壳：ui/dialog.js
     const r = await askChoice({
         fk: 'trust-dialog', title: '是否应用全局美化？', cancelValue: false,
-        body: o.noKeyWarn ? [] : [h('p', { class: 'imp-question trust-warn', 'data-fk': 'trust-warn' }, '应用后，这张卡的脚本能读到你的 API key。'), hint],
+        body: [why, ...(o.noKeyWarn ? [] : [h('p', { class: 'imp-question trust-warn', 'data-fk': 'trust-warn' }, '应用后，这张卡的脚本能读到你的 API key。'), hint])].filter(Boolean),
         buttons: [
             { text: '不用', value: null, fk: 'trust-cancel' },
             { text: '应用', value: true, fk: 'trust-ok', danger: true }],

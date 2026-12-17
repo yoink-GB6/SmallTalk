@@ -30,7 +30,6 @@ import { cardScripts, newScript, parseScriptFile, scriptFileObject, flattenScrip
 import { safeFileName } from '../card-export.js';
 import { restartScripts, reconcileScripts, scriptStatus, scriptsRunState, floatHidden, setFloatHidden, trustedNow, setTrusted, retrust } from './script-host.js';   // 循环依赖：只在函数体里调用
 import { askTrust, inSealedVaultMode, canOfferVaultHint } from './trust-confirm.js';
-import { scriptsWantPage } from '../script-trust.js';
 import { logLineText, renderMiscLog } from './tab-misc.js';   // 同上
 
 /** 每张卡（state.card 对象）一份的界面状态：展开的 id、草稿。换卡 / 重新读档换了对象，自然清掉 */
@@ -496,11 +495,11 @@ const TEST_NO_TRUST_ASK_COOKIE = 'smalltalk_test_no_trust_ask=1';
 const testNoTrustAsk = () => { try { return document.cookie.split(/;\s*/).includes(TEST_NO_TRUST_ASK_COOKIE); } catch { return false; } };
 
 /**
- * 导入单张卡之后（importer.js importFiles 在导入做完、页面画好之后调，不 await）：脚本看起来想改整个页面
- *（script-trust.js scriptsWantPage，只是猜）就直接弹「应用全局美化」的确认框，省得用户自己翻到脚本区去勾。
+ * 导入单张卡之后（importer.js importFiles 在导入做完、页面画好之后调，不 await）：卡里有启用的脚本就直接弹「应用全局美化」的确认框
+ *（2026-12-17 起没放行的脚本不跑；以前只在 script-trust.js scriptsWantPage 猜它要改页面时才问），省得用户自己翻到脚本区去勾。
  * 只问这一次：点「不用」不记「问过了」，以后也不会再自动问（只有导入时才问）；想开就去脚本区勾。
  * 不问：当前卡已经不是导入的那张（导入后又切走了）、只读 / 停止保存 / 恢复中 / 切换中 / 生成中（scriptsBlocked）、已经是信任状态、
- *   没有启用的脚本或看着不像要改页面、测试开关在、别的确认框（勾选框那个）正开着。
+ *   没有启用的脚本、测试开关在、别的确认框（勾选框那个）正开着。
  * 调用方自己管「只在单个文件、经界面导入时」：一次导入多个文件、酒馆 zip、整体备份 / 镜像恢复、说明书卡都不走这里。
  * @param {{card: Object, cardId: string}} target  导入完那一刻的 state.card 和 persist.cardId
  */
@@ -510,7 +509,8 @@ export function offerTrustAfterImport(target) {
         if (testNoTrustAsk()) return;
         if (!target?.card || state.card !== target.card || persist.cardId !== target.cardId) return;
         if (scriptsBlocked() || trustedNow()) return;
-        if (!scriptsWantPage(enabledScriptsOf(cardScripts(state.card)))) return;
+        // 2026-12-17 起：有启用的脚本就问（没放行的卡脚本不跑；不问的话用户不知道卡为什么不工作）。以前只在 scriptsWantPage 猜它要改页面时问
+        if (!enabledScriptsOf(cardScripts(state.card)).length) return;
         askAndTrust(true).catch(e => console.error(e));
     }, 0);
 }
@@ -529,11 +529,14 @@ function trustRow(locked) {
             e.target.checked = on;   // 先恢复成原样：确认之后由重画画出真正的状态
             const why = scriptsBlocked();
             if (why) { toast(why, 'error'); return; }
-            if (!want) { setTrusted(false); toast('已关闭「应用全局美化」，脚本回到沙箱里运行', 'ok'); renderScriptsTab(true); return; }
+            if (!want) { setTrusted(false); toast('已关闭「应用全局美化」，这张卡的脚本不再运行', 'ok'); renderScriptsTab(true); return; }
             await askAndTrust(false, byUser);
         } });
+    // 2026-12-17 起（用户定的）：不勾 = 这张卡的脚本不运行；勾上 = 在页面里运行（和酒馆里一样）。名字仍叫「应用全局美化」
+    const idle = !on && enabledScriptsOf(cardScripts(state.card)).length > 0;
     return h('div', { class: 'scr-trust', 'data-fk': 'scr-trust-row' },
-        h('label', { class: 'inline', title: '不勾脚本也会运行，只是关在沙箱里、改不了页面本身；勾上后这张卡的脚本能直接改整个页面（和酒馆里一样）。只记在这台设备上' }, box, '应用全局美化'));   // 能读到什么写在确认框里（trust-confirm.js），页面上不再常驻红字（用户 2026-12-10 定）
+        h('label', { class: 'inline', title: '勾上后这张卡的脚本才会运行（直接在页面里运行，和酒馆里一样）；不勾就不运行。只记在这台设备上' }, box, '应用全局美化'),   // 能读到什么写在确认框里（trust-confirm.js），页面上不再常驻红字（用户 2026-12-10 定）
+        idle ? h('span', { class: 'dim', 'data-fk': 'scr-untrusted-note' }, '未运行：勾上后这张卡的脚本才会运行') : null);
 }
 
 /** @param {boolean} [force]  true = 不管签名，一定重建（本页自己的操作之后） */
@@ -559,10 +562,7 @@ export function renderScriptsTab(force = false) {
         h('div', { class: 'row scr-bar', 'data-fk': 'scr-bar' }),
         persist.readOnly ? h('div', { class: 'dim scr-note', 'data-fk': 'scr-readonly' }, '只读标签页不运行脚本') : null,
         tree.length ? trustRow(locked) : null,   // 顺序（用户 2026-12-10 定）：小标题 → 一排按钮 → 「应用全局美化」
-        // 「隐藏悬浮界面」（第 5 期）：脚本照常运行，只是它画在聊天区上的东西不显示（防止挡住聊天又关不掉）。这台设备上按卡记，不进存储
-        tree.length ? h('label', { class: 'inline scr-float', title: trustedNow() ? '「应用全局美化」开着时脚本直接画在页面上，没有悬浮界面，这个开关不起作用' : '脚本照常运行，只是它画在聊天区上的界面不显示、不挡点击（只记在这台设备上）' },
-            h('input', { type: 'checkbox', 'data-fk': 'scr-float-hide', checked: floatHidden(), disabled: trustedNow(),
-                onchange: e => { setFloatHidden(e.target.checked); lastSig = viewSig(); } }), '隐藏悬浮界面') : null,
+        // 「隐藏悬浮界面」（第 5 期，沙箱悬浮区专用）：2026-12-17 起脚本不再在沙箱里跑、没有悬浮界面，这一行不画了（floatHidden / setFloatHidden 留着，第二步随沙箱代码一起删）
         tree.length
             ? h('div', { class: 'plist scr-list', 'data-fk': 'scr-list' }, tree.map(t => (t.type === 'folder' ? folderBox(t, locked) : scriptBox(t, locked))))
             : h('div', { class: 'empty', 'data-fk': 'scr-empty' }, '这张卡没有脚本。'),
@@ -577,6 +577,7 @@ export function renderScriptsTab(force = false) {
 const STATUS_TEXT = {
     running: '运行中', loading: '正在加载', error: '出错了', off: '没在运行（没启用，或所在的文件夹关着）',
     readonly: '这个标签页是只读的，不运行脚本', restoring: '正在恢复备份，脚本暂停', stopped: '已停止保存，不运行脚本',
+    untrusted: '未运行：勾上「应用全局美化」后这张卡的脚本才会运行',
 };
 
 /** 框头上的运行状态小点（颜色用 class 区分；文字在 title 里）。内容由 paintScriptStatus 填 */

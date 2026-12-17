@@ -39,7 +39,8 @@
 // ── 直通模式（「允许直接操作页面」，2026-11-24；契约 types.js ScriptTrust）──
 //   起因：有的卡的美化脚本直接拿 window.parent.document、往 <head> 塞 CSS、往 #leftSendForm 挂按钮——沙箱里做不到。用户知情后选了
 //   按卡放行（酒馆里本来就这样），接受这种模式下脚本能读到页面上的一切、包括 key。
-//   只对「有信任记录且指纹覆盖现在启用的脚本」的那张卡生效（wanted()）；没开的卡走上面的沙箱，一个字都不变（SCRIPT_SANDBOX、两道校验、白名单）。
+//   只对「有信任记录且指纹覆盖现在启用的脚本」的那张卡生效（wanted()）。
+//   【2026-12-17 起没开的卡脚本不跑】（用户定的：只有「不跑」和「放行后在主页面跑」两档），上面讲的沙箱 / 悬浮区那套暂时没有调用方，等用户真机确认后删。
 //   - iframe：同源、【不设 sandbox】、隐藏（1×1、透明、不拦点击；不用 display:none——那样 rAF 会停），挂在 <body> 下。
 //   - 传输：不走 postMessage。iframe 元素上挂一个桥 __smalltalkBridge（桩用 frameElement 拿到）：
 //       桩 → 宿主 receive(msg)：先结构化克隆（和 postMessage 一样：参数里有函数 / DOM 节点就同步抛错，脚本那边的 rpc 会接住），
@@ -85,6 +86,7 @@ import { callHost, frameHost, readScope, queueFrameVars, flushFrameVars } from '
 import { mvuCardWanted } from './mvu-sync.js';                    // 同上
 import { worldbookNamesNow, noteForceActivate } from './worldbook-host.js';   // 同上
 import { mvuScriptKind, remoteImports, isMvuUrl } from '../mvu-detect.js';
+import { isGuideCard } from '../guide-card.js';
 import { restoreActive } from './backup.js';                        // 同上
 import { paintScriptStatus, ownScriptTree, renderScriptsTab } from './tab-scripts.js';   // 同上
 import { renderScriptButtons } from './script-buttons.js';          // 同上
@@ -94,7 +96,7 @@ const UNSAFE_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** 当前沙箱；null = 没有 */
 let rec = null;
-/** 为什么没在跑（给「脚本」页看）：'running' | 'nocard' | 'none' | 'readonly' | 'stopped' | 'restoring' */
+/** 为什么没在跑（给「脚本」页看）：'running' | 'nocard' | 'none' | 'untrusted'（没放行，2026-12-17 起默认）| 'readonly' | 'stopped' | 'restoring' | 'locked' */
 let runState = 'nocard';
 let flushQueued = false;
 let retryTimer = null;
@@ -145,7 +147,8 @@ function entryCovers(entry) {
 export function trustedNow(cardId = persist.cardId) {
     if (!cardId) return false;
     if (cardId !== persist.cardId || !state.card) return !!trustEntry(cardId);
-    return entryCovers(trustEntry(cardId));
+    const entry = trustEntry(cardId);
+    return entryCovers(entry) || (!!entry && carriesTrust());   // 用户刚在脚本区改过、还没 reconcile（下一次 wanted() 会重记指纹）：仍算开着
 }
 
 /**
@@ -175,7 +178,11 @@ export function retrust(trustedBefore) {
     writeTrust(withTrust(readTrust(), persist.cardId, { fp: enabledFp() }));
 }
 
-/** 现在该不该跑；该跑返回 {list, trusted}（要装的脚本、是不是直通模式），不该返回原因 */
+/**
+ * 现在该不该跑；该跑返回 {list, trusted: true}（要装的脚本），不该返回原因。
+ * 2026-12-17 起（用户定的）：脚本只有两档——不跑（默认）、用户手动放行后在主页面里跑（直通模式）。没有有效放行记录 → 'untrusted'，什么都不建；
+ * 不再有「默认在沙箱里跑」那一档（那层盖在聊天区上的悬浮 iframe 不再创建：整页特效在它里面要么挡住聊天页的点击、要么画不出来，两头不讨好）。
+ */
 function wanted() {
     // 保险箱的闸门（src/vault-state.js，2026-12-11 第 ② 阶段）：锁屏上解锁 / 跳过、保险箱封存之前，卡的脚本一个都不跑——
     // 沙箱和直通模式（跑在主页面里，能改我们的函数、能拿到端口）都在这之后才建。闸门打开后 app.js 的 renderAll 末尾会再 reconcile 一次
@@ -185,22 +192,46 @@ function wanted() {
     if (persist.stopped) return 'stopped';
     if (persist.paused || restoreActive()) return 'restoring';
     const list = enabledNow();
-    if (!list.length) return 'none';
     const entry = trustEntry(persist.cardId);
     let trusted = false;
     if (entry) {
         trusted = entryCovers(entry);
+        if (!trusted && carriesTrust()) {
+            // 用户自己在「脚本」区改的（启用 / 停用、编辑、新建、删除、排序、导入脚本文件、批量……，都是原地改 state.card.scripts），
+            // 或说明书卡升版：按新的脚本集合重记指纹，不关（2026-12-17 用户定：开和关只能是用户手动）
+            writeTrust(withTrust(readTrust(), persist.cardId, { fp: enabledFp() }));
+            trusted = true;
+        }
+        if (trusted) trustSeen = state.card;
         if (!trusted) {
-            // 卡被「更新」、代码被换掉、又启用了一个当时没在跑的脚本：都是没看过的新代码，信任作废（只说一次：记录删了，下次就不会再进来）
+            // 只剩这一种自动关：卡的内容被从外面整个换掉（导入同名卡「更新那张卡」、恢复备份 / 镜像、酒馆 zip 导入覆盖），换进来的脚本和放行时不一样——
+            // 没看过的新代码，信任作废（只说一次：记录删了，下次就不会再进来）
             writeTrust(withTrust(readTrust(), persist.cardId, null));
-            const text = '这张卡的脚本变了，已关闭「应用全局美化」，脚本回到沙箱里运行（要用的话请检查过后重新打开）';
+            const text = '这张卡被导入 / 恢复换成了不同的脚本，已关闭「应用全局美化」，这张卡的脚本不再运行（检查过后可重新打开）';
             try { toast(text, 'error'); } catch { /* ignore */ }
             try { frameHost.log({ scriptId: null, scriptName: '脚本沙箱', cardId: persist.cardId, level: 'warn', text }); } catch { /* ignore */ }
             // 「脚本」区的开关跟着变成关的：它只在右侧面板重画时才重画，而这一轮面板是在删记录之前画的（renderAll 先画面板、最后才 reconcile）
             queueMicrotask(() => { try { renderScriptsTab(); } catch { /* 页签没开 */ } });
         }
     }
-    return { list, trusted };
+    if (!list.length) return 'none';
+    if (!trusted) return 'untrusted';
+    return { list, trusted: true };
+}
+
+/**
+ * 放行状态下脚本集合变了，算不算「用户自己的操作」（重记指纹、不关）——2026-12-17 起：
+ *   - 内存里还是放行确认过的那个卡对象（trustSeen）：「脚本」区所有改动都是原地改这个对象的 scripts（tab-scripts.js ownTree），
+ *     脚本经接口改自己的按钮也是（setScriptButtons）。从外面整个换内容的入口（archive.js 导入「更新那张卡」、恢复备份 / 镜像、酒馆 zip）
+ *     都会换成新的卡对象（state.card = 新记录的卡），所以对不上 → 照旧自动关。不在各个入口挨个加调用，是怕以后加新入口时漏掉（漏了 = 静默跑没看过的代码）；
+ *     反过来新加的「用户在界面上原地改脚本」入口不用管，原地改就对得上。
+ *   - 说明书卡（卡里带 smalltalk_guide 标识，archive.js replaceCardContent 升版时换成了新对象）：自带的卡升版也重记。
+ *     已知：导入一张带同样标识的卡「更新」到已放行的说明书卡上也会被当成升版（标识认不出真假，和 guide-card.js 认卡同一个口径）。
+ */
+let trustSeen = null;
+function carriesTrust() {
+    if (state.card && state.card === trustSeen) return true;
+    try { return isGuideCard(state.card); } catch { return false; }
 }
 
 const signature = (list, trusted) => JSON.stringify([trusted === true, list.map(s => [s.id, s.name, s.content])]);
@@ -328,7 +359,11 @@ const pageScheme = () => (getComputedStyle(document.documentElement).colorScheme
 /** 本站 vendor 里某个库的绝对地址（直通模式：jQuery 给桩 fetch，Font Awesome 挂到主页面） */
 const libUrl = name => new URL(FRAME_LIBS.find(l => l.name === name).path, document.baseURI).href;
 
-/** 建一个新沙箱装 list 里的脚本（先拆旧的）。trusted：直通模式（见文件头） */
+/**
+ * 建一个新沙箱装 list 里的脚本（先拆旧的）。trusted：直通模式（见文件头）。
+ * 2026-12-17 起脚本只在放行后跑（wanted() 只返回 trusted: true），下面非 trusted 的分支（sandbox 属性、悬浮区的裁剪 / 布局、postMessage 收消息、
+ * 沙箱的 localStorage 替身等）暂时没有调用方，等用户真机确认后整块删。
+ */
 function build(list, trusted = false) {
     if (!gateOpen()) return;   // 兜底：调用方都先过 wanted()，这里再挡一次（保险箱封存之前不建任何跑卡代码的 iframe）
     teardown();
@@ -902,7 +937,7 @@ export function requestMvu(payload, timeoutMs = 15000, { any = false } = {}) {
         if (r && r.cardId === persist.cardId && r.cardObj === state.card) {
             if (!r.mvu && !any) return resolve(null);
             if (r.booted) return sendMvu(r, payload, resolve, deadline);
-        } else if (!enabledNow().length) return resolve(null);   // 这张卡没有启用的脚本，不会有沙箱
+        } else if (!enabledNow().length || !trustedNow()) return resolve(null);   // 这张卡没有启用的脚本 / 没放行（2026-12-17 起不跑）：不会有沙箱，别排队空等
         const w = { cardId: persist.cardId, payload, resolve, deadline, timer: 0, any };
         w.timer = setTimeout(() => { const at = mvuWaiting.indexOf(w); if (at >= 0) mvuWaiting.splice(at, 1); resolve(null); }, timeoutMs);
         mvuWaiting.push(w);
@@ -1012,7 +1047,7 @@ async function handleCall(r, d) {
 
 // ───────────────────────────── 给「脚本」页的 ─────────────────────────────
 
-/** 现在整体的运行状态：'running' | 'nocard' | 'none'（没有启用的脚本）| 'readonly' | 'stopped' | 'restoring' */
+/** 现在整体的运行状态：'running' | 'nocard' | 'none'（没有启用的脚本）| 'untrusted'（没放行，不跑）| 'readonly' | 'stopped' | 'restoring' | 'locked' */
 export const scriptsRunState = () => runState;
 
 /**
@@ -1021,6 +1056,7 @@ export const scriptsRunState = () => runState;
  */
 export function scriptStatus(id) {
     if (runState === 'readonly' || runState === 'stopped' || runState === 'restoring') return { status: runState, text: '' };
+    if (runState === 'untrusted') return { status: enabledNow().some(s => s.id === id) ? 'untrusted' : 'off', text: '' };   // 启用了、只是没放行：「未运行」
     if (!rec || rec.cardId !== persist.cardId || !rec.status.has(id)) return { status: 'off', text: '' };
     return rec.status.get(id);
 }

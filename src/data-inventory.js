@@ -635,7 +635,7 @@ export const LOCAL_STORAGE_PREFS = {
     'smalltalk.scriptTrusted': {
         what: '「脚本」区「允许直接操作页面」打开了的卡：JSON 数组 [{id: 卡 id, fp: [启用脚本代码的 SHA-256…]}]，最多 200 张（都没开时不存这个键）。'
             + '是这台设备上的安全决定：不进整体备份、不随卡导出；删卡时一起删；脚本代码变了（指纹对不上）自动作废',
-        where: 'src/script-trust.js TRUST_KEY；读写在 src/ui/script-host.js（trustedNow / setTrusted / forgetTrust）', default: '都不开（脚本在沙箱里跑）',
+        where: 'src/script-trust.js TRUST_KEY；读写在 src/ui/script-host.js（trustedNow / setTrusted / forgetTrust）', default: '都不开（2026-12-17 起没开的卡脚本不运行）',
     },
     'smalltalk.showFloor': {
         what: '聊天区每一楼的楼层号（#12 · 深度 3）显不显示：只在关掉时写 "0"（默认显示，不存这个键）。界面偏好，不进备份，恢复备份时不动',
