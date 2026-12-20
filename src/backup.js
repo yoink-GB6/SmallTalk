@@ -455,6 +455,7 @@ function cleanOneEndpoint(e, allowKeys) {
     // modelCtx（可选，2026-12-08）：每个模型实际开的上下文，只是数字、不是秘密；只留名单里有的模型，坏的 / 空的不带
     const ctx = cleanModelCtx(e.modelCtx, out.models);
     if (ctx) out.modelCtx = ctx;
+    if (e.autoModels === false) out.autoModels = false;   // 启动时自动刷新模型列表：只有关着才带；读入时严格布尔，别的值当开着
     // key 只做和 newEndpoint 一样的 trim；超长的丢掉（写进接口层时也会被拒）
     if (allowKeys && typeof e.apiKey === 'string') {
         const k = e.apiKey.trim();

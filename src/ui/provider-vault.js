@@ -5,7 +5,7 @@
 
 import { confirmBox } from './dialog.js';
 import { vaultInfo, vaultLocked, VAULT_LOCKED_HINT } from '../vault-state.js';
-import { vaultBackend } from '../llm.js';
+import { vaultBackend, updateEndpoint } from '../llm.js';
 // vault-dialog.js（→ vault-host.js → src/vault/*）只在保险箱模式下才用：函数体里 import()，明文模式和本地版启动时不取
 import { requestVaultTodo } from './vault-boot.js';
 import { persist } from './state.js';
@@ -76,11 +76,19 @@ async function editInVault(id, say) {
  * @param {(text: string, isError?: boolean) => void} say
  */
 export function vaultAddForm(onAdded, say) {
+  // 「自动刷新模型列表」勾选框画在主页面（它不是秘密，不进保险箱的表单）；保险箱存好这个接口后，没勾就再用普通的 updateEndpoint 写一次 autoModels:false
+  const autoCb = el('input', { type: 'checkbox', 'data-fk': 'ep-auto-models', checked: true });
   return el('div', { className: 'card ep ep-add' },
     el('div', { className: 'section-title', text: '添加接口' }),
+    el('label', { className: 'inline' }, autoCb, '自动刷新模型列表'),
     el('div', { className: 'row' },
       el('button', { type: 'button', className: 'primary', 'data-fk': 'vault-add', text: '在保险箱里添加接口',
-        onclick: async () => { const r = await editInVault(null, say); if (r) onAdded(r.ep, r.model); } }),
+        onclick: async () => {
+          const r = await editInVault(null, say); if (!r) return;
+          if (!autoCb.checked) { try { r.ep = await updateEndpoint(r.ep.id, { autoModels: false }); } catch (e) { say('接口已添加，但「自动刷新模型列表」没能关掉：' + String((e && e.message) || e), true); } }
+          autoCb.checked = true;
+          onAdded(r.ep, r.model);
+        } }),
       el('span', { className: 'dim', text: '地址和 key 在保险箱的框里填（可以粘贴一整段连接信息）' })));
 }
 

@@ -4135,7 +4135,7 @@ export {};
 // ═══════════════════════════ 补记：2026-12-20 手机 Chat 四件小改动 ═══════════════════════════
 //   1. Sphinx 规则文字（phone-guess.js GUESS_RULE / guessNote）：游戏期间可以闲聊，闲聊不算一问。问数一直是模型自己数的（GUESS_MAX_QUESTIONS 只是写进规则的数，程序不数、不强制结束），存储没变。
 //   2. 「正在输入」：不再画 .ph-bub-typing 气泡，标题栏的名字临时换成「正在输入中…」（chat-room.js header / typingNow，data-fk 'chat-typing' 挂在名字上）。纯显示，存储没变。
-//   3. 朋友圈改自己帖子的文字：phone-moments.js editPostText(rec, postId, text) → {rec}|{error}，只改 text（id / at / 图 / vis / 赞 / 评论 / pending 都不动）；入口 moments-store.js editMyPost。「⋯」菜单：moment-more / moment-edit / moment-del。
+//   3. 朋友圈改自己帖子的文字：phone-moments.js editPostText(rec, postId, text) → {rec}|{error}，只改 text（id / at / 图 / vis / 赞 / 评论 / pending 都不动）；入口 moments-store.js editMyPost。自己的帖子上原有的「··」菜单（mo-dots）里多 moment-edit / moment-del 两项（没有单独的按钮，moment-more 已取消）。
 //   4. 群成员变动：
 //      a. 接话说明（phone-group.js memberChangeNote）去掉 [不发] 出口，改成「至少有一个人说一句」。
 //      b. 被移出 / 退群 / 加回的角色，在它和用户的【已有】私聊里追加一条通知条（不新建会话、不发请求、不算未读、不顶会话 / 不改列表预览）。
@@ -4168,7 +4168,7 @@ export {};
 //     读入清洗 phone-memory.js normalizeSessionMemory（phone-data.js normalizeSession 调）：坏形状丢掉、不抛错；id 缺 / 重复补确定的 'mi-<下标>'。
 //     随会话进整体备份 / 镜像（就是会话的一部分，会话那条路一行没改；恢复成新会话时消息 id 不变，upto 照用）。判重签名（sessionSig）不看它：
 //       备份里和本机重复的会话，本机的 mem 不动（同收藏以外的会话字段）。
-//     「清空聊天记录」不清条目，只去掉 upto / uptoAt（phone-store.js clearSessionMessages：消息全没了，之后的每条都是新的；留着 uptoAt 会让清空后马上发的、
+//     「清空聊天记录」连记忆一起清（2026-12-20 用户定：整个 mem 去掉，条目和 upto / uptoAt 都没了；phone-store.js clearSessionMessages；uptoAt 必须一起去：会让清空后马上发的、
 //       时间早于那批超前回复的消息被当成整理过了）；删好友 / 删群跟着会话一起没；消息被删 / 被重说换掉，已记的条目不动（条目是独立的）。
 //   PhoneRecord.memory? = {on?: true, every?, pick?, max?, since?}（默认值不写；全默认 = 不写字段；normalizeMemorySettings / memorySettings）
 //     on 总开关（默认关）；every 每攒多少条新消息整理一次（默认 60，20–300）；pick 每次最多记几条（默认 5，1–20）；max 每个会话最多保留几条（不写 = 都留；1–1000）；
@@ -4199,9 +4199,9 @@ export {};
 //     不进第一条 system（固定规则那条和自动请求逐字节一致）；平时 / 自动请求（主动消息、日历、接话、ping）都带、位置一致；「拼装」预览走同一条路。
 //     开关关着 / 没有条目 = 不放这个参数，请求逐字节不变。开关关掉 = 不再整理也不再带，条目留着。历史条数（预设的 history）不动。
 //   界面：Me →「聊天设置」一组「聊天记忆」：开关 mem-toggle、数字框 mem-every / mem-pick / mem-max（占位「不限」，清空 = 不限）、一行说明会多发一次请求。
-//     会话菜单「记忆」room-mem（关联存档 / 群聊记忆后面）→ 页内弹框 mem-panel：mem-off-note（总开关关着时「聊天记忆关着，这些现在不会发给对方。」）、
-//     mem-add（手写一条）、mem-clear（清空，askConfirm；upto 留着）、mem-list 里一行一个 mem-item（日期 + 文字 +「（我写的）」），行上 mem-edit（改成空 = 删掉）/ mem-del；关闭 mem-close。
-//     写入一律 phone-store.js（addMyMemory / editMyMemory / deleteMemory / clearMemory / addModelMemoryItems / advanceMemoryUpto / setMemorySettings），写前 guard，只读时拒绝。
+//     会话菜单「记忆」room-mem（关联存档 / 群聊记忆后面）→ 页内弹框 mem-panel（2026-12-20 改版：只有标题行最右一个按钮 mem-add，没有清空 / 关闭 / 提示字 / 「手写」标记）：
+//     mem-add 弹出日期（mem-date，只到天，存那天本地中午的 at）+ 文字的表单；mem-list 里一行一个 mem-item（日期 + 文字，模型写的字灰一点），行左滑露出 mem-del、右滑露出 mem-edit（改成空 = 删掉），电脑右键「改 / 删除」。
+//     写入一律 phone-store.js（addMyMemory(id, text, at) / editMyMemory(id, itemId, text, at) / deleteMemory / addModelMemoryItems / advanceMemoryUpto / setMemorySettings），写前 guard，只读时拒绝。
 //
 //   Reading 分享带前文（同一天；纯逻辑 src/phone-bookctx.js，界面 reading-reader.js / reading-send.js、chat-room.js「附带前文」）：
 //     PhoneMessage.bookCtx? = {title: 书名（≤ 100 字）, before: 选中位置之前的正文（≤ BOOK_CTX_MAX = 200000 字，超了留最后那段）}，只在 role 'user' 的文字气泡上（快照；没带不写字段）。
@@ -4251,3 +4251,21 @@ export {};
 //   Me →「聊天设置」→「规则」里「只发聊天消息」，data-fk rule-plain / rule-plain-on）：劝模型别在聊天里写状态栏 / 变量更新块 / HTML / 代码块这类给正则用的格式（手机气泡不跑正则，会原样露出来）。
 //   私聊群聊同一版，平时 / 自动请求都拼（第一条 system 逐字节相同）。位置：buildPhonePrompt 的规则段里最靠前——群格式（有的话）之后、搜图规则和所有标记规则之前。
 //   开关只管教不教，没有对应的解析。最后一句「本规则列出的方括号标记不受这条限制，照常使用」是防模型把 [图片:…]、[收款] 这类程序标记也当格式不写。
+
+// ── 补记：启动时自动刷新模型列表（2026-12-20）──
+//   src/ui/models-autorefresh.js initModelsAutoRefresh()，app.js 启动末尾 import().then 调一次。
+//   每个接口一个开关 autoModels（Endpoint / PublicEndpoint / 备份里的接口项 / 保险箱公开缓存都可选带）：默认开；【只在关掉时】写 autoModels: false，开着不写字段（老接口 = 开）。
+//     读入一律严格：只有 === false 才算关，别的值（"false"、0、null…）丢掉当开。共享规则在 openai-shared.js（sanitizeEndpoints / publicEndpoint / newEndpoint(body.autoModels) /
+//     patchEndpoint(patch.autoModels：false 写、true 删字段、别的忽略)）——本地版服务端和网页版直连都用它，server.mjs 不用改；备份 backup.js cleanOneEndpoint 带、ui/backup.js 恢复新建接口后补写；
+//     导出（llm.js / llm-direct.js / llm-vault.js exportEndpointsForBackup）带；保险箱：开关不是秘密，画在主页面（接口行 / 保险箱添加按钮上方的勾选框），走现有 updateEndpoint 消息
+//     （vault-protocol.js 校验 autoModels 必须是布尔，vault-ops.js 转给 patchEndpoint，llm-vault.js storeEndpoint 写进公开缓存）。手动「获取模型列表」不受它影响。
+//     界面：添加接口表单里一个默认勾着的「自动刷新模型列表」（data-fk ep-auto-models，自动 / 手动添加共用；保险箱模式的添加区也有同名一个）；接口行展开后同名开关，改了立刻存。
+//   做什么：对每个 type 'openai'、ready、有 baseUrl、autoModels !== false 的接口（接口页有「获取模型列表」按钮的那些；命令行类内置接口跳过）调 llm.js fetchEndpointModels(id)——
+//     和手动按钮同一个函数，三种后端（本地版服务端代查 / 网页版直连 / 保险箱代发）各走老路，不碰 key；结果（models、modelsFetchedAt、modelCtx）由它自己落存。
+//   时机：接口列表读回来（onEndpointsChange）+ 约 1.5 秒后的空闲时刻，每次页面加载一次、一个接口一个接口来（不并发）、每接口最多一次请求、失败不重试；没有定时器，回到可见 / 切页签都不触发。
+//     保险箱模式：app.js 先 await runVaultBoot 才走到这里；锁屏上点了「跳过」= 保险箱锁着，fetchEndpointModels 抛 vaultCode 'locked'（请求发出前），整轮停下。
+//   不做：只读标签页 / 写入权被顶 / 停止保存 / 暂停 / 正在恢复备份时整轮不发（结果要落存）。
+//   失败静默：保留原名单，不弹提示、不亮红点、不碰接口页文字；只 console.info 一行「smalltalk: 启动时自动刷新模型列表失败（<接口备注>）：<原因>」，原因里的网址一律抹成 [地址]，后端的报错本来就擦过 key。
+//   不改选择：只把新的接口对象换进 ui.endpoints（model-picker.js setEndpoints，选择器跟着重画），state.chatModel / 记忆 / 手机各自选的模型一概不动，不在新名单里也不清、不提示。
+//   不重画「接口」页：那页每次进入都重读（app.js onSettingsPage），所以正在填的表单不会被冲掉；正开着的那一页要下次进入才见到新名单。
+//   测试开关：cookie smalltalk_test_no_models_refresh=1（browser-tests/harness.mjs setNoBootPhone 默认放；modelsRefresh(h, true) 去掉后刷新）。

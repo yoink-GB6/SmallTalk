@@ -363,7 +363,7 @@ export function createVaultServer({ port, ui = NO_UI, fetchFn = (...a) => global
     const i = endpoints.findIndex((e) => e.id === args.id);
     if (i < 0) throw vaultErr('没有这个接口（可能已被删除）');
     const patch = {};
-    for (const k of ['name', 'models', 'modelCtx']) if (args[k] !== undefined) patch[k] = args[k];
+    for (const k of ['name', 'models', 'modelCtx', 'autoModels']) if (args[k] !== undefined) patch[k] = args[k];
     endpoints[i] = patchEndpoint(endpoints[i], patch);   // 不带 baseUrl / apiKey：key 的去处不变
     return reseal();
   }

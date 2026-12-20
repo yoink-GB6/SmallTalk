@@ -251,7 +251,7 @@ export async function exportEndpointsForBackup() {
   if (d) return d.exportEndpointsForBackup();
   return (await listEndpoints())
     .filter((e) => e.type === 'openai')
-    .map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], ...(e.modelCtx ? { modelCtx: { ...e.modelCtx } } : {}) }));
+    .map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], ...(e.modelCtx ? { modelCtx: { ...e.modelCtx } } : {}), ...(e.autoModels === false ? { autoModels: false } : {}) }));
 }
 
 /** 向该接口的 /models 查询并写入缓存（服务端配置 / 浏览器存储）→ 更新后的 PublicEndpoint；失败抛 Error（缓存不动） */

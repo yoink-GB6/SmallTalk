@@ -1135,8 +1135,6 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 /* 时间 + 删除 + 右边的「··」 */
 .ph-mo-foot { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 12px; color: var(--dim); }
 .ph-mo-time { flex: none; }
-/* 自己的帖子多一个「⋯」（修改 / 删除，2026-12-20，原来的「删除」文字按钮并进了它）：和「··」同一套样式，两个并排时只有第一个靠右推 */
-#phone button.ph-mo-dots.ph-mo-own + button.ph-mo-dots { margin-left: 6px; }
 #phone button.ph-mo-dots { margin-left: auto; width: 34px; height: 22px; padding: 0; border-radius: var(--radius-small); border: 0; background: var(--tint-dim); color: var(--text); font-size: 14px; font-weight: 700; letter-spacing: 1px; line-height: 1; cursor: pointer; }
 /* 赞的人和评论：一块浅底，赞在上、评论在下 */
 .ph-mo-reacts { margin-top: 6px; padding: 5px 8px; border-radius: var(--radius-small); background: var(--tint-dim); font-size: 13px; line-height: 1.5; }
@@ -1680,16 +1678,28 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 /* ═══ 翻页器段结束 ═══ */
 
 /* ═══ 聊天记忆 / Reading 带的前文（2026-12-20，chat/mem-panel.js、chat-room.js bubbleRow）═══
-   记忆页的一行：日期（小字）+ 文字 + 「改」「删」（公共 .btn）；行间一条细线（--line）。气泡里「附带了《书名》的前文」那一行小字跟着气泡的字色、淡一点。
+   记忆页的一行：日期（小字）+ 文字，左右滑出「删除」「改」（公共 .btn）；行间一条细线（--line）。气泡里「附带了《书名》的前文」那一行小字跟着气泡的字色、淡一点。
    只用现成变量，五套主题不用各自适配 */
 @layer juttu-base {
 .ph-mem-list { display: flex; flex-direction: column; margin-top: 4px; }
-.ph-mem-item { display: flex; align-items: baseline; gap: 8px; padding: 7px 0; border-top: var(--border-width) solid var(--line); min-width: 0; }
+.ph-mem-item { border-top: var(--border-width) solid var(--line); min-width: 0; }
 .ph-mem-item:first-child { border-top: 0; }
+.ph-mem-row { display: flex; align-items: baseline; gap: 8px; padding: 7px 0; min-width: 0; }
+.ph-mem-add { margin-left: auto; }
+.ph-mem-model { color: var(--dim); }   /* 模型写的条目灰一点；手写 / 改过的是正常字色 */
+/* 触屏滑动（card-swipe.js，同收藏行）：左滑露出右边的「删除」（.arch-swipe-end）、右滑露出左边的「改」（.arch-swipe-start）；
+   按钮平时（任何设备）不显示，留在 DOM 里给脚本点；没有鼠标的设备上绝对定位到行盒子两侧外面，.ph-mem-item 藏住，行平移多少露出多少 */
+@media not all and (hover: hover) and (pointer: fine) {
+  .ph-mem-item { overflow: hidden; overflow: clip; }
+  .ph-mem-row { position: relative; touch-action: pan-y; transition: transform .2s ease; }
+  .ph-mem-row:is(.arch-swiping, .arch-swipe-instant) { transition: none; }
+  .ph-mem-row > .arch-swipe-act { display: flex; align-items: center; justify-content: center; position: absolute; top: 0; bottom: 0; width: 64px; margin: 0; padding: 0; box-sizing: border-box; border-radius: 0; visibility: hidden; transition: visibility 0s linear .2s; }
+  .ph-mem-row > .arch-swipe-end { left: 100%; }
+  .ph-mem-row > .arch-swipe-start { right: 100%; }
+  .ph-mem-item[data-swipe] > .ph-mem-row > .arch-swipe-act { visibility: visible; transition-delay: 0s; }
+}
 .ph-mem-date { flex: none; min-width: 4.5em; font-size: var(--font-size-sm); color: var(--dim); font-variant-numeric: tabular-nums; }
 .ph-mem-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.ph-mem-mine { margin-left: 4px; font-size: var(--font-size-sm); color: var(--dim); }
-.ph-mem-ops { flex: none; display: inline-flex; gap: 6px; }
 .ph-bub-ctx { display: block; margin-top: 2px; font-size: 11px; line-height: 1.3; opacity: .72; }
 }
 /* ═══ 聊天记忆段结束 ═══ */

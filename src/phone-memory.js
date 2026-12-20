@@ -5,7 +5,7 @@
 //   会话上可选的 PhoneSession.mem = {items: [{id, at, text, by?: 'me'}], upto?, uptoAt?}（没有条目、也没整理过 = 不写字段）
 //     items：条目（text 一行、≤ MEM_TEXT_MAX 字；at = 记的是哪天的事（那批消息最后一条的时间，毫秒；手写的 = 写的那一刻）；by: 'me' = 用户手写 / 手改过的，模型整理时不动、修剪时最后去）
 //     upto：已经整理到哪条消息（消息 id）；uptoAt：那条消息的时间。那条消息后来被删了（删气泡、重说换掉）就按 uptoAt 认：
-//       只有比它新的消息才算「还没整理」——绝不因为找不到 upto 就把整段聊天当成新的重发一大批。（清空聊天记录时 upto / uptoAt 直接去掉，见 phone-store.js clearSessionMessages）
+//       只有比它新的消息才算「还没整理」——绝不因为找不到 upto 就把整段聊天当成新的重发一大批。（清空聊天记录时整个 mem 连条目一起去掉，见 phone-store.js clearSessionMessages）
 //   手机的全局设置 PhoneRecord.memory = {on?: true, every?, pick?, max?, since?}（默认值不写；全默认 = 不写字段）
 //     on 总开关（默认关）；every 每攒多少条新消息整理一次（默认 60，20–300）；pick 每次最多记几条（默认 5，1–20）；
 //     max 每个会话最多留几条（不写 = 都留；超出时去掉最旧的，用户手写的最后去——真删）；
@@ -150,21 +150,30 @@ export function addMemoryItems(mem, texts, { at, newId, max = null }) {
     return { ...(mem ?? {}), items: trimMemoryItems([...items, ...add], max) };
 }
 
-/** 用户手写一条（by: 'me'，at = 现在）。文字清洗后为空 = 原对象 */
+/** 按日期从早到晚排（稳定：同一天的保持原来的先后；没有日期的 at = 0 排在最前）。修剪按数组顺序认「最旧」，所以用户改了日期后要重排 */
+const byDate = items => items.map((it, i) => [it, i]).sort((a, b) => (a[0].at - b[0].at) || (a[1] - b[1])).map(x => x[0]);
+
+/** 用户手写一条（by: 'me'；at = 用户指定的那天，毫秒）。文字清洗后为空 = 原对象 */
 export function addMyMemoryItem(mem, text, { at, newId, max = null }) {
     const t = cleanMemText(text);
     if (!t) return mem;
-    return { ...(mem ?? {}), items: trimMemoryItems([...(mem?.items ?? []), { id: newId(), at, text: t, by: 'me' }], max) };
+    return { ...(mem ?? {}), items: trimMemoryItems(byDate([...(mem?.items ?? []), { id: newId(), at, text: t, by: 'me' }]), max) };
 }
 
-/** 用户改一条：文字换掉、标 by: 'me'（at 不动）。找不到 / 清洗后为空 / 没变 = 原对象（删一条走 deleteMemoryItem） */
-export function editMemoryItem(mem, id, text) {
+/**
+ * 用户改一条：文字换掉、标 by: 'me'；at 给了（毫秒）就连日期一起改，不给 = 日期不动。
+ * 找不到 / 清洗后为空 / 文字日期都没变 = 原对象（删一条走 deleteMemoryItem）
+ */
+export function editMemoryItem(mem, id, text, at) {
     const t = cleanMemText(text);
     const k = (mem?.items ?? []).findIndex(it => it.id === id);
-    if (k < 0 || !t || (mem.items[k].text === t && mem.items[k].by === 'me')) return mem;
+    if (k < 0 || !t) return mem;
+    const old = mem.items[k];
+    const newAt = Number.isFinite(at) && at >= 0 ? at : old.at;
+    if (old.text === t && old.by === 'me' && old.at === newAt) return mem;
     const items = mem.items.slice();
-    items[k] = { ...items[k], text: t, by: 'me' };
-    return { ...mem, items };
+    items[k] = { ...old, at: newAt, text: t, by: 'me' };
+    return { ...mem, items: newAt === old.at ? items : byDate(items) };
 }
 
 /** 删一条。找不到 = 原对象；删完一条都不剩、也没有 upto = null（不写字段） */
@@ -172,12 +181,6 @@ export function deleteMemoryItem(mem, id) {
     if (!mem?.items?.some(it => it.id === id)) return mem;
     const items = mem.items.filter(it => it.id !== id);
     return items.length || mem.upto ? { ...mem, items } : null;
-}
-
-/** 清空条目（upto 留着：清空的是记下的事，不是「整理到哪了」——不然下次会把已经看过的那段再整理一遍）。没有条目 = 原对象 */
-export function clearMemoryItems(mem) {
-    if (!mem?.items?.length) return mem;
-    return mem.upto ? { ...mem, items: [] } : null;
 }
 
 /** 整理之前把 upto 推到这批末尾（先落盘再花钱）。已经是这条 = 原对象 */

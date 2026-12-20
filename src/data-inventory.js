@@ -281,7 +281,7 @@ export const STORE_KEYS = {
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
         how: '不按键原样搬：经 llm.js exportEndpointsForBackup 进备份的 endpoints 字段（带 key 时整个文件强制加密）；'
             + '恢复时 planEndpointImport：按地址分组，备份里带 key 的先给本机同地址没 key 的各补一个，剩下的抵掉本机已有条数后多出来的新建（同地址多个 key 都保留，恢复两次不增多）。'
-            + '每个接口可选的 modelCtx（模型 → 服务端实际上下文，2026-12-08，拉模型列表时顺带记下）随接口进备份，新建时和模型名单一起写回；同地址的已有接口不动',
+            + '每个接口可选的 modelCtx（模型 → 服务端实际上下文，2026-12-08，拉模型列表时顺带记下）随接口进备份，新建时和模型名单一起写回；同地址的已有接口不动。可选的 autoModels（只在关掉时是 false，= 启动时不自动刷新这个接口的模型列表，2026-12-20）同样随接口进备份、新建时写回',
     },
     vault: {
         key: 'vault', what: '保险箱的密文（2026-12-11 第 ② 阶段，只有网页版、给 key 设了密码时才有；types.js「保险箱」）：VaultBlob {format, version, vaultId, updatedAt, wraps, body}，'
@@ -372,7 +372,7 @@ export const STORE_KEYS = {
             + '以及用户消息上的 bookCtx {title, before}（Reading「发给…」时带的书里前文，快照）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '就是会话的一部分，跟着 phonechat 那一行走：进备份 / 镜像，恢复时并集、判重签名不看它（重复的会话本机的 mem 不动），新加的会话原样带进来（消息 id 不变，upto 照用）。'
-            + '读入时 phone-memory.js normalizeSessionMemory / phone-bookctx.js normalizeBookCtx 清洗：坏形状丢掉、消息和会话留着。清空聊天记录不清条目（只去掉 upto / uptoAt），删会话跟着没；打开开关时已有会话会被写上 upto（= 现在的末尾）。'
+            + '读入时 phone-memory.js normalizeSessionMemory / phone-bookctx.js normalizeBookCtx 清洗：坏形状丢掉、消息和会话留着。清空聊天记录时记忆一起清（整个 mem 去掉），删会话跟着没；打开开关时已有会话会被写上 upto（= 现在的末尾）。'
             + '会发给模型：开关开着时条目作为「你记得的事：」进这个会话每次请求的最后一条 system；bookCtx 作为那条消息前面的一段进历史（记忆整理的转写不带它）。前端卡和脚本读不到',
     },
     phoneAvatarState: {

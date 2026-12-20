@@ -53,7 +53,7 @@ import { normalizeBookCtx, normalizeBookCtxLen } from '../../phone-bookctx.js'; 
 import { stampAnon, anonRound, newAnonRound, anonStartMessage, anonEndMessage, anonRevealList, ANON_ME } from '../../phone-anon.js';   // 群聊匿名（2026-12-17）
 import { guessGate, guessOf, cleanGuessAnswer, guessStartMessage, guessEndMessage, planGuessMarks } from '../../phone-guess.js';   // 私聊猜猜看（2026-12-17）
 import { cleanStickerUrl } from '../../phone-data.js';
-import { normalizeMemorySettings, memorySettings, normalizeSessionMemory, withMemoryUpto, addMemoryItems, addMyMemoryItem, editMemoryItem, deleteMemoryItem, clearMemoryItems, trimMemoryItems } from '../../phone-memory.js';   // 聊天记忆（2026-12-20）
+import { normalizeMemorySettings, memorySettings, normalizeSessionMemory, withMemoryUpto, addMemoryItems, addMyMemoryItem, editMemoryItem, deleteMemoryItem, trimMemoryItems } from '../../phone-memory.js';   // 聊天记忆（2026-12-20）
 import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
 import { adoptCalendar, reloadCalendarFromStore } from './calendar-store.js';   // 循环依赖（calendar-store 也 import 这里）：只在函数体里调用
@@ -1309,13 +1309,12 @@ export const truncateBubbles = (id, i) => updateSession(id, s => truncateFrom(s,
  */
 export const clearSessionMessages = id => updateSession(id, s => {
     const next = clearMessages(s, { now: new Date() }).session;
-    // 聊天记忆（2026-12-20）：条目【不清】（用户可能就是为了省钱清聊天、想留着记忆）；只去掉「整理到哪」（upto / uptoAt）——消息全没了，之后的每一条都是新的。
-    // 不能留着 uptoAt 让它按时间认：回复的时间常比真实时间超前几分钟，清空后马上发的消息时间会早于它，会被当成「整理过了」少算
-    if (next === s || !s.mem?.upto) return next;
-    const { upto: _u, uptoAt: _t, ...mem } = s.mem;
-    const keep = normalizeSessionMemory(mem);
+    // 聊天记忆（2026-12-20，用户定的）：清空聊天记录 = 记忆也一起清空（整个 mem 去掉：条目和 upto / uptoAt 都没了；记忆页没有单独的「清空」，这是唯一的整体清空入口）。
+    // upto / uptoAt 必须一起去：回复的时间常比真实时间超前几分钟，留着 uptoAt 会让清空后马上发的消息被当成「整理过了」少算。
+    // 消息本来就空时 clearMessages 原样返回，但手写的条目还在，也要清
+    if (!s.mem) return next;
     const { mem: _m, ...rest } = next;
-    return keep ? { ...rest, mem: keep } : rest;
+    return rest;
 });
 
 // ───────────────────────────── 聊天记忆（2026-12-20，phone-memory.js；types.js「补记：手机聊天记忆」） ─────────────────────────────
@@ -1372,17 +1371,15 @@ export function addModelMemoryItems(id, texts, at) {
     return updateMemory(id, cur => addMemoryItems(cur, texts, { at, newId: uid, max }));
 }
 
-/** 记忆页「添加」：手写一条（by: 'me'，at = 现在） */
-export function addMyMemory(id, text) {
+/** 记忆页「添加」：手写一条（by: 'me'）。at = 用户选的那天（毫秒；不给 = 现在） */
+export function addMyMemory(id, text, at = Date.now()) {
     const max = memorySettings(phoneMem.record).max;
-    return updateMemory(id, cur => addMyMemoryItem(cur, text, { at: Date.now(), newId: uid, max }));
+    return updateMemory(id, cur => addMyMemoryItem(cur, text, { at, newId: uid, max }));
 }
-/** 记忆页「改」：换文字、标 by: 'me' */
-export const editMyMemory = (id, itemId, text) => updateMemory(id, cur => editMemoryItem(cur, itemId, text));
-/** 记忆页「删」 */
+/** 记忆页「改」：换文字（at 给了就连日期一起换）、标 by: 'me' */
+export const editMyMemory = (id, itemId, text, at) => updateMemory(id, cur => editMemoryItem(cur, itemId, text, at));
+/** 记忆页「删」（划掉一行，不确认）。没有「清空」入口：整体清空 = 清空聊天记录（clearSessionMessages 连记忆一起去） */
 export const deleteMemory = (id, itemId) => updateMemory(id, cur => deleteMemoryItem(cur, itemId));
-/** 记忆页「清空」（upto 留着，不把看过的那段再整理一遍） */
-export const clearMemory = id => updateMemory(id, cur => clearMemoryItems(cur));
 
 /**
  * 改聊天记忆的设置（Me →「聊天设置」→「聊天记忆」）。patch：{on?, every?, pick?, max?: number|null}（null / '' = 不限）。默认值不写；没变 = 不写。

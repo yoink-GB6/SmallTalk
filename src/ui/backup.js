@@ -1067,7 +1067,7 @@ async function importEndpointsInner(items) {
         hosts.push({ host: endpointHost(c.baseUrl), hasKey: !!c.apiKey });
         if (c.renamed) renamed++;
         if (!c.apiKey) addedNoKey++;
-        if (c.models.length) { try { await updateEndpoint(ep.id, { models: c.models, ...(c.modelCtx ? { modelCtx: c.modelCtx } : {}) }); } catch (e) { console.warn('写入接口的模型名单失败', c.name, e?.message ?? e); modelsFailed++; } }
+        if (c.models.length || c.autoModels === false) { try { await updateEndpoint(ep.id, { ...(c.models.length ? { models: c.models, ...(c.modelCtx ? { modelCtx: c.modelCtx } : {}) } : {}), ...(c.autoModels === false ? { autoModels: false } : {}) }); } catch (e) { console.warn('写入接口的模型名单失败', c.name, e?.message ?? e); modelsFailed++; } }
     }
     for (const f of fill) {
         try { await updateEndpoint(f.id, { apiKey: f.apiKey }); filled++; } catch (e) { console.warn('给接口补 key 失败', why(f.name, e, f.apiKey)); failed++; }

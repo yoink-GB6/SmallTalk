@@ -37,7 +37,7 @@ export const MIGRATION_PENDING = '上次给 key 设密码还没做完（浏览�
 /** 公开缓存里的一条接口（存储形状）：没有 apiKey，只有 hasKey */
 export function storeEndpoint(p) {
   return { id: p.id, name: p.name, type: 'openai', baseUrl: p.baseUrl, models: [...(p.models ?? [])], modelsFetchedAt: p.modelsFetchedAt ?? null,
-    ...(p.modelCtx ? { modelCtx: { ...p.modelCtx } } : {}), hasKey: p.hasKey === true };
+    ...(p.modelCtx ? { modelCtx: { ...p.modelCtx } } : {}), ...(p.autoModels === false ? { autoModels: false } : {}), hasKey: p.hasKey === true };
 }
 /** 公开缓存里的一条图片搜索接口（存储形状）：publicProvider 的结果原样（已经没有 apiKey，只有 hasKey） */
 export function storeImgSearch(p) {
@@ -164,7 +164,7 @@ export function createVaultBackend({ kv, canWrite = () => null, client, unlocked
       if ('apiKey' in patch || !sameUrl) throw new Error(KEY_IN_VAULT);
     }
     const args = { id };
-    for (const k of ['name', 'models', 'modelCtx']) if (patch && patch[k] !== undefined) args[k] = patch[k];
+    for (const k of ['name', 'models', 'modelCtx', 'autoModels']) if (patch && patch[k] !== undefined) args[k] = patch[k];
     await mutate('updateEndpoint', args);
     return findPublic(id);
   }
@@ -176,7 +176,7 @@ export function createVaultBackend({ kv, canWrite = () => null, client, unlocked
 
   /** 整体备份要带的接口（保险箱模式下【不带 key】：key 不离开保险箱。第 ③ 阶段再把密文本身带进备份） */
   async function exportEndpointsForBackup() {
-    return (await readList()).map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], ...(e.modelCtx ? { modelCtx: { ...e.modelCtx } } : {}) }));
+    return (await readList()).map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], ...(e.modelCtx ? { modelCtx: { ...e.modelCtx } } : {}), ...(e.autoModels === false ? { autoModels: false } : {}) }));
   }
 
   async function fetchEndpointModels(id) {

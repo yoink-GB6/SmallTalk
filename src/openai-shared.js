@@ -94,6 +94,7 @@ export function sanitizeEndpoints(list) {
     };
     const ctx = cleanModelCtx(e.modelCtx, models);   // 可选：每个模型实际开的上下文（2026-12-08），坏数据 / 空 = 不写这个字段
     if (ctx) ep.modelCtx = ctx;
+    if (e.autoModels === false) ep.autoModels = false;   // 可选：只有「关掉启动时自动刷新模型列表」才写；别的值（含坏数据）一律当开着
     out.push(ep);
   }
   return out;
@@ -107,6 +108,7 @@ export function publicEndpoint(e) {
     models: [...e.models], modelsFetchedAt: e.modelsFetchedAt, ready: missing.length === 0,
   };
   if (e.modelCtx) out.modelCtx = { ...e.modelCtx };   // 不是秘密（只是数字），照原样给页面；没有就不带这个字段
+  if (e.autoModels === false) out.autoModels = false;   // 同上：只在关着时带
   if (missing.length) out.detail = `缺少${missing.join('、')}`;
   return out;
 }
@@ -243,10 +245,12 @@ export function newEndpoint(body, newId = newEndpointId) {
   need(baseUrl, '接口地址不能为空');
   const name = 'name' in body && body.name !== '' ? strField(body, 'name', plain) : '';
   const apiKey = 'apiKey' in body ? strField(body, 'apiKey', (s) => s.trim()) : '';
-  return {
+  const ep = {
     id: newId(), name: name || hostOf(baseUrl) || 'OpenAI 兼容接口', type: 'openai',
     baseUrl, apiKey, models: [], modelsFetchedAt: null,
   };
+  if (body.autoModels === false) ep.autoModels = false;   // 严格布尔：只认 false，别的值丢掉（= 默认开）
+  return ep;
 }
 
 /**
@@ -264,6 +268,8 @@ export function patchEndpoint(cur, patch) {
   // 不管给没给，都只留新名单里还在的模型（手动删掉一个模型名，它的上下文也跟着没）
   const ctx = cleanModelCtx('modelCtx' in patch ? patch.modelCtx : cur.modelCtx, next.models);
   if (ctx) next.modelCtx = ctx; else delete next.modelCtx;
+  // autoModels：启动时自动刷新模型列表的开关。false = 关（写字段），true = 开（删字段，开着不写）；别的值忽略（不改）
+  if (patch.autoModels === false) next.autoModels = false; else if (patch.autoModels === true) delete next.autoModels;
   // key 是「给某个站点的凭证」，不能跟着地址走：地址换到另一个站点（协议 + 主机 + 端口不同）时，
   // 如果这次请求没有同时给新的 key，就把旧 key 清掉，要求重新填。
   // 否则只要有什么东西能改掉 baseUrl，下一次请求就会把你的 key 当作 Bearer 发到别人的服务器上。

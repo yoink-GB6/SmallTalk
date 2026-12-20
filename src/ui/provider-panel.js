@@ -122,8 +122,10 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
         el('label', { text: '备注' }), nameI, el('label', { text: '接口地址' }), urlI, el('label', { text: 'API Key' }), keyI),
       el('div', { className: 'row' }, addBtn, connPasteButton(onInfo, say)));
     const modeBtn = el('button', { type: 'button', className: 'linkbtn', 'data-fk': 'ep-mode', onclick: () => setMode(mode === 'auto' ? 'manual' : 'auto', true) });
+    const autoCb = el('input', { type: 'checkbox', 'data-fk': 'ep-auto-models', checked: true });   // 默认勾着；自动 / 手动两种添加方式共用这一个（add() 保存时读它当时的状态）
     const card = el('div', { className: 'card ep ep-add' },
-      el('div', { className: 'row' }, el('div', { className: 'section-title', text: '添加接口' }), modeBtn), autoBox, manualBox);
+      el('div', { className: 'row' }, el('div', { className: 'section-title', text: '添加接口' }), modeBtn),
+      el('label', { className: 'inline' }, autoCb, '自动刷新模型列表'), autoBox, manualBox);
     let mode = 'auto';
     /** 切换模式。carry = 用户点的切换：自动 → 手动时多行框里有字就先解析一遍，认出的填进各格（认不出就原样留在框里，不丢） */
     function setMode(m, carry) {
@@ -168,10 +170,11 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
       try {
         const body = { name: nameI.value, baseUrl: urlI.value };
         if (keyI.value.trim()) body.apiKey = keyI.value;
+        if (!autoCb.checked) body.autoModels = false;   // 开着不写字段（types.js「补记：启动时自动刷新模型列表」）
         let ep = await createEndpoint(body);
         if (pendingModel) { try { ep = await updateEndpoint(ep.id, { models: [pendingModel] }); } catch { /* 记不下模型名不影响添加 */ } }
         pendingModel = '';
-        nameI.value = ''; urlI.value = ''; keyI.value = '';
+        nameI.value = ''; urlI.value = ''; keyI.value = ''; autoCb.checked = true;
         listBox.append(buildRow(ep, true)); emptyNote.hidden = true;
         upsert(ep);
         let picked = null;
@@ -210,6 +213,8 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
       onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); run(addModel); } } });
     const fetchBtn = el('button', { type: 'button', text: '获取模型列表', onclick: () => run(fetchModels) });
     const addModelBtn = el('button', { type: 'button', text: '添加', onclick: () => run(addModel) });
+    // 启动时自动刷新模型列表的开关（只影响自动刷新，手动按钮照旧）：改了立刻存，不等「保存」；不涉及 key，保险箱模式下也走普通的 updateEndpoint
+    const autoCb = el('input', { type: 'checkbox', 'data-fk': 'ep-auto-models', onchange: () => run(() => setAutoModels(autoCb.checked)) });
 
     // 测试
     const testI = el('input', { type: 'text', list: dlId, placeholder: '用哪个模型测试', autocomplete: 'off', spellcheck: 'false' });
@@ -248,6 +253,7 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
       keyBadge.className = 'badge ' + (ep.hasKey ? 'on' : '');
       keyBadge.textContent = ep.hasKey ? '已保存' : '未设置';
       clearBtn.disabled = !ep.hasKey;
+      autoCb.checked = ep.autoModels !== false;
       dl.replaceChildren(...ep.models.map((m) => el('option', { value: m })));
       if (!testI.value) testI.value = ep.models[0] || '';
       if (resetForm) { nameI.value = ep.name; urlI.value = ep.baseUrl; keyI.value = ''; }
@@ -296,6 +302,10 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
       apply(e, false); upsert(e);
       rsay(`获取到 ${e.models.length} 个模型。`);
     }
+    async function setAutoModels(on) {
+      try { const e = await updateEndpoint(ep.id, { autoModels: on }); apply(e, false); upsert(e); }
+      catch (err) { autoCb.checked = ep.autoModels !== false; throw err; }   // 没存成：开关退回原样，报错照常显示在这一行
+    }
     async function setModels(models) {
       const e = await updateEndpoint(ep.id, { models });
       apply(e, false); upsert(e);
@@ -336,6 +346,7 @@ export function renderProviderPanel(container, { onChange, onAdded } = {}) {
         el('div', { className: 'row' }, vaultMode() ? vaultEditBtn(() => ep.id, (e) => { apply(e, true); upsert(e); rsay('已保存。'); }, rsay) : saveBtn, delBtn),
         el('div', { className: 'section-title', text: '模型' }),
         modelsInfo, filterI, modelList,
+        el('label', { className: 'inline' }, autoCb, '自动刷新模型列表'),
         el('div', { className: 'row' }, fetchBtn, addModelI, addModelBtn),
         el('div', { className: 'section-title', text: '测试' }),
         el('div', { className: 'row' }, testI, dl, testBtn),

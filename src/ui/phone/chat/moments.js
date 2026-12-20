@@ -216,25 +216,18 @@ function postEl(p, blocked) {
             const r = dots.getBoundingClientRect();
             const liked = (p.likes ?? []).some(l => l.by === 'me');
             const why = phoneWriteBlocked() || undefined;
+            // 自己的帖子多「修改」「删除」两项（2026-12-20，用户定的：不另放按钮，并进这个原有的菜单）
             popupMenu({ x: r.left - 110, y: r.top - 4 }, [
                 { label: liked ? '取消赞' : '赞', fk: 'mo-like', disabled: !!why, why, onclick: () => attemptDo(() => toggleMyLike(p.id)) },
                 { label: '评论', fk: 'mo-comment', disabled: !!why, why, onclick: () => openBar({ postId: p.id }) },
+                ...(mine ? [
+                    { label: '修改', fk: 'moment-edit', disabled: !!why, why, onclick: () => editPost(p) },
+                    { label: '删除', fk: 'moment-del', danger: true, disabled: !!why, why, onclick: () => delPost(p) },
+                ] : []),
             ], '朋友圈操作');
         },
     }, '··');
-    // 自己的帖子：「⋯」里放「修改」「删除」（2026-12-20，原来的「删除」文字按钮挪进来）；和「··」（赞 / 评论）并排
-    const more = mine ? h('button', {
-        type: 'button', class: 'ph-mo-dots ph-mo-own', 'data-fk': 'moment-more', 'aria-label': '修改或删除', title: '修改 / 删除',
-        onclick: () => {
-            const r = more.getBoundingClientRect();
-            const why = phoneWriteBlocked() || undefined;
-            popupMenu({ x: r.left - 60, y: r.top - 4 }, [
-                { label: '修改', fk: 'moment-edit', disabled: !!why, why, onclick: () => editPost(p) },
-                { label: '删除', fk: 'moment-del', danger: true, disabled: !!why, why, onclick: () => delPost(p) },
-            ], '我的朋友圈');
-        },
-    }, '⋯') : null;
-    const foot = h('div', { class: 'ph-mo-foot' }, h('span', { class: 'ph-mo-time', 'data-fk': 'mo-time' }, timeText(p.at)), more, dots);
+    const foot = h('div', { class: 'ph-mo-foot' }, h('span', { class: 'ph-mo-time', 'data-fk': 'mo-time' }, timeText(p.at)), dots);
     return h('article', { class: `ph-mo-post${mine ? ' mine' : ''}`, 'data-fk': 'mo-post', 'data-post': p.id, 'data-by': p.by },
         avatarEl(avatar, name, { me: mine && !avatar, cls: 'ph-mo-av' }),
         h('div', { class: 'ph-mo-main' },

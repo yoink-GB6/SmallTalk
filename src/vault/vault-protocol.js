@@ -155,6 +155,7 @@ export function checkRequest(msg) {
       if ('baseUrl' in args) return bad('接口地址只能在保险箱的表单里改（要同时重新输入 key）');
       if (args.models !== undefined && !Array.isArray(args.models)) return bad('models 必须是数组');
       if (args.modelCtx !== undefined && args.modelCtx !== null && !isPlain(args.modelCtx)) return bad('modelCtx 不对');
+      if (args.autoModels !== undefined && typeof args.autoModels !== 'boolean') return bad('autoModels 必须是布尔值');
       break;
     case 'imgSearch':
       if (!shortStr(args.providerId, 200) || !shortStr(args.q, 1000)) return bad('imgSearch 要带 providerId 和 q');

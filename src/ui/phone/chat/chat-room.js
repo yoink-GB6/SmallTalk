@@ -2368,7 +2368,7 @@ function roomMenu(btn) {
                 const on = s.groupMem === false;
                 await run(() => setSessionOptions(id, { groupMem: on }));
             } },
-        // 聊天记忆（2026-12-20，chat/mem-panel.js；私聊群聊都有）：看 / 改 / 删 / 加 / 清空这个会话记下的事。只读时也能点开看（面板里的按钮自己拒绝）
+        // 聊天记忆（2026-12-20，chat/mem-panel.js；私聊群聊都有）：看 / 改 / 删 / 加这个会话记下的事（整体清空 = 清空聊天记录）。只读时也能点开看（面板里的按钮自己拒绝）
         { label: '记忆', fk: 'room-mem', onclick: () => openMemPanel(id) },
         // 聊天预设（2026-12-05，预设库）：这个会话用哪套；私聊群聊一样。面板里可以直接展开编辑选中的那套、「应用于全局」
         { label: `聊天预设：${presetLibrary(phoneMem.record).find(p => p.id === effectivePresetId(phoneMem.record, s.presetId))?.name ?? ''}`, fk: 'chat-preset',
@@ -2384,7 +2384,7 @@ function roomMenu(btn) {
             onclick: () => openAssembly(s) },
         { label: '清空聊天记录', fk: 'room-clear', danger: true, disabled: !!why, why,
             onclick: async () => {
-                if (!await askConfirm({ title: grp ? '清空这个群的聊天记录？' : '清空和 TA 的聊天记录？', text: grp ? '所有消息和收藏都会删掉；群、成员、群设定留着。' : '所有消息和收藏都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
+                if (!await askConfirm({ title: grp ? '清空这个群的聊天记录？' : '清空和 TA 的聊天记录？', text: grp ? '所有消息、收藏和记忆都会删掉；群、成员、群设定留着。' : '所有消息、收藏和记忆都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
                 cancelWaitOnline();
                 if (replyQueue.take(id)) render();   // 排着的回复一起作废（清空了还发 = 白花一次）
                 cancelPatSend(id);                   // 拍一拍攒着没发的同样作废

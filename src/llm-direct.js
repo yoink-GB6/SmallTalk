@@ -124,7 +124,7 @@ export function createDirectBackend({
    * 不含 id。返回新建的对象，不和存储里那份共享可变部分。
    */
   async function exportEndpointsForBackup() {
-    return (await readList()).map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], ...(e.modelCtx ? { modelCtx: { ...e.modelCtx } } : {}), apiKey: e.apiKey }));
+    return (await readList()).map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], ...(e.modelCtx ? { modelCtx: { ...e.modelCtx } } : {}), ...(e.autoModels === false ? { autoModels: false } : {}), apiKey: e.apiKey }));
   }
 
   async function deleteEndpoint(id) {
