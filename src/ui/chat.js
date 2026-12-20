@@ -16,6 +16,7 @@ import { restoreActive } from './backup.js';   // 循环依赖（backup.js 经 a
 import { frameHostFor } from './frame-host.js';
 import { branchChat, greetingPager, noteGreetingFlip } from './archive.js';   // 循环依赖（archive.js 导入本文件）：只在函数体里调用
 import { readSwipes, swipeTarget, selectSwipe, appendSwipe, ensureSwipes, syncSwipeSlot } from '../chatfile.js';
+import { greetingList, setGreetings, slotOfFiltered } from '../card-writer.js';   // 纯函数：还没聊过时编辑开场白 = 改卡里那一条（同写卡页 / 卡设页的写法）
 import { renderAll } from './shell.js';
 import { chatChanged } from './chat-search.js';
 import { repaintHighlights } from './highlight-ui.js';   // 循环依赖：只在函数体里调用
@@ -576,6 +577,63 @@ export function editMessageText(i, text) {
     return true;
 }
 
+// ───────────────────────────── 还没聊过时编辑开场白 = 改卡（2026-12-20，用户定的） ─────────────────────────────
+// 聊天只有开场白一楼、草稿且 draftPristine 或没动过的旧存档（= archive.js greetingPager(1) 不是 null，1 个开场白的卡也算），
+// 这时点第 0 楼的「编辑」改的是【卡里那一条开场白本身】，不是这一楼：
+//   - 编辑框里是卡里的原文（带 {{user}} / {{char}} 等宏）。第 0 楼存的是 startChat 宏替换 + 永久正则之后的样子，
+//     直接把楼层文字写回卡会把用户名烤进卡里，所以不拿楼层文字；
+//   - 保存 = 改卡（../card-writer.js setGreetings，写卡页 / 卡设页同一个写法：firstMes 连 raw 一起改，备选只改 Card）+ save()
+//     （卡记录、缩略图等派生键由存储层照常处理），然后第 0 楼按新开场白原地重建（同 setGreetingAt：宏替换 → 永久正则、MVU 重新初始化、
+//     换「没动过」的基线），所以草稿仍是草稿、不建档，翻页器还在，翻走再翻回、点「新对话」都是改后的文字；
+//   - 联动：这种楼上按定义没有摘要、划线、候选（draftPristine / untouched 都要求），所以不打「原文改过」、不挪划线；
+//     脚本照编辑的规矩收到 MESSAGE_EDITED(0) / MESSAGE_UPDATED(0)，renderAll 推副本；显示用的正则照常在画的时候跑。
+//   - 保存成空的：拒绝（空开场白会被过滤掉，下标全乱），编辑框留着；
+//   - 拦截：生成中 / 恢复中 / 停止保存 / 只读照 chatWriteBlocked 拒绝并提示（草稿也拒：改的是卡，卡要落盘）；
+//     打开编辑框之后聊过了、开场白列表在别处变了：不写，提示，编辑框留着让用户先把字复制走。
+// 聊过的存档：编辑第 0 楼行为不变（只改这一楼，不碰卡）。
+
+/** 现在编辑第 0 楼是不是「改卡」：是就返回 {slot（未过滤列表里的位置）, index（过滤后的下标）, raw（卡里那条的原文）}，否则 null */
+function greetingEditTarget() {
+    const pager = greetingPager(1);
+    if (!pager) return null;
+    const list = greetingList(card());
+    const slot = slotOfFiltered(list, pager.index);
+    if (slot === null) return null;
+    return { slot, index: pager.index, raw: list[slot] };
+}
+
+/**
+ * 「改卡」那条路的保存。成功返回 true（编辑框可以收起）；被拒返回 false（已提示，编辑框留着）。
+ * @param {{slot: number, index: number, raw: string}} target  打开编辑框那一刻的 greetingEditTarget()
+ * @param {string} text  编辑框里的原文
+ */
+function saveGreetingEdit(target, text, epoch) {
+    const why = chatWriteBlocked(epoch, '改开场白');
+    if (why) { toast(why, 'error'); return false; }
+    if (text === '') { toast('开场白不能是空的：要删掉这一条，到「卡设」页里删', 'error'); return false; }
+    const now = greetingEditTarget();
+    if (!now || now.slot !== target.slot || now.raw !== target.raw) {
+        toast(now ? '开场白在别处改过了，这次没有保存：先复制你写的字，取消后重新编辑' : '这个存档已经聊过了，这次没有保存：先复制你写的字，取消后重新编辑', 'error');
+        return false;
+    }
+    const c = card();
+    const list = greetingList(c);
+    list[target.slot] = text;
+    setGreetings(c, list);   // 卡和第 0 楼在下面同一次 save() 里落盘（草稿只写卡记录，不建档）
+    // 第 0 楼按新开场白原地重建（槽位原来和现在都非空，过滤后的下标不变）
+    const m = state.chat[0];
+    m.content = permanentRegex(substitute(text, macroContext([], state.variables)), 'assistant');
+    mvuGreeting();
+    noteGreetingFlip(target.index);
+    ui.rendered.delete(0);
+    ui.previewIsSent = false;
+    save();
+    emitTavernEvent('message_edited', 0);
+    renderAll();
+    emitTavernEvent('message_updated', 0);
+    return true;
+}
+
 export function editMessage(i, epoch = persist.epoch) {
     const row = $('#chat').children[i];
     if (!row || ui.busy || !stillCurrent(epoch)) return;
@@ -587,10 +645,18 @@ export function editMessage(i, epoch = persist.epoch) {
     updatePeekControl(row, i, epoch);   // 编辑中不显示查看器
     if (peeked) { ui.rendered.delete(i); try { paintReasoning($('.mes_block', row), displaySplit(state.chat[i])); } catch (e) { console.error(e); } }   // 思考折叠块编辑中是藏着的，也先换回选中候选的
     const body = $('.mes_text', row);
-    const ta = h('textarea', { rows: Math.min(18, state.chat[i].content.split('\n').length + 2) });
-    ta.value = state.chat[i].content;
+    // 还没聊过的第 0 楼：改的是卡里那条开场白，编辑框里放卡里的原文（见上面「还没聊过时编辑开场白 = 改卡」）
+    const greet = i === 0 ? greetingEditTarget() : null;
+    const text = greet ? greet.raw : state.chat[i].content;
+    const ta = h('textarea', { rows: Math.min(18, text.split('\n').length + 2) });
+    ta.value = text;
     const done = (commit) => {
-        row.classList.remove('editing');
+        row.classList.remove('editing');   // 先去掉：保存后的重画按「不在编辑中」画翻页器
+        if (greet && commit) {
+            // 被拒（空的 / 只读 / 聊过了……）：已提示，编辑框留着
+            if (stillCurrent(epoch) && !saveGreetingEdit(greet, ta.value, epoch)) row.classList.add('editing');
+            return;
+        }
         if (!stillCurrent(epoch)) return;   // 编辑期间切换了存档：这次编辑作废，不能写进新存档的第 i 楼
         if (commit) { editMessageText(i, ta.value); return; }   // 保存：改原文、存盘、发事件、重画都在 editMessageText
         ui.rendered.delete(i);   // 取消：只重画，不发事件

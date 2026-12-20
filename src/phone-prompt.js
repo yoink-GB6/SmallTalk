@@ -25,7 +25,7 @@ import { substitute } from './macros.js';
 import { scanWorldInfo, effectiveWiSettings } from './worldinfo.js';
 import { messageTokens } from './assemble.js';
 import { estimateTokens as defaultEstimate } from './tokens.js';
-import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES, STICKER_HINT, DEFAULT_SYSTEM } from './phone-data.js';
+import { normalizeChatPreset, builtinPreset, stickerToken, DEFAULT_REPLY_TOKENS, PHONE_CHOICES, STICKER_HINT, DEFAULT_SYSTEM, PLAIN_RULE } from './phone-data.js';
 import { PHOTO_TOKENS } from './phone-photo.js';
 import { freshUserMessages } from './phone-queue.js';
 import { webImageRule, pagesBlock } from './phone-web.js';
@@ -44,6 +44,9 @@ import { QUOTE_RULE, quoteHistoryPrefix } from './phone-quote.js';
 import { forwardPromptText, FORWARD_TOKEN } from './phone-forward.js';
 import { anonPromptLine } from './phone-anon.js';
 import { GUESS_RULE, guessPromptText } from './phone-guess.js';
+import { bookCtxPrefix } from './phone-bookctx.js';   // Reading 分享时带的前文（2026-12-20）
+import { MEM_LINE_MAX } from './phone-memory.js';      // 聊天记忆整理的转写（2026-12-20）
+import { BOOK_RULE } from './phone-booklook.js';       // 查书（2026-12-20）
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -53,16 +56,19 @@ const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
  * 2026-11-30 复核查出的：以前只有平时的请求拼，自动请求的第一条 system 和平时不同，前缀永远命不中提示缓存（经 OpenRouter 调 anthropic/ 模型还按 2 倍写入价付）。
  * 规则拼进去不等于执行：自动请求的回复里的这些隐藏标记照旧一律不执行（phone-gen.js 只在平时的请求里存 / 执行；朋友圈只认动作标记）。
  * 「规则」开关（rules）里关掉的那条不拼（平时 / 自动一致）。
- * @param {{appoint: boolean, webImage: boolean, group?: boolean, rules?: Object|null}} o   appoint：这个会话的日历功能开着（phone-auto.js appointOn）；webImage：「让对方可以发网上的图片」开着
- * @returns {{appointRule?: string, avatarRule?: string, transferRule?: string, takeoutRule?: string, memberRule?: string, momentRule?: string}}
+ * @param {{appoint: boolean, webImage: boolean, group?: boolean, rules?: Object|null, books?: boolean}} o   appoint：这个会话的日历功能开着（phone-auto.js appointOn）；webImage：「让对方可以发网上的图片」开着；
+ *   books（2026-12-20）：用户的 Reading 书架上至少有一本书（phone-gen.js 平时 / 自动请求按同一份书架算）
+ * @returns {{appointRule?: string, avatarRule?: string, transferRule?: string, takeoutRule?: string, memberRule?: string, momentRule?: string, bookRule?: string, plainRule?: string}}
  */
-export function fixedRules({ appoint, webImage, group = false, rules = null }) {
+export function fixedRules({ appoint, webImage, group = false, rules = null, books = false }) {
     // rules（2026-12-03「规则」一节的开关；2026-12-05 起是 PhoneRecord.rules，不在预设里）：某条被关 = 这一条不拼（平时 / 自动请求一致，前缀照旧相同）；不给 / 全开 = 和以前逐字节一致
     const on = id => rules?.[id] !== false;
     // 群聊（2026-11-30）：换头像的标记换的是【群头像】，规则换成群的那一版（groupAvatarRule）；同样平时 / 自动都拼
     // 群聊（2026-12-03）：再加一段演绎里成员变动的标记规则（MEMBER_RULE），同样平时 / 自动都拼（执行只在用户亲手发消息的那次回复里，phone-gen.js）
     // 聊天里让角色去给朋友圈点赞 / 评论（2026-12-03，phone-moments.js MOMENT_CHAT_RULE）：私聊、群聊各一版，平时 / 自动都拼（执行只在用户亲手发消息的那次回复和重新生成里，phone-gen.js）
-    return { ...(appoint && on('appoint') ? { appointRule: CALENDAR_RULE } : {}),
+    // 只发聊天消息（2026-12-20，phone-data.js PLAIN_RULE）：私聊群聊同一版；拼的时候排在最前面（见 buildPhonePrompt 的 key 列表）。开关只管教不教，没有对应的解析
+    return { ...(on('plain') ? { plainRule: PLAIN_RULE } : {}),
+        ...(appoint && on('appoint') ? { appointRule: CALENDAR_RULE } : {}),
         ...(on('avatar') ? { avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage) } : {}),
         // 亲属卡（2026-12-09，phone-transfer.js KIN_RULE）：私聊的转账规则后面接一句；群里这两个标记不执行，不教。跟着转账的开关走（关了一起不拼）
         ...(on('transfer') ? { transferRule: group ? TRANSFER_RULE : TRANSFER_RULE + KIN_RULE } : {}), ...(on('takeout') ? { takeoutRule: TAKEOUT_RULE } : {}),
@@ -73,7 +79,10 @@ export function fixedRules({ appoint, webImage, group = false, rules = null }) {
         // 引用消息（2026-12-15，phone-quote.js）：私聊群聊同一版文字，排在最后（前面几条的位置不动），平时 / 自动请求都拼；跟 rules.quote 走，但开关只管「教不教」：关了 = 只是不拼这条规则，历史里带引用的消息照写、回复里的标记照解析
         ...(on('quote') ? { quoteRule: QUOTE_RULE } : {}),
         // 猜猜看（2026-12-17，phone-guess.js）：只在私聊拼，排在引用后面；跟 rules.guess 走，但开关只管教不教模型（关着时用户照样能出题、回复里的标记照常解析）
-        ...(!group && on('guess') ? { guessRule: GUESS_RULE } : {}) };
+        ...(!group && on('guess') ? { guessRule: GUESS_RULE } : {}),
+        // 查书（2026-12-20，phone-booklook.js）：书架上至少有一本书才拼（书架空 = 请求逐字节不变），私聊群聊同一版，排在猜猜看后面；
+        // 跟 rules.book 走，但开关只管教不教（关着时回复里的 [查书:…] 照常解析、照常查）
+        ...(books && on('book') ? { bookRule: BOOK_RULE } : {}) };
 }
 
 /** 「对方正在听歌」进请求时的长度上限（按码点）：歌名、歌手各 80，当前那句歌词 100（歌词文件是用户导入的，一行可能很长） */
@@ -155,7 +164,7 @@ export function withCharAvatar(description, desc) {
  * 朋友圈事件（role 'moment'，phone-moments.js mergeTimeline 并进来的，2026-11-29）：变成 role 'system' 的一条（另带 moment: true），相邻的几件事合成一条；
  *   和气泡一起算进最后 n 条。
  */
-export function historyMessages(messages, n, { stickers, userName, charName, speakerLabel = null, extraEvents = null, gaps = false }) {
+export function historyMessages(messages, n, { stickers, userName, charName, speakerLabel = null, extraEvents = null, gaps = false, bookCtx = true }) {
     const byId = new Map(stickers.map(s => [s.id, s]));
     const list = (Array.isArray(messages) ? messages : []).filter(m => m.role === 'user' || m.role === 'assistant' || m.role === 'moment');
     // n === null = 预设里「带上最近多少条」没填 = 全部带上（2026-12-15）；0 仍是一条都不带。预算丢楼（contextTokens）是另一道保险丝，照旧管
@@ -197,6 +206,10 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
         // 引用（2026-12-15，PhoneMessage.quote）：带引用的消息写成「[引用:快照片段]正文」，和教给模型的输出格式一样（群里角色行 = 「名字：[引用:片段]正文」，名字在下面加）。
         // 不看「引用消息」规则开关（用户定的：开关只管教不教模型，即拼不拼 QUOTE_RULE）；没有 quote 的消息 = 空串，请求逐字节不变
         raw = quoteHistoryPrefix(m) + raw;
+        // Reading 分享时带的前文（2026-12-20，PhoneMessage.bookCtx，phone-bookctx.js）：这条用户消息前面加一段「[《书名》里，这段话之前的内容：…]」再换行接正文。
+        // 选项 bookCtx：Set = 只给这个集合里的消息带（buildPhonePrompt 传「还没被回过的用户消息」，同图片只看一次）；true = 都带；false = 都不带（记忆整理的转写）。
+        // 没有 bookCtx 的消息 = 空串，请求逐字节不变
+        if (m.role === 'user' && m.bookCtx && (bookCtx instanceof Set ? bookCtx.has(m) : bookCtx)) raw = bookCtxPrefix(m) + raw;
         // 用亲属卡付的转账（PhoneMessage.payBy）：2026-12-12 起【不进历史】——收款方只知道收到了一笔用户的转账，不知道是谁的卡（phone-transfer.js「亲属卡支付对两头都是遮住的」）。
         // 以前这里会加「（用X的亲属卡支付）」，已有会话的历史文字因此变短一截（内容纠正，提示缓存会断一次）
         // 群聊：成员说的每一行写成「名字：内容」（和要它输出的格式一样，示范比说明管用）；用户的照旧
@@ -213,6 +226,32 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
         out.push({ role: m.role, name: m.role === 'user' ? userName : charName, content: text, bubbles: 1, pieces: [piece] });
     }
     return out;
+}
+
+/**
+ * 聊天记忆整理请求里「这段聊天」的文字（2026-12-20，phone-memory.js / ui/phone/phone-memory-run.js）：一条消息一行「名字：内容」。
+ * 【复用 historyMessages 的转写】（表情 / 图片 / 转账 / 外卖 / 转发 / 引用 / Sphinx 卡片 / 群里谁说的、匿名期间的代号），和发给聊天模型的历史一个写法，不另写一份；
+ *   只有一处不同：不带 Reading 的前文（bookCtx: false）——只带用户自己写的字。
+ * 私聊：我的行「<userName>：」、对方的行「<charName>：」；群聊（给了 labels）：成员的行 historyMessages 已经写成「名字：」，匿名期间（消息上有 anon）的行是「代号：」，
+ *   不是匿名的用户行补「<userName>：」。每条截到 MEM_LINE_MAX 字。只认用户和对方的消息（调用方给的就是这样一批）。
+ * @param {Object[]} messages
+ * @param {{stickers?: Object[], userName: string, charName: string, labels?: Map<string, string>|null}} o
+ */
+export function memoryTranscriptText(messages, { stickers = [], userName, charName, labels = null }) {
+    const group = labels instanceof Map;
+    const speakerLabel = group ? (from => labels.get(from) || (from ? '一位前成员' : '')) : null;
+    const hist = historyMessages((Array.isArray(messages) ? messages : []).filter(m => m && (m.role === 'user' || m.role === 'assistant')), null,
+        { stickers, userName, charName, speakerLabel, bookCtx: false });
+    const lines = [];
+    for (const e of hist) {
+        for (const p of e.pieces) {
+            const t = clip(String(p.text ?? '').trim(), MEM_LINE_MAX);
+            if (!t) continue;
+            const named = group && (e.role === 'assistant' || (typeof p.src?.anon === 'string' && p.src.anon));
+            lines.push(named ? t : `${e.role === 'user' ? userName : charName}：${t}`);
+        }
+    }
+    return lines.join('\n');
 }
 
 /**
@@ -266,8 +305,9 @@ export function buildPhonePrompt(args) {
     // 群通知（2026-12-03，phone-group.js「群通知条」）：群聊里每条通知变成历史里的一行「[群通知] 阿明加入了群聊」（名字用提示里的称呼现拼），
     // 按它在会话里的位置，和朋友圈事件一样当 system 行（相邻的合成一条、算进「保留气泡数」、不参与世界书扫描）。私聊里没有通知；没有通知时和以前逐字节一致
     const noticeName = id => group?.labels?.get(id) || group?.members.find(m => m.id === id)?.label || '一位前成员';
-    const withNotices = group && Array.isArray(args.messages) && args.messages.some(m => m?.role === 'system' && m.notice)
-        ? args.messages.map(m => { const nt = m?.role === 'system' ? normalizeNotice(m.notice) : null; return nt ? { role: 'moment', at: m.at, content: noticePromptLine(nt, noticeName) } : m; })
+    // 私聊里只有「被移出 / 加回群」那一份（notice.pv，2026-12-20，phone-group.js「通知被移出 / 加回的人」）会变成这一行：「[群通知] 我被移出了群聊「X」」
+    const withNotices = Array.isArray(args.messages) && args.messages.some(m => m?.role === 'system' && m.notice && (group || m.notice.pv))
+        ? args.messages.map(m => { const nt = m?.role === 'system' ? normalizeNotice(m.notice) : null; return nt && (group || nt.pv) ? { role: 'moment', at: m.at, content: noticePromptLine(nt, noticeName) } : m; })
         : args.messages;
     // 亲属卡的扣款通知（2026-12-09，system 行上的 kinpay: true，只在卡主的私聊里）：同群通知，变成历史里的一行「[亲属卡通知] 您的亲属卡已扣款 …」。没有 = 逐字节不变
     const withKin = Array.isArray(withNotices) && withNotices.some(m => m?.role === 'system' && m.kinpay === true)
@@ -287,11 +327,14 @@ export function buildPhonePrompt(args) {
         ? withPats.map(m => { const line = anonPromptLine(m, userName); return line ? { role: 'moment', at: m.at, content: line } : m; })
         : withPats;
     const timeline = mergeTimeline(withAnon, args.momentEvents);
-    const hist = historyMessages(timeline, preset.history, { stickers, userName, charName, speakerLabel, extraEvents: args.groupEvents, gaps: preset.timeHint });
-    // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（phone-queue.js freshUserMessages，2026-12-03：认回复上的 unseen——
-    // 回复中用户又发的消息排在那批回复前面，但那次请求没看到它们，仍算新的）
-    const given = args.images instanceof Map ? args.images : new Map(Object.entries(args.images ?? {}));
+    // 还没被模型回过的用户消息（phone-queue.js freshUserMessages，2026-12-03：认回复上的 unseen——回复中用户又发的消息排在那批回复前面，但那次请求没看到它们，仍算新的）
     const freshMsgs = freshUserMessages(args.messages);
+    // Reading 带的前文（2026-12-20）：和图片一样【模型只看一次】——只给还没被回过的那几条带（排队合并发的一批里带前文的都带；重说时那批回复先从历史里去掉了，所以还带）；
+    // 回过之后的请求里那条只剩用户写的字。自动请求（args.skipBookCtx，phone-gen.js 给）一律不带
+    const hist = historyMessages(timeline, preset.history, { stickers, userName, charName, speakerLabel, extraEvents: args.groupEvents, gaps: preset.timeHint,
+        bookCtx: args.skipBookCtx ? false : new Set(freshMsgs) });
+    // 这次要真的发出去的图：调用方给了字节的、而且还没被模型回过的（同上 freshMsgs）
+    const given = args.images instanceof Map ? args.images : new Map(Object.entries(args.images ?? {}));
     const fresh = new Set(freshMsgs.filter(m => typeof m?.image === 'string' && m.image).map(m => m.image));
     // 猜猜看的答案卡片上的图（用户揭晓那一次，2026-12-17）：同图片气泡，只在它还没被回过时发
     for (const m of freshMsgs) if (m?.guess?.kind === 'end' && typeof m.guess.img === 'string' && m.guess.img) fresh.add(m.guess.img);
@@ -366,6 +409,8 @@ export function buildPhonePrompt(args) {
             if (group && !hasFmt) out.push(gFormat());
             // 角色搜图的规则（args.webImage，开关开着才有）：固定的字，放在「怎么回」后面、会变的表情列表前面——每次一样，不破坏前缀缓存。不写进聊天预设正文
             // 2026-11-30：规则里列出这次能用的来源（args.webSources，phone-web.js buildWebSources；不给 = 只有必应和维基）。来源没变时一字不差
+            // 2026-12-20：「只发聊天消息」plainRule 放在这里——群格式之后、搜图规则和所有标记规则之前（通用规则排在标记规则前面，不插在两条标记规则中间）
+            if (typeof args.plainRule === 'string' && args.plainRule) out.push(args.plainRule);
             if (args.webImage) out.push(webImageRule(args.webSources));
             // 固定规则（fixedRules，平时的请求和自动请求都传、顺序固定）：日历 appointRule → 换头像 avatarRule → 转账 transferRule → 外卖 takeoutRule → 群成员变动 memberRule（只有群）→ 朋友圈 momentRule
             // 2026-12-09：最后再接拍一拍 patRule
@@ -373,7 +418,8 @@ export function buildPhonePrompt(args) {
             //   phone-gen.js 那边本来就不会传（它把「约定开着」算成假的，回复里的 [约定:…] 也照「记日程开关关着」处理：行去掉、不存），这里再守一道，纯函数自己说了算
             // 2026-12-17：最后再接群聊匿名的规则 anonRule（phone-anon.js anonRule；phone-gen.js 只在这个群开着匿名时给，平时 / 自动请求一致）
             // 2026-12-17：引用后面接猜猜看的规则 guessRule（只私聊，fixedRules 给）
-            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule', 'quoteRule', 'guessRule', 'anonRule']) if (typeof args[key] === 'string' && args[key] && !(key === 'appointRule' && !preset.timeHint)) out.push(args[key]);
+            // 2026-12-20：猜猜看后面接查书的规则 bookRule（书架上有书才有，fixedRules 给）；排在匿名前面（匿名只在开着时才有，变得更勤）
+            for (const key of ['appointRule', 'avatarRule', 'transferRule', 'takeoutRule', 'memberRule', 'momentRule', 'patRule', 'quoteRule', 'guessRule', 'bookRule', 'anonRule']) if (typeof args[key] === 'string' && args[key] && !(key === 'appointRule' && !preset.timeHint)) out.push(args[key]);
             // 表情提示：固定的字（phone-data.js STICKER_HINT）；「规则」里关掉「表情」（2026-12-05 起是 PhoneRecord.rules.sticker）= 调用方传空的 stickers，不发清单和写法。
             if (stickers.length) {
                 const withDesc = args.stickerDesc ?? PHONE_CHOICES.stickerDesc;
@@ -404,6 +450,9 @@ export function buildPhonePrompt(args) {
     // 关联的 RP 存档的记忆（2026-12-09，phone-link.js linkedMemoryNote，phone-gen.js 给；平时 / 自动请求都带）：会随 RP 推进而变，所以只放在这最后一条 system 里、靠前；
     // 第一条 system 和历史不动。没关联 / 存档没有摘要 = 不带，请求逐字节不变
     if (typeof args.rpMemory === 'string' && args.rpMemory) tailLines.push(args.rpMemory);
+    // 聊天记忆（2026-12-20，phone-memory.js chatMemoryNote，phone-gen.js 只在开关开着、这个会话有条目时给；平时 / 自动请求都带，位置一致）：
+    // 条目会随整理 / 手改变，所以和关联存档的记忆一样放在这最后一条 system 里、紧跟着它，不进第一条 system（固定规则那条要和自动请求逐字节一致）。没给 = 请求逐字节不变
+    if (typeof args.chatMemory === 'string' && args.chatMemory) tailLines.push(args.chatMemory);
     // 「跟随现实时间」（2026-12-15，types.js「补记：跟随现实时间」）：预设的 timeHint 关着 = 这个会话里根本没有「现在」——
     //   「现在是…」「隔了多久才回」一律不带，日程（args.calendarNote）也不带（日程里写的是绝对时间，没有「现在」就没法看懂）。
     //   以前（2026-11-29 起）约定功能开着（forceTime）或有日程时会无视开关强行带上「现在是…」，这条旧规矩作废：关着就是关着。
@@ -445,6 +494,9 @@ export function buildPhonePrompt(args) {
     if (typeof args.guessPeekNote === 'string' && args.guessPeekNote) tailLines.push(args.guessPeekNote);
     // 主动消息 / 约定到点的那次请求的说明（args.autoNote，phone-auto.js proactiveNote / appointNote）：放在整个提示的最末尾，前面的前缀一个字都不动
     if (typeof args.autoNote === 'string' && args.autoNote) tailLines.push(args.autoNote);
+    // 查书的结果（2026-12-20，phone-booklook.js bookLookNote；phone-gen.js 只在「查书：再问一次」那次请求里给）：和自动请求的说明同一个位置，整个提示的最末尾，
+    // 前缀不动、不进存储的历史。查书那次不是自动请求，所以两者不会同时有。没给 = 请求逐字节不变
+    if (typeof args.bookNote === 'string' && args.bookNote) tailLines.push(args.bookNote);
     const tail = tailLines.length ? { role: 'system', content: tailLines.join('\n') } : null;
 
     // 3'. @深度的条目：同 RP（populationInjectionPrompts）——深度 d = 它后面还有 d 条历史消息。

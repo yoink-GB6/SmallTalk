@@ -5,10 +5,12 @@
 // 换图 / 恢复默认 / 恢复备份后它自己会更新），所以这里不用自己读图；没设这个变量时 var(…, none) 退成纯色底，也就是「跟随主题」的样子。
 
 import { h, toast } from '../../dom.js';
-import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, setChatRule, setHandledUntil, phoneWriteBlocked, setPhoneProfile } from '../phone-store.js';
+import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, setChatRule, setHandledUntil, phoneWriteBlocked, setPhoneProfile, setMemorySettings, setBookCtxLen } from '../phone-store.js';
+import { bookCtxLenOf, BOOK_CTX_MAX } from '../../../phone-bookctx.js';   // 分享划线带前文的字数（2026-12-20）
+import { memorySettings, MEM_EVERY_MIN, MEM_EVERY_MAX, MEM_PICK_MIN, MEM_PICK_MAX, MEM_MAX_MIN, MEM_MAX_MAX } from '../../../phone-memory.js';   // 聊天记忆（2026-12-20）
 import { PAT_SUFFIX_MAX } from '../../../phone-pat.js';
 import { autoClock } from '../phone-auto.js';   // 循环依赖：只在函数体里用
-import { ruleOn, STICKER_HINT } from '../../../phone-data.js';
+import { ruleOn, STICKER_HINT, PLAIN_RULE } from '../../../phone-data.js';
 import { TRANSFER_RULE } from '../../../phone-transfer.js';
 import { TAKEOUT_RULE } from '../../../phone-takeout.js';
 import { CALENDAR_RULE } from '../../../phone-calendar.js';
@@ -17,6 +19,7 @@ import { MOMENT_CHAT_RULE, GROUP_MOMENT_CHAT_RULE } from '../../../phone-moments
 import { MEMBER_RULE } from '../../../phone-group.js';
 import { QUOTE_RULE } from '../../../phone-quote.js';
 import { GUESS_NAME, GUESS_RULE } from '../../../phone-guess.js';
+import { BOOK_RULE } from '../../../phone-booklook.js';
 import { webImageRule } from '../../../phone-web.js';
 import { autoSettings, autoKindOn, normalizeAutoSettings, usageToday, AUTO_DAILY_MIN, AUTO_DAILY_MAX, MOMENTS_KEEP_MIN, MOMENTS_KEEP_MAX } from '../../../phone-auto.js';
 import { momentsSettingsNow, setMomentsSettings } from '../moments-store.js';
@@ -124,6 +127,58 @@ export function makeBackground() {
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '朋友圈最多保留多少条'), momKeep,
             h('span', { class: 'ph-me-hint' }, `超出的最老的帖子（连同它们的评论和配图）会被清掉。改小以后，下次有新动态时才会清掉更早的。（${MOMENTS_KEEP_MIN}–${MOMENTS_KEEP_MAX}）`)));
 
+    // ── 聊天记忆（2026-12-20，types.js「补记：手机聊天记忆」；PhoneRecord.memory，读写走 phone-store.js setMemorySettings）──
+    // 一个开关 + 三个数字（控件和排版照上面「自动消息」那组现成的开关 / 数字行）。数字框清空 = 不改（退回原值）；「每个会话最多保留」清空 = 不限。
+    // 关着时三个数字照样能改（值留着，打开后照用）。会花额度：小字说明里明说「会多发一次请求」
+    const memOn = h('input', { type: 'checkbox', 'aria-label': '聊天记忆', 'data-w': '', 'data-fk': 'mem-toggle' });
+    const memEvery = h('input', { type: 'number', class: 'ph-me-input', min: MEM_EVERY_MIN, max: MEM_EVERY_MAX, step: 1, 'aria-label': '每多少条消息整理一次', 'data-w': '', 'data-fk': 'mem-every' });
+    const memPick = h('input', { type: 'number', class: 'ph-me-input', min: MEM_PICK_MIN, max: MEM_PICK_MAX, step: 1, 'aria-label': '每次最多记几条', 'data-w': '', 'data-fk': 'mem-pick' });
+    const memMax = h('input', { type: 'number', class: 'ph-me-input', min: MEM_MAX_MIN, max: MEM_MAX_MAX, step: 1, placeholder: '不限', 'aria-label': '每个会话最多保留', 'data-w': '', 'data-fk': 'mem-max' });
+    memOn.addEventListener('change', async () => { await attempt(() => setMemorySettings({ on: memOn.checked })); syncMem(true); });
+    const memNumber = (input, key, emptyMeans) => {
+        input.addEventListener('change', async () => {
+            const v = input.value.trim();
+            if (v === '' && emptyMeans !== undefined) { await attempt(() => setMemorySettings({ [key]: emptyMeans })); return syncMem(true); }
+            if (v === '' || !Number.isFinite(Number(v))) return syncMem(true);   // 清空 = 不改，退回原值
+            await attempt(() => setMemorySettings({ [key]: Number(v) }));
+            syncMem(true);   // 超范围的被数据层夹回来了：显示存下来的值
+        });
+        input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
+    };
+    memNumber(memEvery, 'every');
+    memNumber(memPick, 'pick');
+    memNumber(memMax, 'max', null);   // 清空 = 不限
+    const memBox = h('section', { class: 'ph-me-autobox', 'data-fk': 'me-mem' },
+        h('h3', { class: 'ph-me-label ph-me-sechead' }, '聊天记忆'),
+        h('label', { class: 'ph-me-field check' }, memOn, h('span', { class: 'ph-me-label' }, '聊天记忆'),
+            h('span', { class: 'ph-me-hint' }, '开着时，每攒够这么多条新消息，会多发一次请求让模型挑出值得记的事。记下的在聊天右上角菜单的「记忆」里看、改。')),
+        h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每多少条消息整理一次'), memEvery,
+            h('span', { class: 'ph-me-hint' }, `你和对方的消息都算。（${MEM_EVERY_MIN}–${MEM_EVERY_MAX}）`)),
+        h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每次最多记几条'), memPick,
+            h('span', { class: 'ph-me-hint' }, `（${MEM_PICK_MIN}–${MEM_PICK_MAX}）`)),
+        h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每个会话最多保留'), memMax,
+            h('span', { class: 'ph-me-hint' }, '超出时删掉最旧的（你自己写的最后删）。空着 = 不限。')));
+    // ── 分享划线时附带前文的字数（2026-12-20，PhoneRecord.bookCtxLen，phone-bookctx.js）：数字框，清空 = 不改；0 = 不带 ──
+    const bookLen = h('input', { type: 'number', class: 'ph-me-input', min: 0, max: BOOK_CTX_MAX, step: 100, 'aria-label': '分享划线时附带前文的字数', 'data-w': '', 'data-fk': 'book-ctx-len' });
+    bookLen.addEventListener('change', async () => {
+        const v = bookLen.value.trim();
+        if (v !== '' && Number.isFinite(Number(v))) await attempt(() => setBookCtxLen(Number(v)));
+        syncMem(true);
+    });
+    bookLen.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); bookLen.blur(); } });
+    const bookBox = h('section', { class: 'ph-me-autobox', 'data-fk': 'me-bookctx' },
+        h('h3', { class: 'ph-me-label ph-me-sechead' }, '分享划线'),
+        h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '分享划线时附带前文的字数'), bookLen,
+            h('span', { class: 'ph-me-hint' }, `在 Reading 里把一段发给好友时，顺带把这段之前的这么多字给 TA 看（只在你发这条的那一次请求里带）。0 = 不带。（0–${BOOK_CTX_MAX}）`)));
+    function syncMem(force = false) {
+        if (force || document.activeElement !== bookLen) bookLen.value = String(bookCtxLenOf(phoneMem.record));
+        const m = memorySettings(phoneMem.record);
+        memOn.checked = m.on;
+        if (force || document.activeElement !== memEvery) memEvery.value = String(m.every);
+        if (force || document.activeElement !== memPick) memPick.value = String(m.pick);
+        if (force || document.activeElement !== memMax) memMax.value = m.max ? String(m.max) : '';
+    }
+
     // ── 规则（2026-12-03，docs/NOTES.md「手机：规则开关」）：程序认的写法，文字只读，每条一个开关。
     // 2026-12-05 起九个开关都是全局设置 PhoneRecord.rules（只写关掉的；不在预设里，切预设不跟着变），读写走 phone-store.js setChatRule。
     // key = 存储里的名字（phone-data.js ALL_RULE_IDS）；id = data-fk 里用的名字（沿用 2026-12-03 的，界面不变）
@@ -138,6 +193,10 @@ export function makeBackground() {
         { id: 'member', name: '出入群（仅群聊）', hint: '群里的成员可以在剧情里踢人、退群、拉人、申请进群。', text: () => MEMBER_RULE },
         { id: 'quote', name: '引用消息', hint: '告诉对方可以针对之前的某句话引用着回复。关掉后不再告诉对方这种写法，但聊天里的引用照常显示、也照常发给对方。', text: () => QUOTE_RULE },
         { id: 'guess', name: `${GUESS_NAME}（仅私聊）`, hint: '告诉对方可以出题和你玩猜东西。关掉后不再告诉对方这种写法，但你照样能出题，对方写的出题 / 揭晓照常认。', text: () => GUESS_RULE },
+        // 查书（2026-12-20，phone-booklook.js）：书架上有书才真的拼进请求（这里总显示）；开关只管教不教，对方写了照常查
+        { id: 'book', name: '查书', hint: '告诉对方可以查你 Reading 书架上的书：对方写一行查书的标记，程序在书里搜相关段落给 TA 看（只在本机搜，不上传整本书）。书架是空的时不告诉对方。关掉后不再告诉对方这种写法，但对方写了照常查。', text: () => BOOK_RULE },
+        // 只发聊天消息（2026-12-20，phone-data.js PLAIN_RULE）：只管教不教，没有对应的标记
+        { id: 'plain', name: '只发聊天消息', hint: '不让对方在聊天里带状态栏、变量更新、代码块这类给正则用的格式。', text: () => PLAIN_RULE },
         { id: 'webimage', key: 'webImage', name: '让对方可以发网上的图片', hint: '开着时，对方想分享图片会单独写一行 [图片:关键词]，浏览器会拿关键词去搜一张图来显示（会让第三方的网页转文字服务知道关键词）。',
             text: () => webImageRule() + '\n\n（发送时会按你加的图片搜索接口补上可用的来源。）' },
         { id: 'webpage', key: 'webPage', name: '发链接时让对方看网页内容', hint: '开着时，你发的网址（一次最多前 2 个）会发给第三方的网页转文字服务，抓到的正文只在这一次请求里给对方看。这一条没有给对方的规则文字。',
@@ -186,7 +245,7 @@ export function makeBackground() {
         h('h3', { class: 'ph-me-label ph-me-sechead' }, '聊天背景'), preview, status,
         h('div', { class: 'ph-me-btnrow' }, pickBtn, resetBtn, input),
         h('p', { class: 'ph-me-dim' }, '这是默认的聊天背景：没有单独指定背景的聊天都用这张；不设的话跟随当前的主题。想给某一个聊天单独换，在那个聊天右上角菜单的「聊天背景」里设。'),
-        patBox, autoBox, rulesBox);
+        patBox, autoBox, memBox, bookBox, rulesBox);
 
     /** 规则的开关填回存下来的值（没写字段 = 开） */
     function syncRules() {
@@ -250,6 +309,7 @@ export function makeBackground() {
     const hasWall = () => !!phoneMem.record?.wallpaper?.chat;
     function sync() {
         syncAuto();
+        syncMem();
         syncRules();
         if (document.activeElement !== patSuffix) patSuffix.value = phoneMem.record?.profile?.patSuffix ?? '';
         status.textContent = hasWall() ? '现在用的是你选的图片。' : '现在跟随主题（没有设置图片）。';

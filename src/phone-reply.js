@@ -23,6 +23,7 @@ import { parseTakeout, stripTakeoutReceiptToken, isTakeoutReceiptTokenPrefix } f
 import { stripPatToken, isPatTokenPrefix, isPatEchoLine } from './phone-pat.js';
 import { parseQuoteMark } from './phone-quote.js';
 import { stripGuessTokens, isGuessTokenPrefix, isGuessEchoLine } from './phone-guess.js';
+import { stripBookTokens, isBookTokenPrefix } from './phone-booklook.js';
 
 /** 一行里的表情标记：[表情:名字] 或 [表情：名字]（全角冒号）。名字里不能有 ] 和换行 */
 export const STICKER_TOKEN = /\[表情[:：]\s*([^\]\n]*?)\s*\]/g;
@@ -172,6 +173,9 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     const guessMarks = [];
     let guessAfter = [];
     const flushGuessAfter = () => { for (const g of guessAfter) guessMarks.push({ ...g, index: bubbles.length }); guessAfter = []; };
+    // 查书（2026-12-20，phone-booklook.js）：[查书:书名｜关键词] 在行里任何位置一律去掉、永远不显示；写完的行里的按顺序记下来（私聊群聊一样），
+    // 执不执行、只认第一个由 phone-gen.js 定
+    const bookMarks = [];
     for (const line0 of lines) {
         flushGuessAfter();
         let raw0 = line0;
@@ -200,7 +204,9 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
         if (pt.suffix !== null && !group) patSuffix = pt.suffix;
         const gt = stripGuessTokens(pt.line);
         if (!group) for (const g of gt.marks) { const { after, ...mk } = g; if (after) guessAfter.push(mk); else guessMarks.push({ ...mk, index: n0 }); }
-        const cm = stripChatMomentTokens(gt.line);
+        const bk = stripBookTokens(gt.line);
+        bookMarks.push(...bk.marks);
+        const cm = stripChatMomentTokens(bk.line);
         for (const mk of cm.marks) momentMarks.push(group ? { ...mk, from: cur ?? fallback } : mk);
         let raw = cm.line;
         // 群里演绎的成员变动（2026-12-03，phone-group.js「演绎里的成员变动」）：[踢出:…] / [退群] / [拉进群:…] / [申请进群:…] 一律去掉不显示；
@@ -265,9 +271,13 @@ export function splitReply(text, { maxBubbles = 5, stickers = [], charName = '',
     if (pending && stripPatToken(pending).line === '') pending = '';   // 写完整了的拍一拍标记（同上）
     if (pending) pending = stripGuessTokens(pending).line.trim();   // 写完整了的猜猜看标记先去掉（这行还没完，不执行）
     if (isGuessTokenPrefix(pending)) pending = '';                   // 「[出题:苹」「[揭」：写到一半，同样不交出去
+    if (pending) pending = stripBookTokens(pending).line.trim();     // 写完整了的查书标记先去掉（这行还没完，不执行）
+    if (isBookTokenPrefix(pending)) pending = '';                    // 「[查书:三体｜叶」：写到一半，同样不交出去
     if (isAvatarTokenPrefix(pending) || isReceiptTokenPrefix(pending) || isTakeoutReceiptTokenPrefix(pending) || isChatMomentTokenPrefix(pending) || isKinTokenPrefix(pending) || isPatTokenPrefix(pending)) pending = '';   // 「[换」「[搜图换头」：换头像标记写到一半，同样不交出去
     if (group && pending) { pending = stripMemberTokens(pending).line.trim(); if (isMemberTokenPrefix(pending)) pending = ''; }   // 成员变动标记写到一半，同样不交出去
     const extra = { ...(receipts ? { receipts } : {}), ...(takeoutReceipts ? { takeoutReceipts } : {}), ...(momentMarks.length ? { momentMarks } : {}), ...(kin ? { kin } : {}),
-        ...(pats.length ? { pats } : {}), ...(patSuffix !== null ? { patSuffix } : {}), ...(guessMarks.length ? { guessMarks } : {}) };
+        ...(pats.length ? { pats } : {}), ...(patSuffix !== null ? { patSuffix } : {}), ...(guessMarks.length ? { guessMarks } : {}),
+        // bookLook：这一批里第一个 [查书:…]（{title, keys}；后面再有的不要——一批只查一次）。没有 = 不带这个字段（返回值形状和以前一样）
+        ...(bookMarks.length ? { bookLook: bookMarks[0] } : {}) };
     return group ? { bubbles, pending, appointments, avatar, pendingFrom, memberMarks, ...extra } : { bubbles, pending, appointments, avatar, ...extra };
 }

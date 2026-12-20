@@ -45,8 +45,10 @@ import { memoryWithheld } from './memory-fold.js';   // 隐藏着的楼，它的
 
 /** 每格默认最多多少字（列上没写 maxLen 时） */
 export const CELL_MAX_DEFAULT = 200;
-/** 没写 maxRows 的表的硬上限（防失控）；写了 maxRows 的表硬上限是它的 2 倍。超了的 add 忽略 */
+/** 每张表的硬上限（防模型失控地加行）：没填行数上限 = 这个数；用户填了 N 行 = max(这个数, 2N)。超了的 add 忽略 */
 export const ROWS_HARD_DEFAULT = 100;
+/** 用户填的行数上限的最大值（只是防手滑填个天文数字） */
+export const TABLE_MAX_LIMIT = 10000;
 /** 行 id 最长多少（只是防坏数据；正常是 32 位十六进制） */
 const ROW_ID_MAX = 64;
 
@@ -60,17 +62,18 @@ export const TABLES = Object.freeze([
             { id: 'relation', name: '和{user}的关系', maxLen: 60 },
             { id: 'attitude', name: '对{user}的态度', maxLen: 80 },
             { id: 'favor', name: '好感', maxLen: 20 },
-            { id: 'other', name: '其他', maxLen: 120 },
+            { id: 'other', name: '其他', maxLen: 300 },   // 120 → 300：导入酒馆插件的「角色特征」会把好几列拼进这一格（memory-table-import.js）
         ],
     },
     {
-        id: 'events', name: '重要的事', maxRows: 30,
+        id: 'events', name: '重要的事',
         note: '只记以后还会被提起的事：承诺、约定、转折、秘密。日常经过不记（那是摘要的事）。约定办完了就把状态改成已完成，或者删掉那一行。',
         columns: [
             { id: 'who', name: '相关角色', maxLen: 60 },
             { id: 'what', name: '什么事', maxLen: 120 },
             { id: 'when', name: '时间或期限', maxLen: 40 },
-            { id: 'state', name: '状态（待办 / 已发生 / 已完成）', maxLen: 20 },
+            // status = 这是「状态列」：超出行数上限时（trimTables）先去掉格子里含 done 的行。别处不写死列名
+            { id: 'state', name: '状态（待办 / 已发生 / 已完成）', maxLen: 20, status: { done: '已完成' } },
         ],
     },
     {
@@ -90,8 +93,25 @@ const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** name / note 里的 {user} 换成用户的名字（替换参数用函数：名字里的 $& 之类不能被当成替换模式） */
 export const fillUser = (text, user) => String(text ?? '').replaceAll('{user}', () => user || '用户');
 
-/** 这张表最多存几行（硬上限） */
-export const rowCap = t => (Number.isInteger(t.maxRows) && t.maxRows > 0 ? t.maxRows * 2 : ROWS_HARD_DEFAULT);
+/**
+ * 用户填的行数上限（存在 state.memory.tableMax = {表 id: N}）→ 干净的 {表 id: N}：只留认识的表、N 是 1..TABLE_MAX_LIMIT 的整数，其余丢掉。
+ * 读到哪都先过一遍（备份 / 手改过的存储里可能是任何东西），所以没有别的地方需要再校验。
+ */
+export function cleanTableMax(raw, def = TABLES) {
+    const out = {};
+    if (!isObj(raw)) return out;
+    for (const t of def) {
+        const n = raw[t.id];
+        if (Number.isInteger(n) && n > 0 && n <= TABLE_MAX_LIMIT) out[t.id] = n;
+    }
+    return out;
+}
+
+/** 这张表最多存几行（硬上限）：没填 = ROWS_HARD_DEFAULT，填了 N = max(ROWS_HARD_DEFAULT, 2N)。limits = cleanTableMax 的结果 */
+export function rowCap(t, limits) {
+    const n = limits?.[t.id];
+    return Number.isInteger(n) && n > 0 ? Math.max(ROWS_HARD_DEFAULT, n * 2) : ROWS_HARD_DEFAULT;
+}
 
 /** 按码点截断（不切开 emoji 这类占两个 UTF-16 单元的字） */
 const cutChars = (s, max) => (s.length <= max ? s : Array.from(s).slice(0, max).join(''));
@@ -141,23 +161,24 @@ export function emptyTables(def = TABLES) {
  * @param {Record<string, {id: string, v: Record<string,string>}[]>} tables
  * @param {unknown} ops
  * @param {readonly object[]} [def]
+ * @param {Record<string, number>} [limits]  用户填的行数上限（cleanTableMax 的结果），只用来算硬上限 rowCap
  */
-export function applyTableOps(tables, ops, def = TABLES) {
+export function applyTableOps(tables, ops, def = TABLES, limits) {
     if (!Array.isArray(ops)) return tables;
     for (const op of ops) {
-        try { applyOne(tables, op, def); } catch { /* 坏数据：跳过这一条 */ }
+        try { applyOne(tables, op, def, limits); } catch { /* 坏数据：跳过这一条 */ }
     }
     return tables;
 }
 
-function applyOne(tables, op, def) {
+function applyOne(tables, op, def, limits) {
     if (!isObj(op) || !validId(op.id)) return;
     const t = def.find(x => x.id === op.t);
     const rows = t && tables[t.id];
     if (!rows) return;
     const v = isObj(op.v) ? op.v : {};
     if (op.op === 'add') {
-        if (rows.length >= rowCap(t) || rows.some(r => r.id === op.id)) return;   // 满了 / 重复的行 id：后来的忽略
+        if (rows.length >= rowCap(t, limits) || rows.some(r => r.id === op.id)) return;   // 满了 / 重复的行 id：后来的忽略
         const cells = {};
         for (const c of t.columns) cells[c.id] = cellText(c, v[c.id]) ?? '';
         rows.push({ id: op.id, v: cells });
@@ -184,19 +205,51 @@ function applyOne(tables, op, def) {
  * 存储里的改动一个字不删：取消隐藏后重放，自然恢复。
  * @param {object[]} chat
  * @param {number} [upto]
+ * @param {readonly object[]} [def]
+ * @param {Record<string, number>} [limits]  用户填的行数上限，只影响硬上限（防失控）；「多出来的行不显示」是 trimTables 的事，这里一行不少
  * @returns {Record<string, {id: string, v: Record<string,string>}[]>}
  */
-export function tablesOf(chat, upto, def = TABLES) {
+export function tablesOf(chat, upto, def = TABLES, limits) {
     const tables = emptyTables(def);
     if (!Array.isArray(chat)) return tables;
     const end = Number.isInteger(upto) ? Math.min(Math.max(upto, 0), chat.length) : chat.length;
     for (let i = 0; i < end; i++) {
         const m = chat[i];
         if (!isObj(m) || memoryWithheld(m)) continue;
-        applyTableOps(tables, m.memoryTable, def);
-        applyTableOps(tables, m.memoryTableEdit, def);
+        applyTableOps(tables, m.memoryTable, def, limits);
+        applyTableOps(tables, m.memoryTableEdit, def, limits);
     }
     return tables;
+}
+
+/**
+ * 行数上限（用户手动填的，默认不限）：超出的行「不显示、也不发给聊天模型」，存储里的改动一条不动，上限改大 / 清空它们就回来。
+ * 挑哪些留下：表有状态列（列上 status.done 声明）时，先去掉状态含「已完成」的（旧的先去），还不够再去掉最旧的其他行；没有状态列直接去掉最旧的。
+ * 留下的行保持原顺序。不改传进来的表。
+ * @param {Record<string, {id: string, v: Record<string,string>}[]>} tables  完整的表
+ * @param {Record<string, number>} limits  cleanTableMax 的结果（这里会再清一遍，传脏的也不要紧）
+ * @returns {{tables: Record<string, {id: string, v: Record<string,string>}[]>, hidden: Record<string, number>}}  hidden = 每张表被藏起来的行数（没藏的表不出现）
+ */
+export function trimTables(tables, limits, def = TABLES) {
+    const lim = cleanTableMax(limits, def);
+    const out = {}, hidden = {};
+    for (const t of def) {
+        const rows = tables?.[t.id] ?? [];
+        const n = lim[t.id];
+        if (!n || rows.length <= n) { out[t.id] = rows.slice(); continue; }
+        let drop = rows.length - n;
+        const gone = new Set();
+        const sc = t.columns.find(c => c.status && c.status.done);
+        if (sc) {
+            for (let k = 0; k < rows.length && gone.size < drop; k++) {
+                if (String(rows[k]?.v?.[sc.id] ?? '').includes(sc.status.done)) gone.add(k);
+            }
+        }
+        for (let k = 0; k < rows.length && gone.size < drop; k++) gone.add(k);   // 还不够：最旧的其他行
+        out[t.id] = rows.filter((_, k) => !gone.has(k));
+        hidden[t.id] = gone.size;
+    }
+    return { tables: out, hidden };
 }
 
 /** 整个表格是不是空的（没有任何一行有字） */
@@ -216,7 +269,8 @@ export const TABLE_TAG = '表格改动';
  * 接在压缩提示词（memory-fold.js memorySystem）后面的填表说明。tables = 这一楼之前的表格（「重要的事」满了要提醒先合并 / 删旧的）。
  * 说明里的列顺序就是「新增」那一行各格的顺序。
  */
-export function tableInstructions(user, tables, def = TABLES) {
+export function tableInstructions(user, tables, def = TABLES, limits) {
+    const lim = cleanTableMax(limits, def);   // 用户填的行数上限；没填的表不写「最多 N 行」和「到上限了」那两句
     const lines = [
         '',
         '另外，你还负责维护几张记忆表格（正文最后的【当前表格】是现在的样子，行号从 1 数）。看完这一轮，如果有需要记下或更新的要点，',
@@ -230,10 +284,10 @@ export function tableInstructions(user, tables, def = TABLES) {
         '表格：',
     ];
     for (const t of def) {
-        lines.push(`【${t.name}】列：${t.columns.map(c => fillUser(c.name, user)).join('｜')}${t.maxRows ? `（最多 ${t.maxRows} 行）` : ''}`);
+        lines.push(`【${t.name}】列：${t.columns.map(c => fillUser(c.name, user)).join('｜')}${lim[t.id] ? `（最多 ${lim[t.id]} 行）` : ''}`);
         lines.push(`  ${fillUser(t.note, user)}`);
         const n = (tables?.[t.id] ?? []).length;
-        if (t.maxRows && n >= t.maxRows) lines.push(`  这张表已经有 ${n} 行，到上限了：要新增之前，先把已完成的、不再重要的删掉，或者把相近的几行合并成一行。`);
+        if (lim[t.id] && n >= lim[t.id]) lines.push(`  这张表已经有 ${n} 行，到上限了：要新增之前，先把已完成的、不再重要的删掉，或者把相近的几行合并成一行。`);
     }
     return lines.join('\n');
 }

@@ -44,7 +44,7 @@ import { WHOLE_STICKER } from '../../../phone-marks.js';
 import { normalizePat, patText } from '../../../phone-pat.js';
 import { onDoubleTap } from '../../double-tap.js';   // 双击对方头像 = 拍一拍（叶子模块）
 import { makePresetEditor } from './me-preset.js';   // 会话菜单「聊天预设」面板里的编辑器（和 Me 里同一个）
-import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail, linkedMemoryFor, markGuessPeeked } from '../phone-gen.js';
+import { phoneReply, cancelPhoneReply, isPhoneBusy, phoneGen, phoneModelProblem, memberChangeBlocked, memberPingBlocked, replyQueue, phoneQueued, onPhoneIdle, logAutoFail, linkedMemoryFor, markGuessPeeked } from '../phone-gen.js';
 import { endpointsLoading, endpointsUnavailable, onEndpointsChange } from '../../model-picker.js';
 import { cleanStickerUrl, favoriteAt, lastBatch, findSticker, stickerToken, previewOf, ruleOn, presetLibrary, effectivePresetId, globalPresetId, sortIndex, INTRO_MAX, MY_NAME_MAX, NO_FOLDER_LABEL, followsRealTime } from '../../../phone-data.js';
 import { catchUpBeforeFollow } from '../phone-auto.js';   // 换预设前推「已处理到」（2026-12-15）；循环依赖：只在函数体里调用
@@ -59,7 +59,7 @@ import { parseTakeout, takeoutToken, takeoutDueAt, takeoutSearchNames, TAKEOUT_I
 import { searchWebImage } from '../web-image.js';
 import { normalizeNotice, noticeText } from '../../../phone-group.js';
 import { openGroupSettings, openGroupMembers } from './group-dialogs.js';
-import { groupsAffectedByUnfriend } from '../phone-store.js';
+import { groupsAffectedByUnfriend, onMemberNudge } from '../phone-store.js';
 import { showPhoneNotice } from './chat-notify.js';
 import { openAssembly } from './chat-assembly.js';
 import { phoneNavChanged } from '../phone.js';   // 后退键：看大图开 / 关时让手机重算层（循环依赖：只在函数体里调用）
@@ -67,6 +67,9 @@ import { fileToPhoneImage } from '../pick-image.js';
 import { MAX_PHOTOS_PER_SEND } from '../../../phone-photo.js';
 import { normalizeQuote, quoteOf } from '../../../phone-quote.js';   // 引用消息（2026-12-15）
 import { buildForward, normalizeForward, forwardTitle, forwardPreviewLines, forwardCopyText } from '../../../phone-forward.js';   // 多选 → 转发（2026-12-15）
+import { tidyMemory } from '../phone-memory-run.js';   // 聊天记忆的整理（2026-12-20）：startReply 结束时看一眼；循环依赖：只在函数体里调用
+import { openMemPanel } from './mem-panel.js';          // 会话菜单「记忆」（2026-12-20）
+import { normalizeBookCtx, bookCtxNote } from '../../../phone-bookctx.js';   // Reading 分享时带的前文（2026-12-20）
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = WHOLE_STICKER;   // 整条恰好是一个 [表情:名字]（phone-marks.js，和 phone-forward.js 同一条）
@@ -101,6 +104,12 @@ const drafts = new Map();
 const pendingPhotos = new Map();
 /** 选好了、还没发出去的引用（只在内存里，一次只有一个）：{sid: 会话 id, q: {id, role, from?, text}}。换会话 / 离开会话清掉；发出带文字的消息后清掉 */
 let quoteDraft = null;
+/**
+ * Reading「发给…」带过来的前文（2026-12-20，phone-bookctx.js）：{sid: 会话 id, c: {title, before}}，一次只有一个，只在内存里。
+ * prefillDraft 设；输入框上方出一条「附带前文（N 字）」（ctx-bar），点 × 去掉（ctx-drop）；发出带文字的消息后清掉（挂在那条消息的 bookCtx 上）；
+ * 离开这个会话就清掉（正文那段字照旧在草稿里）。刷新自然就没了
+ */
+let ctxDraft = null;
 /** 多选（2026-12-15，「多选、转发、截图」一节）：null = 没在多选；{sid: 会话 id, ids: Set<消息 id>}。只在内存里：离开会话 / 取消 / 后退 / 转发或截图完了就清掉，不落盘 */
 let select = null;
 /** 截图展示页开着（多选里点「截图」）；shotStatic：正在给展示页画气泡（这时不加勾选圈、不触发外卖配图的那一次搜图） */
@@ -133,9 +142,13 @@ export const roomSessionId = () => sid;
  * 把一段话追加到某个会话【没发出去的草稿】后面（Reading 的「发给…」用：随后由调用方 openChatSession 打开这个会话，openRoom 会把草稿放进输入框）。
  * 只改内存里的草稿，不发送、不碰别的：发送必须是用户自己点的（发送会花额度）。草稿不空时先换一行再接。
  */
-export function prefillDraft(id, text) {
+export function prefillDraft(id, text, { bookCtx = null } = {}) {
     const cur = drafts.get(id) ?? '';
     drafts.set(id, cur ? cur.replace(/\n+$/, '') + '\n' + text : text);
+    // 前文（2026-12-20）：挂在草稿上（只在内存），发送时随这条消息存成 bookCtx。没给 / 形状不对 = 不带（之前挂着的别的前文也换掉：一次只有一段）
+    const c = normalizeBookCtx(bookCtx);
+    ctxDraft = c ? { sid: id, c } : null;
+    if (sid === id) paintCtx();
 }
 /** 开着的聊天画面重画一次（主动消息的调度 phone-auto.js 在自动请求开始 / 结束时调：发送键要跟着「手机正在回复」灰掉 / 恢复）。没开着会话 = 什么都不做 */
 export function roomRefresh() { if (sid) render(); }
@@ -209,7 +222,9 @@ export function buildRoom(c) {
     el.why = h('p', { class: 'ph-chat-blocked', 'data-fk': 'chat-blocked', hidden: true });
     // 这个会话的回复在排队（2026-12-03）：一行小字，不 toast
     el.quote = h('div', { class: 'ph-chat-quotebar', 'data-fk': 'quote-bar', hidden: true });   // 引用条：输入框上面（startQuote 填、paintQuote 画）
-    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.quote, el.attach, el.row, el.more, el.stickers);   // 面板（更多 / 表情页）在输入行下面，像键盘区
+    // Reading 带过来的前文（2026-12-20）：和引用条同一个样子（.ph-chat-quotebar），在它上面；paintCtx 画
+    el.ctx = h('div', { class: 'ph-chat-quotebar', 'data-fk': 'ctx-bar', hidden: true });
+    el.compose = h('div', { class: 'ph-chat-compose' }, el.notice, el.hint, el.why, el.ctx, el.quote, el.attach, el.row, el.more, el.stickers);   // 面板（更多 / 表情页）在输入行下面，像键盘区
     // 看大图的查看层：盖在聊天画面上（在手机壳里面），点一下或 Esc 关
     el.viewImg = h('img', { alt: '图片', draggable: false });
     el.viewImg.referrerPolicy = 'no-referrer';   // 搜来的图是网上的地址：同样不带来源页、不带 cookie（本机的 data URL 不受影响）
@@ -238,6 +253,10 @@ export function buildRoom(c) {
     onEndpointsChange(() => { if (sid) paintCompose(); pumpQueue(); });   // 列表读回来了：排在队首、在等「接口列表还在读」的那一项可以发了
     // 发送排队（2026-12-03）：手机的一次请求结束 → 发下一个排着的；被顶走写入权 → 排着的清掉（phone-gen.js 已清，这里只重画）
     onPhoneIdle(() => pumpQueue());
+    // 被移出 / 加回群的角色「要不要立刻私聊用户」（2026-12-20）：私聊里的通知条写成了就记一项；发的时机在手机空下来的时候（onPhoneIdle，没有定时器 / 轮询），
+    // 群里的接话先发、它结束后才轮到这些（见 pumpPings）
+    onMemberNudge(p => { pings.push({ ...p, at: Date.now() }); });
+    onPhoneIdle(() => { pumpPings().catch(e => console.warn('[群聊] 被移出的成员私聊请求', e?.message ?? e)); });
     addEventListener('smalltalk:writer-lost', () => { replyQueue.clear(); if (sid) paintCompose(); });
     // 手机的数据变了：只管和这个会话有关的
     onPhoneChange(({ what, id }) => {
@@ -284,6 +303,7 @@ export async function openRoom(id, { focus = null } = {}) {
     if (n !== opening) return true;
     if (sid && sid !== id) roomLeft();
     if (quoteDraft && quoteDraft.sid !== id) quoteDraft = null;
+    if (ctxDraft && ctxDraft.sid !== id) ctxDraft = null;   // 前文只跟着它被填进去的那个会话
     sid = id;
     closeMore();
     locked = why;
@@ -292,6 +312,7 @@ export async function openRoom(id, { focus = null } = {}) {
     ctx.enterRoom(header(s));
     el.ta.value = drafts.get(id) ?? '';
     paintAttach();
+    paintCtx();
     focusNext = focus;
     winN = ROOM_WINDOW; winSeen = null;   // 每次进会话都从最近一段开始（带 focus 时 render 会按目标把窗口加大）
     await render({ bottom: focus == null });
@@ -305,9 +326,28 @@ export async function openRoom(id, { focus = null } = {}) {
 function header(s) {
     // 多选中（2026-12-15）：标题换成「已选 N 条」（data-fk sel-count），右上角不出「⋯」
     if (select && select.sid === sid) { lastHeadName = `已选 ${select.ids.size} 条`; return { avatar: null, name: lastHeadName, fk: 'sel-count', onMenu: null }; }
+    // 对方正在输入（2026-12-20）：不再在聊天区画三个点的气泡，改成标题栏的名字临时换成「正在输入中…」（私聊 / 群聊一样，群里不写是谁）；
+    // 结束后换回原名。fk 'chat-typing' 只在这期间挂在名字上（测试靠它认「现在是不是正在输入」）。
+    // lastHeadName 记的是【画出来的】字（含「正在输入中…」），只用来判断标题要不要重画；真名永远由 nameNow 现算，别处不读标题栏的字
+    if (typingNow()) { lastHeadName = TYPING_TEXT; return { avatar: null, name: TYPING_TEXT, fk: 'chat-typing', onMenu: roomMenu }; }
     // 标题栏只显示名字，不放头像（用户定的）。群聊：群名 +（人数，含我自己）
     lastHeadName = isGroupChat(s) ? `${nameNow(s)}（${s.cards.length + 1}）` : nameNow(s);
     return { avatar: null, name: lastHeadName, onMenu: roomMenu };
+}
+
+const TYPING_TEXT = '正在输入中…';
+/** 现在是不是「对方正在输入」：这个会话有请求在生成，或逐条冒出来时还有藏着没出的下一条 */
+function typingNow() {
+    if (!sid) return false;
+    if (live && live.sessionId === sid) return true;
+    return !!(pace && pace.id === sid && pace.hidden.length && sessionNow()?.messages.some(m => m.id === pace.hidden[0]));
+}
+/** 「正在输入」状态变了就重画标题栏（paintLive 每次画完调；多选时标题是「已选 N 条」，header() 不理会输入状态，这里不重画） */
+function syncHeadTyping() {
+    const s = sid ? sessionNow() : null;
+    if (!s || (select && select.sid === sid)) return;
+    const prev = lastHeadName, hd = header(s);
+    if (hd.name !== prev) ctx.setRoomHeader(hd);
 }
 
 /** 离开聊天画面（回列表、切栏、换会话）。生成照常在后台进行 */
@@ -316,9 +356,12 @@ export function roomLeft() {
     // 多选 / 截图展示页（2026-12-15）：离开会话就结束（只在内存里）。这里不重画：画面马上就换走了
     if (shotOpen) closeShot({ andSelect: false, quiet: true });
     select = null;
+    // Reading 带过来的前文：离开【它那个】会话就清掉（openRoom 从别的会话切过来时也会先调这里，那时 sid 还是旧的那个，不清新填进去的）。要在 sid 清空之前比
+    if (ctxDraft && ctxDraft.sid === sid) ctxDraft = null;
     sid = null;
     winN = ROOM_WINDOW; winSeen = null; moreAbove = false;
     if (quoteDraft) { quoteDraft = null; paintQuote(); }   // 选好没发的引用：离开会话就清掉（只在内存里）
+    paintCtx();
     clearTimeout(takeoutTimer); takeoutTimer = 0;   // 外卖到点重画的定时器（scheduleTakeoutTick）：离开会话就清掉
     focusNext = null;
     closeMore();
@@ -418,19 +461,7 @@ function paceUpdate(s, id) {
     }
     return new Set(pace?.id === id ? pace.hidden : []);
 }
-/** 等下一条时末尾的「正在输入」（paintLive 在没有流式请求时调） */
-function paceTypingRows(s) {
-    if (!pace || pace.id !== sid || !pace.hidden.length || !s) return [];
-    const next = s.messages.find(m => m.id === pace.hidden[0]);
-    if (!next) return [];
-    const hid = new Set(pace.hidden);
-    const vis = s.messages.filter(m => !hid.has(m.id));
-    const who = groupOn ? `them:${fromOf(s, next)}` : 'them';
-    const first = (vis.length ? speaker(vis[vis.length - 1]) : '') !== who;
-    const av = !first ? avatarGap() : groupOn ? namedAvatar(memberAv.get(fromOf(s, next)) ?? '', speakerName(s, next.from)) : avatarEl(locked ? '' : themAv, nameNow(s));
-    return [h('div', { class: `ph-bub-row them live${first ? ' grp-first' : ' cont'} grp-last` }, av,
-        h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i')))];
-}
+// 等下一条时的「正在输入」不再画气泡，只由标题栏表示（typingNow / header）
 
 // ───────────────────────────── 画气泡 ─────────────────────────────
 
@@ -525,7 +556,7 @@ function bubbleContent(m, onFail) {   // onFail：图没拿到 / 加载失败时
 /** 气泡属于哪个「说话人」：同一个人连续发的算一组（系统行不成组）。群聊里每个成员各是各的（'them:<卡 id>'） */
 const speaker = m => (m.role === 'system' ? '' : m.role === 'user' ? 'me' : groupOn ? `them:${fromOf(sessionNow(), m)}` : 'them');
 /** 一组里的位置：first = 组里第一个（只有它带头像、上边两角大圆角），last = 最后一个（下边两角大圆角）。
- *  中间隔了日期行（天不同）或换了说话人就是新的一组。contLast：这条后面紧跟着生成中的气泡 / 「正在输入」，所以它不是最后一个 */
+ *  中间隔了日期行（天不同）或换了说话人就是新的一组。contLast：这条后面还会接生成中的气泡 / 逐条冒出的下一条，所以它不是最后一个 */
 function groupPos(msgs, i, contLast) {
     const m = msgs[i], who = speaker(m);
     const same = n => n && speaker(n) === who && dayKey(n.at) === dayKey(m.at);
@@ -588,7 +619,7 @@ function bubbleRow(m, i, s, mine, pos) {
     if (m.role === 'system') {
         // 群通知（2026-12-03）：文字按种类 + 现在的卡名现拼（改名后跟着变）；没有菜单（不能收藏、不能编辑），不算「最后一批」（lastBatch 只认 assistant）
         const nt = normalizeNotice(m.notice);
-        if (nt) return h('div', { class: 'ph-bub-sys ph-bub-notice', 'data-i': i, 'data-fk': `bub-notice:${i}`, 'data-kind': nt.kind }, noticeText(nt.kind, nt.cards.map(c => cardInfoCached().get(c)?.name || '已删除的角色')));
+        if (nt) return h('div', { class: 'ph-bub-sys ph-bub-notice', 'data-i': i, 'data-fk': `bub-notice:${i}`, 'data-kind': nt.kind }, noticeText(nt.kind, nt.cards.map(c => cardInfoCached().get(c)?.name || '已删除的角色'), nt.pv));
         // 拍一拍（2026-12-09，phone-pat.js）：同样的小灰条，文字按现在的名字现拼（私聊：备注 > 卡名；群：卡名）。没有菜单
         const pt = normalizePat(m.pat);
         // 匿名期间拍的（anonNames，2026-12-17）：名字处写当时的代号
@@ -620,6 +651,8 @@ function bubbleRow(m, i, s, mine, pos) {
     // 引用（PhoneMessage.quote，phone-quote.js）：文字气泡正文上方一小块；名字现算（不存），点它滚到原消息。表情 / 图片 / 转账 / 外卖气泡不画（用户只会挂在文字气泡上，角色那边 splitReply 也只挂文字）
     const qt = !sticker && !photo ? normalizeQuote(m.quote) : null;
     if (qt) bub.insertBefore(quoteBlock(qt, s), node);
+    // Reading 带过来的前文（2026-12-20，PhoneMessage.bookCtx）：气泡里只显示用户写的字，正文下面一行很小的字说明带了前文（前文本身不显示）
+    if (me && !sticker && !photo && m.bookCtx) node.after(h('span', { class: 'ph-bub-ctx', 'data-fk': 'bub-ctx' }, bookCtxNote(m.bookCtx)));
     // 文字气泡：真正的时间 meta 绝对定位在右下角；同时在文字后面放一个看不见的「占位」（宽度和 meta 一样，靠 data-t 里的字撑开）。
     // 为什么不用 float：时间原来是 float:right 放在文字后面，气泡宽度（shrink-to-fit）取决于浏览器怎么算「文字后面跟着一个浮动」的最大宽度；
     // 有的 WebView 不把它算进去，结果一个字的气泡只有一个字宽，时间被挤成 00: / 15 两行。占位是普通行内元素，任何引擎都老老实实算进宽度，
@@ -705,7 +738,7 @@ async function render({ bottom } = {}) {
     const nodes = [];
     let prevDay = '';
     const paceHidden = paceUpdate(s, id);   // 逐条冒出来：还藏着的消息（画法同重新生成时被换掉的那批：不画，成组按画出来的算）
-    const liveHere = (!!live && live.sessionId === id) || paceHidden.size > 0;   // 后面还要接生成中的气泡 / 「正在输入」：最后一条对方的气泡不算这一组的最后一个
+    const liveHere = (!!live && live.sessionId === id) || paceHidden.size > 0;   // 后面还要接生成中的气泡 / 下一条：最后一条对方的气泡不算这一组的最后一个
     const mine = () => avatarEl(myAv, '我', { me: true });
     // 重新生成进行中：旧的那一批还在会话里（写回成功才替换），这里只是不画；失败 / 停了 / 回复为空时它们照原样画回来。成组和头像按「画出来的」算
     const gone = new Set([...(live && live.sessionId === id ? live.replaces : []), ...paceHidden]);
@@ -832,14 +865,14 @@ async function ensureDrawn(mid) {
  * 连着的文字气泡「一摞」（2026-12-15）：同一个人紧挨着的两个普通文字气泡，上下只留一条分割边框（样式在 phone.css「连排的文字气泡」）。
  * 给下面那一行加 ph-stk-up（和上一行连着）、上面那一行加 ph-stk-dn（和下一行连着）。
  * 为什么在 JS 里算：生成中的气泡在 .ph-chat-live（display: contents）里，和已存的行在 DOM 里不是兄弟，CSS 的相邻选择器接不上；
- * 「普通文字」= 不是表情 / 图片 / 转账 / 外卖（图片类气泡没有框）、不是「正在输入」。「.cont」已经保证同一个说话人、同一天；
+ * 「普通文字」= 不是表情 / 图片 / 转账 / 外卖（图片类气泡没有框）。「.cont」已经保证同一个说话人、同一天；
  * 中间隔了日期条 / 通知条 / 隐藏的失败图片行就不是相邻，不连。每次画完（render 和 paintLive）整体重算一遍，不留状态。
  */
 function markStacks(box = el.msgs) {   // box：截图展示页（openShot）也用同一套规则排它自己的那几条
     const seq = [...box.children].flatMap(c => (c === el.live ? [...c.children] : [c]));
     const plain = r => r.classList.contains('ph-bub-row') && !r.classList.contains('ph-img-fail') && (() => {
         const b = r.querySelector(':scope > .ph-bub');
-        return !!b && !b.matches('.ph-bub-sticker, .ph-bub-photobox, .ph-bub-typing') && !b.querySelector('img');
+        return !!b && !b.matches('.ph-bub-sticker, .ph-bub-photobox') && !b.querySelector('img');
     })();
     let prev = null;
     for (const r of seq) {
@@ -854,12 +887,11 @@ function markStacks(box = el.msgs) {   // box：截图展示页（openShot）也
 function paintLive() {
     paintLiveRows();
     markStacks();
+    syncHeadTyping();   // 「正在输入」只体现在标题栏上；开始 / 结束 / 逐条冒出的间隙都会走到这里
 }
 function paintLiveRows() {
     if (!live || live.sessionId !== sid) {
-        const stick0 = nearBottom();
-        el.live.replaceChildren(...paceTypingRows(sessionNow()));
-        if (stick0) toBottom();
+        el.live.replaceChildren();
         return;
     }
     const stick = nearBottom();
@@ -880,12 +912,10 @@ function paintLiveRows() {
         const code = anonCodeOf(round, id);
         return code ? anonAvatarEl(code) : namedAvatar(memberAv.get(id) ?? '', speakerName(s, id));
     };
-    const cls = k => `ph-bub-row them live${first(k) ? ' grp-first' : ' cont'}`;
+    // 没写完的那一行不画（不逐字蹦，用户定的），「正在输入中…」在标题栏（header）；已写完的行照旧画成气泡，最后一个当这一组的末尾
+    const cls = k => `ph-bub-row them live${first(k) ? ' grp-first' : ' cont'}${k === shown.length - 1 ? ' grp-last' : ''}`;
     const rows = shown.map((b, k) => h('div', { class: cls(k) }, av(k),
         h('div', { class: 'ph-bub', ...(groupOn ? { 'data-from': b.from ?? '' } : {}) }, b.sticker || WHOLE_TOKEN.test(b.content) ? bubbleContent(b).node : h('span', { class: 'ph-bub-text' }, b.content))));
-    // 没写完的那一行：只画三个点（不逐字蹦，用户定的）。一个字都还没来时也画，告诉用户 TA 在打字
-    rows.push(h('div', { class: cls(shown.length) + ' grp-last' }, av(shown.length),
-        h('div', { class: 'ph-bub ph-bub-typing', 'data-fk': 'chat-typing', 'aria-label': '对方正在输入' }, h('i'), h('i'), h('i'))));
     el.live.replaceChildren(...rows);
     if (stick) toBottom();
 }
@@ -1002,8 +1032,11 @@ async function sendAndReply() {
         // 一行一个气泡；整行的「[表情:名字]」发成表情气泡；选了图片就在文字前面按顺序各加一个图片气泡（数据层，图和气泡一个事务）
         // 引用：必须有正文文字才带（挂在文字气泡上，图片气泡不带）；没打字 = 引用条留着、和以前的空发一样。发成功才清（写失败时文字和引用一起还给用户）
         const quote = text.trim() && quoteDraft?.sid === id ? quoteDraft.q : null;
-        if (text.trim() || photos.length) await sendUserText(id, text, { ...(photos.length ? { photos } : {}), ...(quote ? { quote } : {}) });
+        // Reading 带过来的前文（2026-12-20）：同引用，有正文文字才带、挂在第一个文字气泡上；发成功才清
+        const bookCtx = text.trim() && ctxDraft?.sid === id ? ctxDraft.c : null;
+        if (text.trim() || photos.length) await sendUserText(id, text, { ...(photos.length ? { photos } : {}), ...(quote ? { quote } : {}), ...(bookCtx ? { bookCtx } : {}) });
         if (quote && quoteDraft?.q === quote) { quoteDraft = null; paintQuote(); }
+        if (bookCtx && ctxDraft?.c === bookCtx) { ctxDraft = null; paintCtx(); }
     } catch (e) {
         if (sid === id && !el.ta.value) { el.ta.value = text; drafts.set(id, text); fitInput(); }   // 没写成：字和图都还给输入框
         if (photos.length && !pendingPhotos.has(id)) { pendingPhotos.set(id, photos); if (sid === id) paintAttach(); }
@@ -1020,7 +1053,9 @@ async function sendAndReply() {
  * @param {string} id
  * @param {{regenerate?: boolean}} [o]
  */
-export async function startReply(id, { regenerate = false, auto = false, member = null, queued = false, expect = null } = {}) {
+export async function startReply(id, { regenerate = false, auto = false, member = null, queued = false, expect = null, ping = null } = {}) {
+    // ping（2026-12-20）：被移出 / 加回群的角色私聊用户的那一次（pumpPings 发的）。当作成员变动那类请求：不排队、不取消拍一拍攒着的、失败只记日志
+    if (ping) member = member ?? { ping };
     // 发送排队（2026-12-03）：手机正忙、或已经有排着的（先来先发）→ 排进 replyQueue，不拦、不 toast。
     // 成员变动后的接话不排（它的条件 memberChangeBlocked 已经把「忙 / 有排队」挡掉了）。重新生成 / 带替换的重试也排（带 regenerate 和当时的最后一批，见 enqueueReply）；
     // 本会话自己正在回复时的重新生成不排（↻ 本来不出、重试不可点）。
@@ -1048,7 +1083,7 @@ export async function startReply(id, { regenerate = false, auto = false, member 
         regenerate,
         ...(regenerate && expect ? { expectReplace: expect } : {}),
         // 成员变动后的接话（2026-12-03）：按自动请求走（不执行标记、总超时、[不发] = 不写），见 phone-gen.js
-        ...(member ? { auto: { kind: 'member', notice: member } } : {}),
+        ...(member ? { auto: member.ping ? { kind: 'ping', notice: member.ping } : { kind: 'member', notice: member } } : {}),
         // 提示（这个接口不能看图之类）请求发出去之前就给：手机壳里输入框上面留一条（点 × 才关）+ toast 一下
         onNotes: ns => { hints.set(id, ns.join('；')); if (sid === id) paintCompose(); },
         onProgress: pr => {
@@ -1078,6 +1113,9 @@ export async function startReply(id, { regenerate = false, auto = false, member 
     }
     if (sid) await render();                   // 不管开着的是哪个会话：忙碌结束了，发送键 / ↻ 要恢复
     if (r.added > 0 && !ctx.isShowing(id)) notifyReply(id, r.added);
+    // 聊天记忆（2026-12-20，phone-memory-run.js）：用户亲手发的这一次（含排队发的、重试、重新生成）成功写下了回复 → 看一眼这个会话够不够整理一次。
+    // 成员变动后的接话 / 被移出的人的 ping（member）不触发；主动消息 / 日历到点不经过这里。不 await（它自己查能不能发、占手机、只发一次）
+    if (!member && r.added > 0 && !r.error) tidyMemory(id);
 }
 
 /**
@@ -1173,6 +1211,42 @@ async function armWaitOnline(id) {
  * 界面和平时一样：「对方正在输入」；期间用户发的消息排队（没有停止按钮）。
  */
 export async function startMemberReply(id) {
+    try { return await startMemberReply0(id); }
+    // 不管群里的接话发没发：被移出 / 加回的人那几项都在它之后才轮到（发了 = 等它结束后的空闲回调；没发 = 现在就看一次）
+    finally { pumpPings().catch(e => console.warn('[群聊] 被移出的成员私聊请求', e?.message ?? e)); }
+}
+
+/**
+ * 被移出 / 加回群的角色私聊用户的机会（2026-12-20，phone-group.js memberPingNote）：一项 = 私聊会话里刚写了一条被移出 / 加回的通知条（phone-store.js onMemberNudge）。
+ * 每人每次变动最多一次、不连锁（这次私聊的回复里不执行任何隐藏标记，自动请求的规矩）。只在内存里，不落盘。
+ * 轮到时现查：手机忙 = 等下一次空闲（不丢）；用户有发送在排队 = 全部放弃、不补发；其余发不了（只读、模型没配好、这个私聊主动消息关着……）= 放弃这一项；
+ * 超过 PING_TTL_MS 没轮上的也丢（比如界面没走 startMemberReply、拖了很久才碰上一次空闲）。没有私聊会话的人根本不会进这里（数据层只写已有的私聊）。
+ * 请求不加 auto 标记（同接话）、不计每日主动消息次数、失败只记 console、半截不写。
+ */
+const pings = [];
+const PING_TTL_MS = 2 * 60 * 1000;
+let pinging = false;
+async function pumpPings() {
+    if (pinging) return;
+    pinging = true;
+    try {
+        while (pings.length) {
+            if (phoneQueued()) { pings.length = 0; return; }
+            if (isPhoneBusy()) return;   // 等下一次空闲（onPhoneIdle 会再来）
+            const p = pings.shift();
+            if (Date.now() - p.at > PING_TTL_MS) continue;
+            const s = await getSession(p.sessionId).catch(() => null);
+            if (!s) continue;
+            const why = memberPingBlocked(s) ?? (await sessionLocked(s));
+            if (why) { console.info('[群聊] 被移出 / 加回的成员不私聊用户：', why); continue; }
+            if (phoneQueued()) { pings.length = 0; return; }   // 上面有 await：期间用户发了消息
+            startReply(p.sessionId, { ping: { kind: p.kind, groupName: p.groupName } });   // 不 await：它自己的结束会触发空闲回调，再轮到下一项
+            return;
+        }
+    } finally { pinging = false; }
+}
+
+async function startMemberReply0(id) {
     const s = await getSession(id).catch(() => null);
     const last = s?.messages?.[s.messages.length - 1];
     const nt = last?.role === 'system' ? normalizeNotice(last.notice) : null;
@@ -1878,6 +1952,21 @@ function paintQuote() {
         h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'quote-cancel', 'aria-label': '不引用了', title: '不引用了', onclick: () => { quoteDraft = null; paintQuote(); } }, '×'));
 }
 
+/**
+ * 输入框上方「附带前文（N 字）」那一条（2026-12-20，Reading 分享带的前文，ctxDraft）：一行字 + 右边一个 ×（去掉前文，正文那段字不动）。
+ * 没有前文 / 不是这个会话 / 发不了消息 = 藏起来。样子和引用条一样（.ph-chat-quotebar），不另画
+ */
+function paintCtx() {
+    if (!el.ctx) return;
+    const c = ctxDraft && ctxDraft.sid === sid && !locked ? ctxDraft.c : null;
+    el.ctx.hidden = !c;
+    if (!c) { el.ctx.replaceChildren(); return; }
+    el.ctx.replaceChildren(
+        h('div', { class: 'ph-chat-quotebody' }, h('span', { class: 'ph-quote-name', 'data-fk': 'ctx-text' }, `附带前文（${Array.from(c.before).length} 字）`),
+            h('span', { class: 'ph-quote-text ph-quote-line' }, `《${c.title}》里这段话之前的内容，只给 TA 看`)),
+        h('button', { type: 'button', class: 'ph-chat-icobtn', 'data-fk': 'ctx-drop', 'aria-label': '不带前文', title: '不带前文', onclick: () => { ctxDraft = null; paintCtx(); } }, '×'));
+}
+
 /** 选中一条消息引用：记下来、画引用条、输入框拿焦点。系统行 / 发不了消息的不引用 */
 function startQuote(mid) {
     if (!sid || locked || phoneWriteBlocked()) return;
@@ -2279,6 +2368,8 @@ function roomMenu(btn) {
                 const on = s.groupMem === false;
                 await run(() => setSessionOptions(id, { groupMem: on }));
             } },
+        // 聊天记忆（2026-12-20，chat/mem-panel.js；私聊群聊都有）：看 / 改 / 删 / 加 / 清空这个会话记下的事。只读时也能点开看（面板里的按钮自己拒绝）
+        { label: '记忆', fk: 'room-mem', onclick: () => openMemPanel(id) },
         // 聊天预设（2026-12-05，预设库）：这个会话用哪套；私聊群聊一样。面板里可以直接展开编辑选中的那套、「应用于全局」
         { label: `聊天预设：${presetLibrary(phoneMem.record).find(p => p.id === effectivePresetId(phoneMem.record, s.presetId))?.name ?? ''}`, fk: 'chat-preset',
             onclick: () => openPresetPanel(id) },

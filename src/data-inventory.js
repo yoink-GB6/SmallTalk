@@ -152,6 +152,7 @@ export const GLOBAL_FIELDS = {
     memory: {
         what: '外置记忆设置 {enabled, keep, summaryLen?, mergeEvery?, table?, modelRef}（modelRef = 记忆压缩用的「接口 + 模型」；summaryLen = 每条摘要的目标字数，默认不写 = 60；'
             + 'table = 「记忆表格」开关，只认 true、关着不写（2026-12-11，memory-table.js）；'
+            + 'tableMax? = 记忆表格每张表的行数上限 {表 id: 正整数}，一个都没填就不写（读到时 memory-table.js cleanTableMax 清一遍：坏值 / 不认识的表丢掉）；'
             + 'mergeEvery = 「每 x 条记忆再次压缩」，默认不写 = 不做（memory-fold.js mergeEveryOf：非正整数 = 不做，1–3 按 4，上限 200）；'
             + 'batch 界面已隐藏，固定 10（2026-11-22 用户定）：存储 / 备份里残留的 batch 值运行时被忽略，见 memory-fold.js）',
         kind: 'setting', backup: 'yes', restore: 'ask', fresh: 'remap', export: null,
@@ -358,6 +359,21 @@ export const STORE_KEYS = {
             + '空浏览器 = 默认（开、每天最少 2 最多 5 次）。总开关关着 = 主动消息和约定都不触发、平时的请求里不拼约定规则；2026-12-08 起 off 是「自动消息」的总开关，下面三个勾选 proactive?: false（主动消息）、calendar?: false（日历到点）、moments?: 0（刷朋友圈）各管一种，新的两个和 off 同类（当前选择、不进备份、恢复不动、默认开不写）；它们只管这三种，不管头像描述、群成员变动后的接话、用户发帖后的回应。规则见 types.js「主动消息、约定」。'
             + '唯一的例外（2026-11-30）：恢复后朋友圈帖子总数超过 keep 时，恢复在同一次写里把 keep 调高到刚好容得下（≤ 2000，只调高；phone-backup.js planPhoneImport，摘要里说一句）——'
             + '不调高的话下一次任何朋友圈写入就按 keep 裁掉最旧的帖子，可能是本机原有的（违反「内容取并集、本机的不删」）',
+    },
+    phoneMemorySettings: {
+        key: 'phone', what: 'PhoneRecord.memory：手机聊天记忆的设置 {on?: true（默认关）, every?: 每攒多少条新消息整理一次 20–300（默认 60）, pick?: 每次最多记几条 1–20（默认 5）, max?: 每个会话最多保留几条 1–1000（不写 = 不限）, since?: 打开开关的那一刻（只在开着时写）}（2026-12-20，types.js「补记：手机聊天记忆」；默认值不写，全默认 = 没有这个键）；'
+            + 'PhoneRecord.bookCtxLen：Reading 分享划线时附带前文的字数 0–200000（默认 10000 不写，0 = 不带；同一页、同一类）',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '和同一页的「自动消息」那组同类：会花额度的行为开关，存本机、导出时不带（phoneForBackup 不挑它）、恢复时本机的不动（planPhoneImport 以本机记录为底子）、空浏览器 = 关。'
+            + '读到时 phone-memory.js normalizeMemorySettings 清一遍（超范围夹回、坏值当默认）。不发给模型；开着时决定要不要发整理请求、聊天请求里带不带「你记得的事」',
+    },
+    phoneMemory: {
+        key: 'phonechat:<sessionId>', what: '手机聊天记忆的条目（2026-12-20，types.js「补记：手机聊天记忆」）：会话上的 mem {items: [{id, at, text, by?: \'me\'}], upto?: 整理到哪条消息, uptoAt?}（没有条目也没整理过 = 不写）；'
+            + '以及用户消息上的 bookCtx {title, before}（Reading「发给…」时带的书里前文，快照）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '就是会话的一部分，跟着 phonechat 那一行走：进备份 / 镜像，恢复时并集、判重签名不看它（重复的会话本机的 mem 不动），新加的会话原样带进来（消息 id 不变，upto 照用）。'
+            + '读入时 phone-memory.js normalizeSessionMemory / phone-bookctx.js normalizeBookCtx 清洗：坏形状丢掉、消息和会话留着。清空聊天记录不清条目（只去掉 upto / uptoAt），删会话跟着没；打开开关时已有会话会被写上 upto（= 现在的末尾）。'
+            + '会发给模型：开关开着时条目作为「你记得的事：」进这个会话每次请求的最后一条 system；bookCtx 作为那条消息前面的一段进历史（记忆整理的转写不带它）。前端卡和脚本读不到',
     },
     phoneAvatarState: {
         key: 'phone', what: 'PhoneRecord.profile 上头像的两个状态字段（2026-11-29，types.js「头像」）：avatarAt（换头像的时间，每个好友的下一次请求据此带一句「对方刚换了头像」）、avatarAsked（这张头像已经问过模型写描述了 = 头像 id，先落盘再花钱）',

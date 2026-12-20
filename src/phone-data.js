@@ -26,6 +26,8 @@ import { normalizeQuote } from './phone-quote.js';
 import { normalizeForward, FORWARD_TOKEN, forwardFavText } from './phone-forward.js';
 import { cleanAnonCode, normalizeAnonNames, cleanAnonEvent, normalizeAnonReveal } from './phone-anon.js';
 import { normalizeSessionGuess, normalizeMessageGuess, GUESS_TOKEN } from './phone-guess.js';   // 私聊「猜猜看」（2026-12-17）
+import { normalizeSessionMemory, normalizeMemorySettings } from './phone-memory.js';   // 手机聊天记忆（2026-12-20）
+import { normalizeBookCtx, normalizeBookCtxLen } from './phone-bookctx.js';   // Reading 分享时带的前文（2026-12-20）
 export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -160,7 +162,13 @@ export const STICKER_HINT = '可以发表情包：单独一行写 [表情:名字
  * RULE_IDS：程序规则那六条；ALL_RULE_IDS：再加表情（sticker）和两个网络开关（webImage / webPage），一共九个，全在 PhoneRecord.rules 上。
  * 旧数据（开关在 'default' 预设上：stickers / webImage / webPage 为 false、rules.<id> 为 false、更旧的 rules.sticker）读入时搬过来，见 legacyRulesFrom。
  */
-export const RULE_IDS = Object.freeze(['transfer', 'takeout', 'appoint', 'avatar', 'moment', 'member', 'quote', 'guess']);   // 2026-12-15 加了 quote（引用消息）；2026-12-17 加了 guess（猜猜看，只私聊）
+export const RULE_IDS = Object.freeze(['transfer', 'takeout', 'appoint', 'avatar', 'moment', 'member', 'quote', 'guess', 'book', 'plain']);   // 2026-12-15 加了 quote（引用消息）；2026-12-17 加了 guess（猜猜看，只私聊）；2026-12-20 加了 book（查书）、plain（只发聊天消息）
+/**
+ * 固定规则「只发聊天消息」（2026-12-20，rules.plain，默认开，私聊群聊同一版，平时 / 自动请求都拼）：卡的设定 / 世界书常要求「每次回复都附带状态栏 / 变量更新块」，
+ * RP 里靠正则变成面板，手机气泡不跑正则、会原样露出来。最后一句是为了不让模型把本规则列出的 [图片:…]、[收款] 这类程序标记也当成格式不写。
+ * 位置：固定规则里最靠前（phone-prompt.js 的拼装在「怎么回」/ 搜图规则之后、所有标记规则之前），不插在任何两条标记规则中间。
+ */
+export const PLAIN_RULE = '这里是手机聊天，只发聊天消息本身。不要输出状态栏、变量更新块、HTML、代码块、尖括号标签这类格式内容；角色设定或世界书里要求“每次回复都附带”的格式，在这里一律不用。本规则列出的方括号标记不受这条限制，照常使用。';
 export const ALL_RULE_IDS = Object.freeze(['sticker', ...RULE_IDS, 'webImage', 'webPage']);
 /** 这条规则开着吗。holder = PhoneRecord（看它的 rules；没有 rules / 没写这一项 = 开） */
 export const ruleOn = (holder, id) => holder?.rules?.[id] !== false;
@@ -756,7 +764,7 @@ export function dataUrlBytes(dataUrl) {
 
 // ═══════════════════════════ 'phone' 记录 ═══════════════════════════
 
-const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'rules', 'defaultPresetId']);
+const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'rules', 'defaultPresetId', 'memory', 'bookCtxLen']);
 
 /**
  * 'phone' 记录的规范化。不是对象 = null（还没有这条记录）。可选字段规范化后是空的就不写（没用过某个功能的人记录上没有那个键）。
@@ -789,6 +797,12 @@ export function normalizePhoneRecord(v, { newId }) {
     if (auto) out.auto = auto;
     const usage = normalizeAutoUsage(v.autoUsage);
     if (usage) out.autoUsage = usage;
+    // 聊天记忆的设置（2026-12-20，phone-memory.js；types.js「补记：手机聊天记忆」）：默认（关）= 不写；坏了 = 当默认
+    const mem = normalizeMemorySettings(v.memory);
+    if (mem) out.memory = mem;
+    // Reading 分享划线时附带前文的字数（2026-12-20，phone-bookctx.js）：默认 10000 不写；0 = 不带
+    const bl = normalizeBookCtxLen(v.bookCtxLen);
+    if (bl !== undefined) out.bookCtxLen = bl;
     return keepUnknown(out, v, RECORD_KNOWN);
 }
 
@@ -896,7 +910,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote', 'forward', 'anon', 'anonNames', 'anonEvent', 'anonReveal', 'guess']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote', 'forward', 'anon', 'anonNames', 'anonEvent', 'anonReveal', 'guess', 'bookCtx']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -957,6 +971,8 @@ export function normalizeMessages(list) {
         if (m.role === 'system') { const ev = cleanAnonEvent(m.anonEvent); if (ev) { e.anonEvent = ev; const rv = ev === 'off' ? normalizeAnonReveal(m.anonReveal) : null; if (rv) e.anonReveal = rv; } }
         // 猜猜看（2026-12-17，phone-guess.js）：开始 / 答案卡片上的 {kind, by, answer?, img?}；只认 user / assistant。形状不对 = 丢掉这个字段（显示成「[猜猜看]」灰字气泡）
         if (m.role !== 'system' && m.guess !== undefined) { const g = normalizeMessageGuess(m.guess); if (g) e.guess = g; }
+        // Reading 分享时带的前文（2026-12-20，phone-bookctx.js）：只认用户消息上的 {title, before}；形状不对 = 丢掉这个字段、消息留着
+        if (m.role === 'user' && m.bookCtx !== undefined) { const c = normalizeBookCtx(m.bookCtx); if (c) e.bookCtx = c; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -971,7 +987,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix', 'chatBg', 'guess']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix', 'chatBg', 'guess', 'mem']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /**
@@ -1068,6 +1084,9 @@ export function normalizeSession(s) {
     // 猜猜看（2026-12-17，phone-guess.js）：进行中的那一局；只在私聊上、而且开始卡片（guess.mid）还在消息里才算（不在 = 这一局已经没了，丢掉字段）
     const gs = !group ? normalizeSessionGuess(s.guess) : null;
     if (gs && messages.some(m => m.id === gs.mid && m.guess?.kind === 'start')) out.guess = gs;
+    // 聊天记忆（2026-12-20，phone-memory.js normalizeSessionMemory）：私聊群聊一样；坏形状丢掉、不让会话打不开。没有条目也没整理过 = 不写
+    const mem = normalizeSessionMemory(s.mem);
+    if (mem) out.mem = mem;
     return keepUnknown(out, s, SESSION_KNOWN);
 }
 
@@ -1201,7 +1220,8 @@ export function sessionIndexEntry(s) {
     const msgs = Array.isArray(s.messages) ? s.messages : [];
     // 群通知（2026-12-03）算「最后一条」：列表上显示「阿明加入了群聊」、会话排到前面（像微信）。预览用写入时拼好的 content（目录里没有卡名可现拼）
     // 拍一拍（2026-12-09）同样算：列表上显示「你拍了拍 阿明」（像微信）
-    const last = [...msgs].reverse().find(m => m.role !== 'system' || normalizeNotice(m.notice) || normalizePat(m.pat));
+    // 例外（2026-12-20）：写进成员私聊里的「被移出 / 加回群」那一份（notice.pv）不算——它是悄悄的提示，不顶会话、不改列表预览
+    const last = [...msgs].reverse().find(m => m.role !== 'system' || (normalizeNotice(m.notice) && !m.notice.pv) || normalizePat(m.pat));
     const e = { cards: [...(s.cards ?? [])] };
     // 群聊（2026-11-30）：目录条目上记 group: true（「一张卡一个私聊」、朋友圈的好友列表都按目录认）和群名 gname（列表显示用）。私聊的条目一个字不变
     if (isGroupChat(s)) { e.group = true; if (s.group.name) e.gname = s.group.name; }
@@ -1285,6 +1305,8 @@ export function makeBubbles(role, parts, { newId, now, gen, from, auto = false }
         if (p.quote) { const qt = normalizeQuote(p.quote); if (qt) m.quote = qt; }
         // 转发的聊天记录（phone-forward.js）：只给用户气泡；规范化后才写
         if (p.forward && role === 'user') { const fw = normalizeForward(p.forward); if (fw) m.forward = fw; }
+        // Reading 分享时带的前文（phone-bookctx.js，2026-12-20）：只给用户气泡；规范化后才写
+        if (p.bookCtx && role === 'user') { const c = normalizeBookCtx(p.bookCtx); if (c) m.bookCtx = c; }
         return m;
     });
 }

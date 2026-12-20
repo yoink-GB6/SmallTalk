@@ -1,6 +1,8 @@
 // Reading 的「发给…」：选中一段文字 → 选一个好友 → 跳到那个会话，把这段话【填进输入框】，由用户自己补一句、自己点发送。
 // 不替用户发送：发送会花额度，必须是用户亲手点的。这个文件里没有任何模型请求。
 // 格式：《书名》：\n「选中的原文」\n（reading.js sendText；原文最多 2000 字，超了截断并提示）。
+// 2026-12-20：选中位置之前的正文（字数在 Me →「聊天设置」里调，默认一万，0 = 不带）另作隐藏前文挂在草稿上，发出去时随那条消息存成 bookCtx（phone-bookctx.js），
+//   只在发这条的那一次请求里给对方看，气泡上不显示正文。
 //
 // 好友 = 手机 Chat 里加过的（phone-store.js listSessions）。一个都没有 = 提示先去 Chat 加好友。
 // 卡被删了的会话（locked）只能看、不能聊：在列表里灰着，选不了。
@@ -9,7 +11,8 @@
 // UI 模块之间有故意保留的循环依赖：顶层只放声明，兄弟模块的函数只在函数体里调用。
 
 import { h, toast } from '../../dom.js';
-import { listSessions } from '../phone-store.js';
+import { listSessions, phoneMem } from '../phone-store.js';
+import { bookCtxLenOf } from '../../../phone-bookctx.js';
 import { sendText } from '../../../reading.js';
 import { avatarEl, cardInfo, openDialog, chatName, chatAvatarUrl } from '../chat/chat-ui.js';
 import { openChatSession } from '../chat/chat-app.js';
@@ -18,8 +21,12 @@ import { prefillDraft } from '../chat/chat-room.js';
 /**
  * @param {string} title  书名
  * @param {string} quote  选中的原文
+ * @param {{before?: string|((len: number) => string)}} [o]   before（2026-12-20，phone-bookctx.js）：选中位置之前的正文；给函数 = 按 Me →「聊天设置」里的字数现取
+ *   （reading-reader.js 传 len => textBefore(段, 位置, len)；字数是 0 / 取出来是空 = 不带）。
+ *   作为隐藏前文挂在那个会话的草稿上（chat-room.js prefillDraft 的 bookCtx），输入框上方出一条「附带前文（N 字）」，用户可以叉掉；
+ *   发出去时存在那条消息的 bookCtx 上，发给模型的历史里放在这条消息前面。不发送、不花额度——发送仍是用户自己点
  */
-export async function sendToFriend(title, quote) {
+export async function sendToFriend(title, quote, { before = '' } = {}) {
     const { text, truncated } = sendText(title, quote);
     let sessions, cards;
     try { [sessions, cards] = await Promise.all([listSessions(), cardInfo({ fresh: true })]); }
@@ -47,6 +54,8 @@ export async function sendToFriend(title, quote) {
     const id = await result;
     if (!id) return;
     if (truncated) toast('选中的内容超过 2000 字，只带了前 2000 字');
-    prefillDraft(id, text);
+    // 字数设置在手机记录上：listSessions 已经把手机的数据读进来了，这里现取
+    const ctx = typeof before === 'function' ? before(bookCtxLenOf(phoneMem.record)) : bookCtxLenOf(phoneMem.record) ? before : '';
+    prefillDraft(id, text, ctx ? { bookCtx: { title, before: ctx } } : {});
     await openChatSession(id);
 }

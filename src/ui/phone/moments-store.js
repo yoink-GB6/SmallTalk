@@ -27,7 +27,7 @@ import { imageKey } from '../../phone-backup.js';
 import { normalizeImage, usedImageIds } from '../../phone-data.js';
 import { isPrivateChat } from '../../phone-kind.js';
 import {
-    MOMENTS_KEY, normalizeMoments, momentsEmpty, capMoments, momentsImageIds, droppedMomentImages, addUserPost, removePost, toggleLike, addComment, removeComment,
+    MOMENTS_KEY, normalizeMoments, momentsEmpty, capMoments, momentsImageIds, droppedMomentImages, addUserPost, removePost, editPostText, toggleLike, addComment, removeComment,
     reactionTargets, reactionRequestCount, replyTarget, momentsUnread, latestAt, momentEvents, bumpRound, applyMomentActions, normalizePending, momentsSettings, chatMomentActions,
     commentMentionTargets, mentionJobs,
     MAX_POST_PHOTOS, PENDING_MAX,
@@ -243,6 +243,15 @@ export function deleteMyPost(postId) {
         if (!p) return null;
         if (p.by !== 'me') throw new Error('只能删自己发的朋友圈');
         return { rec: removePost(cur, postId) };
+    });
+}
+
+/** 改自己帖子的文字（只改字；赞 / 评论 / 图保留；不排任何好友回应、不发请求）。被拒抛带原因的 Error */
+export function editMyPost(postId, text) {
+    return updateMoments(cur => {
+        const r = editPostText(cur, postId, text);
+        if (r.error) throw new Error(r.error);
+        return r.rec === cur ? null : { rec: r.rec };
     });
 }
 

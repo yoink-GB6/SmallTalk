@@ -97,6 +97,7 @@ export const MIRROR_PLACES = Object.freeze({
     phoneChat: '手机/手机设置.json（rules / defaultPresetId）',
     phonechat: '手机/会话/<会话名>.json',
     phoneGroup: '手机/会话/<群名>.json',
+    phoneMemory: '手机/会话/<会话名>.json（会话上的 mem、消息上的 bookCtx，跟着会话整份写）',
     phoneimg: '图片/<图 id>_<宽>x<高>.<扩展名>',
     phonemoments: '手机/朋友圈.json',
     phonecal: '手机/日历.json',
@@ -234,8 +235,8 @@ export function chatCardId(key, value) {
     return cardId && `chat:${cardId}:${value.id}` === key ? cardId : null;
 }
 
-/** 'phone' 记录里不进镜像的部分（当前选择 / 本机状态，data-inventory.js phoneSelection / phoneAuto / phoneAutoUsage） */
-const PHONE_DROP = ['presets', 'modelRef', 'lastPresetId', 'auto', 'autoUsage'];
+/** 'phone' 记录里不进镜像的部分（当前选择 / 本机状态，data-inventory.js phoneSelection / phoneAuto / phoneAutoUsage / phoneMemorySettings（2026-12-20，含 bookCtxLen）） */
+const PHONE_DROP = ['presets', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'memory', 'bookCtxLen'];
 
 /**
  * 一个存储键的值 → 它在镜像里的文件（值是 undefined / 不认识 = 没有文件：原来有的会被挪进「已删除」）。

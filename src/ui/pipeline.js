@@ -15,7 +15,7 @@ import { $ } from './dom.js';
 import { state, ui, card, preset, persist } from './state.js';
 import { foldChat } from './memory.js';
 import { foldSendFloors, memoryChunkTexts, placeMemory } from '../memory-fold.js';
-import { tablesOf, tablesForChat } from '../memory-table.js';
+import { TABLES, tablesOf, tablesForChat, trimTables, cleanTableMax } from '../memory-table.js';
 import { makeTemplateEnv, evaluateTemplate, evaluateCondition, prepareWorldEntries, stripChatTemplates, latestMessageVars, newBudget, createVarSession, flushVarSession } from '../prompt-template.js';
 import { setMessageVars } from '../script-sync.js';
 import { varOps } from '../vars-ops.js';
@@ -201,7 +201,9 @@ export function computePrompt(chat, { commit, wiEntries = null }) {
     // 它前面的预设、记忆块、原文历史都不受它影响，缓存只断在最后一小段。打缓存标记的断点（openai-shared.js cacheBreakpoints）
     // 跳过 system、标在深度 1 的那条回复上——正好在表格之前，所以下一次请求还能命中。
     // 预算：和别的注入条目一样在聊天循环里占（从新到旧放，它挨着最新那条，几乎不会被丢）。开关关着 / 表格是空的 → 不传，下面每一步都和以前逐字相同
-    const tableText = state.memory?.enabled && state.memory.table === true ? tablesForChat(tablesOf(chat), state.persona.name || 'User') : '';
+    // 行数上限（state.memory.tableMax，用户手动填）：超出的行这里藏掉不发，存储里的改动不动（memory-table.js trimTables）
+    const tableLimits = cleanTableMax(state.memory?.tableMax);
+    const tableText = state.memory?.enabled && state.memory.table === true ? tablesForChat(trimTables(tablesOf(chat, undefined, TABLES, tableLimits), tableLimits).tables, state.persona.name || 'User') : '';
     const depthMessages = tableText ? [{ depth: 1, role: 'system', text: tableText, src: { kind: 'memory', id: 'memory-table', label: '记忆表格' } }] : undefined;
 
     // 3''. 上下文上限：先外置记忆、后上限。

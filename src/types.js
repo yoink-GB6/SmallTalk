@@ -705,7 +705,7 @@ export {};
 //     liveChats / Meetup 的树里没有它；改名 / 删除当前存档对它提示「还没保存过」。
 //   - 建档（state.js buildWrites → promoteDraft）：任何一次保存时发现草稿「不再只是开场白」就建——只有开场白那一楼（或 0 楼）且文字和基线一样、
 //     那一楼上除了 role / name / content / variables 没有别的键、没有划线、没有作者注释，才算还是草稿（draftPristine）。于是用户发消息、空着点发送拿到回复、
-//     手动模式贴回复、编辑开场白、隐藏开场白、在开场白上划线、写作者注释、脚本 / 前端卡改了聊天内容，都会在那次保存里建档，
+//     手动模式贴回复、隐藏开场白、在开场白上划线、写作者注释、脚本 / 前端卡改了聊天内容，都会在那次保存里建档，
 //     和那次的改动同一个写入批次（要么都在、要么都不在；写失败照普通保存的规矩下次重写）。局部变量和楼层变量（ChatMessage.variables）【不算】改动（很多卡一打开就写变量），
 //     建档时随存档一起写。建档时名字 / 时间按那一刻重新起（newChatRecord 的默认名规则），id 不变，activeChatId 这时才指向它；不重发酒馆事件。
 //   - 离开草稿（切存档 / 切卡 / 再点新对话 / 导入聊天记录 / 刷新）：直接没了，不留存储痕迹（applyCardChat 不带 draft 就清掉标记）。
@@ -723,6 +723,12 @@ export {};
 //     以前这两条都会让第 0 楼和基线对不上，一换就建档（用户反馈的「只是换开场白就多出存档」）。刷新后草稿没了，回到第一个开场白。
 //     以前「存档」页的开场白下拉框 #greeting-select 去掉了：节点还在 index.html 里（一直 hidden、没有选项，读它的地方都当第一个开场白）。
 //     脚本副本里第 0 楼的 swipe_id / swipes（script-sync.js mirrorMessage）仍按「这一楼没有候选」给 0 / [当前文字]，没跟着翻页。
+//   - 编辑开场白（2026-12-20，用户定）：greetingPager(1) 不是 null 时（上面那两种「没聊过」，1 个开场白的卡也算）在聊天页点第 0 楼「编辑」
+//     = 改卡里那一条开场白（chat.js greetingEditTarget / saveGreetingEdit）：编辑框里是卡里的原文（带宏；第 0 楼存的是宏替换 + 永久正则之后的样子，
+//     不能拿它写回卡），保存 = ../card-writer.js setGreetings 写回 greeting.index 对应的槽位 + 第 0 楼按新开场白原地重建（同 setGreetingAt，
+//     基线跟着换），发 MESSAGE_EDITED(0) / MESSAGE_UPDATED(0)。所以草稿不建档、旧存档仍 untouched，翻页器还在，「新对话」用改后的。
+//     保存成空的拒绝；只读 / 停止保存 / 恢复中 / 生成中拒绝（草稿也拒，改的是卡）。聊过的存档编辑第 0 楼照旧只改这一楼、不碰卡。
+//     「拼装」页就地编辑第 0 楼（prompt-edit.js）没走这条，仍是改楼层（草稿会建档）。
 //
 // 分支（每楼操作按钮里的「分支」，archive.js branchChat；酒馆 bookmarks.js branchChat）：当前存档第 0..i 楼深拷贝成同一张卡下的新真存档（不是草稿）并切过去，原存档不动，
 //   名字「<原名> 分支」（重名加 (2)…；酒馆是「- Branch #N」）。消息整条带（候选、隐藏、楼层变量、记忆字段）；作者注释 / personaId / greeting / stHeader 原样带
@@ -4119,3 +4125,129 @@ export {};
 //   发给模型的历史只有正显示的那批（候选不在存储里，谁都读不到）；没有候选时请求和以前逐字节一样。搜索、未读 / 通知、列表预览、多选同理只看正显示的。
 //   群聊匿名：代号盖在消息上，候选是原来的消息对象，翻页不重抽。
 //   已知没管：翻回来的那批里的 unseen 等字段原样写回。
+
+// ───── 补记：导入酒馆插件的记忆表格 ─────
+//   记忆页「记忆表格」框头的「导入」：选酒馆插件 st-memory-enhancement 导出的 .json（只认文件格式 {sheet_x: {name, content: [[null, 表头…], [null, 格子…]]}, mate: {type: "chatSheets"}}）。
+//   src/memory-table-import.js 的 parseSheetsFile / planSheetsImport 把六张表并进我们的三张（映射规则写在该文件顶部），产出一批 MemoryTableOp（add / set）；
+//   确认后当作一次用户手改，追加到最后一条没隐藏的回复的 memoryTableEdit（ui/memory.js commitTableEdits，和手改同一条路、同样的只读 / 生成中保护）。
+//   没有新的存储字段、没有新数据；people.other 的 maxLen 120 -> 300（特征列拼进去会超）。已有同名角色只填空格子、已有逐格相同的行不重复加；表满（rowCap）放不下的不生成改动，导入结果里报数。
+
+// ═══════════════════════════ 补记：2026-12-20 手机 Chat 四件小改动 ═══════════════════════════
+//   1. Sphinx 规则文字（phone-guess.js GUESS_RULE / guessNote）：游戏期间可以闲聊，闲聊不算一问。问数一直是模型自己数的（GUESS_MAX_QUESTIONS 只是写进规则的数，程序不数、不强制结束），存储没变。
+//   2. 「正在输入」：不再画 .ph-bub-typing 气泡，标题栏的名字临时换成「正在输入中…」（chat-room.js header / typingNow，data-fk 'chat-typing' 挂在名字上）。纯显示，存储没变。
+//   3. 朋友圈改自己帖子的文字：phone-moments.js editPostText(rec, postId, text) → {rec}|{error}，只改 text（id / at / 图 / vis / 赞 / 评论 / pending 都不动）；入口 moments-store.js editMyPost。「⋯」菜单：moment-more / moment-edit / moment-del。
+//   4. 群成员变动：
+//      a. 接话说明（phone-group.js memberChangeNote）去掉 [不发] 出口，改成「至少有一个人说一句」。
+//      b. 被移出 / 退群 / 加回的角色，在它和用户的【已有】私聊里追加一条通知条（不新建会话、不发请求、不算未读、不顶会话 / 不改列表预览）。
+//         消息形状复用群通知：role 'system' + notice {kind, cards:[卡 id], pv?}，只多一个可选字段 notice.pv = {name: 当时的群名（可 ''）, src: 群里那条通知的消息 id}（normalizeNotice 认；没有 pv = 群里的通知，原样）。
+//         显示「TA被移出了群聊「群名」」（noticeText 的第三参数 pv）、发给模型一行「[群通知] 我被移出了群聊「群名」」（noticePromptLine）。
+//         写入点只有 phone-store.js updateSession 的写成功之后（noteMembersPrivately）：群会话这一次新出现的 removed / left / join 通知，手动和演绎里 [踢出] [退群] [拉进群] 一处不漏；pv.src 相同的不重复写。
+//         「群聊记忆」开着时 groupEventsFor 把私聊里已有的 pv.src 交给 groupEvents（skipNoticeIds）跳过群里那一份，同一件事在提示里只一次。
+//      c. 通知条写成后再给这个角色一次「要不要立刻私聊用户」的机会：phone-store.js onMemberNudge → chat-room.js pings 队列（只在内存）→ 手机空闲时 pumpPings → startReply(…, {ping}) → phoneReply auto.kind 'ping'。
+//         说明在最末尾（memberPingNote，保留 [不发]）；不执行任何隐藏标记；气泡不标 auto；不计每日主动消息次数；不受「自动消息」总开关管，但这个私聊自己的 autoMsg === false 不发（memberPingBlocked）；
+//         用户有发送在排队就放弃全部；超过 2 分钟没轮上的丢掉；失败静默。
+
+// ───── 补记：记忆表格的行数上限和导出 ─────
+//   行数上限：记忆页每张表的标题行有个小数字框（data-fk `mem-table-max:<表id>`），空着 = 都保留（三张表默认都空，包括「重要的事」——原来写死的 maxRows 30 去掉了）。
+//     存在外置记忆设置里，可选字段 state.memory.tableMax = {表 id: 正整数}；一个都没填时【不写这个字段】（存储形状对不用的人不变）。
+//     它是「外置记忆设置」的一部分（data-inventory 的 memory 条目），备份 / 恢复 / 镜像跟着那份设置原样走；读到时一律过 memory-table.js cleanTableMax（非正整数、非整数、不认识的表 id 丢掉，上限 10000）。
+//     超出的行不真删：存储里的改动一条不动，只是 trimTables 把它们从「记忆页的显示」和「发给聊天模型的表格文本」里去掉；挑法：表的状态列（TABLES 的列上声明 status: {done}）含「已完成」的先去（旧的先去），还不够再去最旧的其他行，没有状态列直接去最旧的，留下的保持原顺序。
+//     给压缩模型看的「当前表格」和行号映射用完整的表；只有填表说明里「（最多 N 行）」「到上限了先删已完成的」两句用用户填的 N（没填就不写）。
+//     硬上限（防模型失控地加行，超了的新增忽略）：每张表 max(100, 2N)，没填 = 100（rowCap(t, limits)）。
+//   导出：框头「导出」（data-fk `mem-table-export`）把完整的表（不受上限修剪）下载成 `Juttu-记忆表格-<存档名>.json`，是上面「导入酒馆插件的记忆表格」的反方向：
+//     src/memory-table-export.js buildSheetsFile 输出六张表（没内容的只有表头）：角色 → 社交表（有「其他」再在特征表写一行，进「其他重要信息」）；重要的事 → 状态含「待办」进任务表、其余进事件历史（既非空也非「已发生」的状态补在事件简述后面「（状态）」）；重要物品 → 物品表；时空表只有表头。表全空时提示「表格是空的」、不下载。没有新的存储字段。
+
+// ═══ 补记：手机聊天记忆（2026-12-20；纯逻辑 src/phone-memory.js，整理请求 src/ui/phone/phone-memory-run.js，读写 ui/phone/phone-store.js「聊天记忆」一节，
+//     界面 chat/mem-panel.js（会话菜单「记忆」）、chat/me-background.js（Me →「聊天设置」→「聊天记忆」）；私聊群聊一样）═══
+//   形状（用户定的）：只记条目——「xxx 干了 xxx」一行一条；不要表格、不要整段摘要。
+//   PhoneSession.mem? = {items: Array<{id, at, text, by?: 'me'}>, upto?: 消息 id, uptoAt?: 毫秒}（没有条目、也没整理过 = 不写字段；存储形状对不用的人不变）
+//     items：text 一行（换行压成空格，≤ MEM_TEXT_MAX = 100 字，按码点）；at = 记的是哪天的事（模型记的 = 那批消息最后一条的时间；手写的 = 写的那一刻；0 = 不知道，不显示日期）；
+//       by: 'me' = 用户手写 / 手改过的（模型整理时不动、修剪时最后去）。顺序 = 记下的先后。读入最多认 MEM_ITEMS_HARD = 1000 条（留最新的）。
+//     upto = 已经整理到哪条消息；uptoAt = 那条的时间。那条后来被删了（删气泡、清空聊天、重说换掉）就按 uptoAt 认：只有比它新的消息才算「还没整理」
+//       ——绝不因为找不到 upto 就把整段聊天当新的重发一大批。连 uptoAt 都没有（只可能是手改坏的）= 当作都整理过了。
+//     读入清洗 phone-memory.js normalizeSessionMemory（phone-data.js normalizeSession 调）：坏形状丢掉、不抛错；id 缺 / 重复补确定的 'mi-<下标>'。
+//     随会话进整体备份 / 镜像（就是会话的一部分，会话那条路一行没改；恢复成新会话时消息 id 不变，upto 照用）。判重签名（sessionSig）不看它：
+//       备份里和本机重复的会话，本机的 mem 不动（同收藏以外的会话字段）。
+//     「清空聊天记录」不清条目，只去掉 upto / uptoAt（phone-store.js clearSessionMessages：消息全没了，之后的每条都是新的；留着 uptoAt 会让清空后马上发的、
+//       时间早于那批超前回复的消息被当成整理过了）；删好友 / 删群跟着会话一起没；消息被删 / 被重说换掉，已记的条目不动（条目是独立的）。
+//   PhoneRecord.memory? = {on?: true, every?, pick?, max?, since?}（默认值不写；全默认 = 不写字段；normalizeMemorySettings / memorySettings）
+//     on 总开关（默认关）；every 每攒多少条新消息整理一次（默认 60，20–300）；pick 每次最多记几条（默认 5，1–20）；max 每个会话最多保留几条（不写 = 都留；1–1000）；
+//     从关变开时（setMemorySettings）：【先】把每个已有会话的 upto 定在它现在最后一条用户 / 对方消息上（只写标记、不发请求），再存 on 和 since（= 打开那一刻的 Date.now()；
+//       只在 on 时写，关掉一起删）。= 刚打开不回填，关了再开也不补关着那段；since 是第二道保险（比它早的消息永远不算「还没整理」）。
+//       since 不和各会话最后一条的时间取大：回复的时间常超前几分钟，拿它当全局起点会让别的会话接下来几分钟的消息都不算。
+//     max 填了：写入时超出的【真删】（先去最旧的模型记的，再去最旧的手写的；trimMemoryItems）；改成一个数时已经超出的会话当场修剪（setMemorySettings）。
+//     类别同「自动消息」那组（Me →「聊天设置」同一页、同样是会花额度的行为开关）：当前选择，存本机、不进备份、恢复不动（phoneForBackup 只挑预设 / 表情 / 壁纸 / 资料 / 规则 / 会话），
+//       不另加恢复时的问话；镜像同样不写（mirror.js PHONE_DROP 加了 'memory'，和 auto 一样）。data-inventory 'phoneMemorySettings'。
+//   整理（花额度；phone-memory-run.js tidyMemory，规矩逐条写在那个函数上面）：
+//     时机只有一个：chat-room.js startReply 里【用户亲手发】的一次请求（含排队发的、断网后的重发、重试、重新生成）成功写下了回复之后，看一眼这个会话。
+//       成员变动后的接话、被移出 / 加回的人的 ping（startReply 的 member）、主动消息 / 日历到点（phone-auto.js 直接调 phoneReply）都不触发。没有定时器、启动时不补。
+//     memoryPlan：开着 + upto 之后（且晚于 since）的用户和对方的消息（system 行——群通知、拍一拍、扣款通知——不算）≥ every 条 → 这批 = 最近的 min(积压, 2×every) 条，upto 推到它们的最后一条。
+//     能不能发：phoneAutoBlocked()（kind 不传：不归「自动消息」总开关和三个勾选管、不计每日次数）；不行 = 不发、也不推 upto。查完紧接着 claimPhone（总超时 AUTO_TIMEOUT_MS），
+//       占着时用户发的消息照现有规矩排队。先 advanceMemoryUpto 落盘成功（现读核对 upto 还是算这批时的、最后一条还在）才 generate；
+//       失败 / 超时 / 解析不出 / [无] = 这批就算了：不重试、不回退、界面上什么都不出现（只 console）。回复里的隐藏标记一律不执行。用手机用的模型，usageLog: false。
+//     请求：[system 说明（每条一行「谁 + 做了 / 说了什么」、带具体的人和事、不写感想总结、最多 pick 条、已有的不重复、没有就回 [无]、只输出条目）,
+//       user（双方 / 群成员的称呼 + 已经记得的事 + 这段聊天）]。不带固定规则、不带预设条目、不带角色卡正文。
+//       「这段聊天」= phone-prompt.js memoryTranscriptText：复用 historyMessages 的转写（表情 / 图片 / 转账 / 外卖 / 转发 / 引用 / Sphinx / 群里谁说的），一条一行「名字：内容」，
+//       群里匿名期间的行照发给聊天模型时一样只写代号（不给对照表）；只有一处不同：不带 Reading 的前文（bookCtx: false）。每条截到 MEM_LINE_MAX = 300 字。
+//       max_tokens = pick × 80 + MEM_THINK_ROOM 4000（给先思考的模型留余地），temperature 0.3。
+//     解析 parseMemoryReply：stripThinking 去掉思考；一行一条，去掉行首的 - • * · 和「1.」「1、」「(1)」「①」这类序号；[无] / 空行跳过；过 cleanMemText；同一次重复的留一条；超过 pick 的丢掉。
+//       并进条目 addMemoryItems：和已有的去掉空白标点后逐字相同的跳过；at = 这批最后一条消息的时间；再按 max 修剪。
+//   用：开关开着且这个会话有条目 → 聊天请求的最后一条 system 里、关联存档的记忆（rpMemory）后面一段（buildPhonePrompt args.chatMemory = chatMemoryNote）：
+//       你记得的事：
+//       12-20 阿明说周末想去看海
+//       ……（每条一行「M-D 文字」；会话的预设不跟随现实时间 = 不写日期，followsRealTime）
+//     不进第一条 system（固定规则那条和自动请求逐字节一致）；平时 / 自动请求（主动消息、日历、接话、ping）都带、位置一致；「拼装」预览走同一条路。
+//     开关关着 / 没有条目 = 不放这个参数，请求逐字节不变。开关关掉 = 不再整理也不再带，条目留着。历史条数（预设的 history）不动。
+//   界面：Me →「聊天设置」一组「聊天记忆」：开关 mem-toggle、数字框 mem-every / mem-pick / mem-max（占位「不限」，清空 = 不限）、一行说明会多发一次请求。
+//     会话菜单「记忆」room-mem（关联存档 / 群聊记忆后面）→ 页内弹框 mem-panel：mem-off-note（总开关关着时「聊天记忆关着，这些现在不会发给对方。」）、
+//     mem-add（手写一条）、mem-clear（清空，askConfirm；upto 留着）、mem-list 里一行一个 mem-item（日期 + 文字 +「（我写的）」），行上 mem-edit（改成空 = 删掉）/ mem-del；关闭 mem-close。
+//     写入一律 phone-store.js（addMyMemory / editMyMemory / deleteMemory / clearMemory / addModelMemoryItems / advanceMemoryUpto / setMemorySettings），写前 guard，只读时拒绝。
+//
+//   Reading 分享带前文（同一天；纯逻辑 src/phone-bookctx.js，界面 reading-reader.js / reading-send.js、chat-room.js「附带前文」）：
+//     PhoneMessage.bookCtx? = {title: 书名（≤ 100 字）, before: 选中位置之前的正文（≤ BOOK_CTX_MAX = 200000 字，超了留最后那段）}，只在 role 'user' 的文字气泡上（快照；没带不写字段）。
+//       读入清洗 normalizeBookCtx（phone-data.js normalizeMessages）：形状不对 = 丢掉字段、消息留着。随消息进备份 / 镜像（发过之后也留着，只是不再发给模型）。
+//     字数：PhoneRecord.bookCtxLen?（Me →「聊天设置」→「分享划线」，data-fk book-ctx-len；0–200000，默认 BOOK_CTX_DEFAULT = 10000 不写字段，0 = 不带；normalizeBookCtxLen / bookCtxLenOf）。
+//       类别同 PhoneRecord.memory：当前选择，不进备份、不进镜像（PHONE_DROP），恢复不动。用户 12-20 定：一千字对小说太少，改成可调、默认一万。
+//     取：Reading「发给…」时 textBefore(segs, 选区起点, 字数)（reading-send.js 在读完手机数据之后按设置现取）：往前最多那么多字（跨段用换行连），
+//       被截断时从窗口前半里第一个换行 / 句末标点后面起；取不到位置 / 字数 0 = 不带（没有小条）。
+//     【只给模型看一次】（用户 12-20 定，照图片的路数）：buildPhonePrompt 只给 freshUserMessages（还没被模型回过的用户消息，认回复上的 unseen）里带 bookCtx 的那几条加前文；
+//       不打标记、存储不变——模型回过之后，这条在之后的请求里只剩用户写的字。重说那批回复时 phone-gen.js 先把那批从历史里去掉，这条又是「没回过」，照带；
+//       排队合并发送时一批里带前文的都带；自动请求（主动消息、日历、接话、ping）一律不带（phonePromptFor 给 args.skipBookCtx）。「拼装」预览走同一条路，如实反映下一次带不带。
+//     草稿：chat-room.js prefillDraft(id, text, {bookCtx}) → 内存里的 ctxDraft（一次只有一个），输入框上方 ctx-bar「附带前文（N 字）」+ ctx-drop（×，只去前文、正文那段字不动）。
+//       离开这个会话 / 刷新就没了；发送时同引用：有正文文字才带、挂在第一个普通文字气泡上（sendUserText 的 bookCtx），发成功才清。
+//     显示：气泡只显示用户写的字，正文下面一行小字 bub-ctx「附带了《书名》的前文」。
+//     发给模型：historyMessages 里这条消息的文字前面加「[《书名》里，这段话之前的内容：…]」再换行接正文（前文里的「]」换全角；和引用 / 转发在同一处）；只在上面说的「还没被回过」时加。
+//       记忆整理的转写不带前文；多选转发、引用、复制、收藏、列表预览都只用 content，不带前文。没有 bookCtx 的消息 = 请求逐字节不变。
+//
+// ── 补记：查书（2026-12-20，用户定的；纯逻辑 src/phone-booklook.js，执行在 ui/phone/phone-gen.js phoneReply / lookUpBook） ──
+//   模型想知道用户 Reading 书架上某本书的具体内容时，单独一行写 [查书:书名｜关键词]；程序在本机按书名找书、全文搜关键词，把命中的段落附上【再问模型一次】。
+//   【存储形状不变】：消息、会话、书都不加字段；查到的段落只在那一次请求里，不存、不进历史，之后模型想再看就再查。
+//   规则：BOOK_RULE，fixedRules 的 bookRule（第一条 system，猜猜看后面、匿名前面），私聊群聊同一版，平时 / 自动请求一致；
+//     只在【书架上至少有一本书】时拼（phonePromptFor 读 reading-store.js loadIndex，有缓存、读不出来当空书架）——书架空 = 请求逐字节不变。
+//     开关 PhoneRecord.rules.book（phone-data.js RULE_IDS 多了 'book'；Me →「聊天设置」→「规则」里「查书」，data-fk rule-book / rule-book-on，默认开）；
+//     照引用 / 猜猜看：开关只管教不教，关着时回复里的标记照常解析、照常查。
+//   解析：splitReply（phone-reply.js）在行里任何位置去掉 [查书:…]（半角 / 全角方括号、【】、中英文冒号；书名和关键词之间 | 或 ｜，只认第一个），永远不显示；
+//     书名两边《》去掉；关键词按空格 / 顿号 / 逗号拆、去重，最多 BOOK_KEYS_MAX = 8 个；只有书名也认（keys = []）。
+//     返回值多一个可选的 bookLook = 这一批里【第一个】标记 {title, keys}（后面的不要）；没有就不带这个字段。流式中写到一半的不交给「正在输入」。
+//   执行（phoneReply）：只在第 0 轮、用户亲手发的 / 重说 / 排队发的请求里、这一轮正常结束（没出错没被停）时；自动请求（主动消息、日历、成员接话、ping）只去掉不查。
+//     第 0 轮的气泡照常写下（模型可能先说一句「等我翻翻」；只写了 [查书] 一行 = 什么都不写，也不算「回复是空的」）→ lookUpBook → 现读会话、同一套 phonePromptFor
+//     （新参数 bookNote → args.bookNote）发第 1 轮。第 1 轮回复里再有 [查书] 不执行（只有 round === 0 会设 lookAt）：每次用户发送最多追加一次请求。
+//     两轮写下的气泡同一个 gen = 同一批（↻ 整批换掉、重新走一遍；翻页候选按整批记：appendReply 新选项 extend，候选原来对着前半截就留着、快照换成整批）。
+//     第 0 轮只写了标记、没写气泡时，要换掉的旧批在第 1 轮接着换。手机整段时间占着（标题「正在输入中…」、用户新发的进排队、自动请求不发）。
+//     第 1 轮失败：第 0 轮的气泡留着，错误照「亲手发的请求失败」提示（返回值 added 含第 0 轮的数）。
+//     第 1 轮回复里其它隐藏标记照【重新生成】那条线：收款、外卖、换头像、朋友圈、亲属卡、拍一拍、Sphinx、日历执行；群里的成员变动不执行。
+//   认书 matchBook(书名, 书架)：两边 bookNameKey（去《》、扩展名、空白、标点符号，转小写）后相等或互相包含就算中；比书名（导入时默认是文件名）和 author（有才比）；
+//     多本都中：完全相等 > 包含比例高 > 书架上靠前。书名为空 = 没对上。
+//   搜 searchBook(全文, 关键词)：每个关键词一个 indexOf 循环（不拼正则；英文字母不分大小写，只换 A–Z 保持下标对齐），每词最多 BOOK_LOOK_HITS_PER_KEY = 500 处、
+//     整次最多 BOOK_LOOK_MS = 400 毫秒；段落 = 一行；段落 ≤ 700 字整段取，否则取第一处命中前后各约 300 字、在句子边界截；
+//     同段命中关键词多的优先，其余按书里先后；最多 BOOK_LOOK_SNIPS = 8 段 / BOOK_LOOK_TOTAL = 6000 字；按书里先后排、重叠 / 紧挨着的合并；每段标「约 N% 处」。
+//     没给关键词 = 书的开头约 BOOK_LOOK_HEAD = 1000 字。全文 = book:<id> 的 segs 用换行连起来，只在内存里用，不写进存储、日志。
+//   说明（bookLookNote，放在整个提示最末尾 = autoNote 的位置，前缀不动）：四种，都以「（这不是对方发来的消息。）」开头，都要发（对不上不许静默）——
+//     找到有命中 bookFoundNote / 找到没命中 bookMissNote / 没给关键词 bookHeadNote / 书架上对不上 bookNoBookNote（列书架最多 10 本，多了「等 N 本」，让模型问对方是哪本）。
+//     书架 / 正文读不出来 = 当「对不上」。
+//
+// ═══ 补记：只发聊天消息（2026-12-20）═══
+//   固定规则 PLAIN_RULE（phone-data.js；fixedRules 的 plainRule；PhoneRecord.rules.plain，phone-data.js RULE_IDS 多了 'plain'，默认开、只写关掉的；
+//   Me →「聊天设置」→「规则」里「只发聊天消息」，data-fk rule-plain / rule-plain-on）：劝模型别在聊天里写状态栏 / 变量更新块 / HTML / 代码块这类给正则用的格式（手机气泡不跑正则，会原样露出来）。
+//   私聊群聊同一版，平时 / 自动请求都拼（第一条 system 逐字节相同）。位置：buildPhonePrompt 的规则段里最靠前——群格式（有的话）之后、搜图规则和所有标记规则之前。
+//   开关只管教不教，没有对应的解析。最后一句「本规则列出的方括号标记不受这条限制，照常使用」是防模型把 [图片:…]、[收款] 这类程序标记也当格式不写。

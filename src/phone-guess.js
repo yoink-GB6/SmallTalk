@@ -131,12 +131,13 @@ export function guessImageIds(s) {
  * 固定规则（第一条 system，phone-prompt.js fixedRules 的 guessRule；只在私聊拼，平时 / 自动请求一致；跟 PhoneRecord.rules.guess 走，默认开）。
  * 开关只管教不教：关着时用户照样能出题，回复里的标记照常解析（同引用消息）。
  */
-export const GUESS_RULE = `可以和对方玩「${GUESS_NAME}」：对方想让你出题、或你自己想出题时，在回复里写 [出题:谜底]（对方看不到方括号里的字），之后只回答对方的提问、不说出谜底；`
-    + `最多${GUESS_MAX_QUESTIONS}问，对方猜中了或${GUESS_MAX_QUESTIONS}问用完，就写 [揭晓] 公布答案。对方出题时你直接提问来猜就行，不用写标记。`;
+export const GUESS_RULE = `可以和对方玩「${GUESS_NAME}」：对方想让你出题、或你自己想出题时，在回复里写 [出题:谜底]（对方看不到方括号里的字），之后对方提问你就照实回答、不说出谜底，但游戏期间照常聊天就好，可以打趣、闲聊、说题外话，不必每句都是问答；`
+    + `闲聊不算一问，只有对方真的在猜 / 提问才算，最多${GUESS_MAX_QUESTIONS}问，对方猜中了或${GUESS_MAX_QUESTIONS}问用完，就写 [揭晓] 公布答案。`
+    + `对方出题时你直接提问来猜就行，不用写标记，边猜边闲聊也可以。`;
 
 /** 角色出题的局进行中，每次请求最后一条 system 里悄悄带的一句（只有 by 'char' 才带；用户出题时绝不带） */
 export function guessNote(answer) {
-    return `（你正在和对方玩「${GUESS_NAME}」：你出的题，谜底是「${cleanGuessAnswer(answer)}」。只回答对方的提问，不要说出谜底；对方猜中了或${GUESS_MAX_QUESTIONS}问用完，就写 [揭晓]。）`;
+    return `（你正在和对方玩「${GUESS_NAME}」：你出的题，谜底是「${cleanGuessAnswer(answer)}」。对方提问就照实回答，不要说出谜底，其余时候可以照常闲聊、打趣、说题外话（闲聊不算一问，只数真的在猜 / 提问的）；对方猜中了或${GUESS_MAX_QUESTIONS}问用完，就写 [揭晓]。）`;
 }
 
 /**

@@ -23,11 +23,11 @@ import { h } from '../../dom.js';
 import { icon } from '../icons.js';
 import { phoneMem, listSessions, phoneWriteBlocked, onPhoneChange } from '../phone-store.js';
 import {
-    ensureMomentsLoaded, listMoments, momentImage, deleteMyPost, toggleMyLike, addMyComment, deleteMyComment,
+    ensureMomentsLoaded, listMoments, momentImage, deleteMyPost, editMyPost, toggleMyLike, addMyComment, deleteMyComment,
     markMomentsRead, onMomentsChange,
 } from '../moments-store.js';
-import { replyToOf, mentionSpans } from '../../../phone-moments.js';
-import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, popupMenu, onLongPress, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
+import { replyToOf, mentionSpans, POST_TEXT_MAX } from '../../../phone-moments.js';
+import { avatarEl, cardInfo, dayLabel, clockText, askConfirm, askText, popupMenu, onLongPress, myAvatarUrl, themAvatarUrl } from './chat-ui.js';
 import { sayError } from './me-common.js';
 import { isPrivateChat } from '../../../phone-kind.js';
 import { buildCompose } from './moments-compose.js';
@@ -222,10 +222,19 @@ function postEl(p, blocked) {
             ], '朋友圈操作');
         },
     }, '··');
-    const foot = h('div', { class: 'ph-mo-foot' }, h('span', { class: 'ph-mo-time', 'data-fk': 'mo-time' }, timeText(p.at)),
-        mine ? h('button', {
-            type: 'button', class: 'ph-mo-del', 'data-fk': 'mo-del-post', disabled: !!blocked, title: blocked || '删除这条朋友圈', onclick: () => delPost(p),
-        }, '删除') : null, dots);
+    // 自己的帖子：「⋯」里放「修改」「删除」（2026-12-20，原来的「删除」文字按钮挪进来）；和「··」（赞 / 评论）并排
+    const more = mine ? h('button', {
+        type: 'button', class: 'ph-mo-dots ph-mo-own', 'data-fk': 'moment-more', 'aria-label': '修改或删除', title: '修改 / 删除',
+        onclick: () => {
+            const r = more.getBoundingClientRect();
+            const why = phoneWriteBlocked() || undefined;
+            popupMenu({ x: r.left - 60, y: r.top - 4 }, [
+                { label: '修改', fk: 'moment-edit', disabled: !!why, why, onclick: () => editPost(p) },
+                { label: '删除', fk: 'moment-del', danger: true, disabled: !!why, why, onclick: () => delPost(p) },
+            ], '我的朋友圈');
+        },
+    }, '⋯') : null;
+    const foot = h('div', { class: 'ph-mo-foot' }, h('span', { class: 'ph-mo-time', 'data-fk': 'mo-time' }, timeText(p.at)), more, dots);
     return h('article', { class: `ph-mo-post${mine ? ' mine' : ''}`, 'data-fk': 'mo-post', 'data-post': p.id, 'data-by': p.by },
         avatarEl(avatar, name, { me: mine && !avatar, cls: 'ph-mo-av' }),
         h('div', { class: 'ph-mo-main' },
@@ -370,6 +379,12 @@ function withMentions(text) {
 /** 跑一个会写数据的动作：被拒 / 出错就把原因弹出来 */
 async function attemptDo(fn) {
     try { return await fn(); } catch (e) { sayError(e); return undefined; }
+}
+
+/** 改自己帖子的文字（只改字：图、赞、评论、时间都不动，也不叫好友重新回应、不发请求） */
+async function editPost(p) {
+    const t = await askText({ title: '修改朋友圈', value: p.text ?? '', maxLength: POST_TEXT_MAX, rows: 6, fk: 'moment-edit-dlg', textFk: 'moment-edit-text', okFk: 'moment-edit-ok', cancelFk: 'moment-edit-cancel' });
+    if (t !== null) await attemptDo(() => editMyPost(p.id, t));
 }
 
 async function delPost(p) {

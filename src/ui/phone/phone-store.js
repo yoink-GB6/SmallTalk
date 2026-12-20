@@ -31,7 +31,7 @@ import { cardKey, indexKey } from '../../migrate.js';
 import { makePatMessage, alreadyPatted, cleanPatSuffix } from '../../phone-pat.js';
 import { cleanRpChat, linkChoices } from '../../phone-link.js';
 import { isGroupChat, isPrivateChat, groupTarget, sessionTarget } from '../../phone-kind.js';
-import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel, groupCandidateList, makeNotice, planMemberMarks } from '../../phone-group.js';
+import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel, groupCandidateList, makeNotice, planMemberMarks, makePrivateNotice, normalizeNotice, cleanGroupName, PRIVATE_NOTICE_KINDS } from '../../phone-group.js';
 import { paceFloor, replyTimes, sessionLastAt } from '../../phone-pace.js';
 import { unseenUserIds } from '../../phone-queue.js';
 import { restoreActive } from '../backup.js';   // 循环依赖：只在函数体里调用
@@ -49,9 +49,11 @@ import { parseTransfer, markLatestReceived, cleanReceived } from '../../phone-tr
 import { parseTakeout, takeoutDelivered, markEarliestTakeoutReceived } from '../../phone-takeout.js';
 import { normalizeQuote } from '../../phone-quote.js';
 import { normalizeForward } from '../../phone-forward.js';   // 转发聊天记录（2026-12-15）
+import { normalizeBookCtx, normalizeBookCtxLen } from '../../phone-bookctx.js';   // Reading 分享时带的前文（2026-12-20）
 import { stampAnon, anonRound, newAnonRound, anonStartMessage, anonEndMessage, anonRevealList, ANON_ME } from '../../phone-anon.js';   // 群聊匿名（2026-12-17）
 import { guessGate, guessOf, cleanGuessAnswer, guessStartMessage, guessEndMessage, planGuessMarks } from '../../phone-guess.js';   // 私聊猜猜看（2026-12-17）
 import { cleanStickerUrl } from '../../phone-data.js';
+import { normalizeMemorySettings, memorySettings, normalizeSessionMemory, withMemoryUpto, addMemoryItems, addMyMemoryItem, editMemoryItem, deleteMemoryItem, clearMemoryItems, trimMemoryItems } from '../../phone-memory.js';   // 聊天记忆（2026-12-20）
 import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
 import { adoptCalendar, reloadCalendarFromStore } from './calendar-store.js';   // 循环依赖（calendar-store 也 import 这里）：只在函数体里调用
@@ -336,9 +338,43 @@ async function updateSession(id, mutate, { newImages = [], calendar = null, alts
         if (ne !== undefined) setAlts(id, ne, result, before ? [...photoIdsOf(before)] : []);
         else checkAlts(id, result);
         emit('session', id);
+        // 群里有人被移出 / 退群 / 加回（这一次新写进来的通知条）→ 在它自己的私聊里也留一条（见下面）。失败不影响群的写入
+        if (before && result && isGroupChat(result)) await noteMembersPrivately(before, result).catch(e => console.warn('[群聊] 没能通知被移出 / 加回的成员', e?.message ?? e));
     } else if (!result) dropAlts(id);
     return result;
 }
+
+/**
+ * 通知被移出 / 加回的人（2026-12-20，phone-group.js「通知被移出 / 加回的人」）：群会话这一次写之后，新出现的 removed / left / join 通知条里的每个成员，
+ * 在【它和用户的私聊会话】里追加一条同样的通知（notice.pv）。放在 updateSession 的写成功之后（所有改群的路径都经过它：手动加人 / 移人、演绎里的 [踢出] / [退群] / [拉进群]），一处不漏。
+ * 没有私聊会话就不写、不新建；不发请求；system 行不算未读。同一条群通知（pv.src）已经写过就跳过（翻页候选把旧批换回来时不会重复）。
+ */
+async function noteMembersPrivately(before, after) {
+    const had = new Set(before.messages.map(m => m.id));
+    const fresh = after.messages.filter(m => m.role === 'system' && !had.has(m.id)).map(m => ({ m, nt: normalizeNotice(m.notice) }))
+        .filter(x => x.nt && !x.nt.pv && PRIVATE_NOTICE_KINDS.includes(x.nt.kind));
+    if (!fresh.length) return;
+    const gname = cleanGroupName(after.group?.name);
+    for (const { m, nt } of fresh) {
+        for (const cardId of nt.cards) {
+            const privId = Object.entries(phoneMem.index.sessions ?? {}).find(([, e]) => isPrivateChat(e) && e.cards[0] === cardId)?.[0];
+            if (!privId) continue;
+            let wrote = false;
+            await updateSession(privId, s => {
+                wrote = false;
+                if (s.messages.some(x => x.role === 'system' && normalizeNotice(x.notice)?.pv?.src === m.id)) return s;
+                const note = makePrivateNotice({ id: uid(), kind: nt.kind, cardId, groupName: gname, src: m.id, at: paceFloor(s, m.at) });
+                wrote = true;
+                return appendMessages(s, [note], { now: new Date(), newId: uid });
+            });
+            // 通知条写成了：告诉订阅者（chat-room.js），它再决定要不要让这个角色立刻私聊用户（见 phone-group.js memberPingNote）。这里不发请求
+            if (wrote) for (const fn of nudgeFns) { try { fn({ sessionId: privId, kind: nt.kind, cardId, groupName: gname }); } catch (e) { console.error(e); } }
+        }
+    }
+}
+const nudgeFns = new Set();
+/** 订阅「某个成员的私聊里刚写了一条被移出 / 加回群的通知」：回调 {sessionId, kind, cardId, groupName}（chat-room.js 用它排「要不要私聊用户」的请求）。返回取消订阅 */
+export function onMemberNudge(fn) { nudgeFns.add(fn); return () => nudgeFns.delete(fn); }
 
 // ───────────────────────────── 最后一批回复的候选（2026-12-17，types.js「补记：最后一批回复的候选」；只在内存） ─────────────────────────────
 // 重说成功后，被换下的那批消息对象留在这里；翻页 = 再做一次「替换最后一批」的写（把当前批换成目标候选，换下来的进候选）。
@@ -401,6 +437,15 @@ function stashedAlts(prev, before, after, replaceIds) {
     const full = prev && sameSnap(prev.snap, snap) ? [...prev.batches.slice(0, prev.cur), old, ...prev.batches.slice(prev.cur)] : [old];
     while (full.length > ALTS_MAX - 1) full.shift();
     return { batches: full, cur: full.length };
+}
+
+/**
+ * 同一批回复接上后半截之后的候选（appendReply 的 extend，查书「再问一次」）：原来的候选对着的正是写之前的最后一批（前半截）→ 原样留着
+ * （setAlts 会把快照换成写之后的整批）；对不上 / 本来没有 = undefined（照别的写处理：最后一批变了就清）
+ */
+function extendedAlts(prev, before) {
+    if (!prev || !before || !sameSnap(prev.snap, batchSnap(before))) return undefined;
+    return { batches: prev.batches, cur: prev.cur };
 }
 
 /** 恢复备份重读 / 删会话之后：候选全清（图按规矩释放） */
@@ -951,7 +996,8 @@ export async function abortGuess(id) {
  * @param {{photos?: {dataUrl: string, w?: number, h?: number}[], photo?: {dataUrl: string, w?: number, h?: number}}} [o]
  * @returns {Promise<Object>} 写完的会话
  */
-export async function sendUserText(id, text, { photos, photo, payBy, quote } = {}) {
+export async function sendUserText(id, text, { photos, photo, payBy, quote, bookCtx } = {}) {
+    // bookCtx（2026-12-20，phone-bookctx.js）：Reading 分享时带的前文 {title, before}。和引用一样只挂在这次发出的【第一个普通文字气泡】上；形状不对 = 不带
     // quote（2026-12-15，phone-quote.js）：引用的那条消息 {id, role, from?, text}。只挂在这次发出的【第一个普通文字气泡】上（表情 / 转账 / 外卖 / 图片气泡不带）；
     //   没有文字气泡（只发了图 / 表情）= 不带。形状不对（normalizeQuote）= 当没引用
     // payBy（2026-12-09，亲属卡）：用了谁的亲属卡（卡主的卡 id）。只记在这次写进去的转账气泡上（转账弹框发的就是一行转账），别的气泡不带
@@ -960,6 +1006,8 @@ export async function sendUserText(id, text, { photos, photo, payBy, quote } = {
     if (typeof payBy === 'string' && payBy) parts = parts.map(p => (!p.sticker && !p.image && parseTransfer(p.content) ? { ...p, payBy } : p));
     const qt = normalizeQuote(quote);
     if (qt) { const k = parts.findIndex(p => !p.sticker && !p.image && !parseTransfer(p.content) && !parseTakeout(p.content)); if (k >= 0) parts = parts.map((p, i) => (i === k ? { ...p, quote: qt } : p)); }
+    const bc = normalizeBookCtx(bookCtx);
+    if (bc) { const k = parts.findIndex(p => !p.sticker && !p.image && !parseTransfer(p.content) && !parseTakeout(p.content)); if (k >= 0) parts = parts.map((p, i) => (i === k ? { ...p, bookCtx: bc } : p)); }
     const list = Array.isArray(photos) ? photos : photo ? [photo] : [];
     if (list.length > MAX_PHOTOS_PER_SEND) throw new Error(`一次最多发 ${MAX_PHOTOS_PER_SEND} 张图片`);
     const imgs = list.map(x => normalizeImage({ id: uid(), dataUrl: x?.dataUrl, w: x?.w, h: x?.h }));
@@ -1015,7 +1063,10 @@ export async function sendUserSticker(id, stickerId) {
  *     和气泡在同一次写里；旧头像图（不再被这个会话引用）由 updateSession 在同一个事务里删掉。parts 为空时同样不换。
  *   avatarSeen：这次请求带了「对方刚换了头像」的提醒（值 = 那次换头像的时间）：记到会话上，下一次就不再带。
  */
-export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false, takeoutReceipt = false, kin = null, seen = null, pats = [], patSuffix = null, guessMarks = [] } = {}) {
+export function appendReply(id, parts, { gen = uid(), markAsRead = false, replaceIds = [], at = null, auto = false, calendarMarks = [], avatar = null, avatarSeen = 0, members = null, receipt = false, takeoutReceipt = false, kin = null, seen = null, pats = [], patSuffix = null, guessMarks = [], extend = false } = {}) {
+    // extend（2026-12-20，查书「再问一次」的第二次写，phone-gen.js 给）：这批气泡接在【同一批】后面（调用方传同一个 gen，lastBatch 认成一批，↻ 整批换掉）。
+    //   只多做一件事：翻页候选（altMem）原来对着的就是这批的前半截 → 候选留着，快照换成整批（不然接上后半截会被当成「最后一批变了」清掉）。
+    //   不给 / false = 和以前完全一样
     // guessMarks（2026-12-17，phone-guess.js「猜猜看」）：[{kind: 'start'|'end', answer?, index}]——这次回复里的 [出题:…] / [揭晓]（index = 插在这批第几个气泡前面）。
     //   在【这个事务里】按现读的会话排（withGuessCards）：开局 / 结束和气泡一起写，卡片在标记的位置。只有标记没有气泡也写。只有平时的请求 / 重新生成给（phone-gen.js 判断）
     const gMarks = Array.isArray(guessMarks) ? guessMarks.filter(m => m && (m.kind === 'start' || m.kind === 'end')) : [];
@@ -1092,7 +1143,7 @@ export function appendReply(id, parts, { gen = uid(), markAsRead = false, replac
         n = withReceipts(n, { receipt, takeoutReceipt, kin }, now.getTime(), seen);
         if (avatarSeen > (n.avatarSeen ?? 0)) n = { ...n, avatarSeen };
         return markAsRead ? markRead(n) : n;
-    }, { newImages, ...(replaceIds.length ? { alts: (prev, before, after) => stashedAlts(prev, before, after, replaceIds) } : {}), ...(calendarMarks.length ? { calendar: (rec, s) => (sessionTarget(s) ? addCharEvents(rec, calendarMarks, { cardId: sessionTarget(s), now: now.getTime(), newId: uid }) : rec) } : {}) });   // 群里订的事 = 和这个群约的（对象 'g:<会话 id>'，2026-11-30）
+    }, { newImages, ...(replaceIds.length ? { alts: (prev, before, after) => stashedAlts(prev, before, after, replaceIds) } : extend ? { alts: extendedAlts } : {}), ...(calendarMarks.length ? { calendar: (rec, s) => (sessionTarget(s) ? addCharEvents(rec, calendarMarks, { cardId: sessionTarget(s), now: now.getTime(), newId: uid }) : rec) } : {}) });   // 群里订的事 = 和这个群约的（对象 'g:<会话 id>'，2026-11-30）
 }
 
 /**
@@ -1256,7 +1307,128 @@ export const truncateBubbles = (id, i) => updateSession(id, s => truncateFrom(s,
  * 日历的事项不动，但 handledUntil 设成现在（phone-data.js clearMessages），清空后旧事项不会再触发一遍。
  * 本来就是空的 = 不写。「删除好友」是另一回事 = deleteSession。
  */
-export const clearSessionMessages = id => updateSession(id, s => clearMessages(s, { now: new Date() }).session);
+export const clearSessionMessages = id => updateSession(id, s => {
+    const next = clearMessages(s, { now: new Date() }).session;
+    // 聊天记忆（2026-12-20）：条目【不清】（用户可能就是为了省钱清聊天、想留着记忆）；只去掉「整理到哪」（upto / uptoAt）——消息全没了，之后的每一条都是新的。
+    // 不能留着 uptoAt 让它按时间认：回复的时间常比真实时间超前几分钟，清空后马上发的消息时间会早于它，会被当成「整理过了」少算
+    if (next === s || !s.mem?.upto) return next;
+    const { upto: _u, uptoAt: _t, ...mem } = s.mem;
+    const keep = normalizeSessionMemory(mem);
+    const { mem: _m, ...rest } = next;
+    return keep ? { ...rest, mem: keep } : rest;
+});
+
+// ───────────────────────────── 聊天记忆（2026-12-20，phone-memory.js；types.js「补记：手机聊天记忆」） ─────────────────────────────
+// 条目在会话上（PhoneSession.mem，随会话进备份 / 镜像、删会话跟着没），设置在 'phone' 记录上（PhoneRecord.memory）。
+// 写会话都走 updateSession（写前 guard：只读 / 停止保存 / 正在恢复被拒、抛带原因的 Error）；不动 updatedAt（不算「消息变了」，不把会话顶到列表最前）。
+// 卡删了的会话（只能看）也能看能改条目（同收藏）——它本来就不会再整理（发不了消息）。
+
+/** 改一个会话的 mem：fn(现在的 mem（规范化过，没有 = null）, 会话) 返回新的（null = 删字段；原对象 = 不写） */
+function updateMemory(id, fn) {
+    return updateSession(id, s => {
+        const cur = normalizeSessionMemory(s.mem);
+        const want = fn(cur, s);
+        if (want === cur) return s;
+        const n = normalizeSessionMemory(want);
+        if (JSON.stringify(n) === JSON.stringify(cur)) return s;
+        const { mem: _old, ...rest } = s;
+        return n ? { ...rest, mem: n } : rest;
+    });
+}
+
+/**
+ * 整理请求发出去【之前】把 upto 推到这批的末尾（先落盘再花钱）。只有写成功、而且现读的会话里「整理到哪」还是算这批时的那个（from）、
+ * 这批的最后一条（upto）也还在，才返回 true——调用方拿到 true 才发请求；false / 抛错 = 这次不发（也就没推）。
+ * @param {string} id
+ * @param {{from: string|null, upto: string, uptoAt: number}} o   from：算这批时 mem.upto 的值（没有 = null）
+ */
+export async function advanceMemoryUpto(id, { from, upto, uptoAt }) {
+    let moved = false;
+    const r = await updateMemory(id, (cur, s) => {
+        moved = false;
+        if ((cur?.upto ?? null) !== from || !s.messages.some(m => m.id === upto)) return cur;   // 期间别处已经整理过 / 那条没了：不推、不发
+        moved = true;
+        return withMemoryUpto(cur, upto, uptoAt);
+    });
+    return moved && r?.mem?.upto === upto;
+}
+
+/**
+ * Reading 分享划线时附带前文的字数（2026-12-20，PhoneRecord.bookCtxLen；Me →「聊天设置」）。0 = 不带；默认 10000 = 不写字段；超范围夹回。没变 = 不写。
+ * 当前选择（同「自动消息」那组）：存本机、不进备份 / 镜像。
+ */
+export function setBookCtxLen(n) {
+    return updateRecord(r => {
+        const v = normalizeBookCtxLen(n);
+        const next = { ...r };
+        if (v === undefined) delete next.bookCtxLen; else next.bookCtxLen = v;
+        return JSON.stringify(next) === JSON.stringify(r) ? null : { record: next };
+    });
+}
+
+/** 整理请求成功后加条目（重复的跳过，按现在的「每个会话最多保留」修剪）。at = 这批最后一条消息的时间 */
+export function addModelMemoryItems(id, texts, at) {
+    const max = memorySettings(phoneMem.record).max;
+    return updateMemory(id, cur => addMemoryItems(cur, texts, { at, newId: uid, max }));
+}
+
+/** 记忆页「添加」：手写一条（by: 'me'，at = 现在） */
+export function addMyMemory(id, text) {
+    const max = memorySettings(phoneMem.record).max;
+    return updateMemory(id, cur => addMyMemoryItem(cur, text, { at: Date.now(), newId: uid, max }));
+}
+/** 记忆页「改」：换文字、标 by: 'me' */
+export const editMyMemory = (id, itemId, text) => updateMemory(id, cur => editMemoryItem(cur, itemId, text));
+/** 记忆页「删」 */
+export const deleteMemory = (id, itemId) => updateMemory(id, cur => deleteMemoryItem(cur, itemId));
+/** 记忆页「清空」（upto 留着，不把看过的那段再整理一遍） */
+export const clearMemory = id => updateMemory(id, cur => clearMemoryItems(cur));
+
+/**
+ * 改聊天记忆的设置（Me →「聊天设置」→「聊天记忆」）。patch：{on?, every?, pick?, max?: number|null}（null / '' = 不限）。默认值不写；没变 = 不写。
+ * 打开（on 从关变开）时记 since = 现在——比它早的消息永远不算「还没整理」，
+ * 所以刚打开不会把以前的聊天一口气补整理（不回填）；关掉时 since 一起去掉，下次打开重新从那一刻算。
+ * max 改成一个数之后，已经超出的会话【当场】按它修剪（真删：先去最旧的模型记的，手写的最后去）。
+ */
+export async function setMemorySettings(patch) {
+    let trimTo = null;
+    // 从关变开：【先】把每个会话的 upto 定在它现在的末尾（只是标「整理到这了」，不发请求），再存开关——
+    // 反过来的话，两步之间要是有一次回复结束，那个会话会把以前的聊天当新的整理一批。since 是第二道保险（某个会话没标成也不会回填打开之前的）
+    if (patch.on && !memorySettings(phoneMem.record).on) {
+        guard();
+        for (const sid of Object.keys(phoneMem.index.sessions ?? {})) {
+            const s = await getSession(sid).catch(() => null);
+            const last = s ? [...s.messages].reverse().find(m => m.role === 'user' || m.role === 'assistant') : null;
+            if (!last) continue;
+            await updateMemory(sid, cur => withMemoryUpto(cur, last.id, last.at)).catch(e => console.warn('[聊天记忆] 打开时标「整理到这」没成', e?.message ?? e));
+        }
+    }
+    await updateRecord(r => {
+        const cur = normalizeMemorySettings(r.memory) ?? {};
+        const want = { ...cur };
+        if ('on' in patch) {
+            // 只用「现在」，不和各会话最后一条的时间取大：回复的时间可能比真实时间超前几分钟，拿它当全局的起点会让别的会话接下来几分钟的消息都不算。
+            // 代价：打开那一刻某个会话最后一批回复要是超前着，那一两条会算进第一批（不花额外的钱，只是那一批多看一两句）
+            if (patch.on && !cur.on) { want.on = true; want.since = Date.now(); }
+            else if (!patch.on) { delete want.on; delete want.since; }
+        }
+        for (const k of ['every', 'pick']) if (k in patch) want[k] = patch[k];
+        if ('max' in patch) { if (patch.max === null || patch.max === '' || !(Number(patch.max) >= 1)) delete want.max; else want.max = Number(patch.max); }
+        const n = normalizeMemorySettings(want);
+        const next = { ...r };
+        if (n) next.memory = n; else delete next.memory;
+        if ('max' in patch && n?.max && n.max !== cur.max) trimTo = n.max;
+        return JSON.stringify(next) === JSON.stringify(r) ? null : { record: next };
+    });
+    if (trimTo) {
+        // 已经超出的会话当场修剪：一个一个读（会话不多），没超的不写
+        for (const sid of Object.keys(phoneMem.index.sessions ?? {})) {
+            const s = await getSession(sid).catch(() => null);
+            if ((s?.mem?.items?.length ?? 0) <= trimTo) continue;
+            await updateMemory(sid, cur => (cur ? { ...cur, items: trimMemoryItems(cur.items, trimTo) } : cur)).catch(e => console.warn('[聊天记忆] 按新的上限修剪没成', e?.message ?? e));
+        }
+    }
+}
 
 /**
  * 换 / 去掉这个会话自己的聊天背景（2026-12-15，types.js「按会话的聊天背景」；私聊群聊一样）。照聊天头像的路数：

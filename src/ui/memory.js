@@ -6,13 +6,16 @@ import { foldCut, memorySystem, MEMORY_SKIP, MEMORY_BATCH_DEFAULT, MEMORY_SUMMAR
     normalizeMerged, commitMerged, nextMergeGroup, mergeGroups, mergeFingerprint, applyMerge, dissolveMerged,
     isMemoryStale, segmentStale, clearSegmentStale, isMemoryRaw, memoryWithheld, segmentWithheld, segmentHiddenCount } from '../memory-fold.js';
 import { createMemoryQueue, MEMORY_REQUEST_GAP_MS, MEMORY_MAX_FAILS } from '../memory-queue.js';
-import { TABLES, tablesOf, tableInstructions, tablesForCompressor, splitTableOutput, parseTableOps, fillUser, rowToLines, linesToRow } from '../memory-table.js';
+import { TABLES, tablesOf, tableInstructions, tablesForCompressor, splitTableOutput, parseTableOps, fillUser, rowToLines, linesToRow, cleanTableMax, trimTables, TABLE_MAX_LIMIT } from '../memory-table.js';
+import { buildSheetsFile, sheetsAllEmpty } from '../memory-table-export.js';
+import { safeFileName } from '../card-export.js';
 import { randomToken } from '../bytes.js';
 import { runRegexScripts } from '../regex.js';
 import { complete, backendKind } from '../llm.js';
 import { dropLeadingThinking } from '../reasoning.js';
-import { $, h, toast } from './dom.js';
-import { askText } from './dialog.js';
+import { $, h, toast, download } from './dom.js';
+import { askText, askConfirm } from './dialog.js';
+import { parseSheetsFile, planSheetsImport } from '../memory-table-import.js';
 import { chatWriteBlocked } from './chat.js';   // 循环依赖（chat.js 导入本文件）：只在函数体里调用
 import { mountMemoryTab } from './chat-search.js';   // 记忆页最上面的搜索块（每次重画要重新挂回去）
 import { state, ui, save, persist, idsOfEpoch, patchStoredChat } from './state.js';
@@ -141,10 +144,13 @@ async function summarizeTurnInfo(i) {
     // 记忆表格（memory-table.js）：开关开着时同一次请求顺便填表——system 后面接填表说明，正文后面接「这一楼之前的表格」（带行号），
     // max_tokens 再加一份 TABLE_ROOM。开关关着时 system、正文、max_tokens 都和以前逐字相同（浏览器测试按 max_tokens 4200 认压缩请求）
     const withTable = tableOn();
-    const before = withTable ? tablesOf(state.chat, i) : null;
+    // 给压缩模型的「当前表格」和行号映射永远用完整的表（不受记忆页的行数上限修剪），模型写的行号才对得上 parseTableOps；
+    // 行数上限只改填表说明里「最多 N 行」那两句
+    const limits = cleanTableMax(state.memory?.tableMax);
+    const before = withTable ? tablesOf(state.chat, i, TABLES, limits) : null;
     let system = memorySystem(len);
     if (withTable) {
-        system += '\n' + tableInstructions(userName, before);
+        system += '\n' + tableInstructions(userName, before, TABLES, limits);
         body += '\n\n' + tablesForCompressor(before, userName);
     }
     const out = summaryOutput(await complete(system, body, { endpoint: ref.endpoint, model: ref.model || undefined, params: { max_tokens: cap + THINK_ROOM + (withTable ? TABLE_ROOM : 0), temperature: 0.3 } }));
@@ -159,6 +165,9 @@ async function summarizeTurnInfo(i) {
     // table：开关开着时才有这个键（数组，可能是空的 = 这一轮没有要改的）；关着时没有 = 不碰这一轮原有的 memoryTable
     return withTable ? { line, sent: true, table: parseTableOps(split.block, before, userName) } : { line, sent: true };
 }
+
+/** 记忆表格每张表的行数上限（用户手填，默认没有；读到时清一遍：坏值 / 不认识的表丢掉） */
+const tableLimits = () => cleanTableMax(state.memory?.tableMax);
 
 /** 记忆表格的开关（存在 state.memory.table，只认 true；默认不写） */
 const tableOn = () => state.memory?.table === true;
@@ -552,7 +561,8 @@ export function renderMemoryTab() {
         h('div', { class: 'mem-box-head' },
             h('label', { class: 'inline', title: `开着时，压缩模型每轮顺便把要点整理进表格（${TABLES.map(t => t.name).join('、')}）；表格单独一条、放在最后一条消息之前发给聊天模型。已经压好的轮不会补填` },
                 h('input', { type: 'checkbox', id: 'mem-table', checked: tableOn, disabled: locked, title: locked ? lockedTitle : null,
-                    onchange: e => { if (e.target.checked) m.table = true; else delete m.table; changed(); } }), '记忆表格')),
+                    onchange: e => { if (e.target.checked) m.table = true; else delete m.table; changed(); } }), '记忆表格'),
+            ...(tableOn ? tableImportControls(locked ? lockedTitle : null, changed) : [])),
         tableOn ? h('div', { class: 'mem-box-body mem-table-body' }, tablesSection(locked ? lockedTitle : null, changed)) : null);
     const kids = [
         box,
@@ -709,29 +719,87 @@ export function renderMemoryTab() {
 /** 「记忆」页里展开着的记忆表格（表 id）；默认都折叠 */
 const openTables = new Set();
 
+/** 手改挂在哪一楼（见上）：最后一条没隐藏的回复，没有 = -1 */
+const tableHostIndex = () => state.chat.findLastIndex(x => x?.role === 'assistant' && !memoryWithheld(x));
+
+/**
+ * 追加一批手改到最后一条没隐藏的回复的 memoryTableEdit 末尾，然后 changed()。拦法和「记忆」页切换发原文一样
+ * （chatWriteBlocked：生成中、只读、恢复中、停止保存、旧画面都不改）。「导入记忆表格」也走这里，算作一次用户手改。
+ * @returns {boolean} 是否写进去了
+ */
+function commitTableEdits(ops, epoch, changed, what) {
+    const why = chatWriteBlocked(epoch, what);
+    if (why === '') return false;
+    if (why) { toast(why, 'error'); renderMemoryTab(); return false; }
+    const k = tableHostIndex();
+    if (k < 0) { renderMemoryTab(); return false; }
+    const msg = state.chat[k];
+    msg.memoryTableEdit = [...(Array.isArray(msg.memoryTableEdit) ? msg.memoryTableEdit : []), ...ops];
+    changed();
+    return true;
+}
+
+/**
+ * 「导入」按钮 + 藏着的文件框（文件框留在 DOM 里，测试靠它选文件）：选 st-memory-enhancement 导出的 .json →
+ * memory-table-import.js 算出改动 → 确认框说一句「将导入 N 行」→ 确定才写（commitTableEdits）。
+ */
+function tableImportControls(lockedTitle, changed) {
+    const input = h('input', { type: 'file', accept: '.json,application/json', hidden: true, 'data-fk': 'mem-table-import-file',
+        onchange: () => { const f = input.files[0]; input.value = ''; if (f) importTableFile(f, changed); } });
+    const btn = h('button', { class: 'btn', 'data-fk': 'mem-table-import', disabled: !!lockedTitle, title: lockedTitle ?? '导入酒馆插件 st-memory-enhancement 导出的记忆表格文件（.json）',
+        onclick: () => input.click() }, '导入');
+    // 导出不改任何东西，只读和停止保存时也能点；导出的是完整的表，不受行数上限修剪
+    const exp = h('button', { class: 'btn', 'data-fk': 'mem-table-export', title: '导出成酒馆插件 st-memory-enhancement 的记忆表格文件（.json）',
+        onclick: exportTableFile }, '导出');
+    return [btn, exp, input];
+}
+
+function exportTableFile() {
+    const tables = tablesOf(state.chat, undefined, TABLES, tableLimits());
+    if (sheetsAllEmpty(tables)) return void toast('表格是空的', 'error');
+    const file = buildSheetsFile(tables, { userName: state.persona.name || 'User' });
+    download(`${safeFileName('Juttu-记忆表格-' + (persist.chatMeta?.name || state.card?.name || ''), 'json', 'Juttu-记忆表格')}`, JSON.stringify(file, null, 2));
+    toast('已导出记忆表格', 'ok');
+}
+
+async function importTableFile(file, changed) {
+    const epoch = persist.epoch;
+    let text;
+    try { text = await file.text(); } catch { return void toast('读不了这个文件', 'error'); }
+    const parsed = parseSheetsFile(text);
+    if (!parsed.ok) return void toast(parsed.error, 'error');
+    if (!state.chat.some(x => x?.role === 'assistant')) return void toast('先聊一句再导入', 'error');
+    if (tableHostIndex() < 0) return void toast('回复都隐藏着：取消隐藏一条回复后才能导入', 'error');
+    const user = state.persona.name || 'User';
+    const plan = planSheetsImport(parsed.sheets, tablesOf(state.chat, undefined, TABLES, tableLimits()), { userName: user, limits: tableLimits() });
+    const note = s => [s.skippedDup ? `${s.skippedDup} 行已有` : '', s.skippedFull ? `${s.skippedFull} 行因为表满了没导入` : '', s.truncated ? `有 ${s.truncated} 格被截短` : ''].filter(Boolean);
+    if (!plan.ops.length) return void toast(['没有可导入的行', ...note(plan.stats)].join('，'), 'error');
+    const ok = await askConfirm({ title: '导入记忆表格', danger: false, ok: '导入', fk: 'mem-table-import-dialog', okFk: 'mem-table-import-ok', cancelFk: 'mem-table-import-cancel',
+        text: `将导入 ${plan.total} 行（${TABLES.map(t => `${t.name} ${plan.counts[t.id] ?? 0}`).join('、')}）。${note(plan.stats).length ? note(plan.stats).join('，') + '。' : ''}` });
+    if (!ok) return;
+    // 确认框开着的时候表格可能变了：按现在的表格重算一遍再写（行 id 是新起的，不影响结果）
+    const fresh = planSheetsImport(parsed.sheets, tablesOf(state.chat, undefined, TABLES, tableLimits()), { userName: user, limits: tableLimits() });
+    if (!fresh.ops.length) return void toast('没有可导入的行', 'error');
+    if (!commitTableEdits(fresh.ops, epoch, changed, '导入记忆表格')) return;
+    toast(['已导入 ' + fresh.total + ' 行', ...note(fresh.stats)].join('，'), 'ok');
+}
+
 /**
  * @param {string|null} lockedTitle  只读 / 停止保存时的提示（null = 可改）
  * @param {() => void} changed       存盘 + 刷新拼装预览 + 重画本页
  */
 function tablesSection(lockedTitle, changed) {
     const user = state.persona.name || 'User';
-    const tables = tablesOf(state.chat);
-    const hostOf = () => state.chat.findLastIndex(x => x?.role === 'assistant' && !memoryWithheld(x));   // 手改挂在哪一楼（见上）
+    const limits = tableLimits();
+    const view = trimTables(tablesOf(state.chat, undefined, TABLES, limits), limits);   // 超出行数上限的行只是不显示（存储里一条不少），hidden 里有每张表藏了几行
+    const tables = view.tables;
+    const hostOf = tableHostIndex;   // 手改挂在哪一楼（见上）
     const anyReply = state.chat.some(x => x?.role === 'assistant');
     const lastReply = hostOf();
     const epoch = persist.epoch;
     const editable = !lockedTitle && lastReply >= 0;
-    /** 追加一条手改。拦法和「记忆」页切换发原文一样（chatWriteBlocked：生成中、只读、恢复中、停止保存、旧画面都不改） */
-    const edit = op => {
-        const why = chatWriteBlocked(epoch, '改记忆表格');
-        if (why === '') return;
-        if (why) { toast(why, 'error'); return renderMemoryTab(); }
-        const k = hostOf();
-        if (k < 0) return renderMemoryTab();
-        const msg = state.chat[k];
-        msg.memoryTableEdit = [...(Array.isArray(msg.memoryTableEdit) ? msg.memoryTableEdit : []), op];
-        changed();
-    };
+    /** 追加一条手改（导入文件也走同一个 commitTableEdits，见下） */
+    const edit = op => commitTableEdits([op], epoch, changed, '改记忆表格');
     /**
      * 点一行（或「＋」）弹出和摘要编辑同一种弹框：一格一行，按列的固定顺序（memory-table.js rowToLines / linesToRow）。
      * 只为变了的格子写一条 set；全清空 = 删这一行；新增时全空 = 不写。取消 / 点外面 / Esc / 后退 = 不改。
@@ -750,7 +818,7 @@ function tablesSection(lockedTitle, changed) {
         if (row ? (!res.empty && !Object.keys(res.changed).length) : res.empty) return;   // 没变化 / 新增却全空：不写
         if (block()) return;
         if (row) {
-            const now = tablesOf(state.chat)[t.id].find(r => r.id === row.id);
+            const now = tablesOf(state.chat, undefined, TABLES, limits)[t.id].find(r => r.id === row.id);
             if (!now || JSON.stringify(now.v) !== before) { toast('编辑期间这一行变了，没有保存', 'error'); return renderMemoryTab(); }
             // 改动按行 id 记（memory-table.js 文件头「为什么按行 id」）：前面哪一楼以后被重压、多一行少一行，手改都只落在这一行上
             return edit(res.empty ? { t: t.id, op: 'del', id: row.id } : { t: t.id, op: 'set', id: row.id, v: res.changed });
@@ -769,7 +837,8 @@ function tablesSection(lockedTitle, changed) {
         // 每张表默认折叠，点标题行展开 / 收起（2026-12-12 用户定）。展开着的记在 openTables 里（本页面这次打开期间有效）：
         // 「记忆」页经常整页重画，不记的话刚点开的表一重画就又合上了。只翻这一张表的 hidden，不重画整页
         const open = openTables.has(t.id);
-        const body = h('div', { class: 'mem-table-rows', 'data-fk': 'mem-table-rows', hidden: !open }, ...(rows.length ? blocks : [h('div', { class: 'dim' }, '（空）')]));
+        const body = h('div', { class: 'mem-table-rows', 'data-fk': 'mem-table-rows', hidden: !open }, ...(rows.length ? blocks : [h('div', { class: 'dim' }, '（空）')]),
+            view.hidden[t.id] ? h('div', { class: 'dim', 'data-fk': 'mem-table-hidden' }, `另有 ${view.hidden[t.id]} 行超出上限，没有显示、也不发送`) : null);
         const toggle = () => {
             const now = !openTables.has(t.id);
             if (now) openTables.add(t.id); else openTables.delete(t.id);
@@ -779,6 +848,18 @@ function tablesSection(lockedTitle, changed) {
         const head = h('div', { class: 'mem-table-head', 'data-fk': 'mem-table-head', role: 'button', tabindex: '0', 'aria-expanded': String(open), title: '点一下展开 / 收起',
             onclick: toggle, onkeydown: e => { if (e.target === head && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(); } } },
             h('strong', null, t.name),
+            // 行数上限：空着 = 都保留。超出的行只是不显示、不发送，存储不动；清空 / 改大就回来。不走 save 之外的东西：发送内容变了，所以 changed()（刷新拼装预览）
+            h('input', { type: 'number', class: 'mem-table-max', min: 1, max: TABLE_MAX_LIMIT, step: 1, placeholder: '不限', 'data-fk': 'mem-table-max:' + t.id, disabled: !!lockedTitle,
+                title: lockedTitle ?? '这张表最多保留几行。空着 = 都保留。超出的行不显示、也不发给聊天模型，但没有删掉，改大或清空就回来',
+                value: limits[t.id] ?? '',
+                onclick: e => e.stopPropagation(), onkeydown: e => e.stopPropagation(),
+                onchange: e => {
+                    const n = Number(e.target.value.trim());
+                    const next = { ...limits };
+                    if (!e.target.value.trim() || !Number.isInteger(n) || n < 1) delete next[t.id]; else next[t.id] = Math.min(n, TABLE_MAX_LIMIT);
+                    if (Object.keys(next).length) state.memory.tableMax = next; else delete state.memory.tableMax;
+                    changed();
+                } }),
             // 「＋」在小标题这一行的最右；不显示行数（2026-12-11 用户定）。点它不算点标题行；新增时把这张表展开，存完能看到新行
             h('button', { class: 'btn', 'data-fk': 'mem-table-add', disabled: !editable, title: lockedTitle ?? '新增一行',
                 onclick: e => { e.stopPropagation(); openTables.add(t.id); editRow(t, null); } }, '＋'));

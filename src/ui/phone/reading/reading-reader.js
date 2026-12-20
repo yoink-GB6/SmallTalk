@@ -34,6 +34,7 @@ import {
 } from '../../../reading.js';
 import { getBook, getHighlights, updateHighlights, saveProgress, readingWriteBlocked } from './reading-store.js';
 import { sendToFriend } from './reading-send.js';
+import { textBefore } from '../../../phone-bookctx.js';   // 「发给…」带的前文（2026-12-20）
 import { phoneNavChanged } from '../phone.js';   // 后退键：目录开 / 关时让手机重算层（循环依赖：只在函数体里调用）
 
 const BUF_SCREENS = 1.5;      // 视口上下各留几个屏高的缓冲（缓冲里没渲染的段补上）
@@ -509,7 +510,9 @@ async function commit(what) {
         if (!text) { hideBar(); return toast('没有选到可以发的文字', 'error'); }
         getSelection()?.removeAllRanges();
         hideBar();
-        return sendToFriend(cur.title, text);
+        // 选中位置之前的一段正文（字数按 Me →「聊天设置」里的设置，从段落 / 句子边界起；phone-bookctx.js textBefore）作为隐藏前文一起带过去，对方能接着聊（2026-12-20）。
+        // 字数要等手机的数据读进来才知道，所以把「段 + 位置」交给 sendToFriend，它在读完会话列表之后再取
+        return sendToFriend(cur.title, text, { before: len => textBefore(cur.segs, sp.a, len) });
     }
     const why = readingWriteBlocked();
     if (why) return toast(why, 'error');

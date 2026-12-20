@@ -329,10 +329,10 @@ export function unnamedGroupLabels(groups) {
  * 返回按时间排好；条数上限由 phone-prompt.js 按「保留气泡数」裁（和私聊自己的气泡分开计数）。反过来私聊的内容不进群（群的请求根本不调这里）。
  * @param {Object[]} groups   规范化过的群会话
  * @param {string} viewer     这个成员的卡 id
- * @param {{userName: string, names?: Map<string, string>, groupName: (s: Object) => string}} o
+ * @param {{userName: string, names?: Map<string, string>, groupName: (s: Object) => string, skipNoticeIds?: Set<string>}} o   skipNoticeIds：这些群通知消息 id 不写（私聊里已有它的那一份）
  * @returns {{at: number, text: string}[]}
  */
-export function groupEvents(groups, viewer, { userName, names = new Map(), groupName }) {
+export function groupEvents(groups, viewer, { userName, names = new Map(), groupName, skipNoticeIds = null }) {
     const out = [];
     let k = 0;
     for (const g of Array.isArray(groups) ? groups : []) {
@@ -346,6 +346,7 @@ export function groupEvents(groups, viewer, { userName, names = new Map(), group
             const nt = m.role === 'system' ? normalizeNotice(m.notice) : null;
             if (nt) {
                 if (!inSpans(spans, m.at)) continue;
+                if (skipNoticeIds?.has(m.id)) continue;   // 私聊里已经有这一条的那一份（notice.pv.src，见「通知被移出 / 加回的人」）：不重复写
                 out.push({ at: Number.isFinite(m.at) ? m.at : 0, k: k++, text: `${GROUP_EVENT_PREFIX}${gname ? ` ${gname}` : ''}] ${noticePromptLine(nt, id => (id === viewer ? '我' : names.get(id) || '一位群成员'))}` });
                 continue;
             }
@@ -455,16 +456,63 @@ export const NOTICE_PREFIX = '[群通知]';
 export function normalizeNotice(n) {
     if (!isObj(n) || !Object.hasOwn(NOTICE_KINDS, n.kind)) return null;
     const cards = uniqStrs(n.cards, GROUP_MAX_MEMBERS * 2);
-    return cards.length ? { kind: n.kind, cards } : null;
+    if (!cards.length) return null;
+    // pv（2026-12-20，可选）：这是「写进这个成员私聊里的那一份」（见下面「通知被移出 / 加回的人」）：{name: 当时的群名（可以是 ''）, src: 群里那条通知的消息 id}
+    const pv = isObj(n.pv) && isStr(n.pv.src) && n.pv.src ? { name: oneLine(n.pv.name, 60), src: String(n.pv.src).slice(0, 200) } : null;
+    return pv ? { kind: n.kind, cards, pv } : { kind: n.kind, cards };
 }
 
 /** 这条消息是不是（认得出的）群通知 */
 export const isNoticeMessage = m => m?.role === 'system' && !!normalizeNotice(m.notice);
 
-/** 通知的文字：名字用顿号连起来 + 种类的半句（「阿明、阿花加入了群聊」）。名字空的换成「一位成员」 */
-export function noticeText(kind, names) {
+/** 通知的文字：名字用顿号连起来 + 种类的半句（「阿明、阿花加入了群聊」）。名字空的换成「一位成员」。pv = 私聊里那一份（notice.pv）：改成「TA加入了群聊「群名」」 */
+export function noticeText(kind, names, pv = null) {
+    if (pv) return privateNoticeText(kind, pv.name, 'TA');
     const who = (Array.isArray(names) ? names : []).map(x => oneLine(x, 60) || '一位成员').join('、') || '一位成员';
     return `${who}${NOTICE_KINDS[kind] ?? ''}`;
+}
+
+// ═══════════════════════════ 通知被移出 / 加回的人（2026-12-20） ═══════════════════════════
+//
+// 角色被移出群（手动移人、演绎里的 [踢出] / [退群]）或被加回群（手动加人、[拉进群]），要在【它和用户的私聊会话】里也得到一条通知条，
+// 它才知道自己被丢出去了 / 被拉回来了。做法：复用群通知这一种消息（role 'system' + notice），只多一个可选字段 notice.pv = {name, src}（见 normalizeNotice）：
+//   · 显示：「TA被移出了群聊「群名」」（用户看；名字现拼，群名是写入那一刻的快照，改群名不改旧行，同提示缓存的规矩）；
+//   · 发给模型：私聊历史里一行「[群通知] 我被移出了群聊「群名」」（第一人称，同 groupEvents 里它自己是「我」）；
+//   · 只写进【已有的】私聊会话，没有就不新建；不发请求；system 行不算未读；不当「最后一条」（不顶会话、不改列表预览）；
+//   · 重复：「群聊记忆」开着时，groupEvents 本来会把群里那条通知也并进私聊（以它自己「我被移出群聊」的口吻）——pv.src 记着群里那条的消息 id，
+//     groupEventsFor 把私聊里已有的 src 交给 groupEvents 跳过，同一件事在提示里只出现一次。
+// 'apply'（申请加入群聊）不写：它不改成员、也没人被丢出去。
+
+/** 私聊里那一份通知的半句（接在「TA」/「我」后面） */
+const PV_TAIL = Object.freeze({ removed: '被移出了群聊', left: '退出了群聊', join: '加入了群聊' });
+/** 哪些种类要写进私聊 */
+export const PRIVATE_NOTICE_KINDS = Object.freeze(Object.keys(PV_TAIL));
+/** 私聊里通知的文字：who = 'TA'（界面）或 '我'（提示里）；群名空 = 不写「「」」 */
+export function privateNoticeText(kind, groupName, who = 'TA') {
+    const g = oneLine(groupName, 60);
+    return `${who}${PV_TAIL[kind] ?? ''}${g ? `「${g}」` : ''}`;
+}
+
+/**
+ * 被移出 / 加回群的人，那一次「要不要立刻私聊对方」的请求末尾的说明（phone-gen.js 拼进 args.autoNote；只在最末尾，前缀不动）。
+ * 和群里的接话说明不同，这里【保留 [不发]】：要不要找用户说话，让角色按性格自己决定（用户定的）。
+ * @param {string} kind   'removed' | 'left' | 'join'
+ * @param {string} groupName   群名（可空）
+ * @param {string} timeText   phoneTimeText(now)；'' = 不写「现在是…」（聊天预设不跟随现实时间）
+ */
+export function memberPingNote(kind, groupName, timeText) {
+    const g = oneLine(groupName, 60);
+    const what = kind === 'join' ? '你刚刚被加回了群聊' : kind === 'left' ? '你刚刚退出了群聊' : '你刚刚被移出了群聊';
+    return `（这不是对方发来的消息。）${what}${g ? `「${g}」` : ''}。${timeText ? `现在是 ${timeText}。` : ''}`
+        + `按你的性格决定要不要现在私下找对方说点什么；不想说就只回一行 [不发]。`;
+}
+
+/**
+ * 造写进成员私聊的那一条通知（phone-store.js 在群写成功之后写）。
+ * @param {{id: string, kind: string, cardId: string, groupName: string, src: string, at: number}} o   src = 群里那条通知的消息 id
+ */
+export function makePrivateNotice({ id, kind, cardId, groupName, src, at }) {
+    return { id, role: 'system', content: privateNoticeText(kind, groupName, 'TA'), at, notice: { kind, cards: [cardId], pv: { name: oneLine(groupName, 60), src } } };
 }
 
 /**
@@ -476,7 +524,7 @@ export function makeNotice({ id, kind, cards, names, at }) {
 }
 
 /** 提示里的那一行（群聊请求的历史、成员私聊里的群消息都用）：「[群通知] 阿明加入了群聊」 */
-export const noticePromptLine = (notice, nameOf) => `${NOTICE_PREFIX} ${noticeText(notice.kind, notice.cards.map(id => nameOf(id)))}`;
+export const noticePromptLine = (notice, nameOf) => `${NOTICE_PREFIX} ${notice.pv ? privateNoticeText(notice.kind, notice.pv.name, '我') : noticeText(notice.kind, notice.cards.map(id => nameOf(id)))}`;
 
 /**
  * 加人 / 移人之后那一次「让成员接话」的请求末尾的说明（phone-gen.js 拼进 args.autoNote）。只在最末尾，前缀不动（提示缓存）。
@@ -486,7 +534,7 @@ export const noticePromptLine = (notice, nameOf) => `${NOTICE_PREFIX} ${noticeTe
  */
 export function memberChangeNote(text, timeText, joined) {
     return `（这不是对方发来的消息。）群里刚刚发生了一件事：${text}。${timeText ? `现在是 ${timeText}。` : ''}`
-        + `群成员里谁想说话就说${joined ? '（新加入的可以打个招呼）' : ''}，不用每个人都说；如果大家都不想说，就只回一行 [不发]，别的什么都不写。`;
+        + `群成员里谁想说话就说${joined ? '（新加入的可以打个招呼）' : ''}，不用每个人都说，但至少要有一个人说一句。`;   // 2026-12-20：去掉了 [不发] 这个出口（模型几乎每次都走它，用户看到的就是「每次都没回复」）
 }
 
 // ═══════════════════════════ 演绎里的成员变动（2026-12-03） ═══════════════════════════

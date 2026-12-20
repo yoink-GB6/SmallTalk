@@ -1030,6 +1030,8 @@ body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none;
 #tab-memory .mem-table-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
 #tab-memory .mem-table-head > strong::before { content: '▸'; display: inline-block; width: 1.1em; color: var(--dim); }   /* 折叠 / 展开的小三角 */
 #tab-memory .mem-table-head[aria-expanded="true"] > strong::before { content: '▾'; }
+#tab-memory .mem-table-max { width: 4.5em; margin-left: auto; }   /* 行数上限的小数字框，挨着右边的「＋」 */
+#tab-memory #mem-table-box .mem-box-head [data-fk="mem-table-import"] { margin-left: auto; }   /* 「导入」「导出」靠右（原来是行内样式） */
 #tab-memory .mem-table-rows { margin-top: 4px; }
 #tab-memory .mem-table-rows[hidden] { display: none; }
 #tab-memory .mem-table-row { padding: 6px 0; cursor: pointer; border-top: var(--border-width) dashed var(--line); }

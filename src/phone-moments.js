@@ -415,6 +415,22 @@ export function addUserPost(rec, { id, text, images = [], visibleTo = null, at }
     return { rec: withPosts(rec, [...posts, post]), post };
 }
 
+/**
+ * 改自己帖子的文字（2026-12-20）：只改 text，id / at / 图 / 可见范围 / 赞 / 评论一概不动（at 不动 = 时间线次序不变）；
+ * 改后没字了且没有图 = 报错（和发帖同一条规矩）；文字没变 = 原对象。只认用户自己的帖子。
+ * 为什么不碰 pending：改文字不该让好友重新回应，已排队的回应请求照旧（它们按帖子 id 找帖子，读到的是新文字，无所谓）。
+ * @returns {{rec: Object}|{error: string}}
+ */
+export function editPostText(rec, postId, text) {
+    const p = (rec?.posts ?? []).find(x => x.id === postId);
+    if (!p) return { error: '这条朋友圈已经不在了' };
+    if (p.by !== 'me') return { error: '只能改自己发的朋友圈' };
+    const t = cleanPostText(text);
+    if (!t && !p.images?.length) return { error: '写点什么，或者配张图' };
+    if (t === p.text) return { rec };
+    return { rec: mapPost(rec, postId, x => ({ ...x, text: t })) };
+}
+
 /** 删一条帖子（连同评论、点赞；图由调用方按前后对比删）。不在 = 原对象 */
 export function removePost(rec, postId) {
     const posts = rec?.posts ?? [];

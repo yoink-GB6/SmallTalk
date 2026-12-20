@@ -767,7 +767,6 @@
 :root[data-theme="bubblegum"] .ph-bub-row.me .ph-bub:not(.ph-bub-sticker, .ph-bub-photobox) > .ph-bub-meta:not(.ph-bub-meta-sp) { right: 10px; }
 :root[data-theme="bubblegum"] .ph-bub-row.them .ph-bub:not(.ph-bub-sticker) { border-color: var(--line); }
 :root[data-theme="bubblegum"] :is(.ph-bub-photo, .ph-bub-img, .ph-bub-imgfail, .ph-photo-view img, .ph-chat-attach img) { border-radius: 0; }
-:root[data-theme="bubblegum"] .ph-bub-typing i { border-radius: 0; }
 :root[data-theme="bubblegum"] .ph-chat-compose { border-top-color: transparent; background: linear-gradient(90deg, var(--gum-pink), var(--accent) 50%, var(--gum-cyan)) left top / 100% 1px no-repeat, var(--panel); }
 /* 菜单 .ph-chat-menu、顶部通知 .ph-notice 第七轮起是全息操作面板（style.css 的 bubble gum 段「浮在上面的东西」）；输入框上方的提示 .ph-chat-notice 不是浮层，保持像素硬框 */
 :root[data-theme="bubblegum"] .ph-chat-notice { border-radius: 0; border: 2px solid var(--gum-btn-edge); }
