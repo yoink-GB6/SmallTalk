@@ -4030,6 +4030,29 @@ export {};
 //     删除一次确认整批：自带的藏起来（smalltalk.themeHidden，界面上不再有恢复入口）、导入的真删；里面有当前主题先回默认。
 //     （2026-12-17 第三版改了：自带的只有默认，删除一律真删，见下一节）
 
+// ───────────────────────────── 补记：主题试穿（2026-12-21；界面 src/ui/theme-tryon.js，纯函数 src/theme-tryon-format.js，挂样式 src/ui/theme.js 试穿一节） ─────────────────────────────
+// 「获取更多主题」弹框里提示词那一行的第三个按钮「试穿」（theme-try-open）：关弹框，开一个悬浮框（theme-try）。【不是新的用户数据，什么都不存】。
+//   · 悬浮框：挂在 <body> 上，fixed，z-index 23（手机壳 19 < 它 < 页内弹框 25 < toast 30）；不是弹框也不是后退键的层（不压历史、Esc 不关）。
+//     标题栏拖动（指针捕获；pointerup / pointercancel / lostpointercapture / 页面藏起来 / 窗口失焦都收尾），夹在视口里；收起 = 药丸 theme-try-pill（点它展开）；
+//     theme-try-max 在普通 / 大（四边留 12px）两档间切。位置、档位、文本框内容只在内存。
+//   · 内容：一行 theme-try-ask +「生成」theme-try-gen（生成中换成「停止」theme-try-stop）；文本框 theme-try-text；状态行 theme-try-status；「放弃」theme-try-discard、「保存」theme-try-save（primary）；
+//     不能保存时下面一行 theme-try-why 写原因（phone-store.js phoneWriteBlocked：只读 / 已停止保存 / 正在恢复备份）。
+//   · 实时套用：文本框改动后 400ms → theme-pack-ui.js checkThemeText（= 导入文件那一段：parseThemeFile 解析清洗挪 !important + themeIdMismatch）→ 通过就 theme.js tryOnTheme：
+//     建 <style id="theme-sheet" data-theme-id="<试穿 id>">（resolveThemeText，和导入的主题同一种挂法）、设 <html data-theme>、登记信息放进 src/themes.js 的试穿那一格（setTryOnInfo，不进 allThemes / 样式页列表，findTheme 认得）。
+//     试穿 id 是 TRYON_IDS（'u--tryon-a' / 'u--tryon-b'，每次套用轮换，让靠 data-theme 变化重画的桌面装饰、装饰图、顶栏底色跟上；连着两个 - 导入时生成不出来，撞不上存着的主题）。
+//     【不写】存储 theme:*、localStorage smalltalk.theme、首绘缓存 smalltalk.themeCache；刷新页面 = 回到试穿前的主题。没通过：保留上一次成功的样子，状态行红字是导入时同一句原因。
+//   · 结束试穿（theme.js endTryOn）：「放弃」= 'discard'，换回试穿前的主题（它在试穿期间被删了就照常退回默认）、关悬浮框；
+//     试穿期间任何"换主题"（theme.js applyTheme：样式页点一格、删当前在用的主题切回默认、「保存」后切过去）= 'switched'，以那次换的为准、悬浮框关掉。
+//     导入 / 添加 / 删别的主题不打断试穿。删主题时"当前在用的"按试穿前的那套算（theme.js baseTheme）。
+//   · 「保存」：theme-pack-ui.js importThemeText（= 导入文件的写入路径，同 id 同名照旧问「覆盖 / 另存一套 / 取消」）→ chooseTheme(新 id) → toast。只读标签页不可点。
+//   · 「生成」：只在点了才发一次，失败 / 取不出 JSON 都不重试。走 llm.js complete（直通请求，和外置记忆压缩同一个入口：网页版 llm-direct、保险箱 llm-vault、本地版服务端，key 不经过这里）；
+//     接口和模型 = RP 的聊天模型 state.chatModel；params 只有 max_tokens: TRYON_MAX_TOKENS（8192）；总时长上限 TRYON_TIMEOUT_MS（5 分钟，到点中止）。
+//     system = themes/theme-ai-prompt.md 全文；prompt = 文本框空 ? 那句要求 : "这是当前的主题文件：\n<全文>\n\n请按下面的要求修改，仍然输出完整的 JSON：\n<要求>"。
+//     聊天模型是 Claude Code 时（system 走命令行参数，服务端限 4000 字）提示词全文挪进 prompt 开头、system 换一句短的（theme-tryon-format.js buildTryOnRequest inlineSystem）。
+//     不发（状态行说原因）：phoneWriteBlocked、保险箱这次跳过了解锁（vaultLocked）、接口列表还没读回来、model-picker.js refProblem(state.chatModel)、没写要求。RP 生成中也可以发。
+//     回来：dropLeadingThinking → extractThemeJson（整段 / 代码块围栏里以 { 开头的 / 第一个 { 到配对的 }，线性扫描，回复超过 TRYON_TEXT_MAX 不找）→ 校验通过才放进文本框并套用；
+//     否则原文进文本框、状态行说原因（之前的试穿保留）。停止 / 超时不动文本框。不进聊天记录、不写存储、不发酒馆事件、不报用量。
+
 // ───────────────────────────── 补记：只有默认是自带的（2026-12-17 第三版；和上面各主题小节冲突的以这里为准） ─────────────────────────────
 // 用户定的：Juttu 自带的主题只有「默认」。Princesse、mi vida、señorita、bubble gum 不再是自带主题，而是主题文件——和别人做了导入的主题完全同一种东西
 //   （theme:u-<id> 记录、能导出、能真的删除，删了回默认）。

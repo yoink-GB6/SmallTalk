@@ -18,7 +18,7 @@
 // 本模块导入的兄弟 ui 模块：topbar-tint.js（不导入任何东西）、dialog.js 和 dom.js（叶子），不涉及循环依赖。
 
 import { DEFAULT_THEME, THEME_STORAGE_KEY, THEME_SHEET_ID, THEME_CACHE_KEY, themeSheet, themeOrDefault, allThemes, findTheme, isLegacyThemeId,
-    setImportedThemes, putImportedTheme, dropImportedTheme, DECO_VAR, DECO_FIT_ATTR, DECO_POS_ATTR, DECO_RAW_ATTR, DECO_ATTRS } from '../themes.js';
+    setImportedThemes, putImportedTheme, dropImportedTheme, DECO_VAR, DECO_FIT_ATTR, DECO_POS_ATTR, DECO_RAW_ATTR, DECO_ATTRS, TRYON_IDS, setTryOnInfo } from '../themes.js';
 import { isCatalogId, catalogPreview, installedIdOf, MIGRATED_KEY, isOldBrowser } from '../theme-catalog.js';
 import { watchTopbarTint } from './topbar-tint.js';
 import { h, toast } from './dom.js';   // h：建出来的 <link> 算"我们自己的"节点（page-guard.js 撤销直通脚本时不清它）
@@ -249,7 +249,66 @@ function switchSheet(id, { setAttr, quiet = false }) {
  * 返回 Promise<boolean>：true = 换好了；false = 加载失败（已提示，原主题不变）或被之后的一次切换顶掉。
  */
 export function applyTheme(id) {
+    endTryOn('switched');   // 试穿中换了主题（样式页点了一格、删当前主题切回默认、保存试穿后切过去……）= 试穿结束，以这次换的为准
     return switchSheet(id, { setAttr: true });
+}
+
+// ───────────── 试穿（2026-12-21，界面在 ./theme-tryon.js；契约 src/types.js「补记：主题试穿」）─────────────
+// 把一套还没存的主题临时挂到页面上看效果：和导入的主题一样挂 <style id="theme-sheet" data-theme-id="…">、设 <html data-theme>，
+// 但【不写存储、不写 smalltalk.theme、不写首绘缓存】（刷新页面就回到原来的主题）。登记信息放在 src/themes.js 的试穿那一格（不进样式页列表）。
+// id 在 TRYON_IDS 两个之间轮换：每次套用新内容 data-theme 都会变一下，靠它重画的东西（桌面连包 / 面板、装饰图、顶栏底色）就跟着新内容走。
+// 结束有两种：
+//   endTryOn('discard')：放弃 / 关悬浮框——摘掉临时样式，换回试穿前的主题（base；它要是在试穿期间被删了，switchImported 会退回默认）；
+//   applyTheme 开头的 endTryOn('switched')：试穿期间别处真的换了主题——只清掉试穿的状态，让那次切换把样式换掉，悬浮框由 onEnd 回调关掉。
+// 规矩（写进契约）：试穿期间样式页照常能用；一旦"换主题"（点了别的一格 / 删了当前主题 / 保存试穿）就等于结束试穿、悬浮框关掉；导入、添加、删别的主题不打断试穿。
+let tryOn = null;   // {base: 试穿前的主题 id, n: 第几次套用, onEnd(why)}；不在试穿 = null
+
+/** 正在试穿吗 */
+export const tryOnActive = () => !!tryOn;
+/** 试穿前的主题（不在试穿 = 当前主题）。删主题时用它判断"删的是不是当前在用的"（theme-pack-ui.js deleteThemes） */
+export const baseTheme = () => (tryOn ? tryOn.base : currentTheme());
+
+/**
+ * 把一条（没存的）主题记录挂上去试穿。rec 是 theme-pack.js makeThemeRecord 的结果、id 用 TRYON_IDS 里的——这里会按轮换改成下一个。
+ * 第一次调用时记下试穿前的主题和 onEnd。同步完成：建 <style> → 设属性 → 摘旧的，在同一个任务里，不会有新旧混着的一帧。
+ * @param {(id: string) => Object} makeRec  给一个试穿 id，返回那条记录（样式里的 [data-theme=…] 已经改成这个 id）
+ * @param {(why: 'switched'|'discard') => void} [onEnd]
+ */
+export function tryOnTheme(makeRec, onEnd) {
+    if (!tryOn) {
+        tryOn = { base: currentTheme(), n: 0, onEnd };
+        cancelLoading();
+    }
+    sheetSeq++;   // 还在路上的切换（比如刚点的一格还没加载完）作废：试穿是更新的那一次
+    const id = TRYON_IDS[++tryOn.n % TRYON_IDS.length];
+    const rec = makeRec(id);
+    setTryOnInfo(infoOf(rec));
+    const el = h('style', { 'data-theme-id': id });
+    el.textContent = resolveThemeText(rec);
+    const cur = sheetLink();
+    const after = cur ?? phoneCssLink();
+    if (after?.parentNode) after.after(el); else document.head.append(el);
+    setThemeAttr(id);
+    cur?.remove();
+    el.id = THEME_SHEET_ID;
+    settled = Promise.resolve(true);
+    fillThemeSelect();
+}
+
+/**
+ * 结束试穿。why = 'discard'：换回试穿前的主题（不写 smalltalk.theme——它本来就没变过）；'switched'：只清状态（调用方马上会换主题）。不在试穿 = 什么都不做。
+ * 两种都会调 onEnd(why)（界面关悬浮框）。返回换回去那次的 Promise（'switched' 返回 null）。
+ */
+export function endTryOn(why = 'discard') {
+    const t = tryOn;
+    if (!t) return null;
+    tryOn = null;
+    // 先换回去再撤登记：撤了登记 currentTheme() 就不认得试穿的 id 了，换回去之前那一下列表会画错
+    const p = why === 'discard' ? switchSheet(t.base, { setAttr: true, quiet: true }) : null;
+    setTryOnInfo(null);
+    try { t.onEnd?.(why); } catch (e) { console.error(e); }
+    fillThemeSelect();
+    return p;
 }
 
 /** 最近一次换主题（applyTheme，或属性被别处直接改了之后补挂样式文件）完成时 resolve，值同 applyTheme 的返回值。测试用来等"真的换好了" */

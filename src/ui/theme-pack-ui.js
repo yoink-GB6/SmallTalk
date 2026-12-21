@@ -13,6 +13,8 @@
 //   （theme-pack.js packBuiltinTheme，strict：缺一张图就不装）→ 走和导入文件同一条写入路径（parseThemeFile → saveParsedTheme）存成 theme:u-<原 id>。不自动切换。
 //   老用户的一次性迁移（theme-migrate.js）也调 addCatalogTheme。
 // 写之前过手机的写闸（只读标签页、正在恢复备份时不写，phone-store.js phoneWriteBlocked），和样式页的壁纸一样。
+// 试穿（2026-12-21，theme-tryon.js）：「获取更多主题」弹框里的「试穿」打开悬浮框；它套用前的校验用这里的 checkThemeText（和导入同一段），
+//   「保存」走 importThemeText（和导入同一条写入路径）。
 
 import { store } from '../store.js';
 import { h, toast, download } from './dom.js';
@@ -24,8 +26,9 @@ import { packBuiltinTheme, packImportedTheme, parseThemeFile, makeThemeRecord, n
 import { bytesToBase64 } from '../bytes.js';
 import { pad2 } from '../util-small.js';
 import { openZip, readEntry, buildZip } from '../zip.js';
-import { chooseTheme, currentTheme, adoptImportedTheme, forgetImportedTheme } from './theme.js';   // 循环依赖：只在函数体里调用
+import { chooseTheme, baseTheme, adoptImportedTheme, forgetImportedTheme } from './theme.js';   // 循环依赖：只在函数体里调用
 import { phoneWriteBlocked } from './phone/phone-store.js';                                                  // 同上
+import { openTryOn } from './theme-tryon.js';                                                                // 同上（它也导入本模块）
 
 /** 导入 zip 的上限：条目数、解压后总大小（超了整包拒收） */
 export const ZIP_LIMITS = Object.freeze({ entries: 64, totalBytes: 64 * 1024 * 1024 });
@@ -167,15 +170,43 @@ async function importZip(file) {
 }
 
 /**
+ * 主题文件的文字 → 解析、清洗、挪 !important、查 id 对不对得上。导入文件和试穿（theme-tryon.js）共用这一段：试穿套上去的和导入后存下的是同一份东西，
+ * 不许另写一套宽松的路径。返回 {ok: true, p}（p = parseThemeFile 的 ok 结果）/ {ok: false, error}（和导入时提示的是同一句原因）。不写任何东西。
+ * @param {string} text
+ */
+export function checkThemeText(text) {
+    const p = parseThemeFile(text);
+    if (!p.ok) return { ok: false, error: p.error };
+    const idBad = themeIdMismatch(p.fileId, p.theme.css, p.theme.cssOuter);   // 只在导入文件 / 试穿时查（读档 / 随包主题不走这里）
+    if (idBad) return { ok: false, error: idBad };
+    return { ok: true, p };
+}
+
+/**
+ * 试穿悬浮框的「保存」：一段主题文件的文字走和导入文件完全相同的写入路径（同 id 同名问「覆盖 / 另存一套 / 取消」照旧）。
+ * 返回同 importText：{id, name, bits} / {error} / {}（取消）。不弹提示、不切主题（调用方切）。
+ * @param {string} text
+ */
+export async function importThemeText(text) {
+    try {
+        const blocked = phoneWriteBlocked();
+        if (blocked) return { error: blocked };
+        return await importText(text);
+    } catch (e) {
+        console.error('保存试穿的主题失败', e);
+        return { error: String(e?.message ?? e) };
+    }
+}
+
+/**
  * 一个主题文件的文字 → 写进存储。返回 {id, name, bits}（导入了）/ {error}（坏文件、不能写）/ {}（撞 id 时选了取消）。
  * 不弹结果提示（单文件和 zip 的提示由调用方各自给）。
  */
 async function importText(text) {
-    const p = parseThemeFile(text);
+    const c = checkThemeText(text);
     text = null;
-    if (!p.ok) return { error: p.error };
-    const idBad = themeIdMismatch(p.fileId, p.theme.css, p.theme.cssOuter);   // 只在导入文件时查（读档 / 随包主题不走这里）
-    if (idBad) return { error: idBad };
+    if (!c.ok) return { error: c.error };
+    const p = c.p;
     let taken;
     try { taken = new Set((await store.keys(THEME_KEY_PREFIX)).map(k => k.slice(THEME_KEY_PREFIX.length))); } catch (e) { return { error: String(e?.message ?? e) }; }
     const base = IMPORTED_PREFIX + cleanIdPart(p.fileId || p.theme.name);
@@ -251,17 +282,19 @@ export async function addCatalogTheme(id) {
 }
 
 /** 给 AI 的主题提示词（随包文件，docs 里的原稿同内容）。相对页面地址取，和 changelog.md 一样 */
-const PROMPT_URL = 'themes/theme-ai-prompt.md';
+export const PROMPT_URL = 'themes/theme-ai-prompt.md';   // 试穿悬浮框的「生成」也用它当 system（theme-tryon.js）
 
 /**
  * 「获取更多主题」弹窗上方的一段：说明 + 「复制」「展开 / 收起」+ 展开后的文本框。
  * 提示词点了「复制」或「展开」才取（取一次，这次弹框里复用）；文本框里的改动只活在这次弹框里（不写任何存储，关了就没，下次开又是原文）。
  * 复制的永远是文本框里此刻的字（没展开过就是取到的原文）。
  */
-function promptBlock() {
+function promptBlock(onTry) {
     const area = h('textarea', { class: 'st-cat-ai-text', 'data-fk': 'theme-prompt-text', spellcheck: 'false', hidden: true });
     const copyBtn = h('button', { type: 'button', class: 'btn', 'data-fk': 'theme-prompt-copy' }, '复制');
     const toggleBtn = h('button', { type: 'button', class: 'btn', 'data-fk': 'theme-prompt-toggle' }, '展开');
+    // 「试穿」（2026-12-21）：关掉这个弹框，打开试穿悬浮框（theme-tryon.js）——把 AI 给的 JSON 粘进去当场看效果，或者让聊天模型直接生成
+    const tryBtn = h('button', { type: 'button', class: 'btn', 'data-fk': 'theme-try-open', onclick: () => onTry?.() }, '试穿');
     let loaded = false, loading = null;
     /** 取提示词填进文本框（只取一次）；失败 = toast 并返回 false */
     const load = async () => {
@@ -315,7 +348,7 @@ function promptBlock() {
     });
     return h('div', { class: 'st-cat-ai', 'data-fk': 'theme-prompt' },
         h('div', { class: 'st-cat-ai-note' }, '复制以下文本发送给ai生成自定义主题，自行描述所需风格'),
-        h('div', { class: 'st-cat-ai-btns' }, copyBtn, toggleBtn),
+        h('div', { class: 'st-cat-ai-btns' }, copyBtn, toggleBtn, tryBtn),
         area);
 }
 
@@ -348,7 +381,7 @@ export async function openThemeCatalog() {
         return h('div', { class: 'st-cat-cell', 'data-fk': `theme-cat:${t.id}` }, pic, h('div', { class: 'st-cat-name' }, t.name), btn);
     });
     shell.panel.append(
-        h('div', { class: 'bk-body imp-body' }, promptBlock(), h('div', { class: 'st-cat-grid' }, ...cells)),
+        h('div', { class: 'bk-body imp-body' }, promptBlock(() => { shell.close(null); openTryOn(); }), h('div', { class: 'st-cat-grid' }, ...cells)),
         h('div', { class: 'bk-foot' }, h('button', { type: 'button', 'data-fk': 'theme-catalog-close', onclick: () => shell.close(null) }, '关闭')));
     document.body.append(shell.overlay);
     shell.panel.querySelector('[data-fk="theme-catalog-close"]')?.focus();
@@ -369,7 +402,8 @@ export async function deleteThemes(ids) {
     const ok = await confirmBox(`删除主题${names}？删了要重新导入文件（或在「获取更多主题」里添加）才能再用。`, { title: '删除主题', ok: '删除', danger: true });
     if (!ok) return false;
     if (phoneWriteBlocked()) { toast(phoneWriteBlocked(), 'error'); return false; }
-    if (list.some(t => t.id === currentTheme())) await chooseTheme(DEFAULT_THEME);
+    // 试穿中删掉了试穿前的那套：照样切回默认（= 换主题，试穿随之结束，见 theme.js 试穿一节）
+    if (list.some(t => t.id === baseTheme())) await chooseTheme(DEFAULT_THEME);
     for (const t of list) {
         try { await store.del(themeKey(t.id)); } catch (e) { toast(`「${t.name}」没有删掉：${e?.message ?? e}`, 'error'); continue; }
         forgetImportedTheme(t.id);
