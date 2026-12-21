@@ -1,7 +1,10 @@
-// 主题试穿（2026-12-21）的纯函数：从模型的回复里取出主题 JSON、拼「生成 / 修改主题」那次请求的两段文字。
+// 「新增样式」窗口（主题试穿，2026-12-21）的纯函数：从模型的回复里分出主题 JSON 和聊天文字、拼多轮对话的那次请求。
 // 不碰 DOM、不碰存储、不导入任何 ui 模块，单元测试直接跑（test/theme-tryon-format.test.mjs）。界面在 src/ui/theme-tryon.js，契约见 src/types.js「补记：主题试穿」。
+//
+// 聊天和代码怎么分（和 themes/theme-ai-prompt.md 开头的输出要求是同一个约定）：模型把完整的主题 JSON 放在一个 ```json 代码块里，代码块外面是写给用户看的话。
+// llm.js complete 只收 (system, prompt) 一问一答，不收多条消息，所以多轮对话拼进 prompt（buildTryOnRequest 定格式）。
 
-/** 回复最长认多少字：再长就不去找 JSON 了（主题提示词让模型别内嵌图片，正常的主题 JSON 只有几万字） */
+/** 回复最长认多少字：再长就不去找 JSON 了（格式文件让模型别内嵌图片，正常的主题 JSON 只有几万字） */
 export const TRYON_TEXT_MAX = 2_000_000;
 /**
  * 「生成」那次请求的输出上限（max_tokens，只对 OpenAI 兼容接口生效；命令行类接口不认这个参数）。
@@ -10,10 +13,20 @@ export const TRYON_TEXT_MAX = 2_000_000;
 export const TRYON_MAX_TOKENS = 8192;
 /** 「生成」那次请求的总时长上限：到点中止、当失败（几千 token 的慢模型要两三分钟，留够余量） */
 export const TRYON_TIMEOUT_MS = 5 * 60 * 1000;
+/** 发回去的历史：最多最近这么多轮（一问一答算一轮）、总字数上限（超了丢最早的）、单条上限（太长的截掉后半） */
+export const HISTORY_TURNS = 12;
+export const HISTORY_CHARS = 20_000;
+export const HISTORY_ITEM_CHARS = 4_000;
+/** 没附带格式文件时的 system：只说清"代码块放 JSON、外面写话"，不带格式说明 */
+export const SHORT_SYSTEM = '你在帮用户修改一个 Juttu 主题文件。每次都把完整的主题 JSON 放在一个 ```json 代码块里（给完整文件，不给片段或差异）；代码块外面用一两句话告诉用户改了什么。';
+/** 附带格式文件、但通道放不下长 system（Claude Code：命令行参数，服务端限 4000 字）时的 system；格式文件挪进 prompt 开头 */
+const INLINE_SYSTEM = '按用户消息里【格式文件】一节的要求，帮用户生成 / 修改一个 Juttu 主题。完整的主题 JSON 放在一个 ```json 代码块里，代码块外面写给用户看的话。';
 /** 回复里最多看几段代码块（防一大串 ``` 拖慢；每段都是线性扫一遍） */
 const MAX_FENCES = 50;
 
 const tryParse = s => { try { const v = JSON.parse(s); return v !== null && typeof v === 'object' && !Array.isArray(v); } catch { return false; } };
+/** 代码块前后两段文字合成聊天文字 */
+const joinChat = (a, b) => [String(a).trim(), String(b).trim()].filter(Boolean).join('\n\n');
 
 /**
  * 从 i（必须是 {）起找配对的 }：只认 JSON 的写法（字符串是双引号、里面有反斜杠转义），字符串里的括号不算。线性，一遍扫完。
@@ -36,20 +49,20 @@ export function matchBrace(t, i) {
 }
 
 /**
- * 模型回复（已经去掉开头的思维链）→ 里面的主题 JSON 文字。取法依次是：
- *   1. 整段本身就是 { … }（去掉首尾空白）；
- *   2. 代码块围栏 ``` 里、内容以 { 开头的那段（有几段就取第一段能解析的）；
- *   3. 第一个 { 到它配对的 }（字符串里的括号不算）；不能解析的话，再试一次"某一行开头的 {"（前面的说明文字里可能有个零散的 {）。
- * 只认解析得出一个对象的；都不行 = {ok: false, error}（给人看的原因）。全程线性扫描，不用会回溯的正则。
+ * 模型回复（已经去掉开头的思维链）→ 主题 JSON + 聊天文字。取法依次是：
+ *   1. 整段本身就是 { … }（去掉首尾空白）→ 聊天文字为空；
+ *   2. 代码块围栏 ``` 里、内容以 { 开头的那段（有几段就取第一段能解析的）→ 代码块前后的文字是聊天；
+ *   3. 第一个 { 到它配对的 }（字符串里的括号不算）；不能解析的话，再试一次"某一行开头的 {"（前面的说明文字里可能有个零散的 {）→ 括号外的文字是聊天。
+ * 只认解析得出一个对象的；都不行 = {ok: false, error, chat: 整段}（给人看的原因；整段都当聊天文字）。全程线性扫描，不用会回溯的正则。
  * @param {string} text
- * @returns {{ok: true, json: string} | {ok: false, error: string}}
+ * @returns {{ok: true, json: string, chat: string} | {ok: false, error: string, chat: string}}
  */
 export function extractThemeJson(text) {
     const t = String(text ?? '');
-    if (t.length > TRYON_TEXT_MAX) return { ok: false, error: `回复太长了（超过 ${TRYON_TEXT_MAX / 10000} 万字），没去找里面的 JSON` };
+    if (t.length > TRYON_TEXT_MAX) return { ok: false, error: `回复太长了（超过 ${TRYON_TEXT_MAX / 10000} 万字），没去找里面的 JSON`, chat: t.slice(0, 2000) + '…' };
     const whole = t.trim();
-    if (!whole) return { ok: false, error: '模型什么都没回' };
-    if (whole[0] === '{' && whole[whole.length - 1] === '}' && tryParse(whole)) return { ok: true, json: whole };
+    if (!whole) return { ok: false, error: '模型什么都没回', chat: '' };
+    if (whole[0] === '{' && whole[whole.length - 1] === '}' && tryParse(whole)) return { ok: true, json: whole, chat: '' };
     let sawCandidate = false;
     // 代码块：``` 成对出现，开头那行 ``` 后面可以跟语言名（json）
     let pos = 0;
@@ -63,7 +76,7 @@ export function extractThemeJson(text) {
         const body = t.slice(lineEnd + 1, close).trim();
         if (body[0] === '{') {
             sawCandidate = true;
-            if (tryParse(body)) return { ok: true, json: body };
+            if (tryParse(body)) return { ok: true, json: body, chat: joinChat(t.slice(0, open), t.slice(close + 3)) };
         }
         pos = close + 3;
     }
@@ -75,32 +88,61 @@ export function extractThemeJson(text) {
     if (lineStart >= 0 && lineStart + 1 !== first) starts.push(lineStart + 1);
     for (const s of starts) {
         const e = matchBrace(t, s);
-        if (e < 0) { sawCandidate = true; continue; }
-        const body = t.slice(s, e + 1);
         sawCandidate = true;
-        if (tryParse(body)) return { ok: true, json: body };
+        if (e < 0) continue;
+        const body = t.slice(s, e + 1);
+        if (tryParse(body)) return { ok: true, json: body, chat: joinChat(t.slice(0, s), t.slice(e + 1)) };
     }
-    return { ok: false, error: sawCandidate ? '回复里的 JSON 不完整或有写错的地方，解析不了（可能是输出太长被截断了）' : '回复里没找到 JSON（{ … }）' };
+    return { ok: false, error: sawCandidate ? '回复里的 JSON 不完整或有写错的地方，解析不了（可能是输出太长被截断了）' : '回复里没有主题代码', chat: whole };
 }
 
 /**
- * 「生成」那次请求的两段文字。
- *   system = 给 AI 的主题提示词全文（themes/theme-ai-prompt.md）；
- *   prompt = 文本框是空的 → 用户写的那句需求；文本框里有内容 → 当前的主题文件 + 修改要求。
- * inlineSystem：聊天模型是 Claude Code（命令行类接口，system 走命令行参数、服务端限 4000 字，提示词全文超了）时，
- *   把提示词全文挪到 prompt 的开头，system 换成一句短的。别的接口（OpenAI 兼容、Codex）system 照放全文。
- * @param {{promptText: string, current?: string, ask: string, inlineSystem?: boolean}} o
+ * 这次窗口里的聊天记录 → 要发回去的那几条：只要用户的话和 AI 的聊天文字（AI 回复里的旧代码本来就没存在聊天记录里，不重复带；系统小字不带）。
+ * 最多最近 HISTORY_TURNS 轮、总字数 HISTORY_CHARS（超了从最早的丢），单条超过 HISTORY_ITEM_CHARS 截掉后半。
+ * @param {{role: 'user'|'ai'|'sys', text: string}[]} history
+ * @returns {{role: 'user'|'ai', text: string}[]}
+ */
+export function trimHistory(history) {
+    const list = (Array.isArray(history) ? history : [])
+        .filter(m => m && (m.role === 'user' || m.role === 'ai') && typeof m.text === 'string' && m.text.trim())
+        .map(m => ({ role: m.role, text: m.text.length > HISTORY_ITEM_CHARS ? m.text.slice(0, HISTORY_ITEM_CHARS) + '…（后面省略）' : m.text }));
+    // 从后往前收：用户消息数到 HISTORY_TURNS 条或总字数到上限就停
+    const out = [];
+    let users = 0, chars = 0;
+    for (let i = list.length - 1; i >= 0; i--) {
+        const m = list[i];
+        if (m.role === 'user' && users >= HISTORY_TURNS) break;
+        if (chars + m.text.length > HISTORY_CHARS) break;
+        chars += m.text.length;
+        if (m.role === 'user') users++;
+        out.unshift(m);
+    }
+    // 轮数到了上限时，最前面落单的 AI 回复属于更早那一轮：去掉
+    while (users >= HISTORY_TURNS && out.length && out[0].role !== 'user') out.shift();
+    return out;
+}
+
+/**
+ * 「生成」那次请求的两段文字（complete 的 system + prompt）。
+ *   system：附带了格式文件 = 格式文件全文（themes/theme-ai-prompt.md）；没附带 = SHORT_SYSTEM 一句话。
+ *     Claude Code（inlineSystem）放不下长 system：格式文件挪进 prompt 开头的【格式文件】一节，system 换成一句短的。
+ *   prompt：【之前的对话】（trimHistory 之后，"用户：" / "AI："开头）→【当前的主题文件】（代码框里的 JSON，放在 ```json 代码块里；代码框空着就写"还没有"）→【这次的要求】。
+ *     没有历史就不写第一节。
+ * @param {{promptText?: string, attach?: boolean, history?: Array, current?: string, ask: string, inlineSystem?: boolean}} o
  * @returns {{system: string, prompt: string}}
  */
-export function buildTryOnRequest({ promptText, current = '', ask, inlineSystem = false }) {
-    const want = String(ask ?? '').trim();
+export function buildTryOnRequest({ promptText = '', attach = true, history = [], current = '', ask, inlineSystem = false }) {
+    const parts = [];
+    const fmt = String(promptText ?? '');
+    let system = SHORT_SYSTEM;
+    if (attach && fmt) {
+        if (inlineSystem) { system = INLINE_SYSTEM; parts.push(`【格式文件】\n${fmt}`); }
+        else system = fmt;
+    }
+    const hist = trimHistory(history);
+    if (hist.length) parts.push(`【之前的对话】\n${hist.map(m => `${m.role === 'user' ? '用户' : 'AI'}：${m.text}`).join('\n\n')}`);
     const cur = String(current ?? '');
-    const user = cur.trim()
-        ? `这是当前的主题文件：\n${cur}\n\n请按下面的要求修改，仍然输出完整的 JSON：\n${want}`
-        : want;
-    if (!inlineSystem) return { system: String(promptText ?? ''), prompt: user };
-    return {
-        system: '按用户消息里「主题说明」一节的要求，输出一个完整的 Juttu 主题 JSON。',
-        prompt: `【主题说明】\n${String(promptText ?? '')}\n\n【我的要求】\n${user}`,
-    };
+    parts.push(cur.trim() ? `【当前的主题文件】\n\`\`\`json\n${cur}\n\`\`\`` : '【当前的主题文件】\n（还没有，请从头生成一个完整的主题）');
+    parts.push(`【这次的要求】\n${String(ask ?? '').trim()}`);
+    return { system, prompt: parts.join('\n\n') };
 }

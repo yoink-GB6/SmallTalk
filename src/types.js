@@ -3970,7 +3970,7 @@ export {};
 //     模型偶尔写真名开头时按真名认（照样归到那个成员，显示仍是代号）。
 
 // ───────────────────────────── 补记：主题文件（导出 / 导入，2026-12-17） ─────────────────────────────
-// 纯逻辑 src/theme-pack.js；界面 src/ui/theme-pack-ui.js（样式页分隔行上的「导入主题」、选择模式的「导出」「删除」）；挂样式 / 登记 / 首绘缓存 / 样式页画法 src/ui/theme.js。
+// 纯逻辑 src/theme-pack.js；界面 src/ui/theme-pack-ui.js（2026-12-21 起：样式页「⋯」菜单的「导出」「删除」、「新增样式」窗口的「导入文件」，入口变化见下面「补记：只有默认是自带的」末尾）；挂样式 / 登记 / 首绘缓存 / 样式页画法 src/ui/theme.js。
 //
 // 主题文件（.juttu-theme.json，一个主题一个文件；不带任何脚本，别的字段一律忽略）：
 //   { format: 'smalltalk-theme', version: 1, exportedAt?: ISO,
@@ -4031,7 +4031,23 @@ export {};
 //     （2026-12-17 第三版改了：自带的只有默认，删除一律真删，见下一节）
 
 // ───────────────────────────── 补记：主题试穿（2026-12-21；界面 src/ui/theme-tryon.js，纯函数 src/theme-tryon-format.js，挂样式 src/ui/theme.js 试穿一节） ─────────────────────────────
-// 「获取更多主题」弹框里提示词那一行的第三个按钮「试穿」（theme-try-open）：关弹框，开一个悬浮框（theme-try）。【不是新的用户数据，什么都不存】。
+// 【2026-12-21 第二版，用户改版：悬浮框改成「新增样式」窗口；下面一段是现行规矩】【不是新的用户数据，什么都不存】。
+//   · 入口：样式页主题网格最后一格「自定义」（theme-new）= 空白窗口；已有主题「⋯」（theme-menu:<id>）→「编辑」（theme-edit，默认主题没有）= 代码框里是那套的文件（theme-pack-ui.js buildThemeFile，
+//     和导出同一份），保存 = 覆盖那一套（id 不变、不问）。窗口开着（含药丸）时再点「自定义」/「编辑」：不开第二个，展开现有的 + toast「先保存或放弃当前这个」。
+//   · 窗口（theme-try）：挂在 <body> 上的全屏 .pop（四边 12px，≤ 600px 宽整屏），z-index 23。标题「新增样式」/「编辑样式：<名字>」，右边只有「预览」（theme-new-preview）=
+//     收成右上角药丸（theme-try-pill），点药丸回来。展开时是后退键的一层（nav-history.js pushLayer），后退 = 收成药丸（内容不丢）；Esc 不做事。没有拖动 / 放大。
+//   · 上半：聊天记录（theme-new-chat，纯文本气泡：用户右、AI 左、系统小字居中；只在内存）+ 输入栏：「添加格式文件」（theme-new-attach，aria-pressed；附带时显示「格式文件 ×」）、
+//     输入框（theme-try-ask，多行，回车换行）、「生成」（theme-try-gen / 生成中「停止」theme-try-stop）。
+//   · 下半：代码（theme-try-text）+ 校验状态（theme-try-status：导入时同一句原因 / 「正在预览「名字」」），标题行「导入文件」（theme-new-file，隐藏的 input theme-new-file-input）：
+//     单个 .json = 放进代码框并预览（不落盘）；zip = theme-pack-ui.js importThemeFile 直接导入（toast 结果）。
+//   · 最下一行：左「放弃」（theme-try-discard），右「保存」（theme-try-save）；不能保存时中间写原因（theme-try-why）。
+//   · 「生成」的请求（llm.js complete 只收一问一答，多轮拼进 prompt；theme-tryon-format.js buildTryOnRequest）：
+//     system = 附带了格式文件 ? themes/theme-ai-prompt.md 全文 : SHORT_SYSTEM 一句话（新窗口默认附带，这次窗口里有效）；Claude Code 附带时格式文件挪进 prompt 开头【格式文件】。
+//     prompt =【之前的对话】（用户的话和 AI 的聊天文字，trimHistory：最近 12 轮、总 2 万字、单条 4000 字；AI 历史回复里的旧代码不带）→【当前的主题文件】（代码框里的 JSON，```json 块；空着写"还没有"）→【这次的要求】。
+//   · 回复：dropLeadingThinking → extractThemeJson 返回 {json, chat}（```json 块 / 整段 / 配对的 { … }；块外 / 括号外的文字 = chat）→ chat 进聊天区，JSON 位置放一行小字「（主题代码已更新到下面）」，
+//     JSON 进代码框并预览（没通过校验也放进去、小字说明、状态行给原因）；取不出 JSON = 整段当聊天文字，代码框不动。失败 / 被拦下 / 停止 / 超时都是聊天区里一条系统小字，代码框不动。
+//   · 下面（第一版）讲悬浮框外观、"system 永远是提示词全文、prompt 只有一问"的几条作废；预览 / 保存 / 放弃 / 不发的条件 / 切主题就结束的规矩照旧。
+// （以下是第一版）「获取更多主题」弹框里提示词那一行的第三个按钮「试穿」（theme-try-open）：关弹框，开一个悬浮框（theme-try）。
 //   · 悬浮框：挂在 <body> 上，fixed，z-index 23（手机壳 19 < 它 < 页内弹框 25 < toast 30）；不是弹框也不是后退键的层（不压历史、Esc 不关）。
 //     标题栏拖动（指针捕获；pointerup / pointercancel / lostpointercapture / 页面藏起来 / 窗口失焦都收尾），夹在视口里；收起 = 药丸 theme-try-pill（点它展开）；
 //     theme-try-max 在普通 / 大（四边留 12px）两档间切。位置、档位、文本框内容只在内存。
@@ -4065,6 +4081,12 @@ export {};
 //     已经有 u-<id> 的不覆盖（当成功）。取不到（离线又没缓存等）→ toast 原因，什么都不写。
 //   · 删除：选择模式的「删除」对所有非默认主题都是真删（确认框一句：删了要重新导入文件（或在「获取更多主题」里添加）才能再用）。默认勾不了。
 //   · smalltalk.themeHidden：界面不再读写；只在迁移时读一次（藏起来的不装）。键留着不清。
+//   · 【2026-12-21 第四版改了样式页，上面"分隔行三个按钮 / 「获取更多主题」弹框 / 选择模式的删除"作废】：分隔行上的按钮和选择模式都没了，主题网格依次是——
+//     已有主题（点预览 = 切换；预览内侧右上角「⋯」theme-menu:<id> = 公共菜单 import-menu.js：「编辑」theme-edit /「导出」theme-export /「删除」theme-del；默认只有「导出」，
+//     导出的是一个空的起手文件 id my-theme；旧 id 兼容显示那套没有菜单）→ 还没装的随包主题（格子 theme-cat:<id>，预览 + 名字 +「添加」theme-cat-add:<id> = addCatalogTheme，
+//     装好变普通格、不自动切换；点预览不切换、没有菜单）→ 最后一格「自定义」theme-new（打开「新增样式」窗口，见「补记：主题试穿」）。
+//     导出只剩一套一个文件（几套打成 zip 的导出删了，导入仍收 zip）；删除确认框一句改成「删了要重新导入文件（随包的那几套可以在样式页再「添加」）才能再用」。
+//     从文件导入的入口挪进「新增样式」窗口的「导入文件」。
 //
 // 老用户一次性迁移（src/ui/theme-migrate.js；纯判断 src/theme-catalog.js planThemeMigration / migrationOutcome）：
 //   · 谁算老用户（isOldBrowser）：localStorage 里有 smalltalk.theme / themeHidden / guideCardPlaced / deskLayout / backupState / firstRunGuideOff 任一个。
