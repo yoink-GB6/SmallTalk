@@ -468,6 +468,25 @@ export function rewriteThemeId(css, from, to) {
     return text.replace(THEME_ATTR_RE, (m, a, b, c) => ((a ?? b ?? c) === from ? `[data-theme="${to}"]` : m));
 }
 
+/**
+ * 「从文件导入」专用的检查：文件的 id 必须在 css / cssOuter 里至少被一处 [data-theme=…] 用到。
+ * 为什么：导入时按 id 改写选择器前缀（rewriteThemeId），id 缺失或对不上时一处都没改，主题"导入成功"但换上后什么都不变，用户和 AI 都看不出哪错了。
+ * 只在导入文件这一步用（theme-pack-ui.js importText）；读档、从备份恢复、「获取更多主题」都不查（那些记录 / 随包文件本来就是对的，不能误伤）。
+ * @returns {string|null}  null = 通过；否则给人看的原因（带上两边的值，方便贴回给 AI）
+ */
+export function themeIdMismatch(fileId, css, cssOuter = '') {
+    const seen = [];
+    for (const text of [css, cssOuter]) {
+        for (const m of String(text ?? '').matchAll(THEME_ATTR_RE)) {
+            const v = m[1] ?? m[2] ?? m[3];
+            if (fileId && v === fileId) return null;
+            if (!seen.includes(v) && seen.length < 5) seen.push(v);
+        }
+    }
+    const shown = s => `「${String(s).slice(0, 40)}」`;
+    return `文件里的 id 和样式里 data-theme 写的不一样（文件 id：${fileId ? shown(fileId) : '没写'}；样式里的 data-theme：${seen.length ? seen.map(shown).join('、') : '一处都没有'}）。请让 AI 把两边改成同一个 id`;
+}
+
 // ───────────────────────────── 自带主题文件 → 两段 ─────────────────────────────
 
 /**

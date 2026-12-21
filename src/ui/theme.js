@@ -397,7 +397,7 @@ function themeBar(shown) {
         bar.append(
             mk('theme-import', '导入主题', { title: '选一个 .juttu-theme.json 主题文件（或几套主题打成的 zip）装进来', onclick: () => file.click() }),
             // 2026-12-17：随包带着的几套（src/theme-catalog.js）在这里添加，添加 = 装成一个主题文件（theme-pack-ui.js openThemeCatalog）
-            mk('theme-more', '获取更多主题', { title: '随 Juttu 带着的几套主题，点「添加」装进来', onclick: () => openCatalog() }),
+            mk('theme-more', '获取更多主题', { title: '随 Juttu 带着的几套主题，点「添加」装进来；也能复制提示词让 AI 帮你生成自定义主题', onclick: () => openCatalog() }),
             mk('theme-select-mode', '选择', { title: '勾选几套主题，一起导出或删除', onclick: () => { pick.on = true; pick.picked.clear(); fillThemeSelect(); } }),
             file);
         return bar;

@@ -399,6 +399,12 @@
 .st-cat-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .st-cat-name { text-align: center; font-size: var(--font-size-md); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-cat-cell .btn[disabled] { opacity: .55; cursor: default; }
+/* 弹窗上方「复制给 AI 生成主题的提示词」一段（theme-pack-ui.js openThemeCatalog；2026-12-21） */
+.st-cat-ai { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.st-cat-ai-note { font-size: var(--font-size-md); line-height: 1.5; }
+.st-cat-ai-btns { display: flex; gap: 8px; }
+.st-cat-ai-text { box-sizing: border-box; width: 100%; max-width: 100%; height: 14em; resize: vertical; overflow: auto; font-family: var(--font-mono); font-size: var(--font-size-sm); line-height: 1.4; }
+.st-cat-ai-text[hidden] { display: none; }
 .st-segs { display: flex; flex-direction: column; margin-top: 4px; }
 .st-segs > .st-seg:first-child { border-top: 0; padding-top: 4px; }   /* 锁屏一段在页首（2026-12-17 起），上面不画线 */
 .st-seg { display: flex; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }

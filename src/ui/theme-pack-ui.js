@@ -19,7 +19,7 @@ import { h, toast, download } from './dom.js';
 import { askChoice, confirmBox, openShell } from './dialog.js';
 import { findTheme, themeSheet, DEFAULT_THEME } from '../themes.js';
 import { CATALOG, catalogEntry, catalogPreview, installedIdOf } from '../theme-catalog.js';
-import { packBuiltinTheme, packImportedTheme, parseThemeFile, makeThemeRecord, normalizeThemeRecord, themeFileName, themeKey, cleanIdPart, nextFreeId,
+import { packBuiltinTheme, packImportedTheme, parseThemeFile, makeThemeRecord, normalizeThemeRecord, themeIdMismatch, themeFileName, themeKey, cleanIdPart, nextFreeId,
     IMPORTED_PREFIX, THEME_KEY_PREFIX, THEME_FILE_EXT, LIMITS } from '../theme-pack.js';
 import { bytesToBase64 } from '../bytes.js';
 import { pad2 } from '../util-small.js';
@@ -174,6 +174,8 @@ async function importText(text) {
     const p = parseThemeFile(text);
     text = null;
     if (!p.ok) return { error: p.error };
+    const idBad = themeIdMismatch(p.fileId, p.theme.css, p.theme.cssOuter);   // 只在导入文件时查（读档 / 随包主题不走这里）
+    if (idBad) return { error: idBad };
     let taken;
     try { taken = new Set((await store.keys(THEME_KEY_PREFIX)).map(k => k.slice(THEME_KEY_PREFIX.length))); } catch (e) { return { error: String(e?.message ?? e) }; }
     const base = IMPORTED_PREFIX + cleanIdPart(p.fileId || p.theme.name);
@@ -248,6 +250,75 @@ export async function addCatalogTheme(id) {
     }
 }
 
+/** 给 AI 的主题提示词（随包文件，docs 里的原稿同内容）。相对页面地址取，和 changelog.md 一样 */
+const PROMPT_URL = 'themes/theme-ai-prompt.md';
+
+/**
+ * 「获取更多主题」弹窗上方的一段：说明 + 「复制」「展开 / 收起」+ 展开后的文本框。
+ * 提示词点了「复制」或「展开」才取（取一次，这次弹框里复用）；文本框里的改动只活在这次弹框里（不写任何存储，关了就没，下次开又是原文）。
+ * 复制的永远是文本框里此刻的字（没展开过就是取到的原文）。
+ */
+function promptBlock() {
+    const area = h('textarea', { class: 'st-cat-ai-text', 'data-fk': 'theme-prompt-text', spellcheck: 'false', hidden: true });
+    const copyBtn = h('button', { type: 'button', class: 'btn', 'data-fk': 'theme-prompt-copy' }, '复制');
+    const toggleBtn = h('button', { type: 'button', class: 'btn', 'data-fk': 'theme-prompt-toggle' }, '展开');
+    let loaded = false, loading = null;
+    /** 取提示词填进文本框（只取一次）；失败 = toast 并返回 false */
+    const load = async () => {
+        if (loaded) return true;
+        if (!loading) {
+            loading = (async () => {
+                try {
+                    const r = await fetch(PROMPT_URL);
+                    if (!r.ok) throw new Error(`${r.status}`);
+                    area.value = await r.text();
+                    loaded = true;
+                } catch (e) {
+                    toast(`没取到提示词（${e?.message ?? e}），稍后再试`, 'error');
+                } finally { loading = null; }
+            })();
+        }
+        await loading;
+        return loaded;
+    };
+    copyBtn.addEventListener('click', async () => {
+        if (copyBtn.disabled) return;
+        copyBtn.disabled = true;
+        try {
+            if (!await load()) return;
+            const text = area.value;
+            try { await navigator.clipboard.writeText(text); }
+            catch {
+                // 退路：把文本框选中再 execCommand（文本框藏着时选不中，临时显示一下）
+                const was = area.hidden;
+                area.hidden = false;
+                area.focus(); area.select();
+                const ok = document.execCommand?.('copy');
+                area.setSelectionRange(0, 0);
+                area.hidden = was;
+                if (!ok) throw new Error('浏览器不让复制，请展开后手动全选复制');
+            }
+            toast('已复制', 'ok');
+        } catch (e) {
+            toast(`没复制成功：${e?.message ?? e}`, 'error');
+        } finally { copyBtn.disabled = false; }
+    });
+    toggleBtn.addEventListener('click', async () => {
+        if (toggleBtn.disabled) return;
+        if (!area.hidden) { area.hidden = true; toggleBtn.textContent = '展开'; return; }
+        toggleBtn.disabled = true;
+        try {
+            if (!await load()) return;
+            area.hidden = false;
+            toggleBtn.textContent = '收起';
+        } finally { toggleBtn.disabled = false; }
+    });
+    return h('div', { class: 'st-cat-ai', 'data-fk': 'theme-prompt' },
+        h('div', { class: 'st-cat-ai-note' }, '复制以下文本发送给ai生成自定义主题，自行描述所需风格'),
+        h('div', { class: 'st-cat-ai-btns' }, copyBtn, toggleBtn),
+        area);
+}
+
 /**
  * 「获取更多主题」：弹框列出目录里的几套（预览图 + 名字 + 「添加」；已经装了的是灰着的「已添加」）。添加完不关弹框、不切主题。
  * 弹框走 dialog.js openShell（fk theme-catalog；后退键 / Esc / 点外面 = 关），格子 data-fk="theme-cat:<id>"、按钮 theme-cat-add:<id>。
@@ -277,7 +348,7 @@ export async function openThemeCatalog() {
         return h('div', { class: 'st-cat-cell', 'data-fk': `theme-cat:${t.id}` }, pic, h('div', { class: 'st-cat-name' }, t.name), btn);
     });
     shell.panel.append(
-        h('div', { class: 'bk-body imp-body' }, h('div', { class: 'st-cat-grid' }, ...cells)),
+        h('div', { class: 'bk-body imp-body' }, promptBlock(), h('div', { class: 'st-cat-grid' }, ...cells)),
         h('div', { class: 'bk-foot' }, h('button', { type: 'button', 'data-fk': 'theme-catalog-close', onclick: () => shell.close(null) }, '关闭')));
     document.body.append(shell.overlay);
     shell.panel.querySelector('[data-fk="theme-catalog-close"]')?.focus();

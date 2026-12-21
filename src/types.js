@@ -4008,6 +4008,7 @@ export {};
 //   id = 'u-' + 文件 id 清洗（小写、只留 [a-z0-9_-]、≤ 28 字，空 = theme）；自带主题的 id 不许以 u- 开头（所以永远撞不上；index.html 也靠这个前缀认"导入的"）。
 //   样式里的前缀在导入时从文件 id 改成新 id（rewriteThemeId：只改值正好是旧 id 的 [data-theme=…]）。同 id 已有：名字也相同 → 页内弹框（fk st-confirm）：覆盖（st-ok）/ 另存一套（st-no，u-…-2）/ 取消；
 //   名字不同 → 不问，直接另存一套（中文名的 id 都清洗成 u-theme，默认覆盖容易盖掉另一套）。
+//   导入文件时的 id 检查（theme-pack.js themeIdMismatch，只在 theme-pack-ui.js importText 里查；读档 / 备份恢复 / 获取更多主题不查）：文件没有 id，或 css / cssOuter 里没有任何一处 [data-theme=<这个 id>]（单双引号、无引号都算）= 拒收，红字「没有导入：文件里的 id 和样式里 data-theme 写的不一样（文件 id：…；样式里的 data-theme：…）」。以前这种文件会"导入成功"但选择器没被改写、换上后什么都不变。
 //   读档容错 normalizeThemeRecord：形状不对 / id 不是 u- 开头 = 当没有。没导入过主题的人没有这种键，存储形状不变。
 //   整体备份：顶层 themes: ThemeRecord[]（没有就没有这个字段）；恢复 planThemeImport 按 id 取并集（本机已有的 id 跳过、本机那套不改），和别的新记录同一个事务。
 //   镜像：主题/<主题名>.json（整条记录）。
