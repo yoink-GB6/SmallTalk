@@ -19,7 +19,8 @@ export const DIST = path.join(ROOT, 'dist');
 //   按酒馆的 DOM 写 CSS 时会引用到；图是我们自己画的，不是从酒馆拷的
 export const PAGE_FILES = ['index.html', 'style.css', 'phone.css', 'favicon.svg', 'manifest.webmanifest', 'changelog.md'];   // changelog.md：「关于 Juttu」页的更新日志，展开时 fetch
 // presets/：随页面带的预设文件（目前只有 local-model.json，预设页「添加本地模型预设」按钮 fetch 它）；不在这里，打包后的网页版和离线缓存里就没有它
-export const PAGE_DIRS = ['src', 'vendor', 'icons', 'themes', 'img', 'presets'];
+// pets/：桌宠素材包（2026-12-21，目前只有自带的 pets/fox.json；桌宠开着时 src/ui/phone/pet/pet.js fetch 它），离线时也要取得到
+export const PAGE_DIRS = ['src', 'vendor', 'icons', 'themes', 'img', 'presets', 'pets'];
 // 本地服务：只有压缩包版要（网页版没有服务端，绝不能带上 server.mjs / server/）
 export const SERVER_FILES = ['package.json', 'server.mjs'];
 export const SERVER_DIRS = ['server'];

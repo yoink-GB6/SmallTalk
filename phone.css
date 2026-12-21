@@ -49,7 +49,7 @@
 /* 手机里的按钮默认是「白板」（图标按钮、列表行、气泡、桌面图标……各自画自己的样子）。
    想要全站公共按钮的样子（style.css 的 button / .primary / .ghost / .danger，以及各主题对它们的装扮）有两种办法，都不用自己画：
    · 单个按钮加 class="btn"（选中态 = 再加 .primary，aria-pressed 同步；只是链接样子的用 .linkbtn）；
-   · 整页都是页面式内容的（Settings、Meetup、Clippings、Ideas）根节点加 .ph-settings，里面所有按钮都不抹。
+   · 整页都是页面式内容的（Settings、Meetup、Clippings）根节点加 .ph-settings，里面所有按钮都不抹。
    加新皮肤时手机里的文字按钮因此只需要装扮公共的 button / .primary / .ghost / .danger（2026-12-07 收拢：原来 Me / Calendar / Reading / Music 各画一套）。 */
 #phone button:not(.ph-settings *, .btn, .linkbtn) {
   /* 抹掉 style.css 里通用按钮的盒子；box-shadow: none !important（压住 Princesse 的悬停底线）在文件末尾「层外」 */
@@ -1344,68 +1344,11 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .ph-tk-err { margin: 8px 0 0; font-size: 12px; color: var(--bad); overflow-wrap: anywhere; }
 .ph-tk-err[hidden] { display: none; }
 .ph-tk-cod { margin-right: auto; padding-left: 0; }
-/* ═══ Ideas 段（2026-12-05）：番外指令奇思妙想广场。类名都以 ideas- 开头。
-   【只写布局】（间距、排列、限高、单列、抽屉的位置和滑入）：按钮 / 卡片 / 小片 / 输入框全部复用全站现成的 class（button、button.primary、button.ghost、.card、.badge、input[type=text]），
-   主题直接作用在它们身上；这里不定颜色、边框、圆角、阴影、字体（遮罩只引用全站现成的 --scrim 变量）。应用根节点带 .ph-settings（和 Meetup / Clippings 一样：保持页面通用按钮的样子，不被手机的按钮重置规则抹掉） ═══ */
-.ph-ideas { display: flex; flex-direction: column; gap: 8px; }
-/* 应用标题栏：名字太长放不下就省略（不挤掉右边的开关按钮）；开关按钮在标题栏右端的 44px 格子里 */
-.ph-view[data-view="ideas"] .ph-app-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
-.ph-view[data-view="ideas"] .ph-app-head-pad { display: grid; place-items: center; }
-.ideas-open { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; }
-.ideas-open svg { width: 20px; height: 20px; display: block; }
-.ideas-search { min-width: 0; box-sizing: border-box; width: 100%; }
-.ideas-chips, .ideas-tagpick { display: flex; flex-wrap: wrap; gap: 6px; }
-.ideas-chips:empty, .ideas-sugs[hidden] { display: none; }
-/* 作者建议：搜索框下面的下拉列表，一个作者占一整行（名字在左、条数在行尾），行高够手指点 */
-.ideas-sugs { display: flex; flex-direction: column; margin-top: 4px; }
-.ideas-sug { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; box-sizing: border-box; min-height: 44px; text-align: left; }
-.ideas-sug-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 标签：只显示名字，网格一行三四个（按抽屉宽度算），每个等宽、过长省略 */
-.ideas-tagbox { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; }
-.ideas-tagbox > .badge { min-height: 36px; box-sizing: border-box; justify-content: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 抽屉：挂在应用整屏（.ph-view，绝对定位）上，从右边滑进来，宽约七成；遮罩盖住它后面的画面，状态栏和标题栏（46px，里面有开关按钮）不盖 */
-.ideas-mask { position: absolute; top: calc(var(--ph-status-h) + 46px); right: 0; bottom: 0; left: 0; z-index: 5; background: var(--scrim); }
-.ideas-mask[hidden], .ideas-drawer[hidden] { display: none; }
-.ideas-drawer { position: absolute; top: calc(var(--ph-status-h) + 46px); right: 0; bottom: 0; z-index: 6; width: 70%; max-width: 320px; margin: 0; box-sizing: border-box; display: flex; flex-direction: column; animation: ideas-slide .18s ease-out; }
-@keyframes ideas-slide { from { transform: translateX(100%); } to { transform: none; } }
-@media (prefers-reduced-motion: reduce) { .ideas-drawer { animation: none; } }
-/* 抽屉里：第一行 排序（左）/ 新建（右）；第二行 搜索；中间 标签（只有这一块滚动）；最底 只看我的（固定） */
-.ideas-drawer-row { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px 6px; }
-.ideas-drawer-search { flex: none; padding: 4px 12px 8px; }
-.ideas-drawer-tags { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 8px; }
-.ideas-drawer-foot { flex: none; padding: 8px 12px 12px; }
-.ideas-drawer-foot > button { width: 100%; box-sizing: border-box; }
-.ideas-grid { display: flex; flex-direction: column; }
-/* 下拉刷新（2026-12-08）：滚动容器不让浏览器接管下拉；提示条浮在标题栏下面、不占位（出现 / 消失不会挤动列表），只写布局 */
-.ph-view[data-view="ideas"] .ph-app-body { overscroll-behavior-y: contain; }
+/* 下拉刷新的提示条（src/ui/phone/pull-refresh.js；Feedback 在用）：浮在标题栏下面、不占位（出现 / 消失不会挤动列表），只写布局。
+   滚动容器自己加 overscroll-behavior-y: contain（Feedback 的在下面 .fb-list）。
+   （2026-12-22 删掉了 Ideas 应用和它的整段样式；这两条原来写在那一段里，留下给 Feedback 用） */
 .ph-ptr { position: absolute; top: calc(var(--ph-status-h) + 46px); left: 50%; z-index: 4; transform: translate(-50%, 0); pointer-events: none; white-space: nowrap; }
 .ph-ptr[hidden] { display: none; }
-.ideas-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.ideas-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
-.ideas-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.ideas-foot-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ideas-by { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.ideas-empty { padding: 28px 8px; text-align: center; }
-.ideas-empty p { margin: 0 0 8px; }
-.ideas-more { align-self: center; }
-/* 弹框（挂在 <body> 上，不在 #phone 里）：预览和编辑 */
-.ideas-preview-text { margin: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; line-height: 1.6; user-select: text; -webkit-user-select: text; }
-.ideas-preview-area { max-height: 50vh; }
-.ideas-preview-text + .ideas-meta, .ideas-preview-area + .ideas-meta { margin-top: 8px; }
-.ideas-likes { margin-left: auto; }
-.ideas-foot { flex-wrap: wrap; }
-.ideas-foot > .ideas-foot-left { margin-right: auto; }   /* 编辑 / 删除在按钮行最左，其余靠右 */
-.ideas-field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
-/* 作者 / 标签：标签字和输入框在同一行 */
-.ideas-row { display: flex; align-items: center; gap: 6px; flex-direction: row; }
-.ideas-row > span { flex: none; }
-.ideas-row > input { flex: 1; min-width: 0; margin: 0; }
-.ideas-edit-note { margin: 10px 0 0; }
-.ideas-badges { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.ideas-vis { display: flex; gap: 6px; }
-.ideas-vis > button { flex: 1; }
-.ideas-lock .ph-ico svg, .ideas-drawer .ph-ico svg { width: 13px; height: 13px; vertical-align: -2px; }
-/* ═══ Ideas 段结束 ═══ */
 
 /* Feedback（意见箱，2026-12-09，src/ui/phone/feedback/）：只写布局。
    气泡复用 Chat 的 .ph-bub-row / .ph-bub / .ph-bub-meta、日期行复用 .ph-chat-day、消息列表复用 .ph-chat-msgs、输入框复用 .ph-chat-input；
@@ -1703,3 +1646,179 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .ph-bub-ctx { display: block; margin-top: 2px; font-size: 11px; line-height: 1.3; opacity: .72; }
 }
 /* ═══ 聊天记忆段结束 ═══ */
+
+/* ═══ 网页桌宠（2026-12-21，src/ui/phone/pet/）═══
+   元素 .pet 挂在 <body> 下（不在 #phone 里，所以开头那段"白板"规则碰不到它）：fixed 定位，层级 21 = 高于手机（19）、拖放提示（20），低于页内弹框（25）。
+   位置、宽高由 pet.js 写行内样式；只有这一小块接指针事件，小气泡不接（别挡住下面的点击）。
+   像素图整数倍放大：canvas 的位图就是素材的格子数，CSS 撑大，image-rendering 让它不糊。
+   小动画都是一次性的 CSS 动画（点一下跳一下、生气抖一抖、落地弹一下），只有放歌时的轻晃是循环的；减少动态时全部不动 */
+@layer juttu-base {
+/* 2026-12-22：透明的地方点穿——整个 .pet 不接指针事件，只有画布接，而且画布按"当前这一帧身体的轮廓（外扩 3px）"剪出点击范围
+   （pet.js 算好写进 --pet-hit 的 path()；clip-path 同时决定画和点：轮廓外本来就是透明的，看不出差别）。画布的翻转 / 旋转 / 拎着甩也一起作用在剪出来的范围上。
+   轮廓外的按下完全归下面的元素（按钮照常 click、触屏照常滚动 / 长按）。光标 grab 也只在身体上 */
+.pet { position: fixed; z-index: 21; left: 0; top: 0; width: 64px; height: 64px; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; pointer-events: none; }
+.pet .pet-canvas { pointer-events: auto; touch-action: none; cursor: grab; clip-path: var(--pet-hit, none); }
+.pet.pet-held .pet-canvas { cursor: grabbing; }
+.pet[hidden] { display: none; }
+.pet-canvas { display: block; width: 100%; height: 100%; image-rendering: crisp-edges; image-rendering: pixelated; transform-origin: 50% 100%; }
+/* 图片桌宠（第四步）：位图是 idle 那张图的原尺寸，多半是缩小显示——平滑缩放，不按像素画处理（放大 2 倍以上的小图 pet.js 不挂这个 class，照旧 pixelated） */
+.pet-canvas.pet-smooth { image-rendering: auto; }
+.pet-bubble { position: absolute; right: -6px; top: -14px; min-width: 1.5em; padding: 0 6px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); color: var(--text); font: 700 13px/1.5 system-ui, sans-serif; text-align: center; white-space: nowrap; pointer-events: none;
+  box-shadow: 0 1px 3px rgb(0 0 0 / .18); }
+.pet-bubble[hidden] { display: none; }
+/* 「吃什么」掷骰子（第四步追加，pet.js rollDice）：符号气泡里一个 🎲，转着抖；减少动态时不转（见本段最后） */
+.pet[data-pet-bubble="dice"] .pet-bubble { font-size: 16px; line-height: 1.4; animation: pet-dice .3s linear infinite; }
+@keyframes pet-dice { 0% { transform: rotate(0deg) translateY(0); } 50% { transform: rotate(180deg) translateY(-2px); } 100% { transform: rotate(360deg) translateY(0); } }
+.pet[data-pet-bubble="heart"] .pet-bubble { color: #e0567a; }
+.pet[data-pet-bubble="!"] .pet-bubble, .pet[data-pet-bubble="anger"] .pet-bubble { color: var(--bad); }
+.pet[data-pet-bubble="zzz"] .pet-bubble, .pet[data-pet-bubble="wait"] .pet-bubble { color: var(--dim); font-weight: 600; }
+.pet[data-pet-bubble="flower"] .pet-bubble { color: var(--accent); }
+/* 会动的小气泡（2026-12-21，pet.js syncBubble + pet-acts.js PET_BUBBLE_FX）：zzz / 音符 / 花 / 心不画药丸底，几个文字符号（.pet-fx-i，--i = 第几个）各自飘。
+   减少动态时 pet.js 不挂 .pet-fx、只放一个静止的符号（上面那几条照旧）。位置：扒在右边墙上放左边、挂在顶上放脚下、说着话（表白的心）放身体侧面 */
+.pet-bubble.pet-fx { border: 0; background: none; box-shadow: none; padding: 0; min-width: 0; width: 1.6em; height: 1.4em; }
+.pet-bubble.pet-fx .pet-fx-i { position: absolute; left: 0; bottom: 0; opacity: 0; will-change: transform, opacity; }
+.pet[data-pet-bubble="zzz"] .pet-fx .pet-fx-i { animation: pet-fx-z 2.4s ease-out infinite; animation-delay: calc(var(--i) * .8s); }
+@keyframes pet-fx-z { 0% { opacity: 0; transform: translate(0, 0) scale(.6); } 20% { opacity: 1; } 100% { opacity: 0; transform: translate(16px, -24px) scale(1.4); } }
+.pet[data-pet-bubble="note"] .pet-bubble.pet-fx { left: 0; right: 0; top: 10%; width: auto; }
+.pet[data-pet-bubble="note"] .pet-fx .pet-fx-i { left: calc(var(--i) * 50% - 6px); animation: pet-fx-note 2.4s ease-out infinite; animation-delay: calc(var(--i) * .8s); }
+@keyframes pet-fx-note { 0% { opacity: 0; transform: translate(0, 0) rotate(-12deg); } 20% { opacity: 1; } 50% { transform: translate(5px, -16px) rotate(12deg); } 100% { opacity: 0; transform: translate(-3px, -34px) rotate(-8deg); } }
+.pet[data-pet-bubble="flower"] .pet-bubble.pet-fx { right: auto; left: calc(50% - .8em); top: -4px; }
+.pet[data-pet-bubble="flower"] .pet-fx .pet-fx-i { animation: pet-fx-flower 1.2s ease-out forwards; animation-delay: calc(var(--i) * .08s); }
+@keyframes pet-fx-flower { 0% { opacity: 0; transform: translate(0, 0) rotate(0) scale(.4); } 25% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--dx, 0), var(--dy, -16px)) rotate(220deg) scale(1.1); } }
+.pet[data-pet-bubble="heart"] .pet-fx .pet-fx-i { left: calc(var(--i) * 7px); animation: pet-fx-heart 1.6s ease-out forwards; animation-delay: calc(var(--i) * .2s); }
+@keyframes pet-fx-heart { 0% { opacity: 0; transform: translate(0, 0) scale(.6); } 20% { opacity: 1; } 50% { transform: translate(4px, -12px) scale(1); } 100% { opacity: 0; transform: translate(-3px, -26px) scale(1.1); } }
+.pet[data-pet-say="1"] .pet-bubble { top: 25%; right: -18px; }
+.pet[data-pet-wall="right"] .pet-bubble { right: auto; left: -6px; }
+.pet[data-pet-state="ceiling"] .pet-bubble { top: auto; bottom: -14px; }
+.pet.pet-hop .pet-canvas { animation: pet-hop .32s ease-out; }
+.pet.pet-shake .pet-canvas { animation: pet-shake .18s linear 0s 6; }
+.pet.pet-drop .pet-canvas { animation: pet-drop .38s ease-out; }
+.pet.pet-sway .pet-canvas { animation: pet-sway 1.6s ease-in-out infinite; }
+/* 被拎着（第八步改）：以头顶为支点，跟着手甩——角度由 pet.js（startSwing，rAF 只在拎着时跑）写在画布的行内 rotate 上（单独的 rotate 属性，
+   和这里的 transform、翻转的 scale 各管各的）；第七步那段 CSS 的 ±4° 来回摆删了。减少动态时 pet.js 不写角度 = 不摆 */
+.pet.pet-held .pet-canvas { transform: translateY(-3px); transform-origin: 50% 0; }
+/* 第八步：挣扎（被拎太久）——快速左右小抖，挣脱时摘掉 */
+.pet.pet-struggle .pet-canvas { animation: pet-shake .12s linear infinite; }
+/* 第八步：倒挂在顶边。包里没有 ceiling 帧时把 climb 帧转 90° 画（pet.js hangLook）：素材朝左的包顺时针转（扒着的墙到了头顶、头朝右），
+   往左爬时先上下翻再转（scale 先于 rotate 生效），头就朝左；素材朝右的包反过来转。以画布中心为支点 */
+.pet.pet-ceil-rot .pet-canvas { transform-origin: 50% 50%; rotate: 90deg; }
+.pet.pet-ceil-rot.pet-ceil-ccw .pet-canvas { rotate: -90deg; }
+.pet.pet-ceil-rot.pet-ceil-flip .pet-canvas { scale: 1 -1; }
+/* 脚下的沿没了往下掉（pet.js fall）：2026-12-22 起由 pet.js 用 rAF 按时间一帧帧写 top（加速到终端速度后匀速），.pet-fall 只是个标记，不再用 CSS 过渡 */
+@keyframes pet-hop { 0% { transform: translateY(0); } 40% { transform: translateY(-14%); } 100% { transform: translateY(0); } }
+@keyframes pet-shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4%); } 75% { transform: translateX(4%); } }
+@keyframes pet-drop { 0% { transform: scale(1.08, .86); } 50% { transform: translateY(-8%) scale(.96, 1.04); } 100% { transform: none; } }
+@keyframes pet-sway { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
+/* 第三步：朝向和走路。翻转用单独的 scale 属性（不写进 transform：上面几条一次性动画、拎起的歪头都在用 transform，写一起会互相盖掉）；
+   只翻画布，小气泡 / 带字气泡是兄弟元素，字不跟着翻。走路时每一步挪一小段，给 left 加同样时长的线性过渡（时长 pet.js 写进 --pet-step-ms） */
+.pet.pet-flip .pet-canvas { scale: -1 1; }
+.pet.pet-walk { transition: left var(--pet-step-ms, .18s) linear; }
+/* 第七步：走路只有一帧时随步频上下颠（两步一个来回）；用单独的 translate 属性，不和 transform / scale 抢 */
+.pet.pet-bob .pet-canvas { animation: pet-bob calc(var(--pet-step-ms, .18s) * 2) ease-in-out infinite; }
+@keyframes pet-bob { 0%, 100% { translate: 0 0; } 50% { translate: 0 -7%; } }
+/* 第六步：扒在墙上往上 / 往下爬，每一步给 top 加同样时长的线性过渡（时长同样写进 --pet-step-ms） */
+.pet.pet-climb { transition: top var(--pet-step-ms, .26s) linear; }
+/* 带字的气泡（pet.js say）：位置由 pet.js 按活动范围算好写 left / top（相对桌宠元素），最宽也由它写；自动换行，不接指针事件 */
+.pet-say { position: absolute; left: 0; top: -40px; width: max-content; max-width: 240px; padding: 4px 10px; box-sizing: border-box; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); color: var(--text); font: 500 13px/1.45 system-ui, sans-serif; white-space: normal; overflow-wrap: anywhere; word-break: normal; pointer-events: none;
+  box-shadow: 0 1px 4px rgb(0 0 0 / .2); }
+.pet-say[hidden] { display: none; }
+/* 同样的优先级、写在后面 = 压过上面四条（不用 !important：层里的 !important 是反的，规矩见 NOTES「样式的三层」） */
+@media (prefers-reduced-motion: reduce) { .pet:is(.pet-hop, .pet-shake, .pet-drop, .pet-sway, .pet-bob, .pet-held, .pet-struggle) .pet-canvas { animation: none; } .pet:is(.pet-fall, .pet-walk, .pet-climb) { transition: none; }
+  .pet[data-pet-bubble="dice"] .pet-bubble { animation: none; } }
+}
+/* ═══ 桌宠段结束 ═══ */
+
+/* ═══ 桌宠：样式页（2026-12-21，src/ui/phone/pet/pet-settings.js）═══
+   Settings「样式」页最下面的「桌宠」一栏，版式照上面主题那一栏抄（.st-theme-bar / .st-theme-grid 一段）：分隔行（上下两条线）上的「导入桌宠」→ 预览格子（右上角「⋯」菜单）→ 「在 RP 页也显示」。
+   class 用自己的 pet- 一套，不借 .st-theme-*（主题的测试按那些 class 全页数格子）。颜色只用页面通用变量，五套主题不用另写。
+   预览是 canvas（位图 = 素材格子数），CSS 撑大 + pixelated，像素不糊。窄屏（≤ 900px）不显示「在 RP 页也显示」那一行（用户定的：窄屏 RP 页一律没有桌宠）。 */
+@layer juttu-base {
+.pet-settings { display: flex; flex-direction: column; margin: 6px 0; }
+.pet-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.pet-bar .btn[disabled] { opacity: .45; cursor: not-allowed; }
+.pet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 16px 12px; padding: 14px 0 4px; }
+.pet-cell { position: relative; min-width: 0; }
+.pet-pick { display: flex; flex-direction: column; align-items: stretch; gap: 6px; cursor: pointer; }
+.pet-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.pet-prev { position: relative; box-sizing: border-box; display: grid; place-items: center; aspect-ratio: 1; overflow: hidden; border: 2px solid var(--ph-bezel); border-radius: calc(var(--ph-r) * .35); background: var(--bg); }
+.ph-settings .pet-prev-canvas { display: block; width: 72%; height: 72%; object-fit: contain; image-rendering: crisp-edges; image-rendering: pixelated; }
+.pet-tile-name { text-align: center; font-size: var(--font-size-md); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 当前那只：同主题格子——预览框描强调色边框、名字加粗 */
+.pet-cell[data-on="1"] .pet-prev { border-color: var(--accent); }
+.pet-cell[data-on="1"] .pet-tile-name { font-weight: 700; }
+/* 第五步：每只格子预览框内侧右上角的「⋯」菜单按钮（.btn，这里只管位置和大小；和 .pet-pick 是兄弟，点它不算选中）。选择模式去掉了 */
+.ph-settings .pet-menu-btn { position: absolute; top: 6px; right: 6px; z-index: 1; display: grid; place-items: center; width: 26px; height: 26px; min-width: 0; min-height: 0; margin: 0; padding: 0; border-radius: 50%; }
+.ph-settings .pet-menu-btn svg { width: 16px; height: 16px; }
+/* 「编辑桌宠」弹框（挂在 <body> 下，面板 .ph-chat-dlg）：内容长了在框里滚 */
+.pet-edit-dlg .pet-edit-body { max-height: min(70vh, 560px); overflow-y: auto; }
+.pet-edit-dlg .pet-talk:first-child, .pet-edit-dlg .pet-frames[hidden] + .pet-talk { border-top: 0; margin-top: 0; }
+.pet-edit-dlg .pet-frame-thumb { width: 28px; height: 28px; object-fit: contain; }
+.pet-rp-row { display: inline-flex; align-items: center; }   /* 第六步：在分隔行上，紧跟「导入桌宠」（放不下随 .pet-bar 换行） */
+.pet-food-note { margin-left: 8px; font-weight: 400; }
+.pet-rp-row label:has(input[disabled]) { opacity: .55; }
+@media (max-width: 900px) { .pet-rp-row { display: none; } .pet-bar { padding: 0; border-bottom: 0; } }   /* 2026-12-22：分隔行只剩这个勾选，窄屏只留上面那条线 */
+/* 2026-12-22：最后一格「自定义」（加号）和「新增桌宠」表单。按钮都是 .btn，这里只排版 */
+.pet-prev-new { color: var(--dim); }
+.ph-settings .pet-prev-new .ph-ico { display: grid; place-items: center; width: 36%; height: 36%; }
+.ph-settings .pet-prev-new .ph-ico svg { width: 100%; height: 100%; }
+.pet-new-dlg .pet-new-body { display: flex; flex-direction: column; gap: 10px; max-height: min(70vh, 600px); overflow-y: auto; }
+.pet-new-hint { margin: 0; }
+.pet-new-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.pet-new-label { min-width: 0; flex: 1 1 140px; }
+.pet-new-acts { font-size: .85em; }
+.pet-new-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pet-new-thumb { display: inline-flex; }
+.pet-new-thumb[hidden], .pet-new-btns .btn[hidden] { display: none; }
+.pet-new-thumb img { width: 36px; height: 24px; object-fit: contain; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
+.pet-new-foot { flex-wrap: wrap; gap: 6px; }
+.pet-new-gap { flex: 1 1 auto; }
+}
+/* ═══ 桌宠样式页段结束 ═══ */
+
+/* ── 桌宠：图片包导入和语录（数据层）── */
+/* 2026-12-21 第三步（src/ui/phone/pet/pet-images-ui.js、pet-talk-ui.js、pet-settings.js）：
+   样式页格子里图片包的预览（idle 第一张）、当前那只下面的「各动作几帧 + 添加图片」和语录编辑；格子图弹框、选卡弹框（挂在 <body> 下，面板是 .ph-chat-dlg）。
+   按钮一律 .btn / 弹框自带的按钮，这里只排版。颜色只用通用变量。 */
+@layer juttu-base {
+.ph-settings .pet-prev-img { display: block; width: 72%; height: 72%; object-fit: contain; }
+.pet-frames { display: flex; flex-direction: column; gap: 8px; padding: 10px 0 4px; }
+.pet-frames[hidden] { display: none; }
+.pet-frames-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.pet-faces-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }   /* 素材朝向：朝左 / 朝右（第四步） */
+.pet-frame-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 2px; border: 1px solid var(--line); border-radius: 6px; font-size: .85em; }
+.ph-settings .pet-frame-thumb { width: 28px; height: 28px; object-fit: contain; }
+.pet-frame-chip .btn { padding: 1px 8px; font-size: .9em; }
+.pet-talk { display: flex; flex-direction: column; gap: 6px; padding: 10px 0 4px; border-top: 1px solid var(--line); margin-top: 8px; }
+.pet-talk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pet-talk-card { flex: 1 1 auto; min-width: 0; font-weight: 600; }
+.pet-talk-list { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; }
+.pet-talk-row { display: flex; align-items: center; gap: 6px; }
+.pet-talk-row select { flex: none; max-width: 7.5em; }
+.pet-talk-text { flex: 1 1 auto; min-width: 0; font: inherit; }
+.pet-talk-new { padding-top: 4px; }
+/* 「吃什么」的加菜框（第五步）：多行、能往下拉高；「添加」按钮贴着框的底边 */
+.pet-talk-new:has(.pet-food-new) { align-items: flex-end; }
+.pet-talk-row > .btn { flex: none; white-space: nowrap; }   /* 弹框里窄的时候「添加」「删除」别被挤成竖排 */
+.pet-food-new { box-sizing: border-box; min-height: 3.2em; resize: vertical; line-height: 1.4; }
+.pet-sheet-body { display: flex; flex-direction: column; gap: 8px; }
+.pet-sheet-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pet-sheet-row > span { flex: none; }
+.pet-sheet-row .ph-chat-dlg-input { flex: 1; margin: 0; }
+.pet-sheet-num { width: 4em; font: inherit; }
+.pet-sheet-preview { display: block; max-width: 100%; height: auto; align-self: center; border: 1px solid var(--line);
+  background: repeating-conic-gradient(rgba(127, 127, 127, .18) 0 25%, transparent 0 50%) 0 0 / 12px 12px; }
+/* 去掉背景色（第四步追加）：抠过的预览底下垫棋盘格，透明的地方看得出来；容差滑块 */
+.pet-sheet-preview.pet-sheet-keyed { background: repeating-conic-gradient(#c8c8c8 0 25%, #fff 0 50%) 0 0 / 12px 12px; }
+.pet-sheet-tol { width: 9em; }
+.pet-sheet-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 10px; max-height: 220px; overflow-y: auto; }
+.pet-sheet-pick { display: flex; align-items: center; gap: 6px; font-size: .9em; }
+.pet-sheet-pick select { flex: 1; min-width: 0; }
+.pet-sheet-msg:empty { display: none; }
+.pet-card-list { display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto; margin-top: 6px; }
+.pet-card-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; }
+.pet-card-row .ph-chat-av { width: 32px; height: 32px; font-size: 14px; }
+.pet-card-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+/* ── 桌宠：图片包导入和语录段结束 ── */

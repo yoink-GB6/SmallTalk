@@ -737,8 +737,8 @@
 :root[data-theme="bubblegum"] .ph-tile-plate .ph-dot, :root[data-theme="bubblegum"] .ph-dot { border-radius: 0; }
 :root[data-theme="bubblegum"] .ph-app-head { border-bottom-color: transparent; background: linear-gradient(90deg, var(--gum-pink), var(--accent) 50%, var(--gum-cyan)) left bottom / 100% 1px no-repeat, var(--panel); }
 :root[data-theme="bubblegum"] .ph-app-title { font-family: var(--gum-font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
-/* 字号让给 Ideas 的标题（phone.css .ph-view[data-view="ideas"] .ph-app-title，同优先级、原来排在后面赢；:where 不加优先级，2026-12-16 搬家时拆的） */
-:root[data-theme="bubblegum"] .ph-app-title:where(:not(.ph-view[data-view="ideas"] *)) { font-size: 15px; }
+/* 以前这里用 :where(:not(…)) 把字号让给 Ideas 的标题；2026-12-22 删掉了 Ideas，让开的那一处没了，直接写 */
+:root[data-theme="bubblegum"] .ph-app-title { font-size: 15px; }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="bubblegum"] .ph-app-title { text-shadow: -1px 0 rgb(255 95 184 / .55), 1px 0 rgb(61 224 255 / .5); }
 }

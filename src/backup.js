@@ -22,7 +22,6 @@ import { normalizeBaseUrl, cleanModels, cleanModelCtx, plain, LIMITS, MAX_ENDPOI
 const isBuiltinEp = e => isObj(e) && (isBuiltinId(e.id) || CLI_TYPES.includes(e.type));
 import { isEncryptedBackup, encryptedHeaderProblem } from './backup-crypto.js';
 import { normalizeNotes, mergeNotes } from './notes.js';
-import { normalizeMineList, mergeMine } from './ideas.js';   // Ideas 的「仅自己可见」条目（global.ideasMine，内容类，和便签同一套并集）
 import { alignPersonas, mergePersonas, switchPersona, remapChatPersonas } from './personas.js';
 import { bookContent, bookScopeOf, remapBookCards, setBookScope, setBookName, isBookActiveFor } from './books.js';
 import { storedAuthorNote } from './author-note.js';
@@ -33,6 +32,9 @@ import { isPhoneBackupKey, phoneForBackup, countPhone, phoneSummaryBits, phoneAd
 import { cleanBackupImgSearch } from './phone-imgsearch.js';
 import { cleanBackupSelection } from './backup-selection.js';
 import { THEME_KEY_PREFIX } from './theme-pack.js';   // 导入的主题（theme:<id>，2026-12-17）：整条记录进备份顶层的 themes
+import { PET_KEY_PREFIX } from './pet-store-format.js';   // 导入的桌宠（pet:<id>，2026-12-21）：整条记录进备份顶层的 pets
+import { PET_FOOD_KEY, normalizePetFood } from './pet-food.js';   // 桌宠「吃什么」（petfood，2026-12-21 第四步）：进备份顶层的 petFood
+import { PET_TALK_PREFIX, normalizePetTalk } from './pet-talk.js';   // 桌宠语录（pettalk:<桌宠 id>，2026-12-21 第三步）：进备份顶层的 petTalk
 
 export const BACKUP_FORMAT = 'smalltalk-backup';
 export const BACKUP_VERSION = 1;
@@ -124,12 +126,23 @@ export function backupFileName(date, { hasKeys = false, encrypted = false, gzip 
  *          orphanChats：找不到所属卡的存档数（界面上本来就看不见，没导出）；legacyKeys：没导出的旧版本数据的键
  */
 export function buildBackup(entries, { now, stickers = true }) {
-    const cards = [], presets = [], chatsByCard = new Map(), legacyKeys = [], varsByCard = new Map(), phoneEntries = {}, themes = [];
-    let orphanChats = 0;
+    const cards = [], presets = [], chatsByCard = new Map(), legacyKeys = [], varsByCard = new Map(), phoneEntries = {}, themes = [], pets = [], petTalk = [];
+    let orphanChats = 0, petFood = null;
     for (const [key, value] of Object.entries(entries)) {
-        if (key.startsWith(THEME_KEY_PREFIX)) {
+        if (key === PET_FOOD_KEY) {
+            // 桌宠「吃什么」的候选菜（2026-12-21 第四步，pet-food.js）：全局一份，没改过 = 没有记录 = 不带。恢复时取并集（mergePetFood，本机的在前）
+            const f = normalizePetFood(value);
+            if (f) petFood = f.items;
+        } else if (key.startsWith(THEME_KEY_PREFIX)) {
             // 导入的主题：记录原样（样式 + 内嵌的图），键和记录 id 对不上的不要。恢复时按 id 取并集（theme-pack.js planThemeImport）
             if (isObj(value) && THEME_KEY_PREFIX + value.id === key) themes.push(value);
+        } else if (key.startsWith(PET_TALK_PREFIX)) {
+            // 桌宠的语录和绑定的卡（2026-12-21 第三步，pet-talk.js）：键和记录 id 对得上、清洗后不是空的才带。恢复时按桌宠 id 对照表并进本机的（mergePetTalk）
+            const t = PET_TALK_PREFIX + value?.id === key ? normalizePetTalk(value) : null;
+            if (t && (t.lines.length || t.card)) petTalk.push(t);
+        } else if (key.startsWith(PET_KEY_PREFIX)) {
+            // 导入的桌宠（2026-12-21）：记录原样（格子画），键和记录 id 对不上的不要。恢复时按内容取并集（pet-store-format.js planPetImport）
+            if (isObj(value) && PET_KEY_PREFIX + value.id === key) pets.push(value);
         } else if (isPhoneBackupKey(key)) {
             phoneEntries[key] = value;
         } else if (key.startsWith(CARDVARS_PREFIX)) {
@@ -168,6 +181,12 @@ export function buildBackup(entries, { now, stickers = true }) {
             ...(phone ? { phone } : {}),
             // 没导入过主题 = 没有这个字段，备份和以前逐字相同
             ...(themes.length ? { themes: themes.sort((a, b) => String(a.importedAt ?? '').localeCompare(String(b.importedAt ?? ''))) } : {}),
+            // 没导入过桌宠 = 没有这个字段（自带的狐狸不在存储里，不进备份）
+            ...(pets.length ? { pets: pets.sort((a, b) => String(a.importedAt ?? '').localeCompare(String(b.importedAt ?? ''))) } : {}),
+            // 桌宠语录（含自带狐狸的 pettalk:fox）：没有就没有这个字段
+            ...(petTalk.length ? { petTalk: petTalk.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) } : {}),
+            // 「吃什么」的候选菜（字符串数组；可以是空数组 = 用户全删了）：没改过就没有这个字段
+            ...(petFood ? { petFood } : {}),
         },
         orphanChats, legacyKeys,
     };
@@ -262,7 +281,7 @@ export function apiKeyFieldPlace(root) {
 function placeLabel(path) {
     const [top, a, b, c] = path;
     if (top === 'global') {
-        const label = { globalVariables: '全局变量', books: '额外世界书', globalRegex: '全局正则', notes: '便签', ideasMine: 'Ideas 里仅自己可见的条目', persona: '人设', personas: '人设',
+        const label = { globalVariables: '全局变量', books: '额外世界书', globalRegex: '全局正则', notes: '便签', persona: '人设', personas: '人设',
             memory: '外置记忆设置', wi: '世界书扫描设置', contextLimit: '上下文上限' }[a];
         return label ?? '全局设置';
     }
@@ -646,8 +665,12 @@ export function endpointFailReason(name, err, key = '') {
 //   读档时 migrateModelRefs 补默认引用；缺 activePersonaId → alignPersonas 退回列表第一个（导出前已经把 persona 对齐进列表，不丢内容）；
 //   缺 manual / notesHideDone / 两个缓存开关 → 默认值。最坏只是旧版本「用备份里的设置替换」时这些回到默认，不会报错、不会丢内容。
 
-/** 当前在用的选择：顶层的这些键。model 是旧版本「聊天用的 Claude 模型别名」（读档时会被换算成 chatModel），同样是选择，一起去掉 */
-export const SELECTION_KEYS = Object.freeze(['activePresetId', 'activePersonaId', 'chatModel', 'model', 'manual', 'notesHideDone', 'stableRandom', 'promptCache']);
+/**
+ * 当前在用的选择：顶层的这些键。model 是旧版本「聊天用的 Claude 模型别名」（读档时会被换算成 chatModel），同样是选择，一起去掉。
+ * ideasMine 不是选择，是借这份名单的规矩：2026-12-22 删掉了 Ideas 应用，它「仅自己可见」的条目留在本机存储里没人读写，
+ * 新做的备份不再带（导出时去掉）、恢复旧备份时也不从备份拿（空浏览器不写、已有数据保持本机的），摘要里不提（和 notesHideDone 退役时同一个做法）
+ */
+export const SELECTION_KEYS = Object.freeze(['activePresetId', 'activePersonaId', 'chatModel', 'model', 'manual', 'notesHideDone', 'stableRandom', 'promptCache', 'ideasMine']);
 /** memory 对象里属于「当前选择」的键：压缩用的接口和模型（modelRef），以及它的两个旧版本写法 */
 export const MEMORY_SELECTION_KEYS = Object.freeze(['modelRef', 'model', 'openaiModel']);
 /** 真正的设置：恢复时只问这三样 */
@@ -762,7 +785,7 @@ function freshBase(backupG, settings) {
 // 备份里某一类缺失、形状不对、是空的：当作「备份里这类内容是空的」，本机的原样保留；任何情况下都不会因为备份里的坏数据清掉本机的内容。
 // 坏条目（不是对象的书 / 条目 / 正则脚本）：两条路径都丢掉并计入「跳过」——原样写进去的话，scanWorldInfo 等会抛错，消息发不出去（复核实测过）。
 
-const CONTENT_LABEL = { persona: '人设', books: '世界书', globalRegex: '全局正则', notes: '便签', ideasMine: 'Ideas 里仅自己可见的条目', globalVariables: '全局变量' };
+const CONTENT_LABEL = { persona: '人设', books: '世界书', globalRegex: '全局正则', notes: '便签', globalVariables: '全局变量' };
 const PERSONA_KEYS = ['persona', 'personas', 'activePersonaId'];
 
 /** 一个对象的浅拷贝（值深拷贝），去掉 __proto__ / constructor / prototype：备份里的对象来自 JSON.parse，可能带着自有的 __proto__ 键 */
@@ -892,7 +915,7 @@ function unionPersonas(localG, backupG, newId) {
  * 人设：列表原样，当前人设 = 列表里第一个（当前选择不从备份拿）。
  */
 function contentFromBackupOnly(g, backupG, summary, deps) {
-    for (const k of [...PERSONA_KEYS, 'books', 'globalRegex', 'notes', 'ideasMine', 'globalVariables']) delete g[k];
+    for (const k of [...PERSONA_KEYS, 'books', 'globalRegex', 'notes', 'globalVariables']) delete g[k];
     const p = alignPersonas(backupG);
     if (p.personas) {
         const first = switchPersona(p, p.personas[0].id);
@@ -905,8 +928,7 @@ function contentFromBackupOnly(g, backupG, summary, deps) {
     if (isObj(backupG.globalVariables)) { g.globalVariables = safeObj(backupG.globalVariables); summary.varsAdded = Object.keys(g.globalVariables).length; }
     const notes = normalizeNotes(backupG.notes, deps);
     if (notes.length) { g.notes = notes; summary.notesAdded = notes.length; }
-    const mine = normalizeMineList(backupG.ideasMine, deps);
-    if (mine.length) { g.ideasMine = mine; summary.ideasAdded = mine.length; }
+    // 旧备份里的 ideasMine（已删除的 Ideas 应用的私人条目）：不写进来，freshBase 已按 SELECTION_KEYS 跳过它
 }
 
 /**
@@ -941,12 +963,7 @@ function unionContent(g, localG, backupG, { summary, newId, now, cardIdMap }) {
     shapeBad('notes', backupG.notes === undefined || Array.isArray(backupG.notes));
     Object.assign(summary, { notesAdded: notes.added, notesDup: notes.skipped });
     put('notes', notes.list, notes.added > 0);
-
-    // Ideas 里「仅自己可见」的条目：只比 content.trim()，作者 / 标签不同也算同一条，保留本机那份（ideas.js mergeMine）
-    const mine = mergeMine(normalizeMineList(localG.ideasMine, deps), Array.isArray(backupG.ideasMine) ? backupG.ideasMine : [], deps);
-    shapeBad('ideasMine', backupG.ideasMine === undefined || Array.isArray(backupG.ideasMine));
-    Object.assign(summary, { ideasAdded: mine.added, ideasDup: mine.skipped });
-    put('ideasMine', mine.list, mine.added > 0);
+    // 旧备份里的 ideasMine（已删除的 Ideas 应用的私人条目，2026-12-22）：不并、不提；g 的底子是本机的，本机存着的那份原样留着
 
     const p = unionPersonas(localG, backupG, newId);
     Object.assign(summary, { personasAdded: p.added, personasDup: p.dup });
@@ -1337,10 +1354,16 @@ const CONTENT_SUMMARY = [
     ['booksAdded', 'booksDup', '本世界书', n => `${n} 本世界书和这里已有的内容完全相同，跳过`],
     ['regexAdded', 'regexDup', '条全局正则', n => `${n} 条全局正则和这里已有的内容相同，跳过（保留了这里的开关状态）`],
     ['notesAdded', 'notesDup', '条便签', n => `${n} 条便签和这里已有的标题、内容都相同，跳过（保留了这里的完成状态）`],
-    ['ideasAdded', 'ideasDup', '条 Ideas 里仅自己可见的条目', n => `${n} 条 Ideas 里仅自己可见的条目和这里已有的内容相同，跳过`],
     ['varsAdded', 'varsDup', '个全局变量', n => `${n} 个全局变量这里已经有了，保留了这里的值`],
     // 导入的主题（2026-12-17）：ui/backup.js doImport 按 planThemeImport 的结果填这两个数
     ['themesAdded', 'themesDup', '套主题', n => `${n} 套主题这里已经有了，保留了这里的`],
+    // 导入的桌宠（2026-12-21）：ui/backup.js doImport 按 planPetImport 的结果填这两个数
+    ['petsAdded', 'petsDup', '只桌宠', n => `${n} 只桌宠和这里已有的一模一样，跳过`],
+    // 桌宠语录（2026-12-21 第四步）：ui/backup.js doImport 在事务里按 mergePetTalk 实际并进的句数填 petTalkAdded（逐字重复的本来就不并，没有"跳过"数）。
+    // 只并进了语录时不再说「没有新增任何东西」
+    ['petTalkAdded', 'petTalkDup', '句桌宠语录', n => `${n} 句桌宠语录这里已经有了，跳过`],
+    // 「吃什么」的候选菜（同上，按 mergePetFood 实际并进的道数填 petFoodAdded）
+    ['petFoodAdded', 'petFoodDup', '道「吃什么」的菜', n => `${n} 道「吃什么」的菜这里已经有了，跳过`],
 ];
 
 /** 同名不同内容的世界书的提醒（整体备份恢复和酒馆 zip 导入的结果里都用这一句） */

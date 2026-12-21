@@ -10,12 +10,12 @@
 // 数据层 src/feedback.js（fetch 直连 Supabase 的几个 RPC；请求里只有公开 anon key + 暗号 / 口令 + 用户亲手写的内容）。本机三个小键见 feedback-store.js。
 // 【安全】服务端来的文字（消息、公告）谁都能写，一律经 h() 当纯文字放进去（textContent），不过 Markdown / HTML 管线；页面里存着模型的 key。
 //   口令只在输入框、localStorage 和请求体里：不进 toast、不进报错、不进日志。
-// 【什么时候发请求】每次进入应用（从桌面点进来 / 收起手机再打开回到这里；同一次进入只拉一次）、列表顶部下拉刷新（pull-refresh.js，和 Ideas 共用）、
+// 【什么时候发请求】每次进入应用（从桌面点进来 / 收起手机再打开回到这里；同一次进入只拉一次）、列表顶部下拉刷新（pull-refresh.js）、
 //   应用开着时页面从后台回到前台。没有刷新按钮，没有定时轮询。
 //   页面启动时：本机已经有暗号（打开过这个应用）或存着管理口令，才在启动后拉一次，用来亮桌面图标上的红点；从没打开过的人启动时不发任何请求。
 // 【不发模型请求】和手机的自动请求、忙碌状态、写入锁都无关（只读标签页里也照常能看能发：数据不在本机存储里）。
 //
-// 发送是乐观更新（学 Ideas）：点发送气泡立刻出现、带「发送中」；失败标成「没发出去，点一下重试」，不卡界面。
+// 发送是乐观更新（学的已删除的 Ideas）：点发送气泡立刻出现、带「发送中」；失败标成「没发出去，点一下重试」，不卡界面。
 // 接缝：apps.js 遇到 'feedback' 调 buildFeedbackBody() 要内容区、标题的 onclick 是 feedbackTitleTap。
 //
 // 附件（2026-12-16）：一条消息可以带一个 {name, text}（访客把自己的正则 / 脚本发给站长；站长回复也能带一个发回去）。
@@ -613,7 +613,7 @@ export function buildFeedbackBody() {
     el.chip = h('div', { class: 'fb-attach-chip', 'data-fk': 'fb-attach-chip', hidden: true });
     el.foot = h('div', { class: 'fb-foot' }, el.chip, h('div', { class: 'fb-inputrow' }, el.attachBtn, el.ta, el.send), el.file);
     el.root = h('div', { class: 'ph-fb ph-settings', 'data-mode': 'visitor' }, el.list, el.foot);
-    // 下拉刷新的小提示：和 Ideas 共用 pull-refresh.js 和 .ph-ptr；挂进 .ph-view 的事等应用画面建完（第一次显示时）
+    // 下拉刷新的小提示：公共的 pull-refresh.js 和 .ph-ptr；挂进 .ph-view 的事等应用画面建完（第一次显示时）
     el.ptr = h('div', { class: 'badge dim ph-ptr', 'data-fk': 'fb-ptr', 'data-state': 'hidden', hidden: true, role: 'status' });
     paint();
     onAppHome('feedback', () => { closeThread(); enterRefresh(); });   // 从桌面点图标：回到首页（管理员 = 会话列表）并拉一次

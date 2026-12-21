@@ -1,0 +1,48 @@
+{
+  "format": "smalltalk-pet",
+  "version": 1,
+  "id": "fox",
+  "name": "小狐狸",
+  "kind": "images",
+  "note": "自带的桌宠（图片包）：帧是同目录 fox/ 下的 png，pet-prefs.js builtinPetRaw 取回来后换成 data URL（file → src）。2026-12-22 第三版：用户照标准提示词出的五张 AI 图（4 张 3×2 + 摇尾巴的 1×2，亮绿底；按旧的格子安排画的）经「导入文件」→ 切分弹框「自己选」逐格指定，抠图、裁透明边、贴底、按身体和 idle 对齐（晃腿竖直也对齐、尾巴垂到脚下以下；小动作缩到和 idle 一样高）后缩到高 140 得到；原图不进仓库。react 那张第 6 格（被弄醒）画错了没用：wake 没有图，走退路 startled。睡觉是另出的 1×2（蜷着睡，左耳竖着 / 耷拉），两帧交替 = 呼吸；基础那张的睡觉格不用了。同一动作的几帧以该动作第一帧为基准对齐。fidget = 摇尾巴的两格（抬 / 放）交替两轮。",
+  "frames": {
+    "idle": [{ "file": "fox/idle.png", "w": 130, "h": 140 }],
+    "blink": [{ "file": "fox/blink.png", "w": 130, "h": 140 }],
+    "sleep": [
+      { "file": "fox/sleep-1.png", "w": 130, "h": 140 },
+      { "file": "fox/sleep-2.png", "w": 130, "h": 140 }
+    ],
+    "happy": [{ "file": "fox/happy.png", "w": 130, "h": 140 }],
+    "held": [{ "file": "fox/held.png", "w": 130, "h": 140 }],
+    "fall": [{ "file": "fox/fall.png", "w": 130, "h": 140 }],
+    "walk": [
+      { "file": "fox/walk-1.png", "w": 130, "h": 140 },
+      { "file": "fox/walk-2.png", "w": 130, "h": 140 },
+      { "file": "fox/walk-3.png", "w": 130, "h": 140 }
+    ],
+    "climb": [
+      { "file": "fox/climb-1.png", "w": 130, "h": 140 },
+      { "file": "fox/climb-2.png", "w": 130, "h": 140 }
+    ],
+    "startled": [{ "file": "fox/startled.png", "w": 130, "h": 140 }],
+    "eat": [
+      { "file": "fox/eat-1.png", "w": 130, "h": 140 },
+      { "file": "fox/eat-2.png", "w": 130, "h": 140 }
+    ],
+    "music": [{ "file": "fox/music.png", "w": 130, "h": 140 }],
+    "news": [{ "file": "fox/news.png", "w": 130, "h": 140 }],
+    "angry": [{ "file": "fox/angry.png", "w": 130, "h": 140 }],
+    "sit": [{ "file": "fox/sit.png", "w": 130, "h": 140 }],
+    "back": [{ "file": "fox/back.png", "w": 130, "h": 140 }],
+    "dangle": [{ "file": "fox/dangle.png", "w": 130, "h": 140 }],
+    "creep": [{ "file": "fox/creep.png", "w": 130, "h": 140 }],
+    "trip": [{ "file": "fox/trip.png", "w": 130, "h": 140 }],
+    "jump": [{ "file": "fox/jump.png", "w": 130, "h": 140 }],
+    "fidget": [
+      { "file": "fox/fidget-1.png", "w": 130, "h": 140 },
+      { "file": "fox/fidget-2.png", "w": 130, "h": 140 },
+      { "file": "fox/fidget-1.png", "w": 130, "h": 140 },
+      { "file": "fox/fidget-2.png", "w": 130, "h": 140 }
+    ]
+  }
+}

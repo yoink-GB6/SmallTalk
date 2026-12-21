@@ -11,12 +11,13 @@ import { h } from '../dom.js';
 import { icon } from './icons.js';
 import { buildReadingView } from './reading/reading-app.js';   // Reading 应用自己建整个画面（书架 / 阅读），见 reading/reading-app.js
 import { buildMusicBody } from './music/music-app.js';   // Music 应用的内容区（曲库 / 歌单 / 播放画面）；<audio> 在 phone.js 的常驻层里，见 music/player.js
-import { buildIdeasBody, ideasHeadButton } from './ideas/ideas-app.js';   // Ideas 应用的内容区（番外指令广场：列表 / 搜索 / 新建 / 点赞）
 import { buildFeedbackBody, feedbackTitleTap } from './feedback/feedback-app.js';   // Feedback（意见箱）的内容区、标题的暗门
 import { buildChatView } from './chat/chat-app.js';   // Chat 应用自己建整个画面（标题栏、底部三栏、会话、聊天画面），见 chat/chat-app.js
 
 /** kind: 'view' = 点了进它自己的画面；'exit' = 点了直接收起手机、露出后面的 RP 画面（现在没有应用用它，留着备用） */
-// 顺序 = 桌面的默认排列（2026-12-02 用户定的：Settings、Reading、Music、Clippings、Meetup、Chat，之后加的 Ideas、Feedback 依次排在最后，从左上起行优先；用户可以长按拖动改，见 desk.js）。样式和测试都按 data-app 找图标，不按位置
+// 顺序 = 桌面的默认排列（2026-12-02 用户定的：Settings、Reading、Music、Clippings、Meetup、Chat，之后加的 Feedback 排在最后，从左上起行优先；用户可以长按拖动改，见 desk.js）。样式和测试都按 data-app 找图标，不按位置。
+// 2026-12-22 删掉了 Ideas（公开的想法墙，原来排在 Chat 和 Feedback 之间）：没拖过图标的人 Feedback 补到它原来的格子；拖过的人存着的布局里
+// 那一格 id 不认识，读入时丢掉（src/phone-desk.js normalizeLayout 只认清单里的应用），别的图标位置不变、那一格空着
 export const APPS = [
     { id: 'settings', name: 'Settings', icon: 'settings', kind: 'view' },
     { id: 'reading', name: 'Reading', icon: 'reading', kind: 'view' },
@@ -24,7 +25,6 @@ export const APPS = [
     { id: 'clippings', name: 'Clippings', icon: 'clippings', kind: 'view' },   // 原来的「摘抄」页
     { id: 'meetup', name: 'Meetup', icon: 'meetup', kind: 'view' },        // 原来的「存档」页：在这里选角色 / 存档，再进入 RP
     { id: 'chat', name: 'Chat', icon: 'chat', kind: 'view' },
-    { id: 'ideas', name: 'Ideas', icon: 'ideas', kind: 'view' },   // 番外指令奇思妙想广场（所有人共用的公开表）
     { id: 'feedback', name: 'Feedback', icon: 'feedback', kind: 'view' },   // 意见箱（2026-12-09）：访客和站长的一对一匿名对话 + 公告 / 投票，见 feedback/feedback-app.js
 ];
 
@@ -83,8 +83,6 @@ export function buildAppView(app, nav) {
         // 播放器自己管布局（曲库列表自己滚动、播放画面不滚动），所以内容区不要通用的内边距和滚动
         body.classList.add('mu-body');
         body.append(buildMusicBody());
-    } else if (app.id === 'ideas') {
-        body.append(buildIdeasBody());
     } else if (app.id === 'feedback') {
         // 对话自己管滚动（消息列表滚、输入框固定在底部），所以和 Music 一样不要通用的内边距和滚动
         body.classList.add('fb-body');
@@ -106,9 +104,8 @@ export function buildAppView(app, nav) {
     return h('section', { class: 'ph-view ph-app', 'data-view': app.id, 'data-page': app.id === 'settings' ? 'menu' : null, hidden: true },
         h('header', { class: 'ph-app-head' },
             h('button', { class: 'ph-back', type: 'button', 'aria-label': '返回桌面', title: '返回桌面', onclick: nav.back }, icon('back')),
-            // Ideas：标题栏上写「番外指令奇思妙想广场」（桌面图标下面仍是 Ideas），右端放打开 / 关闭抽屉的按钮
             // Feedback：标题是进管理视图的暗门（连点 5 次，feedbackTitleTap）；没有刷新按钮（进入应用时自动拉、列表顶部下拉刷新）
-            h('h2', { class: 'ph-app-title', onclick: app.id === 'feedback' ? feedbackTitleTap : null }, app.id === 'ideas' ? '番外指令奇思妙想广场' : app.id === 'feedback' ? '匿名意见箱' : app.name),
-            h('span', { class: 'ph-app-head-pad' }, app.id === 'ideas' ? ideasHeadButton() : null)),
+            h('h2', { class: 'ph-app-title', onclick: app.id === 'feedback' ? feedbackTitleTap : null }, app.id === 'feedback' ? '匿名意见箱' : app.name),
+            h('span', { class: 'ph-app-head-pad' })),
         body);
 }

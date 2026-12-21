@@ -26,6 +26,8 @@
 !/themes/
 !/img/
 !/presets/
+# 桌宠素材包（自带的像素狐狸）
+!/pets/
 
 # 本地版的小服务
 !/package.json

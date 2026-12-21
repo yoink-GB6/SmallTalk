@@ -115,11 +115,14 @@ export const GLOBAL_FIELDS = {
             + '备份里没有 / 不是数组 = 没有便签，本机的不动',
     },
     ideasMine: {
-        what: '手机 Ideas（番外指令广场）里「仅自己可见」的条目 [{id: p-…, content, author, tags, createdAt, updatedAt, unsent?}]（2026-12-05；unsent 是可选标记「可能其实已经传上去了」（上传失败 / 超时兜底转成私人的、或私人 → 公开传到一半的），默认不写、只认 true、备份往返保留，列表加载成功后若和某条公开条目内容相同就被清掉；和公开的统一格式，只是没有 likes）；【只存本机，从不上传】。一条都没有时不写（OPTIONAL_GLOBAL_KEYS）',
-        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
-        how: '读入容错 ideas.js normalizeMineList：不是数组 = 空，坏项（不是对象 / 内容不是非空文字）丢掉，内容截到 20000 字，id 缺 / 不带 p- 前缀 / 重复就换新的；'
-            + '恢复时 mergeMine 取并集：本机的原样在前不删不改，备份里 content.trim() 相同的跳过（作者 / 标签不同也算同一条，保留本机那份），id 撞了换新的；空浏览器直接用备份的（同样过容错）；'
-            + '没有单独的导入导出；「清空所有数据」整库清空，自然包括它。不发给模型、不自动填进输入框；前端卡和脚本读不到（不在 state 的对外接口里）；永远不出现在任何对 Supabase 的请求里',
+        // 【已删除（2026-12-22）】用户定的：Juttu 不再有「用户之间能看到彼此内容」的功能，手机里的 Ideas（公开的想法墙）整个删掉。
+        // 当时存的是：Ideas 里「仅自己可见」的条目 [{id: p-…, content, author, tags, createdAt, updatedAt, unsent?}]（2026-12-05 起，内容类，进备份、恢复取并集）。
+        // 处理（和 notesHideDone 退役时同一个做法）：仍在 migrate.js OPTIONAL_GLOBAL_KEYS 和 backup.js SELECTION_KEYS 里，
+        // 所以本机存着的原样留着（没有代码再读写），新备份不带、恢复旧备份时不从备份拿、摘要里不提；「清空所有数据」整库清空时一起没
+        what: '（已删除）以前手机 Ideas 里「仅自己可见」的条目 [{id: p-…, content, author, tags, createdAt, updatedAt, unsent?}]。Ideas 应用 2026-12-22 删掉了，没有代码再读写它；本机存着的原样留在全局记录里',
+        kind: 'legacy', backup: 'no', restore: 'never', fresh: 'none', export: null,
+        how: '导出时不写进备份（备份 / 镜像都不带）；恢复旧备份时备份里的 ideasMine 安静地忽略：已有数据保持本机的（本机有就还在），空浏览器不写（所以 fresh = none）；摘要里不提。'
+            + '读档时当作不认识的字段原样带着（不再过容错），存储里没有时 state 上也删掉（OPTIONAL_GLOBAL_KEYS）。「清空所有数据」整库清空，自然包括它',
     },
     notesHideDone: {
         // 【已废弃】界面精简（2026-11-22）去掉了「隐藏已完成」开关：界面不再读写它，读到旧值忽略，也不主动清理已存的值。
@@ -556,11 +559,12 @@ export const STORE_KEYS = {
             + '它拿不到密码，也解不开完整备份导出的加密文件（盐不同）',
     },
     ideasCache: {
-        key: 'ideasCache', what: '手机 Ideas 公开条目的本机缓存（2026-12-08）：{version: 1, fullAt, items: [{id, content, author, tags, likes, createdAt, updatedAt}]}。进入应用先画它、再后台增量同步（只问新增 / 改过 / 被删的）；单独一个键，不在 global 里',
-        kind: 'pointer', backup: 'no', restore: 'none', fresh: 'none', export: null,
-        how: '是公开表的副本、随时能重新拉，所以不进备份、不进任何导出（备份里 Ideas 只有用户自己的私人条目 global.ideasMine），恢复时不动；「清空所有数据」整库清空时跟着没。'
-            + '读入容错 ideas-sync.js normalizeCache：不是对象 / 版本不对 / items 不是数组 = 没有缓存（页面照常打开，退回全量拉），坏条目丢掉；上限 5000 条、内容总字数 ≤ 6,000,000，超了丢最旧的。'
-            + '写入遵守手机写闸门（ideas-cache.js：只读标签页 / 正在恢复备份时不写）。不放 global 的原因：global 每次保存整份重写、又整份进备份，缓存体积大、又不该进备份。内容是别人写的公开文字，只当纯文字渲染',
+        // 【已删除（2026-12-22）】Ideas 应用整个删掉了，没有代码再读写这个键。当时存的是公开表 ideas_items 的本机缓存（2026-12-08 起）：
+        // {version: 1, fullAt, items: [{id, content, author, tags, likes, createdAt, updatedAt}]}，单独一个键、不在 global 里
+        key: 'ideasCache', what: '（已删除）以前手机 Ideas 公开条目的本机缓存 {version: 1, fullAt, items}。Ideas 2026-12-22 删掉了，老用户的存储里可能还留着这个键，没有代码再读写',
+        kind: 'legacy', backup: 'no', restore: 'none', fresh: 'none', export: null,
+        how: '不进备份、不进镜像（mirror.js mirrorKind 不认）、恢复时不动；留在存储里不主动清，「清空所有数据」整库清空时跟着没。'
+            + '提醒备份的数据指纹仍然排除它（ui/backup-remind.js；它不会再变，排除只是为了升级前后指纹一致、不平白提醒一次）',
     },
     cardList: {
         key: 'cardlist:<cardId>', what: '卡目录项（2026-12，types.js「卡头像缩略图」）：{v: 2, id, name, createdAt, usedAt, sig, guide?}（guide = 说明书卡版本，启动找说明书卡只读它），列表（Meetup、导入选卡、手机 Chat）不读整条卡记录就能画',
@@ -583,6 +587,35 @@ export const STORE_KEYS = {
             + '备份里新的原样加进来（空浏览器同样）；每条先过 normalizeThemeRecord（同导入的清洗：外链 url 去掉、括号要配对、只认已知字段），坏的跳过并计入跳过。'
             + '和别的新记录同一个事务写、读回核对、出错一起撤。进镜像（主题/<主题名>.json，整条记录）。读档容错：坏记录当没有，当前主题指着它就回默认主题。'
             + '用哪套主题仍是 localStorage smalltalk.theme（当前选择，不进备份）。不发给模型；前端卡和脚本读不到（不在 state 里）。「清空所有数据」整库清空时跟着没',
+    },
+    pet: {
+        key: 'pet:<id>', what: '用户导入的一只桌宠（2026-12-21，types.js「补记：桌宠素材包的存储」）：PetRecord {v: 1, id: u-…, name, kind: "grid", size: [宽, 高], palette: {单个字符: #hex | null}, frames: {帧名: string[]}, importedAt}。'
+            + '只有格子画（颜色只收 #rgb / #rrggbb / #rrggbbaa），没有脚本、没有图片；只存引擎认识的帧名。没导入过桌宠的人没有这种键；自带的狐狸（pets/fox.json）不在存储里',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '样式页「桌宠」每只格子右上角菜单的「导出」（一次一只：格子包 = <名字>.juttu-pet.json、图片包 = <名字>.zip；自带的狐狸也能导出）/ 分隔行上的「导入桌宠」（一次只导一只：一个 .juttu-pet.json、一个 zip，或一张 / 几张格子图；一模一样的已经有了就不导；同 id 同名内容不同时问另存还是覆盖，默认另存）',
+        how: '进整体备份顶层的 pets（整条记录原样，buildBackup；没有就没有这个字段，备份和以前逐字相同）。恢复（pet-store-format.js planPetImport）：取并集、只比内容（名字 + 尺寸 + 调色板 + 各帧，不比 id / 导入时间）——'
+            + '和本机某只一模一样的跳过，内容不同但 id 被本机占了的换个新 id 加进来，本机的不删不改（空浏览器同样）；每条先过 normalizePetRecord（同导入的校验），坏的跳过并计入跳过。'
+            + '和别的新记录同一个事务写、读回核对、出错一起撤。进镜像（桌宠/<名字>.json，整条记录）。酒馆导出不带。读档容错：坏记录当没有（列表不出、选着它的回到「无」）。'
+            + '用哪只是 localStorage smalltalk.pet（当前选择，不进备份）。不发给模型；前端卡和脚本读不到。「清空所有数据」整库清空时跟着没。'
+            + '2026-12-21 第三步（types.js「补记：桌宠图片包和语录」）：另一种 kind "images"——PetImagesRecord {v: 1, id, name, kind: "images", frames: {帧名: [{src: webp / png 的 data URL, w, h}]}, importedAt}，'
+            + '从 zip（散的图片，可带 pet.json；酒馆立绘包同样）或一张格子图（弹框切格子、每格选动作）导入，图缩到长边 ≤ 256px；样式页「添加图片」能往已有的图片包里追加 / 替换帧、删某个动作的帧（同一条记录整条改写）。'
+            + '备份 / 镜像 / 判重同上（指纹 = 名字 + 各帧的图）；追加过帧的那只和旧备份里同 id 的内容不同 = 恢复时按「内容不同、id 被占」另存一只新 id。导出 = <名字>.zip（散图 + pet.json）',
+    },
+    pettalk: {
+        key: 'pettalk:<桌宠 id>', what: '一只桌宠的语录和绑定的角色卡（2026-12-21 第三步，types.js「补记：桌宠图片包和语录」）：PetTalk {v: 1, id: "fox" | u-…, card?: 卡 id, lines: [{text, when?}]}。'
+            + 'when 是场合（idle 平时不写 / pet / eat / sleep / wake / news / music / water 提醒喝水 / love 表白）；自带狐狸的是 pettalk:fox。语录空了又没绑卡 = 没有这条记录',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '跟着桌宠的导出走（.juttu-pet.json 的 lines 字段 / 图片包 zip 里 pet.json 的 lines；导入时带进来）。绑定的卡不导出',
+        how: '进整体备份顶层的 petTalk（buildBackup；没有就没有这个字段）。恢复：按桌宠 id 对照表找本机那只（狐狸 = fox；导入的按 planPetImport 的 idMap：新加的 = 新 id、判重的 = 本机那只），'
+            + '和本机的取并集（pet-talk.js mergePetTalk：本机的句子在前、备份里逐字不同的接后面，到 200 句为止；本机没绑卡才用备份的绑定，卡 id 按恢复的卡 id 对照表换），在恢复的同一个事务里现读现写、读回核对、出错一起撤。'
+            + '进镜像（桌宠/语录/<桌宠 id>.json）。删桌宠时一起删。写台词的请求只在用户点了才发（导入后选卡 / 「让 TA 再写十句」），用手机的模型；材料只有卡的名字、描述、性格和用户手机资料里的称呼；「再写十句」时另附这只桌宠已有的最多 60 句台词（让模型别重复）。'
+            + '不发给别的请求；前端卡和脚本读不到；Feedback 不传。「清空所有数据」整库清空时跟着没',
+    },
+    petfood: {
+        key: 'petfood', what: '桌宠菜单里「吃什么」的候选菜（2026-12-21 第四步，types.js 桌宠第四步那一节；pet-food.js）：{v: 1, items: string[]}，全局一份、不分哪只桌宠。'
+            + '用户没改过 = 没有这条记录（用自带的 PET_FOOD_DEFAULT，默认值不落盘）；改完正好等于默认 / 点「恢复默认」= 删掉；items 可以是空数组（全删了，菜单里那一项灰着）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
+        how: '进整体备份顶层的 petFood（字符串数组；没有记录就没有这个字段）。恢复：在恢复的同一个事务里现读本机的（没有 = 默认那一份）、取并集（pet-food.js mergePetFood：本机的在前，备份里逐字不同的接后面，到 100 道为止；'
+            + '不删本机的、不问），读回核对、出错一起撤。坏数据读入当没改过（用默认）。进镜像（桌宠/吃什么.json）。样式页桌宠一栏里编辑（pet-food-ui.js），过手机写闸。'
+            + '不发给模型、掷骰子是纯本地随机；前端卡和脚本读不到；Feedback 不传。「清空所有数据」整库清空时跟着没',
     },
     legacyState: {
         key: 'state', what: '版本 1 的整份旧数据（迁移完成后会删掉）',
@@ -670,6 +703,26 @@ export const LOCAL_STORAGE_PREFS = {
             + '浏览器没有这个接口（电脑、iPhone）时设置里不出现这一行。设备偏好，不进备份，恢复备份时不动；不发给模型、脚本读不到、镜像不写',
         where: 'src/ui/haptics.js HAPTICS_KEY；勾选框在 src/ui/tab-misc.js initHapticsBox', default: '开',
     },
+    'smalltalk.pet': {
+        what: '现在用哪只桌宠（2026-12-21 第二步起改义，原来是开关）：没有这个键 = 不用（样式页「无」）；"fox" = 自带的像素狐狸；"u-…" = 导入的那只（IndexedDB pet:<id>，STORE_KEYS.pet）。'
+            + '旧值 "1"（第一版的开关开着）当成 "fox"；认不出的值当「无」；选的那只已经不在了（被删、记录坏了）读的时候清掉这个键。'
+            + '选了才取素材、建元素，碰一碰有反应，全部本地动画、不发请求。当前选择：不进备份，恢复备份时不动；不发给模型、脚本读不到、镜像不写',
+        where: 'src/ui/phone/pet/pet-prefs.js PET_KEY（currentPetId / choosePet / currentPetPack）；样式页格子在 src/ui/phone/pet/pet-settings.js（data-fk pet-pick:none / pet-pick:fox / pet-pick:<id>）', default: '没有（无）',
+    },
+    'smalltalk.petRp': {
+        what: '「桌宠」一栏的「在 RP 页也显示」（2026-12-21）：勾上是 "1"（默认不勾，不存这个键）。勾上后手机收起时桌宠在整个页面里活动；没勾时只在手机里出现。设备偏好，不进备份',
+        where: 'src/ui/phone/pet/pet-prefs.js PET_RP_KEY；勾选框在 src/ui/phone/pet/pet-settings.js（data-fk pet-rp）', default: '不勾',
+    },
+    'smalltalk.petPos': {
+        what: '桌宠被拎起来挪过之后的位置：JSON {x, y}，都是 0–1 的比例（相对活动范围：手机里 = 手机壳的矩形，RP 页 = 视口），所以换窗口大小 / 手机尺寸后仍在范围里。'
+            + '拖过一次才写；坏数据 = 默认位置。设备偏好，不进备份',
+        where: 'src/ui/phone/pet/pet.js（readPos / savePos）；键名 src/ui/phone/pet/pet-prefs.js PET_POS_KEY', default: '没有（右下偏上）',
+    },
+    'smalltalk.petScale': {
+        what: '每只桌宠的大小（2026-12-22）：JSON {桌宠id: 倍数}，倍数 0.5–2、步长 0.1；100% 的不写，全是默认时删掉这个键；坏数据当没设。'
+            + '「编辑桌宠」弹框的「大小」滑杆写它，删桌宠时去掉那一项。设备偏好，不进备份、镜像不写',
+        where: 'src/ui/phone/pet/pet-prefs.js PET_SCALE_KEY（petScaleOf / setPetScale / dropPetScale）；滑杆在 src/ui/phone/pet/pet-settings.js（data-fk pet-scale）', default: '没有（都是 100%）',
+    },
     'smalltalk.perfHud': {
         what: '「杂项」页「显示性能数字」（2026-12-11，诊断用）：开着是 "1"（默认不存）。开着时屏幕角上常驻一小块数字（楼层数、前端卡 iframe 已长好 / 总数、JS 堆、最近 10 秒最长的长任务）。'
             + '设备偏好，不进备份，恢复备份时不动',
@@ -709,14 +762,8 @@ export const LOCAL_STORAGE_PREFS = {
             + '【绝不记密码】（任何形式都不存；encrypt 只记「上次设了密码」）。读入过 src/backup-remind.js parsePrefs：坏了 = 没有记录，只认这五个字段',
         where: 'src/backup-remind.js PREFS_KEY；读写在 src/ui/backup-remind.js loadPrefs / savePrefs（完整备份成功后记；第一次一键备份成功后记下默认）', default: '没有记录：一键备份按「不带 key、不带音乐和书、带表情图片、不加密」',
     },
-    'smalltalk.ideasLiked': {
-        what: '手机 Ideas（番外指令广场）里这台设备点过赞的条目 id：JSON 数组（正整数，最多 2000 个，超出丢最老的）。用来显示「已赞」、再点 = 取消赞。界面偏好，不进备份、不进任何导出，恢复备份时不动',
-        where: 'src/ui/phone/ideas/ideas-store.js；读入过 src/ideas.js normalizeLiked（坏数据 = 空列表）', default: '没有记录：都显示未赞',
-    },
-    'smalltalk.ideasAuthor': {
-        what: '手机 Ideas 里上次填的作者名（字符串，最多 60 字），新建指令时默认填上。当前选择，不进备份',
-        where: 'src/ui/phone/ideas/ideas-store.js', default: '空（作者栏不预填）',
-    },
+    // smalltalk.ideasLiked（点过赞的 id）/ smalltalk.ideasAuthor（上次填的作者名）：2026-12-22 随 Ideas 应用一起删了，
+    // 源码里不再出现，所以不再登记（测试要求登记的键都真的在用）；老用户的 localStorage 里可能还留着，没人读，也不进备份
     'smalltalk.feedbackToken': {
         what: '手机 Feedback（意见箱，2026-12-09）的匿名暗号：32 位十六进制随机串（bytes.js randomToken），第一次打开 Feedback 时生成。它就是「你是谁」——服务端只存它的 sha256 当会话 id；'
             + '清了浏览器数据 / 换浏览器 = 换了个人，以前的对话看不到了（这是有意的：不登录、不收集任何个人信息）。不进备份、不进任何导出，恢复备份时不动',

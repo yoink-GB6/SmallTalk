@@ -66,7 +66,7 @@ const FP_PREFIX = ['index:', 'preset:'];
  * @returns {Promise<string>}
  */
 export async function dataFingerprint(keys) {
-    const all = (keys ?? await store.keys('')).filter(k => k !== 'ideasCache' && !isDerivedCardKey(k)).slice().sort();   // Ideas 的公开条目缓存（可重新拉的副本，不进备份）每次同步都在变，不算「数据变了」；卡目录 / 小头像是派生数据，后台补生成也不算
+    const all = (keys ?? await store.keys('')).filter(k => k !== 'ideasCache' && !isDerivedCardKey(k)).slice().sort();   // ideasCache：已删除的 Ideas（2026-12-22）留下的公开条目缓存，不进备份；它不会再变，仍排除是为了升级前后指纹一致、不平白提醒一次；卡目录 / 小头像是派生数据，后台补生成也不算
     const parts = [['keys', all.join('\n')]];
     const g = await store.get('global');
     parts.push(['global', JSON.stringify(globalForBackup(g) ?? null)]);

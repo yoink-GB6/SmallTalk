@@ -187,7 +187,7 @@ function drawHome() {
     applyBlocked(root);
 }
 
-// 双击（触屏上连点两下）：src/ui/double-tap.js onDoubleTap（2026-12-07 从这里搬出去，Ideas 也用；beginEdit 自己防重入。
+// 双击（触屏上连点两下）：src/ui/double-tap.js onDoubleTap（2026-12-07 从这里搬出去，当时 Ideas 也用，Ideas 已删除；beginEdit 自己防重入。
 // CSS 里这两个元素有 touch-action: manipulation，免得双击变成缩放）
 
 /**

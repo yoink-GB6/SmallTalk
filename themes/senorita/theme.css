@@ -449,8 +449,8 @@
 }
 :root[data-theme="senorita"] .ph-tile-name { font-family: var(--se-font-head); font-stretch: condensed; font-weight: 700; font-style: italic; text-transform: uppercase; letter-spacing: .04em; }
 :root[data-theme="senorita"] .ph-app-title { font-family: var(--se-font-head); font-stretch: condensed; font-weight: 800; font-style: italic; text-transform: uppercase; letter-spacing: .03em; }
-/* 字号让给 Ideas 的标题（phone.css .ph-view[data-view="ideas"] .ph-app-title，同优先级、原来排在后面赢；:where 不加优先级，2026-12-16 搬家时拆的） */
-:root[data-theme="senorita"] .ph-app-title:where(:not(.ph-view[data-view="ideas"] *)) { font-size: 17px; }
+/* 以前这里用 :where(:not(…)) 把字号让给 Ideas 的标题；2026-12-22 删掉了 Ideas，让开的那一处没了，直接写 */
+:root[data-theme="senorita"] .ph-app-title { font-size: 17px; }
 :root[data-theme="senorita"] .ph-tile-plate .ph-count { background: var(--se-rose); color: var(--se-on-rose); }   /* 玫红底配白字（--on-bad 是配 --bad 的，深色里是深色字） */
 
 /* 没有头像时的那块底：冷色（默认主题掺强调色，这里热色太多） */

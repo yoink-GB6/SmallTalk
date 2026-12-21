@@ -10,6 +10,7 @@ import { $, h, toast } from '../dom.js';
 import { fileToPhoneImage } from './pick-image.js';
 import { pad2 } from '../../util-small.js';
 import { setWallpaper, clearWallpaper, phoneWriteBlocked } from './phone-store.js';
+import { renderPetSettings } from './pet/pet-settings.js';   // 页面最下面的「桌宠」一栏（2026-12-21；只依赖 dom.js 和叶子模块，引擎按需加载）
 
 /** 两段：slot 是壁纸位置（和数据层 WALLPAPER_SLOTS 一致），name 是段名 */
 const SEGMENTS = [
@@ -85,4 +86,5 @@ export function renderStylePage() {
 
     box.replaceChildren(h('div', { class: 'st-segs' }, ...segs));
     onChange();
+    renderPetSettings();
 }

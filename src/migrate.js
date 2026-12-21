@@ -117,6 +117,7 @@ export const NON_GLOBAL_KEYS = ['card', 'avatar', 'chat', 'variables'];
  * 以后再加这种字段，要加在这里，并到 src/data-inventory.js 登记。
  */
 //   stableRandom（只认 true）、promptCache（只认 false，没有 = 开）：「拼装」页里和提示缓存有关的两个开关，见 types.js GlobalRecord。
+//   ideasMine：2026-12-22 删掉的 Ideas 应用的私人条目，没有代码再读写；留在这里是让旧数据照旧「存储里没有 → state 上也没有」（和 notesHideDone 退役时一样）
 export const OPTIONAL_GLOBAL_KEYS = Object.freeze(['personas', 'activePersonaId', 'notes', 'ideasMine', 'notesHideDone', 'stableRandom', 'promptCache']);
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);

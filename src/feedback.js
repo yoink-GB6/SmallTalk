@@ -1,6 +1,6 @@
 // Feedback（意见箱）的纯逻辑和数据层：请求封装、返回数据的规范化、错误文字、时间线合并、短代号。不碰 DOM、不碰存储。
 //
-// 【数据在哪】和 Ideas 同一个 Supabase 项目（地址和公开 anon key 复用 src/ideas-config.js），但用的是另外几张表：
+// 【数据在哪】一个 Supabase 项目（地址和公开 anon key 在 src/supabase-config.js；以前和已删除的 Ideas 共用），用的是下面几张表：
 //   表本身对匿名完全关着（开了行级安全、一条策略都没有），页面只能调几个 security definer 的函数（PostgREST 的 /rest/v1/rpc/<函数名>），
 //   函数里自己校验身份。建表和函数的 SQL 在 docs/feedback/setup.sql（用户自己去 Supabase 跑）；返回形状见 src/types.js「Feedback（意见箱）」。
 // 【身份】访客 = 浏览器里随机生成的暗号（p_token，库里只存它的 sha256）；管理员 = 口令（p_pass，库里只存 sha256）。
@@ -8,8 +8,8 @@
 // 【请求里有什么】两个头 apikey / Authorization（公开的 anon key）+ Content-Type，体是 {p_token | p_pass, 用户亲手写的内容 / id}。
 //   credentials 'omit'、referrerPolicy 'no-referrer'。SmallTalk 的模型 key、聊天、人设等任何别的数据都不经过这里；这个应用不发任何模型请求。
 // 【失败】所有函数返回 {ok:true, ...} 或 {ok:false, error, code?}，不抛（断网、超时、4xx / 5xx、坏 JSON、服务端说不行都一样）；没有自动重试。
-// 【超时】写 15 秒、读 20 秒（和 Ideas 一样的「赛跑」做法：假 fetch 不认 signal、res.text() 挂住也照样到点算失败）。
-import { IDEAS_URL, IDEAS_ANON_KEY } from './ideas-config.js';
+// 【超时】写 15 秒、读 20 秒（「赛跑」做法：假 fetch 不认 signal、res.text() 挂住也照样到点算失败）。
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase-config.js';
 
 export const CONTENT_MAX = 2000;          // 一条消息 / 公告的字数上限（和 SQL 里的检查一致；按码点数，和 PG 的 char_length 一致）
 export const TOKEN_MIN = 32;              // 暗号最短长度（SQL 里同样检查）
@@ -266,7 +266,7 @@ export const validToken = t => typeof t === 'string' && t.length >= TOKEN_MIN &&
  */
 export function makeFeedbackApi(fetchImpl, timeouts = {}) {
     const doFetch = (...a) => (fetchImpl ?? globalThis.fetch)(...a);
-    const base = `${IDEAS_URL}/rest/v1/rpc`;
+    const base = `${SUPABASE_URL}/rest/v1/rpc`;
 
     /** 报错文字里万一带了口令 / 暗号原文（比如服务端把参数回显在 message 里），抹掉再交出去 */
     const scrub = (text, secret) => (secret && typeof text === 'string' ? text.split(secret).join('***') : text);
@@ -291,7 +291,7 @@ export function makeFeedbackApi(fetchImpl, timeouts = {}) {
         const work = (async () => {
             const res = await doFetch(`${base}/${fn}`, {
                 method: 'POST',
-                headers: { apikey: IDEAS_ANON_KEY, Authorization: `Bearer ${IDEAS_ANON_KEY}`, 'Content-Type': 'application/json' },
+                headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify(body), credentials: 'omit', referrerPolicy: 'no-referrer', signal: ctl.signal,
             });
             const text = await res.text();

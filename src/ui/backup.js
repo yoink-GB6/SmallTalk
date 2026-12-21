@@ -92,6 +92,9 @@ import { mergeKeysBackup } from '../mirror.js';   // 镜像里加密的接口和
 import { storageUsageSection } from './storage-usage.js';   // 循环依赖：只在函数体里调用
 import { THEME_KEY_PREFIX, themeKey, planThemeImport } from '../theme-pack.js';   // 导入的主题（纯函数）
 import { reloadImportedThemes } from './theme.js';   // 恢复进来新主题后重读列表（只在函数体里调用）
+import { PET_KEY_PREFIX, petKey, planPetImport } from '../pet-store-format.js';   // 导入的桌宠（纯函数，2026-12-21）
+import { PET_TALK_PREFIX, petTalkKey, mergePetTalk, isPetTalkId, normalizePetTalk } from '../pet-talk.js';   // 桌宠语录（纯函数，2026-12-21 第三步）
+import { PET_FOOD_KEY, mergePetFood } from '../pet-food.js';   // 桌宠「吃什么」的候选菜（纯函数，2026-12-21 第四步）
 
 let exporting = false;
 let importing = false;
@@ -100,7 +103,8 @@ let importing = false;
 // 手机的数据（'phone'、'phonechat:*'、'phoneimg:*'；目录 'phoneindex' 能重建、不带）也跟着整体备份走（buildBackup 拼成顶层的 phone 字段）
 // 镜像文件夹的每日整包（ui/mirror.js）用同一份白名单
 // 导入的主题（'theme:<id>'，2026-12-17）也在白名单里：buildBackup 把它们放进顶层的 themes，恢复时按 id 取并集（theme-pack.js planThemeImport）
-export const isBackupKey = k => k === 'global' || k.startsWith('card:') || k.startsWith('chat:') || k.startsWith('preset:') || k.startsWith(CARDVARS_PREFIX) || isPhoneBackupKey(k) || k.startsWith(THEME_KEY_PREFIX);
+// 导入的桌宠（'pet:<id>'，2026-12-21）同理：顶层 pets，恢复时按内容取并集（pet-store-format.js planPetImport）；酒馆导出（tavern-ui.js 自己的白名单）不带
+export const isBackupKey = k => k === 'global' || k.startsWith('card:') || k.startsWith('chat:') || k.startsWith('preset:') || k.startsWith(CARDVARS_PREFIX) || isPhoneBackupKey(k) || k.startsWith(THEME_KEY_PREFIX) || k.startsWith(PET_KEY_PREFIX) || k.startsWith(PET_TALK_PREFIX) || k === PET_FOOD_KEY;
 const isLegacyKey = k => k === 'state' || k.startsWith('state.v1.bak');
 const MIN_PW_WITH_KEYS = 8;
 
@@ -1141,6 +1145,30 @@ async function doImport(backup, { applySettings, fresh }) {
         plan.summary.themesAdded = tp.added;
         plan.summary.themesDup = tp.dup;
         plan.summary.skipped.push(...tp.skipped);
+        // 导入的桌宠（2026-12-21）：按内容取并集（一模一样的跳过；内容不同但 id 被占了就换个新 id），本机已有的不删不改。新的键同样和下面的新记录一起写、一起撤
+        // 已占的 id 按存储键算（同主题）：值坏了的 pet:<id> 也占着这个键，不能让备份里同 id 的照用它（会撞键、整次恢复中止）
+        const petKeys = keys.filter(k => k.startsWith(PET_KEY_PREFIX));
+        const petp = planPetImport(backup.pets, petKeys.map(k => snapshot[k]), petKeys.map(k => k.slice(PET_KEY_PREFIX.length)));
+        plan.summary.petsAdded = petp.added;
+        plan.summary.petsDup = petp.dup;
+        plan.summary.skipped.push(...petp.skipped);
+        // 桌宠语录（pettalk:<桌宠 id>，2026-12-21 第三步）：按桌宠 id 对照表（狐狸 = fox；导入的 = planPetImport 的 idMap：新加的是新 id、判重的是本机那只）
+        // 找到本机那只，在下面的事务里现读、取并集（pet-talk.js mergePetTalk：本机的句子在前、备份里新的接后面；本机没绑卡才用备份的绑定，卡 id 按恢复的对照表换）。
+        // 对不上任何一只的跳过。一个键只并一次（同一只的几条先合在一起）
+        const talkIn = new Map();
+        for (const raw of Array.isArray(backup.petTalk) ? backup.petTalk.slice(0, 1000) : []) {
+            const t = normalizePetTalk(raw);   // 形状不对的跳过；lines 清洗成数组（坏的 lines 当没有，不让同 id 的第二条展开时抛错）
+            if (!t || !isPetTalkId(t.id)) continue;
+            const local = t.id === 'fox' ? 'fox' : petp.idMap.get(t.id);
+            if (!local) continue;
+            const k = petTalkKey(local);
+            const prev = talkIn.get(k);
+            talkIn.set(k, prev ? { ...prev, lines: [...(Array.isArray(prev.lines) ? prev.lines : []), ...(Array.isArray(t.lines) ? t.lines : [])], card: prev.card ?? t.card } : { ...t, id: local });
+        }
+        const talkKeys = [...talkIn.keys()];
+        // 桌宠「吃什么」的候选菜（petfood，2026-12-21 第四步）：备份里有就在下面的事务里现读本机的、取并集（pet-food.js mergePetFood：本机的在前，不删本机的、不问）
+        const foodIn = Array.isArray(backup.petFood) ? backup.petFood.slice(0, 1000) : null;
+        const foodKeys = foodIn ? [PET_FOOD_KEY] : [];
 
         const sets = [
             ...plan.presets.map(p => ({ set: presetKey(p.id), value: p })),
@@ -1153,12 +1181,13 @@ async function doImport(backup, { applySettings, fresh }) {
             ...pp.sessions.map(s => ({ set: sessionKey(s.id), value: s })),
             ...pp.images.map(img => ({ set: imageKey(img.id), value: img })),
             ...tp.records.map(r => ({ set: themeKey(r.id), value: r })),
+            ...petp.records.map(r => ({ set: petKey(r.id), value: r })),
         ];
         // 新 id 都是刚生成的随机 uuid，理论上不会和已有的键撞；真撞了宁可不导入，也不覆盖
         const taken = new Set(keys);
         const clash = sets.find(s => taken.has(s.set));
         if (clash) throw new Error(`新记录的键已经存在（${clash.set}），为了不覆盖已有数据，没有导入`);
-        if (!sets.length && !plan.global && !plan.cardvarsMerges.length && !plan.highlightMerges.length && !phoneTouched) return { plan, switchTo: null };
+        if (!sets.length && !plan.global && !plan.cardvarsMerges.length && !plan.highlightMerges.length && !phoneTouched && !talkKeys.length && !foodKeys.length) return { plan, switchTo: null };
 
         // 写：一个事务。并进已有卡的目录、并进已有卡的 cardvars、要并进划线的本机已有存档、旧 global 都在同一个事务里现读。
         // 目录：并进了新存档的卡、并进了划线的存档所在的卡，每张卡一个键（两种都有的卡只读写一次）
@@ -1173,11 +1202,15 @@ async function doImport(backup, { applySettings, fresh }) {
         // 朋友圈（2026-11-29）'phonemoments' 也在这里：并进了帖子 / 评论时整条写新的（同样事务里核对没变、撤销时换回原样）
         // 日历（2026-11-30）'phonecal' 同样：并进了事项时整条写新的（事务里核对没变、撤销时换回原样）
         const phoneKeys = [PHONE_KEY, PHONE_INDEX_KEY, MOMENTS_KEY, CAL_KEY, ...favKeys, ...dropKeys];
-        const readKeys = [...mergeKeys, ...cvKeys, ...hlKeys, ...phoneKeys, 'global'];
+        const readKeys = [...mergeKeys, ...cvKeys, ...hlKeys, ...phoneKeys, ...talkKeys, ...foodKeys, 'global'];
         const phoneBase = mergeKeys.length + cvKeys.length + hlKeys.length;
+        const talkBase = phoneBase + phoneKeys.length;
+        const foodBase = talkBase + talkKeys.length;
+        let foodMerged = null, foodAdded = 0;   // 「吃什么」并好写进去的值（读回校验、撤销用）、并进来的道数
+        const talkMerged = new Map();   // 桌宠语录键 → 并好写进去的值（读回校验、撤销用）
         const cvMerged = new Map();   // cardvars 键 → 合并后的值（读回校验、撤销用）
         const hlMerged = new Map();   // 并进了划线的本机存档的键 → {cardId, chatId, rec（写进去的整条记录）, before（写之前读到的整条记录）}
-        let hlAdded = 0, hlFilled = 0;
+        let hlAdded = 0, hlFilled = 0, talkAdded = 0;   // talkAdded：并进来的桌宠语录句数（恢复摘要里说，src/backup.js summaryText 的 petTalkAdded）
         let before = [];
         const merged = new Map();   // 目录键 → 补好的目录
         const planned = JSON.stringify(storedGlobal);
@@ -1187,7 +1220,7 @@ async function doImport(backup, { applySettings, fresh }) {
             if (plan.global && JSON.stringify(values.at(-1) ?? null) !== planned) throw new Error('就在刚才，全局设置在别处被改了。为了不覆盖它，没有导入，请重新选择备份文件');
             before = values;
             // transact 可能重跑这个回调（同一份 values）：每次从头算
-            hlMerged.clear(); merged.clear(); cvMerged.clear(); hlAdded = 0; hlFilled = 0;
+            hlMerged.clear(); merged.clear(); cvMerged.clear(); talkMerged.clear(); hlAdded = 0; hlFilled = 0; talkAdded = 0; foodMerged = null; foodAdded = 0;
             const ops = [...sets];
             // 划线并进本机已有的存档：按事务里现读的记录重算（backup.js mergeChatHighlights，只改 highlights，updatedAt 等一律不动）；
             // 记录不在了 / 没有新东西可并就不写
@@ -1225,12 +1258,22 @@ async function doImport(backup, { applySettings, fresh }) {
                 for (const m of pp.favMerges) ops.push({ set: sessionKey(m.id), value: m.session });
                 for (const k of dropKeys) ops.push({ del: k });
             }
+            // 桌宠语录：本机现读的那条和备份里的取并集，没有新东西就不写
+            talkKeys.forEach((k, i) => {
+                const m = mergePetTalk(values[talkBase + i], talkIn.get(k), plan.maps.cards);
+                if (m.value) { ops.push({ set: k, value: m.value }); talkMerged.set(k, m.value); talkAdded += m.added; }
+            });
+            // 「吃什么」：本机现读的（没有 = 默认那一份）和备份里的取并集，没有新的就不写
+            if (foodKeys.length) {
+                const m = mergePetFood(values[foodBase], foodIn);
+                if (m.value) { ops.push({ set: PET_FOOD_KEY, value: m.value }); foodMerged = m.value; foodAdded = m.added; }
+            }
             if (plan.global) ops.push({ set: 'global', value: plan.global });
             return ops;
         });
         wroteGlobal = !!plan.global;
         // 提示里的数按实际写进去的算（计划之后、事务之前存档要是被改过，两者可能不同）
-        Object.assign(plan.summary, { highlightsMerged: hlAdded, highlightNotesFilled: hlFilled, highlightChats: hlMerged.size });
+        Object.assign(plan.summary, { highlightsMerged: hlAdded, highlightNotesFilled: hlFilled, highlightChats: hlMerged.size, petTalkAdded: talkAdded, petFoodAdded: foodAdded });
 
         // 读回：新记录逐字比较；补过的目录只看新存档是不是都在（这期间后台的记忆摘要可能改了别的条目，正常）；并进了划线的存档逐字比较
         try {
@@ -1245,6 +1288,8 @@ async function doImport(backup, { applySettings, fresh }) {
             }
             for (const [k, x] of hlMerged) if (JSON.stringify(await store.get(k)) !== JSON.stringify(x.rec)) throw new Error(`读回校验不一致：${k}`);
             for (const [k, v] of cvMerged) if (JSON.stringify(await store.get(k)) !== JSON.stringify(v)) throw new Error(`读回校验不一致：${k}`);
+            for (const [k, v] of talkMerged) if (JSON.stringify(await store.get(k)) !== JSON.stringify(v)) throw new Error(`读回校验不一致：${k}`);
+            if (foodMerged && JSON.stringify(await store.get(PET_FOOD_KEY)) !== JSON.stringify(foodMerged)) throw new Error(`读回校验不一致：${PET_FOOD_KEY}`);
             if (plan.global && JSON.stringify(await store.get('global')) !== JSON.stringify(plan.global)) throw new Error('读回校验不一致：global');
             if (pp.record && JSON.stringify(await store.get(PHONE_KEY)) !== JSON.stringify(pp.record)) throw new Error('读回校验不一致：phone');
             if (pp.index && JSON.stringify(await store.get(PHONE_INDEX_KEY)) !== JSON.stringify(pp.index)) throw new Error('读回校验不一致：phoneindex');
@@ -1263,6 +1308,9 @@ async function doImport(backup, { applySettings, fresh }) {
             });
             // 被改写的本机存档（只动过 highlights）：整条换回写之前事务里读到的那份（写的前提就是它存在，所以不会是 undefined）
             for (const [k, x] of hlMerged) undo.push({ set: k, value: x.before });
+            // 桌宠语录：换回写之前读到的（本来没有的删掉）
+            talkKeys.forEach((k, i) => { if (!talkMerged.has(k)) return; const old = before[talkBase + i]; undo.push(old === undefined ? { del: k } : { set: k, value: old }); });
+            if (foodMerged) { const old = before[foodBase]; undo.push(old === undefined ? { del: PET_FOOD_KEY } : { set: PET_FOOD_KEY, value: old }); }
             if (wroteGlobal) undo.push(before.at(-1) === undefined ? { del: 'global' } : { set: 'global', value: before.at(-1) });
             // 手机：改过的 'phone' / 'phoneindex' / 并了收藏的会话 / 删掉的旧壁纸图，全部换回写之前读到的（写之前没有的就删）
             if (phoneTouched) {
@@ -1309,6 +1357,9 @@ async function doImport(backup, { applySettings, fresh }) {
         // 手机的内存缓存（phone-store.js）作废、从存储重读
         if (phoneTouched) await reloadPhoneFromStore();
         if (tp.records.length) await reloadImportedThemes();   // 样式页的主题列表跟上
+        if (petp.records.length || talkMerged.size || foodMerged) import('./phone/pet/pet-settings.js').then(m => m.refreshPetSettings()).catch(() => {});   // 样式页的桌宠格子跟上（开着才重画）
+        // 并进了语录：页面上的桌宠（选着的正好是那只时）重读它会说的话（2026-12-21 第四步）
+        if (talkMerged.size) import('./phone/pet/pet-prefs.js').then(m => { for (const k of talkMerged.keys()) m.notifyPetTalkChange(k.slice(PET_TALK_PREFIX.length)); }).catch(() => {});
         const target = plan.target;
         return { plan, switchTo: !hadCards && target ? target : null };
     } catch (e) {

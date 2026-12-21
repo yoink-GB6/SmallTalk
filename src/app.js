@@ -168,6 +168,7 @@ scrollChatToEnd();
 openPhoneAtBoot();    // 打开页面先是手机锁屏（2026-11-29 用户定的；浏览器测试用一个 cookie 关掉它，见 phone.js）
 initPwaUi();          // 网页版：注册离线缓存、盯着有没有新版本（不 await，不挡启动；本地版什么都不做）
 refreshEndpoints();   // 读接口列表 → 「预设」页顶部 / 记忆页的模型选择器、手机图标上的红点和健康灯
+import('./ui/phone/pet/pet-prefs.js').then(m => m.initPet());   // 网页桌宠（types.js「补记：桌宠」）：开关关着（默认）时什么都不做；开着才取素材、请出来
 import('./ui/models-autorefresh.js').then(m => m.initModelsAutoRefresh());   // 每次启动在接口列表读回来之后、空闲时把各接口的模型列表后台刷新一遍（失败静默；types.js「补记：启动时自动刷新模型列表」）
 import('./ui/phone/phone-auto.js').then(m => m.initPhoneAuto());   // 手机的主动消息 / 约定：就绪后检查一次、回到页面时再查（规则见 types.js「主动消息、约定」）
 import('./ui/backup-remind.js').then(m => m.initBackupRemind());   // 提醒备份：就绪后判断一次，该提醒就在手机锁屏 / 桌面上放一条小横幅（规则见 types.js「一键备份、提醒备份」）

@@ -46,7 +46,7 @@ const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
  * 存储键 → 它在镜像里的种类；不进镜像 = null。和整体备份的白名单一致（ui/backup.js isBackupKey + 音乐 / 书 + 两种接口列表），
- * 不进的：meta、writer、index:*、phoneindex、musicstate、ideasCache、state / state.v1.bak*（data-inventory.js 里 backup: 'no' 的）。
+ * 不进的：meta、writer、index:*、phoneindex、musicstate、ideasCache（已删除的 Ideas 留下的）、state / state.v1.bak*（data-inventory.js 里 backup: 'no' 的）。
  * 'endpoints'（网页版接口，含 key）和 'imgsearch'（图片搜索接口，含 key）不按存储里的值写：ui/mirror.js 换成去掉 key 的导出列表。
  * @param {string} key
  */
@@ -60,7 +60,8 @@ export function mirrorKind(key) {
     if (key === 'imgsearch') return 'imgsearch';
     if (key === 'musicindex') return 'musicindex';
     if (key === 'bookindex') return 'bookindex';
-    for (const p of ['card', 'cardvars', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'theme']) {
+    if (key === 'petfood') return 'petfood';   // 桌宠「吃什么」的候选菜（2026-12-21 第四步）
+    for (const p of ['card', 'cardvars', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'theme', 'pet', 'pettalk']) {
         if (key.startsWith(p + ':') && key.length > p.length + 1) return p;
     }
     return null;
@@ -79,7 +80,6 @@ export const MIRROR_PLACES = Object.freeze({
     persona: '人设/人设.json',
     personas: '人设/人设.json',
     notes: '其它/便签.json',
-    ideasMine: '其它/Ideas 私人条目.json',
     globalVariables: '其它/全局设置和变量.json',
     wi: '其它/全局设置和变量.json',
     memory: '其它/全局设置和变量.json（去掉 modelRef 等当前选择）',
@@ -109,6 +109,9 @@ export const MIRROR_PLACES = Object.freeze({
     musicart: '音乐/封面/<歌 id>.<扩展名>',
     musiclrc: '音乐/歌词/<歌 id>.lrc',
     theme: '主题/<主题名>.json（整条记录：样式 + 内嵌的图）',
+    pet: '桌宠/<桌宠名>.json（整条记录：格子画或图片包（图是 data URL，在记录里）；自带的狐狸不写）',
+    pettalk: '桌宠/语录/<桌宠 id>.json（语录和绑定的卡，含自带狐狸的 fox）',
+    petfood: '桌宠/吃什么.json（「吃什么」的候选菜；没改过 = 没有这个文件）',
 });
 
 // ───────────────────────────── 文件名 ─────────────────────────────
@@ -283,7 +286,9 @@ export function itemsForKey(key, value, ctx) {
             const g = globalForBackup(value);
             if (!g) return [];
             const out = [];
-            const { books, personas, persona, globalRegex, notes, ideasMine, ...rest } = g;
+            // ideasMine（已删除的 Ideas 的私人条目，2026-12-22）：globalForBackup 已按 SELECTION_KEYS 去掉，不再写「其它/Ideas 私人条目.json」；
+            // 以前写过的那个文件按通常的规矩在下次写 global 时挪进「已删除」
+            const { books, personas, persona, globalRegex, notes, ...rest } = g;
             if (Array.isArray(books)) {
                 const seen = new Map();
                 books.forEach((b, i) => {
@@ -296,7 +301,6 @@ export function itemsForKey(key, value, ctx) {
             if (persona !== undefined || personas !== undefined) out.push(jsonItem('global#personas', key, '人设/人设.json', { ...(persona !== undefined ? { persona } : {}), ...(personas !== undefined ? { personas } : {}) }, { part: 'personas' }));
             if (globalRegex !== undefined) out.push(jsonItem('global#regex', key, '全局正则/全局正则.json', globalRegex, { part: 'regex' }));
             if (notes !== undefined) out.push(jsonItem('global#notes', key, '其它/便签.json', notes, { part: 'notes' }));
-            if (ideasMine !== undefined) out.push(jsonItem('global#ideasMine', key, '其它/Ideas 私人条目.json', ideasMine, { part: 'ideasMine' }));
             out.push(jsonItem('global#rest', key, '其它/全局设置和变量.json', rest, { part: 'rest' }));
             return out;
         }
@@ -357,6 +361,15 @@ export function itemsForKey(key, value, ctx) {
         case 'theme':
             // 导入的主题（2026-12-17）：整条记录一个文件（图是 data URL，在记录里）；恢复时 assembleEntries 原样放回键，再按 id 取并集
             return isObj(value) && `theme:${value.id}` === key ? [jsonItem(key, key, `主题/${safeStem(value.name, '未命名主题')}.json`, value)] : [];
+        case 'pet':
+            // 导入的桌宠（2026-12-21）：整条记录一个文件；恢复时 assembleEntries 原样放回键，再按内容取并集（pet-store-format.js planPetImport）
+            return isObj(value) && `pet:${value.id}` === key ? [jsonItem(key, key, `桌宠/${safeStem(value.name, '未命名桌宠')}.json`, value)] : [];
+        case 'pettalk':
+            // 桌宠语录（2026-12-21 第三步，pet-talk.js）：一只一个文件；恢复时原样放回键，buildBackup 收进 petTalk，再按桌宠 id 对照表并进本机的
+            return isObj(value) && `pettalk:${value.id}` === key ? [jsonItem(key, key, `桌宠/语录/${safeId(value.id)}.json`, value)] : [];
+        case 'petfood':
+            // 「吃什么」的候选菜（2026-12-21 第四步，pet-food.js）：一个文件；恢复时原样放回键，buildBackup 收进 petFood，再和本机的取并集
+            return isObj(value) ? [jsonItem(key, key, '桌宠/吃什么.json', value)] : [];
         default:
             return [];
     }
@@ -542,7 +555,7 @@ export function assembleEntries(jsons, bins) {
     const entries = {}, skipped = [];
     let endpoints = [], imgSearch = [];
     const media = { musicindex: undefined, bookindex: undefined, books: new Map() };
-    const globalParts = { rest: null, books: [], personas: null, regex: undefined, notes: undefined, ideasMine: undefined };
+    const globalParts = { rest: null, books: [], personas: null, regex: undefined, notes: undefined };
     let phoneRest = null;
     const phonePresets = [];
     let anyGlobal = false;
@@ -566,7 +579,7 @@ export function assembleEntries(jsons, bins) {
                 else if (env.part === 'personas') globalParts.personas = isObj(data) ? data : null;
                 else if (env.part === 'regex') globalParts.regex = data;
                 else if (env.part === 'notes') globalParts.notes = data;
-                else if (env.part === 'ideasMine') globalParts.ideasMine = data;
+                // 旧镜像里的 part 'ideasMine'（「其它/Ideas 私人条目.json」，已删除的 Ideas 应用）：安静地不要
                 else if (env.part === 'rest') globalParts.rest = isObj(data) ? data : null;
                 break;
             case 'phone':
@@ -592,7 +605,6 @@ export function assembleEntries(jsons, bins) {
         g = { ...g, ...('persona' in pp ? { persona: pp.persona } : {}), ...('personas' in pp ? { personas: pp.personas } : {}) };
         if (globalParts.regex !== undefined) g.globalRegex = globalParts.regex;
         if (globalParts.notes !== undefined) g.notes = globalParts.notes;
-        if (globalParts.ideasMine !== undefined) g.ideasMine = globalParts.ideasMine;
         entries.global = g;
     }
     if (phoneRest || phonePresets.length) {

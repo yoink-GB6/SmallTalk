@@ -1526,7 +1526,7 @@ export {};
 //   角色卡/<卡名>.json（卡记录，不含头像）  角色卡/头像/<卡 id>.<扩展名>  角色卡/<卡名>（变量）.json（cardvars）
 //   聊天记录/<卡名>/<存档名>.json（存档记录原样：消息、记忆摘要、划线、作者注释、memoryRaw、personaId……）
 //   预设/<名字>.json   世界书/<书名>.json   人设/人设.json   全局正则/全局正则.json
-//   其它/便签.json  其它/Ideas 私人条目.json  其它/全局设置和变量.json（global 去掉当前选择后剩下的：记忆设置、上下文上限、世界书扫描、全局变量……）
+//   其它/便签.json  其它/全局设置和变量.json（global 去掉当前选择后剩下的：记忆设置、上下文上限、世界书扫描、全局变量……）
 //   其它/接口列表（不含 key）.json  其它/图片搜索接口（不含 key）.json
 //   手机/手机设置.json（'phone' 记录去掉 presets / modelRef / lastPresetId / auto / autoUsage）  手机/聊天预设/<名字>.json  手机/会话/<会话名>.json（去掉 handledUntil）
 //   手机/朋友圈.json（只有 posts）  手机/日历.json  图片/<图 id>[_<宽>x<高>].<扩展名>（phoneimg，data URL 解成原图）
@@ -1536,6 +1536,7 @@ export {};
 //   全量对账（启动 / 「现在对账一遍」）会 verify：每个目录列一次文件名，清单里有、磁盘上没有的（如在相册里被删）按存储里的数据重写。
 //   JSON 文件都是一个信封 {format: 'smalltalk-mirror-item', v: 1, key: 存储键, part?, order?, data}：恢复时不靠清单、靠扫目录（已删除 / 整体备份除外）认信封和二进制文件的名字。
 //   不进镜像（和整体备份一致）：meta、writer、index:*、phoneindex、musicstate、ideasCache、旧版本的 state / state.v1.bak*、localStorage 偏好、本机状态。
+//   （2026-12-22 删掉 Ideas 后，global.ideasMine 也不进了：以前写的「其它/Ideas 私人条目.json」下次写 global 时按通常规矩挪进「已删除」；旧镜像拼回时丢掉它）
 // 清单 .smalltalk-mirror.json = {format: 'smalltalk-mirror', v: 1, device, name, items: {条目 id: {key, path, want, fp, at, card?}}, at}：
 //   条目 id = 存储键（一个键拆成几个文件时加 #部分）；want = 按现在的名字算出的理想路径（变了 = 改名：写新路径、旧路径的文件挪进「已删除」，不留两份）；
 //   fp = 内容指纹（文字：长度 + FNV-1a；图：长度 + 抽样摘要；音频 Blob：大小 + 类型）。只动清单里登记过的文件，用户文件夹里别的东西一概不碰。
@@ -1897,7 +1898,7 @@ export {};
  * phone.js：initPhone()（app.js 启动时调一次；建好 #phone 挂在 body 末尾，接上顶栏 #phone-toggle）、
  *           openPhone() / closePhone() / togglePhone()（顶栏手机图标）、isPhoneOpen()（底部的 home 条已经没有了，2026-12-03：回桌面靠应用标题栏的返回、后退键、顶栏手机图标；「回到锁屏」没有入口，homebarTap 已删）、phoneView()（'lock' | 'home' | 应用 id）。
  *           #phone 一直在 DOM 里，收起只是 data-open="0"；里面的 .ph-persist 是给以后的音乐播放器留的常驻层。
- * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单，顺序即桌面的默认排列：Settings、Reading、Music、Clippings、Meetup、Chat（2026-12-02）、Ideas（2026-12-05 加的第 7 个）；用户可以拖动改，见下）、buildAppView(app, goHome)（一个应用的画面）。
+ * apps.js：APPS = [{id, name, icon, kind: 'view' | 'exit'}]（桌面上的应用清单，顺序即桌面的默认排列：Settings、Reading、Music、Clippings、Meetup、Chat（2026-12-02）、Feedback（2026-12-09）；2026-12-05 加过的 Ideas 已在 2026-12-22 删除；用户可以拖动改，见下）、buildAppView(app, goHome)（一个应用的画面）。
  * statusbar.js：createStatusBar({lockTime, lockDate})（时间 / 信号 / 电量，都只读浏览器当下的状态）。
  * icons.js：icon(name) → <span class="ph-ico">（内联 SVG 线条图标）。
  *
@@ -3308,7 +3309,16 @@ export {};
 //   读（恢复，planSelectionFill）：接口合并完之后另开一个事务，只给本机【还没选】（或选的接口已不存在）的那几处按地址补；本机已选好的一律不动；手机一处：备份里手机确实有记录、且本机没有 modelRef 才补
 //   （手机没有 modelRef = 跟着 RP，RP 也没选才有意义——否则本地版会把手机从订阅悄悄改到付费接口）。旧备份没有这个字段，旧版本页面读到会忽略；坏数据在 cleanBackupSelection 里丢掉，不让恢复失败。
 //
-// ■ N. Ideas（桌面第 7 个应用；src/ideas-config.js、ideas-api.js、ideas.js 纯逻辑、ideas-mine.js、src/ui/phone/ideas/）
+// ■ N. Ideas ——【已删除（2026-12-22）】
+//   用户定的：Juttu 不再有「用户之间能看到彼此内容」的功能，Ideas（公开的想法墙）连代码、样式、图标、测试整个删掉；Feedback 保留（Supabase 地址和 anon key 挪到 src/supabase-config.js）。
+//   下面是删之前的契约，留着给「读旧数据 / 旧备份」时查：当时本机存了三样——global.ideasMine（私人条目）、存储键 ideasCache（公开条目缓存）、
+//   localStorage smalltalk.ideasLiked / smalltalk.ideasAuthor。现在的处理：
+//     · global.ideasMine：留在 OPTIONAL_GLOBAL_KEYS，并加进 backup.js SELECTION_KEYS（和 notesHideDone 退役时同一个做法）——本机存着的原样留着（读档当作不认识的字段带着、没人读写），
+//       新备份 / 镜像不带，恢复旧备份时安静地忽略（已有数据保持本机的，空浏览器不写，摘要里不提），旧镜像里的「其它/Ideas 私人条目.json」拼回时丢掉；
+//     · ideasCache：留在存储里不清、没人读写；不进备份 / 镜像；提醒备份的数据指纹仍排除它；
+//     · 两个 localStorage 键：留着没人读，也不再登记；「清空所有数据」整库清空时前两样跟着没（localStorage 偏好本来就不清）。
+//   桌面布局 smalltalk.deskLayout 里存着的 'ideas' 那一格：phone-desk.js normalizeLayout 只认清单里的应用，读入时丢掉，别的图标位置不变（那一格空着）；没拖过的人默认 7 个连续排。
+//   （以下为删除前的原文）桌面第 7 个应用；src/ideas-config.js、ideas-api.js、ideas.js 纯逻辑、ideas-mine.js、src/ui/phone/ideas/
 //   - 数据在 Supabase 的公开表 ideas_items(id, content 1–20000 字, author, tags text[], likes, created_at, updated_at)（和用户另一个站 Moon 同一个项目），页面用 fetch 直连 PostgREST，不引入任何库。地址和公开的 anon key 写在 ideas-config.js
 //     （那种 key 本来就是公开的，【不是模型 key】）。匿名可以读 / 新建 / 删除，update 只能改 content / author / tags，点赞只能走函数 ideas_like(item_id, delta)。请求都带 credentials 'omit'、referrerPolicy 'no-referrer'，
 //     体里只有用户在 Ideas 里亲手填的内容，SmallTalk 的 key、聊天、人设一概不碰。请求统一超时：写 15 秒、读每页 20 秒（makeIdeasApi(fetch, timeouts)）；所有函数返回 {ok, …}、不抛、不自动重试。作者留空存成 'unknown'。
@@ -3360,8 +3370,8 @@ export {};
 //   备份判重 chatPresetSig：数值项 + 条目（顺序、name、content、enabled、占位种类；只有三个固定 id 计入，别的条目 id 不比）。
 
 // ═════════════════════════════ Feedback（意见箱，2026-12-09，src/feedback.js、src/ui/phone/feedback/） ═════════════════════════════
-// 桌面第 8 个应用。访客（任何打开网页的人）和站长之间一对一的匿名对话 + 站长发给所有人的公告 / 投票。不发任何模型请求，和手机的自动请求 / 忙碌 / 写入锁无关。
-// 服务端：和 Ideas 同一个 Supabase 项目（src/ideas-config.js 的地址和公开 anon key），表对匿名全关（RLS 无策略 + revoke），
+// 桌面上的应用（Ideas 2026-12-22 删掉后是第 7 个）。访客（任何打开网页的人）和站长之间一对一的匿名对话 + 站长发给所有人的公告 / 投票。不发任何模型请求，和手机的自动请求 / 忙碌 / 写入锁无关。
+// 服务端：一个 Supabase 项目（src/supabase-config.js 的地址和公开 anon key；以前和已删除的 Ideas 共用，那时在 src/ideas-config.js），表对匿名全关（RLS 无策略 + revoke），
 //   只能调 security definer 函数（POST /rest/v1/rpc/<名字>，体是下面的参数）；建表 / 函数的 SQL 在 docs/feedback/setup.sql（不进仓库，用户自己跑）。
 // 身份：访客 = 暗号 p_token（localStorage smalltalk.feedbackToken，32 位十六进制；服务端只存 sha256(暗号) 的十六进制当会话 id「thread」）；
 //   管理员 = 口令 p_pass（localStorage smalltalk.feedbackAdmin；服务端存 sha256，10 分钟错 10 次锁 10 分钟）。两样只出现在请求体里。
@@ -3856,7 +3866,7 @@ export {};
 //     主题规则绝大多数带 :root[data-theme] 前缀、优先级本来就比共用规则高；原来夹在 style.css 中间时"同优先级、靠排在前面输给后面共用规则"的那几条，
 //     搬过来以后会反过来赢——逐条找出来，在主题文件里用 :where(:not(…)) 让开（不加优先级），和搬之前一个像素不差：
 //       Princesse button:disabled / button:focus-visible 让给 phone.css 的长按菜单项（.ph-chat-menu button.ph-chat-menu-item:disabled / :focus-visible）；
-//       Princesse :where(.card…) 的左边框色让给 .card.cmp-same / .cmp-diff；Princesse / señorita / bubble gum 的 .ph-app-title 字号让给 Ideas 的标题；
+//       Princesse :where(.card…) 的左边框色让给 .card.cmp-same / .cmp-diff；Princesse / señorita / bubble gum 的 .ph-app-title 字号让给 Ideas 的标题（2026-12-22 Ideas 删掉后这三处改回直接写）；
 //       señorita 输入框聚焦的边框色让给 .model-picker.bad input[type="text"]。
 //     以后新加主题规则要记得：主题文件排在最后，同优先级的共用规则会输给它。
 //     共用样式表里原来唯一点名主题的"反向"规则（phone.css 成组气泡的小圆角 :root:not([data-theme=…Princesse…])）改成 :root:root（优先级不变）：
@@ -4269,3 +4279,447 @@ export {};
 //   不改选择：只把新的接口对象换进 ui.endpoints（model-picker.js setEndpoints，选择器跟着重画），state.chatModel / 记忆 / 手机各自选的模型一概不动，不在新名单里也不清、不提示。
 //   不重画「接口」页：那页每次进入都重读（app.js onSettingsPage），所以正在填的表单不会被冲掉；正开着的那一页要下次进入才见到新名单。
 //   测试开关：cookie smalltalk_test_no_models_refresh=1（browser-tests/harness.mjs setNoBootPhone 默认放；modelsRefresh(h, true) 去掉后刷新）。
+
+// ── 补记：桌宠（2026-12-21，第一版）──
+//   手机里待着一只自带的像素狐狸，碰一碰有反应。全部本地动画：不发任何请求、不新增任何 IndexedDB 数据、不进备份 / 镜像；只有三个 localStorage 设备偏好（data-inventory.js 登记）：
+//     smalltalk.pet = '1'（开关，默认关、只在开时写）、smalltalk.petRp = '1'（「在 RP 页也显示」，默认不勾）、smalltalk.petPos = JSON {x, y}（0–1 比例，相对活动范围；拖过才写）。
+//   代码：src/pet-pack.js（素材包校验 / 取帧，纯数据）、src/ui/phone/pet/pet-prefs.js（偏好 + 按需加载引擎，叶子模块）、pet.js（引擎）、pet-acts.js（动作表：帧、时长、气泡）、
+//     pet-settings.js（Settings「样式」页最下面「桌宠」一栏，data-fk pet-toggle / pet-rp）。app.js 末尾 import(pet-prefs).initPet()：关着什么都不做（不取素材、不建元素）。
+//   素材包（自带的是 pets/fox.json，进打包白名单 / 离线缓存）：
+//     { format:'smalltalk-pet', version:1, id, name, kind:'grid', size:[宽, 高], palette:{ 单个字符: '#rgb' | '#rrggbb' | '#rrggbbaa' | null }, frames:{ 帧名: [h 个字符串，每个 w 个字符] } }
+//     '.' 永远透明；palette 里 null 的字符也透明。尺寸 1–128、帧 ≤ 64、帧名 [A-Za-z0-9_-]；行宽不齐 / 用了 palette 里没有的字符 / 没有 idle → 整个拒收。
+//     引擎不写死尺寸、颜色、帧数：按格子数取整数倍放大到约 64px（窄屏）/ 96px（宽屏）。
+//     约定帧名：idle、blink、breath、tail1、tail2、ear、happy、startled、angry、sleep1、sleep2、held。缺哪帧就画 idle；可选的小动作（眨眼、摆尾、抖耳）缺帧就不做。只有 idle 也能跑。
+//     以后的 kind:'images'（每帧一张图，兼容酒馆立绘包）留了位置：这一版 parsePetPack 明确拒收（「这一版还不支持图片素材包」）。导入 / 导出 / 分享素材包都没做。
+//   显示：元素 div.pet[data-fk="pet"]（挂 <body>，fixed，z-index 21：高于手机 19、低于页内弹框 25），里面一个 canvas + 小气泡；
+//     data-pet-state = idle | sleep | startled | angry | happy | held（测试靠它）；data-pet-frame = 正画着的帧名；data-pet-bubble = 正冒着的气泡（! ? heart note wait zzz anger）。
+//     手机开着（#phone[data-open="1"]）且不在锁屏、没有保险箱锁（data-view ≠ lock、没有 data-vault-lock）→ 在手机壳矩形里；手机收起 → 勾了 petRp 才在、范围是视口；别的情况 hidden。
+//   动作（时长都在 pet-acts.js PET_MS）：自己待着 idle↔breath 呼吸、3–6 秒眨眼、偶尔摆尾 / 抖耳；2 分钟（本地 23–6 点 30 秒）没人碰就睡（sleep1↔sleep2 + zzz）。
+//     点一下 startled（睡着时冒 ?）；2 秒内 ≥ 4 下 angry；鼠标不按键在身上来回移动 / 按住不动 0.4 秒 = happy；按下移动 > 6px = held 跟手拖，松手弹一下、记位置（haptics.js 'lift'）。
+//     对页面上的事（只读）：Chat 未读数变多（phone-store.js onPhoneChange / unreadTotal，起点等 ensurePhoneLoaded 之后）→ startled 再 happy + !；Music 在放（player.js isPlaying）→ 待着时轻晃、偶尔 ♪；
+//     聊天室标题栏挂着 data-fk="chat-typing"（chat-room.js typingNow 没导出，MutationObserver 只盯 Chat 的标题节点）→ 冒 …。
+//   省电：没有常驻 rAF，只有一个"下一步"定时器、帧变了才重画；不显示 / 页面隐藏时停表；prefers-reduced-motion 下不做自发动画，只响应触碰。
+//   测试开关：cookie smalltalk_test_pet_fast=1 → 没人碰 3 秒就睡（浏览器测试 pet-ui 自己放；harness 不默认放）。
+
+// ── 补记：桌宠素材包的存储（2026-12-21，第二步；和上一节冲突的以这里为准）──
+//   多只桌宠：自带的只有狐狸（pets/fox.json，id 'fox'，不进存储、删不掉、能导出）；用户导入的一只一条 IndexedDB 记录。
+//   当前选择 localStorage smalltalk.pet 改义（不再是开关）：没有这个键 = 不用桌宠（样式页「无」）；'fox' = 自带的；'u-…' = 导入的那只。
+//     旧值 '1'（第一版的开关开着）读作 'fox'（不回写）；认不出的值当「无」。当前选择：不进备份、恢复不动、镜像不写。
+//   pet-prefs.js 对外（引擎 pet.js 和样式页用；签名固定）：
+//     currentPetId() → '' | 'fox' | 'u-…'；petOn() = currentPetId() !== ''；
+//     async currentPetPack() → parsePetPack 解析好的 PetPack | null：「无」= null；选的那只已经不在了（store 里没有 / 记录坏了）= 清掉偏好（= 无）并返回 null；
+//       只是暂时取不到（pets/fox.json 网络不通、读存储抛错）= 返回 null、不动偏好。
+//     async choosePet(id)（'' = 无）：写偏好，再 restartPet()；restartPet()：引擎已加载就 stopPet，选了就 startPet（按新的那只重来）。
+//     builtinPetRaw()：自带素材包原文（fetch 一次缓存，失败下次再取）。setPetOn(on) 留作旧入口（开 = 没选过就选狐狸）。
+//     pet.js loadPack() 改成调 currentPetPack()（以前 fetch pets/fox.json）。
+//   存储（data-inventory.js STORE_KEYS.pet）：键 pet:<id>，id 一律 /^u-[a-z0-9_-]{1,30}$/（自带的 id 不许以 u- 开头）。
+//     PetRecord = { v: 1, id, name, kind: 'grid', size: [宽, 高], palette: { 单个字符: '#rgb'|'#rrggbb'|'#rrggbbaa'|null }, frames: { 帧名: string[] }, importedAt: ISO 串 }
+//     frames 只有 PET_FRAME_NAMES 里的名字（按那个顺序）。读档一律过 normalizePetRecord：形状不对 = 当没有（列表不出、选着它的回到「无」），页面照常打开。
+//   文件「<名字>.juttu-pet.json」= { format: 'smalltalk-pet', version: 1, exportedAt, id（导入的去掉 u-；狐狸是 fox）, name, kind: 'grid', size, palette, frames }。
+//     【第五步】导出只有一次一只（样式页格子菜单）；"多只打成 zip"的导出随选择模式去掉了。导入仍收几只打成的 zip（老文件、手打的包）。
+//   导入校验（纯函数 src/pet-store-format.js cleanPetData / parsePetFile，test/pet-store-format.test.mjs）：
+//     只收 kind 'grid'（'images' 拒收并说明）；文件 ≤ 100 万字、名字 ≤ 40 字（超了拒收不截断）、调色板 ≤ 64 个字符、原始帧 ≤ 64、宽高 1–128；
+//     颜色只许 #hex（别的 CSS 进不来；画图只走 canvas putImageData）；认不出的帧名丢掉（提示里说丢了几个）；没有 idle / 行宽不齐 / 用了调色板外的字符 → 拒收；
+//     只取认识的字段重拼一份，别的字段一律不存。zip：≤ 64 个条目、解开 ≤ 32 MB，只取 .juttu-pet.json。
+//   导入流程（ui/phone/pet/pet-pack-ui.js importPetFile）：过写闸 → 校验 → 和已有的某只（含自带狐狸）内容一模一样（petFingerprint：名字 + 尺寸 + 调色板 + 各帧）= 不导、提示「已经有了」→
+//     id = u- + 文件 id（小写清洗，theme-pack.js cleanIdPart）；id 撞了且名字相同 → 问「取消 / 覆盖 / 另存一只」（默认焦点、主按钮是「另存一只」），名字不同 → 直接另存（-2、-3）。
+//     不自动换过去；覆盖的正是当前那只 → restartPet。
+//   删除：格子菜单「删除」确认一次、真删（第五步起一次一只）；删的是当前那只 → choosePet('')（= 无）。自带狐狸不能删（它的菜单没有「删除」）。
+//   整体备份：顶层 pets: PetRecord[]（按 importedAt 排；没有就没有这个字段）。恢复（planPetImport）：取并集、只比内容——和本机某只一模一样的跳过，
+//     内容不同但 id 被本机占了 → 换新 id 加进来；本机的不删不改；空浏览器同样；坏的跳过并计入跳过。和别的新记录同一个事务写。摘要字段 petsAdded / petsDup。
+//     镜像：桌宠/<名字>.json（整条记录，mirror.js kind 'pet'）。酒馆导出不带（tavern-ui.js 自己的白名单）。Feedback / Ideas 不碰。
+//   样式页（pet-settings.js，样式页最下面；第五步改）：分隔行「导入桌宠」pet-import（+ 文件框 pet-file）；没有「选择」和选择模式了
+//     → 网格：「无」pet-pick:none、狐狸 pet-pick:fox、导入的 pet-pick:<id>（格子 section.pet-cell[data-pet-id][data-on="1" = 当前]）。
+//       每只（「无」除外）预览框内侧右上角「⋯」按钮 pet-menu-btn:<id>（.btn，和 pet-pick 是兄弟，点它不选中）→ 菜单（chat-ui.js popupMenu，data-fk pet-tile-menu）：
+//       「编辑」pet-edit = 页内弹框 pet-edit-dialog「编辑桌宠：<名字>」（openDialog，Esc / 后退键 / 点外面 /「完成」pet-edit-done 关），
+//         里面是这一只的帧 pet-frames（导入的图片包才有：素材朝向、各动作几帧、删动作、添加图片）和语录 pet-talk（data-fk 同原来铺在格子下面时）；
+//       「导出」pet-export-one（这一只）；「删除」pet-del-one（确认一次；狐狸没有这一项）。
+//     【第六步改】「在 RP 页也显示」pet-rp（span.pet-rp-row）在分隔行上、紧跟「导入桌宠」的右边（选「无」时灰着；窄屏 ≤ 900px 不显示）；
+//       「吃什么」pet-food 挪进「编辑」弹框（语录下面），样式页这一栏只剩一行按钮 + 格子。
+//     预览不存：idle 帧现画到 canvas（位图 = 格子数，pixelated）。class 全是 pet- 自己一套（不借 .st-theme-*，主题测试按它们全页数格子）。
+// ── 补记：桌宠的活动范围和"沿"（2026-12-21，第二步引擎；和「补记：桌宠」第一节冲突的以这里为准）──
+//   活动范围（pet.js computeWhere，where = null | 'phone' | 'win'）：
+//     普通锁屏 / 保险箱锁屏上一律不出现（手机开着但 data-view = lock 或有 data-vault-lock → null，勾了 RP 也一样）。
+//     窄屏（≤ 900px）：手机开着且过了锁屏 → 'phone'（范围 = 手机壳矩形）；手机收起 → null，**勾没勾 petRp 都不显示**。
+//     宽屏没勾 petRp：同上（手机收起就不在）。宽屏勾了 petRp：'win'（范围 = 整个窗口），手机开着时也能拖到壳外、收起手机留在原地。
+//   位置 smalltalk.petPos = JSON { x, y, w?: { x, y } }：x / y 是 'phone' 范围里的比例（第一版的形状，老数据原样能读）；w 是 'win' 范围里的比例。
+//     两种范围各记各的；换到一种还没记过的范围时，按眼下在屏幕上的位置换算（看着不动）。拖过 / 落到沿上 / 掉到底才写。窗口缩放、宽窄屏切换、勾选变化时按比例夹回范围。
+//   沿（种类表 src/ui/phone/pet/pet-ledges.js LEDGES，选择器都集中在那里、注明来源文件；以后加一种只加一行）：
+//     tile    桌面应用图标的上沿（.ph-home .ph-grid > .ph-tile[data-app] 里的 .ph-tile-plate；被 desk.js 拎起来 = .ph-desk-lifted → 当作没了）
+//     panel   桌面小面板的上沿（bubble gum 的 .ph-desk-panel、桌面上的正在播放小条 [data-fk="mu-bar-home"]）
+//     compose 聊天室发送栏 .ph-chat-compose 的上沿（多选时 / 离开聊天室时看不见 → 没了）
+//     ground  地面：手机开着时 = 手机壳最底边（左右 = 手机壳）；范围是 'win' 时另有窗口底边。
+//     界面上的沿只在手机开着且过了锁屏时才算；元素自己或祖先 hidden、量不到宽高、上沿不在手机壳矩形里 = 不在。
+//   吸附：松手时桌宠水平中心落在某条沿的左右范围内、脚底离沿上方或下方不超过 PET_MS.snapReach（28px）→ 站上去（脚底 = 沿的上沿，左右不变）；
+//     够得着多条取最近的；都够不着 = 往下掉（和下面"沿没了"同一条路：fall → 落到正下方最近的沿，没有就是地面）。
+//     【第五步改，用户定的】没有"悬空"这种稳定状态：松手一定落到某条沿上。脚底 = 元素底边 − idle 帧最底下一行不透明像素以下的透明边（放大后）。
+//     刷新 / 重新显示时按记下的位置摆好，稳定显示时（手机打开动画走完）核对一次：脚下正好有沿（容差内）就站上去，没有就掉下去（老用户存着的悬空位置同理）。
+//     正下方什么都没有（刚换了活动范围，人在手机壳外）：先按这种范围记的比例摆回范围里再掉。
+//   站着时：跟着那条沿挪（桌面重排、发送栏长高 / 被键盘顶起、窗口缩放、手机壳被拖动）；沿没了 / 看不见了 → 掉到正下方最近的一条仍在的沿，没有就是地面
+//     （状态 'fall'、画 held 那一帧，CSS transition 走 top，时长按距离 PET_MS.fallPer100 × √(距离/100)，夹在 fallMin–fallMax；落地 = PET_ACTS.land：startled 一帧 + 落地弹一下）。
+//     掉到一半被抓住 = 停在手里、算拎起来（held，松手照常吸附 / 再掉）；不显示 / 页面隐藏时掉到一半 = 直接算落到了。prefers-reduced-motion 下不播下落，直接到位。
+//     观察（都是只读，不改桌面 / 聊天室的行为）：站着的元素和它到 #phone 为止每层祖先的 hidden / class / style、子节点增删（MutationObserver），
+//     它自己的尺寸（ResizeObserver），window resize、visualViewport resize、#phone 的 data-open / data-view / data-vault-lock / style；一有变化排一次 rAF 重量，没有常驻轮询。
+//   对外：data-pet-state 多一个 'fall'；data-pet-ledge = 正站着的沿的种类（tile | panel | compose | ground | bubble | image；被拎着 / 刚摆出来还没核对脚下时没有）；data-pet-foot = 脚下透明边的像素数（测试用）。
+// ── 补记：桌宠的走路、吃和带字气泡（2026-12-21，第三步引擎；只在现有的字符格子包上做行为）──
+//   新的约定帧名（都可选，缺了就不做那件事 / 退回旧帧）：walk1、walk2…（走路，按编号轮着放；没有 walk1 就不走）、fall（下落；没有借 held）、
+//     eat1、eat2（吃；没有 eat1 就不吃）、music（戴着耳机待机：放歌且自己待着时代替 idle / breath；走、睡、拎、掉、各种反应照常用各自的帧；歌停回 idle）。
+//     自带狐狸 pets/fox.json 都画了（临时画稿），调色板多了一个 'h'（耳机蓝）。第四步起 src/pet-pack.js PET_FRAME_NAMES 已经收了这几个名字（导入 / 导出不再丢）。
+//   取帧接缝：第四步改名 pet.js frameSource(pack)，签名见「补记：桌宠的图片帧、语录和「吃什么」」（这里原来写的 petFrames(pack) / image() 作废）。
+//   朝向：data-pet-facing = 'left' | 'right'；素材默认朝左（ART_FACES），朝向和它相反时 .pet 挂 .pet-flip，CSS 给画布 scale: -1 1（单独的 scale 属性，
+//     不和一次性动画的 transform 抢）；小气泡 / 带字气泡是画布的兄弟元素，不翻。朝向停下后保持，不存。
+//   走路（data-pet-state 'walk'）：站在某条沿上（被拎着、正在掉不走）、自己待着时，每隔 PET_MS.walkMin–walkMax 有 walkChance 的机会走一段 walkDistMin–walkDistMax 像素，
+//     一半机会先掉头；速度 walkSpeed 像素 / 秒，每 walkFrame 换一帧挪一小段（.pet-walk 给 left 加同样时长的线性过渡）。水平中心不出这条沿的左右、元素不出活动范围，
+//     到头就转身接着走完。沿太窄（可走范围不到两步）不走。被按住 / 拎起 / 睡着 / 正在反应 / 掉 / 不显示 / 页面隐藏 / prefers-reduced-motion 时不走；
+//     走的过程中脚下的沿没了照旧掉。走完 / 被打断都记位置（同 petPos 规矩）。
+//   新的沿（pet-ledges.js LEDGES）：image = 聊天室消息里的图片（.ph-chat-msgs[data-fk="chat-msgs"] .ph-bub[data-id] 里的 img.ph-bub-photo / img.ph-bub-img）、
+//     bubble = 消息气泡（同上的 .ph-bub[data-id]，不含 .ph-bub-sticker / .ph-bub-photobox）。上沿要露在聊天滚动框的可见范围里，否则算没了。
+//     跟随：站在这两种上时，聊天滚动框的 scroll 事件排一次 rAF，只重量站着的那一个元素；聊天室重画后元素换了，按消息 id（图片再加第几张）找回同一条，接着趴不掉。
+//     滚出可见范围 / 消息没了 = 掉到正下方最近的沿（常是发送栏）。def 上多了可选字段 clip（滚动框选择器）、key(el) / find(key)。
+//   吃（data-pet-state 'eat'）：没人碰满 PET_MS.eatAfter（180000）再随机晚 0–eatJitter、正趴在桌面图标（tile）/ 聊天气泡（bubble）上（PET_EDIBLE）、包里有 eat1 →
+//     播 eat 帧 eatBites 口（每口 eatBite），同时脚下那个东西（图标 = 方板 .ph-tile-plate，气泡 = .ph-bub）从上往下分 eatBites 口消失；吃完 eatRegrow（15000）后
+//     用 regrow 毫秒从下往上长回来，然后彻底复原。一次待机（上次被碰之后）只吃一个，长回来之前不吃第二个。
+//     和睡的关系：脚下有能吃的、这一轮还没吃过时不睡（等着吃）；吃完或脚下没东西可吃才按原来的 sleepAfter / sleepAfterNight 睡。
+//     纯假象（硬规矩）：只在那个元素上放一段 Web Animations 的 mask 动画（mask-position 移动的渐变，不碰 CSS 的 animation / transition 属性）+ 标记 class
+//     .pet-eaten / .pet-regrow；不删节点、不改存储、不动消息、不发请求；mask 不影响点击命中，被吃掉的图标照样能点开应用。复原 = 取消动画 + 去掉 class，不留东西。
+//     立刻复原：桌面进入拖动（.ph-desk-dragging / .ph-desk-lifted）、元素被重画掉（聊天室重画 = 直接恢复原样）、手机收起 / 回锁屏、桌宠被收起或换一只、刷新。
+//     被吃掉的东西仍算沿（位置还在），桌宠不掉。
+//   带字气泡：pet.js 导出 say(text, {ms?}) → boolean（实例上同名方法）。元素 span.pet-say[data-fk="pet-say"]，显示时 .pet 上 data-pet-say="1"。
+//     文字按 textContent 放（不解析 HTML），空白合并、超过 sayMaxChars 截断加「…」；自动换行，最宽 min(240, 活动范围宽 - 16)，头顶居中、左右夹在活动范围里、
+//     头顶放不下放脚下。时长 = ms 或 clamp(sayBase + sayPerChar × 字数, sayMin, sayMax)。再说一句换掉上一句。说话期间符号小气泡让路（不显示、data-pet-bubble 不写）。
+//     不显示时（锁屏、收起）返回 false；隐藏时正在说的收起。这一步不接任何语录来源。
+//   测试开关（cookie，真实用户没有）：smalltalk_test_pet_walk=1（间隔 0.6–0.9 秒、必走）、smalltalk_test_pet_eat=1（2.5 秒就吃、不随机晚、吃完 3 秒开始长回来）。
+
+// ── 补记：桌宠图片包和语录（2026-12-21，第三步数据层；和「补记：桌宠素材包的存储」冲突的以这里为准）──
+//   代码：src/pet-images.js（图片包的纯规则：认文件名、zip 分包、文件头读宽高、上限、记录清洗、导出清单、格子图切分 / 裁边对齐、追加 / 删帧）、
+//     src/pet-talk.js（语录记录、提示词、解析回复、恢复时的并集）、src/pet-pack.js（两种 kind 共用的读取接口）、src/pet-store-format.js（normalize / 指纹 / 备份并集认两种 kind）；
+//     界面 src/ui/phone/pet/pet-images-ui.js（解码缩小编码、格子图弹框、添加图片、删动作）、pet-talk-ui.js（存储读写、请求、选卡弹框、语录编辑）、pet-pack-ui.js（导入路由、storePet、导出）。
+//   没有配件、没有"头的位置"：戴耳机就是普通的约定帧名 music（"戴着耳机待机"，放歌且待着时引擎用它，没有就照常 idle）。
+//
+//   ■ 图片包记录（IndexedDB pet:<id>，id 一律 u- 开头，和格子包同一种键）
+//     PetImagesRecord = { v: 1, id, name（≤ 40 字）, kind: 'images', frames: { 帧名: PetImage[] }, importedAt }
+//     PetImage = { src: 'data:image/webp;base64,…' | 'data:image/png;base64,…', w, h }   // w / h 1–PET_IMG_SIDE（256），src ≤ 60 万字
+//     图存 data URL（和主题 theme:<id> 的 images、手机图 phoneimg:* 一样）：整条记录就是一个 JSON，进整体备份 / 镜像不用另拆二进制文件。
+//     帧名 /^[a-z0-9_]{1,40}$/，不限在约定名单里（酒馆立绘包的 joy / neutral……原样收）。存的顺序：约定名单里的按名单在前，别的按字母。
+//     约定帧名（给画素材的人看，PET_IMAGE_FRAME_NAMES）：idle、walk、sleep、eat、happy、held（被拎起）、fall（下落）、startled、angry、blink、breath、music（戴耳机待机）。
+//     上限 PET_IMG_LIMITS：一只 ≤ 64 张、zip ≤ 300 个条目、单张文件 ≤ 8 MB、解开总共 ≤ 32 MB、原图 ≤ 4096×4096 像素且边长 ≤ 8192（解码前按文件头判，png / webp / jpeg，解码后再按位图实际宽高判一次；gif 不收）、
+//       整条记录的 data URL 加起来 ≤ 1600 万字、pet.json ≤ 256 KB。超了整包拒收、说原因、什么都不写。
+//     读档：normalizePetRecord 两种 kind 都认（图片包走 cleanImagesRecord，只留 v / id / name / kind / frames / importedAt），坏的整条当没有。
+//   ■ 导入（「导入桌宠」的文件框：.juttu-pet.json、zip、单张 png / webp / jpg）
+//     zip：有 .juttu-pet.json 的照旧逐个导（格子包）；别的条目按图片包认（planImageZip）：有 pet.json 的文件夹各一只；一个 pet.json 都没有时所有图必须在同一层（顶层或同一个子文件夹），
+//       分在几层 = 拒收。__MACOSX/、点开头的文件、不是图的跳过。文件名 → 帧名照酒馆规则（第一个 - 或 . 之前；idle.png / idle-1.png / joy.expressive.png），
+//       同名几张：没后缀的最前、数字后缀按数字、别的按字母。动态 webp 只取第一帧（createImageBitmap 的行为）；gif 不收（文件头里的宽高是逻辑屏幕尺寸，能被绕过），按"不是图"跳过、计入导入提示里的「跳过 N 个」。
+//       没有 idle：读取时 idle 指向 neutral（酒馆立绘包的平常表情），再没有就指向第一个帧名（同一个数组，不多存），导入提示里说一声。
+//       名字：pet.json 的 name → 多只导出包里那只的文件夹名 → zip 文件名。id：pet.json 的 id → 名字；清洗后是空的（中文名）= u-pet（撞了 -2、-3）。
+//     单张图 = 一张格子图：弹框（dialog.js，data-fk pet-sheet-dialog）——名字 pet-sheet-name、几行 pet-sheet-rows / 几列 pet-sheet-cols（各 1–8，按宽高比先猜：格子尽量方、4–8 格、平手偏 6 格）、
+//       预览画布 pet-sheet-preview（图 + 切分线 + 编号）、每格一个下拉框 pet-sheet-pick:<格子序号>（「不用这一格」+ 约定帧名；同一动作选多格 = 多帧，按格子顺序）、
+//       提示行 pet-sheet-msg、按钮 pet-sheet-cancel / pet-sheet-ok。「确定」只在名字不空、行列合格、至少一格 idle 时可点。取消 = 什么都不写。
+//       等分切（边界取整，不漏不重叠）；整张图四角都透明（透明底）时每格裁掉透明边，再放进一样大的画布（= 各格外框里最宽 × 最高；水平居中、贴底），
+//       不透明底的原样切；用到的格子有全透明的 = 拒收。
+//     每张（zip 里的、切出来的）：长边缩到 ≤ 256（不放大；原样大小时不插值），编成 webp（编不了退 png）→ buildImagesPet → storePet（判重 / 起 id / 同 id 同名问覆盖 / 写存储，和格子包同一条路）。
+//     导入成功一只（单个 .juttu-pet.json / 只有一只的 zip / 格子图）后，文件里带的语录写进 pettalk，再弹选卡框（见下）；一个 zip 进了好几只时不问。
+//   ■ 给已有的图片桌宠加帧 / 删帧（导入的图片包才有；格子包、狐狸没有。第五步起在格子菜单「编辑」的弹框里，不再铺在样式页当前那只下面）
+//     区块 div.pet-frames[data-fk="pet-frames"]：每个动作一块 pet-frames-chip:<帧名>（data-count = 帧数，第一张缩略图 + 「名字 ×N」）+ 删除 pet-frames-del:<帧名>（idle 没有）；
+//       「添加图片」pet-frames-add + 隐藏文件框 pet-frames-file（收单张图和 zip）。
+//     单张图：同一个格子图弹框，标题「给「名字」添加图片」，不问名字、不要求 idle（至少用一格），多一个勾选「替换这些动作原有的帧」pet-sheet-replace（默认不勾）。
+//     zip：散图按文件名认动作，弹一次确认 pet-add-dialog（勾选 pet-add-replace，按钮 pet-add-cancel / pet-add-ok）。
+//     并（pet-images.js mergeImageFrames）：默认接在那个动作已有帧的后面；勾了替换 = 这次出现的动作先清空再放新的；并完整包重过上限（张数、总字数、每张图），超了整次不写、说原因。
+//       读-改-写一个事务（store.transact pet:<id>）。不弹选卡框、不发任何请求。当前那只被改了 → restartPet。
+//     删动作（dropFrameName）：确认一次（st-confirm）；idle 不能删；只剩一个动作也不能删。
+//     追加 / 删帧后内容变了，指纹跟着变：恢复旧备份时备份里那只和本机这只"同 id、内容不同"→ 照原规矩换新 id 另存一只（本机这只不动）。
+//   ■ 导出：图片包 = 「<名字>.zip」= 散图（一个名字一张 = <名字>.webp；几张 = <名字>-1.webp、-2……；png 同理）+ pet.json
+//       { format: 'smalltalk-pet', version: 1, kind: 'images', exportedAt, id（去掉 u-）, name, lines? }。再导入认 pet.json。
+//     格子包 / 狐狸的 .juttu-pet.json 照旧，只多一个可选字段 lines（语录；导入时带进来）。几只一起导出 = 一个 zip：格子包是顶层 .juttu-pet.json，图片包各一个文件夹（里面有 pet.json）。
+//     绑定的卡不导出。
+//   ■ 读取接口（src/pet-pack.js；第四步引擎已经接上：pet.js frameSource 在 petFrames 上面解码 / 画图，currentPetData 两种 kind 都给——下面说 currentPetPack 只给格子包的那几句作废）
+//     packFromRecord(rec)（pet-store-format.js）→ PetPack（格子）| PetImagesPack | null
+//     PetImagesPack = { id, name, kind: 'images', w, h（idle 第一张）, frames: Record<帧名, PetImage[]> }（frames.idle 一定有，见上面的退回规则）
+//     petFrames(pack, name) → PetFrame[] = [{ name, w, h, src? }]：图片包 = 那个名字的几张（带 src）；格子包 = 有这个名字就一帧，
+//       没有但有 名字1…名字9（狐狸的 sleep1 / sleep2）就是这几帧（没有 src，照旧 petFrameRgba(pack, frame.name) 画）。没有 = []（不退回 idle，退不退由引擎定）。
+//     petHasAnyFrame(pack, name) = petFrames(...).length > 0。原来的 hasPetFrame / petFrame / petFrameRgba 只对格子包，照旧。
+//     pet-prefs.js：currentPetData() → 当前那只的包（两种 kind）| null；currentPetPack() 仍只给格子包——选的是图片包时返回 null、不动偏好（console.info 一行），
+//       所以引擎接上之前选中图片包 = 页面上暂时没有桌宠、不报错（pet.js loadPack 拿到 null 就不建元素）。引擎接图片包时改调 currentPetData()。
+//
+//   ■ 语录（IndexedDB pettalk:<桌宠 id>，src/pet-talk.js；自带狐狸的是 pettalk:fox）
+//     PetTalk = { v: 1, id: 'fox' | 'u-…', card?: 绑定的角色卡 id, lines: [{ text, when? }] }
+//     when ∈ PET_TALK_WHENS：idle（平时，不写这个字段）、pet（被摸）、eat、sleep（犯困）、wake（睡醒）、news（来消息）、music（听歌）、water（提醒喝水）、love（表白 / 撒娇）。
+//     喝水提醒不单独做功能：就是 when 'water' 的那几句（引擎按页面可见的累计时间每满一小时抽一句，见第四步那一节）。
+//     上限 PET_TALK_LIMITS：一句 ≤ 40 字（提示词里要模型写 ≤ 20 字）、一只 ≤ 200 句、逐字重复的只留一句。语录空了又没绑卡 = 删掉这条记录。卡不在了 = 当没绑（写台词时提示）。
+//     单独一种键（不放进桌宠记录）：图片包记录有几 MB，改一句不该整条重写；狐狸本来就没有记录。删桌宠时一起删。
+//   ■ 写台词的请求（pet-talk-ui.js writePetLines；只在用户点了才发，不是自动请求）
+//     触发：① 导入一只成功后弹框 pet-card-dialog「要让哪张角色卡给它写台词吗？」（卡照 Meetup 顺序和小头像，单选 pet-card-pick:<卡 id>；
+//       正文写明「选了会用手机聊天的模型发一次请求，让 TA 写十句。」；「不用」pet-card-none = 不发、语录照旧；「让 TA 写」pet-card-ok = 绑定 + 发一次）；没有卡 = 不弹。
+//       ② 样式页语录栏「让 TA 再写十句」pet-talk-more（没绑卡时先弹选卡）。同一时间只发一个。
+//     不发（提示原因）：没绑卡 / 卡不在了、phoneWriteBlocked（只读 / 停止保存 / 正在恢复）、phoneBusyReason（手机或 RP 正忙、有消息排队）、phoneModelProblem（手机模型没配好、接口列表没读回来、保险箱跳过）。
+//     发：手机的模型（phoneModelRef）、llm.js generate、usageLog false、params {temperature 0.9, max_tokens 1200}；claimPhone 占住手机、挂 AUTO_TIMEOUT_MS（3 分钟）总超时。
+//     材料（petTalkMessages）：卡的名字、描述（截 2400 字）、性格（截 800 字），过 macros.js substitute（{{char}} / {{user}}）；用户称呼 = 手机资料（phonePersona(profile).name，没填是「对方」）；
+//       不带世界书、不带聊天记录。「再写」时附上已有的最后 60 句让它别重复。
+//     回复（parsePetTalkReply）：去思维链；一行一句「场合|台词」（| 或 ｜；场合认英文词和中文名）；行首编号 / 列表符号、首尾引号、括号段、*动作* 去掉；认不出的场合归平时；
+//       有任何一行带分隔符时不带的行当说明丢掉，一行都不带时每行都当平时的台词；最多看 40 行；截到 40 字。追加时逐字重复的不加。
+//       回复里的任何手机隐藏标记都不执行（只当台词解析）。失败（报错 / 超时 / 一句没认出来）不重试、不写；结果用提示条说。
+//   ■ 语录栏（div.pet-talk[data-fk="pet-talk"]；第五步起在格子菜单「编辑」的弹框里，哪只的菜单就是哪只的，不再跟着"当前选了哪只"铺在样式页）
+//     头一行：pet-talk-card（「台词：卡名」或「台词」）、pet-talk-bind（绑定角色卡 / 换一张）、pet-talk-unbind（绑了才有）、pet-talk-more。
+//     列表 pet-talk-list：每句 pet-talk-row = 场合 pet-talk-when + 文字 pet-talk-text（改完离开就存；清空 = 删）+ 删除 pet-talk-del。添加：pet-talk-new-when + pet-talk-new-text + pet-talk-add（回车也行）。
+//     都过手机写闸，读-改-写一个事务（按原文找那一句再改，列表在别处变过就不改）。
+//   ■ 备份 / 镜像 / 恢复
+//     整体备份顶层 petTalk: PetTalk[]（只带有句子或绑了卡的；没有就没有这个字段）；图片包和格子包一样在 pets 里。
+//     恢复：planPetImport 多交一个 idMap（备份里的 id → 本机 id：新加的 = 新 id，判重的 = 本机那只的 id）；语录按它找本机那只（狐狸 = fox，对不上的跳过），
+//       在恢复的同一个事务里现读本机那条、取并集（mergePetTalk：本机的句子在前、备份里逐字不同的接后面；本机没绑卡才用备份的绑定，卡 id 按恢复的卡 id 对照表换），读回核对、出错一起撤。
+//     镜像：桌宠/<名字>.json（图片包整条记录，图在里面）、桌宠/语录/<桌宠 id>.json。Feedback 不传；酒馆导出不带。
+//     恢复摘要（第四步）：summary.petTalkAdded = 实际并进的句数，backup.js summaryText 说「新增 N 句桌宠语录」（只并进了语录时不再说「没有新增任何东西」）。
+
+// ── 补记：桌宠的图片帧、语录和「吃什么」（2026-12-21，第四步；和前面几节桌宠补记冲突的以这里为准）──
+//   ■ 取帧接缝（引擎 src/ui/phone/pet/pet.js frameSource(pack) → Promise<FrameSource|null>；名字和数据层的 pet-pack.js petFrames(pack, name) 分开）
+//     FrameSource = { kind: 'grid'|'images', w, h（画布位图：格子数 / idle 第一张图的像素）, footRow（idle 第一帧最底下一行不透明像素，位图坐标；图片包按 alpha ≥ 16 算，像素数 ≤ 2^18 才量），
+//       faces: 'left'|'right'（素材朝向，格子包一律 left）, pixel: boolean（图片包导入时勾了像素风）,
+//       seq(action) → 帧 id[]（动作名本身 → pet-acts.js PET_FRAME_ALIASES 里的别名；都没有 = []，不退 idle）, has(x)（x 是帧 id 或有帧的动作名）,
+//       resolve(x) → 帧 id（帧 id 原样；动作名 = 第一帧；都不是 = idle 第一帧）, paint(ctx, id) }
+//     帧 id：格子包 = 格子帧名（walk1、sleep2）；图片包 = 一张就是名字本身（joy），几张是 名字1、名字2…（撞了别的名字用 名字_1）。data-pet-frame 写帧 id。
+//     图片包的图建桌宠前全部 Image.decode 好（同一张只解一次），换帧只 drawImage；解不开的图当没有，idle 一张都解不开 = 不出桌宠。
+//     图片包各帧尺寸不同时：以 idle 为画布，帧按比例缩进去（不放大）、水平居中、贴底。
+//     缺帧退路表 PET_FRAME_ALIASES（pet-acts.js，一处定义）：happy ← joy / amusement / love；startled ← surprise；angry ← anger / annoyance；fall ← held；
+//       idle ← neutral 由数据层 parseImagesPack 处理（不重复写）；walk / eat 没有就不走 / 不吃；sleep / held / music 没有就画 idle（music 只在有时代替待机）。
+//     待机那一串：放歌且有 music = music 的几帧；否则 idle 的几帧 + breath 的几帧，每 PET_MS.breath 换一帧（狐狸 = idle ↔ breath；图片包 idle 多张 = 轮播当呼吸）。
+//     sleep / walk / eat 多帧轮播，一帧静止。
+//   ■ 显示大小：格子包照旧（格子数整数倍放大到约 64 / 96）。图片包 PET_IMG_SIZE（pet-acts.js）：idle 显示高 窄屏 72 / 宽屏 104px，宽 ≤ 高 × 1.6；
+//     放大不到 pixelatedFrom（2）倍的画布挂 .pet-smooth（平滑），否则像素画处理；记录 pixel: true 时一律不平滑，.pet 上挂 .pet-pixel。
+//     .pet 上多一个 data-pet-kind = grid | images（测试用）。
+//   ■ 图片包记录的两个可选字段（缺省不写；都不算内容：petFingerprint 不看，导入判重 / 备份并集照旧）：
+//     faces: 'right'（素材脸朝右；没有 = 朝左）——图片包的「编辑」弹框里（第五步前是样式页当前那只下面）「素材朝向：朝左 / 朝右」单选 pet-faces:left / pet-faces:right，改了就落盘（pet-images-ui.js setPetFaces，事务）、引擎重来；
+//     pixel: true（像素风）——只在新导入格子图时的勾选 pet-sheet-pixel 写；勾了缩小用最近邻。
+//     两个都进 cleanImagesRecord / parseImagesPack / 导出 pet.json（faces、pixel）/ parsePetManifest（zip 导入认回来）。
+//   ■ pet-prefs.js：currentPetData() 两种 kind 都给（引擎 loadPack 用它）；currentPetPack 是它的旧名字（同一个函数）。
+//     onPetTalkChange(fn(petId)) → 退订函数；notifyPetTalkChange(petId)：pet-talk-ui.js editPetTalk 写完、恢复备份并进语录后调。
+//     引擎重载：换一只（choosePet）、删当前这只、追加 / 删帧、改朝向、覆盖导入当前这只 → restartPet。
+//   ■ 手势（用户定的，替换「补记：桌宠」第一节的说法）：点一下 = 摸摸（happy + ♥）；2 秒内 ≥ 4 下 = 生气；睡着时点一下 = 弄醒（wake：startled + ?）；
+//     startled 只留给弄醒、来新消息（news）、落地（land）。长按不动 PET_MS.pressMenu（500ms，替换原来的 pressHappy）= 出菜单；按着挪动超过 dragSlop 仍是拎起来（出了菜单再拖 = 菜单收掉）；
+//     鼠标右键 / 安卓长按的 contextmenu = 同一个菜单（只在桌宠元素上拦浏览器菜单）。鼠标不按键来回蹭 = 摸摸（不变）。
+//   ■ 菜单：手机聊天那个小菜单 chat-ui.js popupMenu（多了第 4 个参数 {fk}），data-fk pet-menu，贴着桌宠（默认右上角，放不下自己挪）；点外面 / Esc / 后退键关（pushLayer）。
+//     第一版只有一项「吃什么」pet-menu-food（列表空 = 灰着）。菜单开着时：不走、不吃、不睡、不说话（没人碰的时间从菜单关了重新算）。
+//   ■ 「吃什么」掷骰子：符号气泡换成 🎲（data-pet-bubble="dice"，CSS 转 / 抖，减少动态时不转）停 PET_MS.dice（1000，减少动态 diceReduced 400）→ say(菜名)：
+//     文字严格就是列表里的那一项（不加任何字），尽量不和上一次一样（pet-food.js rollFood）。纯本地随机，不发请求、不写存储。
+//   ■ 「吃什么」的候选菜（新的一类用户数据，data-inventory.js STORE_KEYS.petfood）：IndexedDB 固定键 petfood = { v: 1, items: string[] }，全局一份。
+//     没改过 = 没有记录 → 用 pet-food.js PET_FOOD_DEFAULT（24 道，默认不落盘）；编辑后正好等于默认 / 「恢复默认」= 删记录；items 可以是 []（全删了）。
+//     清洗 cleanFoodList：去控制字符、合并空白、去首尾空白、一道 ≤ PET_FOOD_LIMITS.itemChars（20）字、逐字重复的只留一道、≤ items（100）道。坏数据读入当没改过。
+//     第六步起在每只桌宠的「编辑」弹框里（语录下面；全局一份，哪只的弹框里改都是同一份，标题旁小字 pet-food-note「所有桌宠共用」）div.pet-food[data-fk="pet-food"]：「恢复默认」pet-food-reset（没改过时灰；点了确认一次）、列表 pet-food-list / 每道 pet-food-row = 文字框 pet-food-text（改完离开就存；清空 = 删）+「删除」pet-food-del、
+//       添加 pet-food-new-text（第五步改成多行文本框：一行一道，同一行里顿号 / 逗号 / 分号（中英文）隔开的也拆；pet-food.js splitFoodInput / addFoods；
+//       去首尾空白、超长截断、空的丢掉、和已有的重复的不加；超过上限加到满为止，提示还有几道没加）+ pet-food-add（回车是换行，只有点「添加」才加）。都过手机写闸、读-改-写一个事务（pet-food-ui.js editPetFood）。
+//     备份：顶层 petFood: string[]（只在有记录时）；恢复在同一个事务里现读本机的（没有 = 默认那一份）取并集（mergePetFood：本机的在前、不删本机的、不问），
+//       读回核对、出错一起撤；摘要 summary.petFoodAdded →「新增 N 道「吃什么」的菜」。镜像：桌宠/吃什么.json。Feedback 不传；不发给模型。
+//   ■ 说话（引擎只读：store.get(pettalk:<这只的 id>) + pet-talk.js normalizePetTalk；不发请求、不写存储；没有语录 = 只冒符号气泡）。概率 / 间隔都在 PET_MS：
+//     idle（含没写 when 的）：自己待着（idle / walk）时每 talkMin–talkMax（2–5 分钟）一次机会，talkChance 0.5 说一句；同一次机会里 loveChance 0.06 改说 love；放歌时 musicIdleShare 0.5 改说 music。
+//     pet：被摸时 petTalkChance 0.35；eat：开吃 eatTalkChance 0.6；sleep：入睡那一下 sleepTalkChance 0.5（回到前台接着睡不算）；wake：被弄醒 wakeTalkChance 0.5；
+//     news：Chat 新未读 newsTalkChance 0.6；music：开始放歌那一下 musicTalkChance 0.7。这些事件触发的两句之间至少隔 talkGap（30 秒）。
+//     water：页面可见的累计时间每满 waterEvery（3600000）说一句（只在内存计时，刷新归零；页面不可见不计；到点时说不了——没显示 / 被拎着——就记着，能说时补一句；没有 water 句就不提醒）。
+//     抽句：同一场合里随机、不和这个场合上一次同一句；场合没有句子就不说（不拿别的场合顶）。被拎起 / 下落 / 生气 / 菜单开着 / 骰子在转 / 不显示 / 页面隐藏时不说，也不计待机机会。
+//     prefers-reduced-motion 不影响说话。句子用 say()，超长按 sayMaxChars 截。
+//   测试开关（cookie，真实用户没有）：smalltalk_test_pet_talk=1（事件触发必说、不守 talkGap）、smalltalk_test_pet_talkidle=1（待机机会 0.8–1.2 秒一次、必说、不抽 love）、
+//     smalltalk_test_pet_water=1（喝水 3 秒一次）。
+//   ■ 格子图 / 散图导入时去掉纯色背景（用户的真实素材：AI 按「#00FF00 底」出的图是不太准的不透明绿底）：
+//     纯函数 pet-images.js cornerKey(rgba, w, h)（四角 3×3 都几乎不透明、四角颜色两两差 ≤ PET_KEY_LIMITS.cornerSpread 60 → 整体中位数颜色，否则 null）、
+//       keyOutPixels(rgba, w, h, key, tol)（从四条边上接近底色的像素往里四邻接连通填充 → 全透明；紧贴的一圈按距离半透明（tol 到 tol × 1.8）并把底色最强的通道压到不超过另两个 = 去溢色；返回去掉的像素数）。
+//     格子图弹框：cornerKey 不为空时多一行「去掉背景色」pet-sheet-key（默认勾）+ 容差滑块 pet-sheet-key-tol（20–180，默认 80），预览（缩小的图上算）实时显示抠完的样子、底下垫棋盘格（.pet-sheet-keyed）；
+//       四角透明 / 花底 = 这一行不出现。导入时先把整张图缩到每格长边 ≤ workSide（512），每格从自己的边往里抠，再走「裁透明边 → 贴底居中」那条路。
+//       新导入时多一个「像素风（缩放时不模糊）」pet-sheet-pixel（默认不勾；追加时不问，照那只原来的设置）。
+//     zip 散图：有任意一张是不透明纯色底时，导入前弹 pet-zip-dialog（勾选 pet-zip-key 默认勾，按钮 pet-zip-cancel / pet-zip-ok，取消 = 这只不导）；
+//       给已有的桌宠追加 zip 时同一个勾选放进 pet-add-dialog。散图整张是一帧、抠完不裁边（几张原本一样大，裁了脚对不齐）；抠完一个像素不剩的那张不抠。
+// ── 补记：桌宠扒墙（2026-12-21，第六步；和前面几节桌宠补记冲突的以这里为准）──
+//   帧：约定帧 climb（格子包 climb1 / climb2，进 pet-pack.js PET_FRAME_NAMES；图片包动作名 climb，进 pet-images.js PET_IMAGE_FRAME_NAMES / 格子图下拉「扒墙」）。
+//     素材约定：climb 画的是"扒在自己左手边的墙上"（和默认朝左一致；图片包 faces:'right' 时反过来 = 扒右手边）；扒另一边的墙时画布水平翻转（.pet-flip，规矩同走路）。
+//     两帧 = 上下爬时交替，一帧 = 静止。包里没有 climb = 完全没有扒墙（照旧往下掉）；PET_FRAME_ALIASES 不给它配别名。自带狐狸画了 climb1 / climb2（临时画稿）。
+//   墙（pet-ledges.js WALLS / listWalls / wallNow / pickWall；只读几何）= 一条竖线 {kind, side, x, top, bottom, el, def, which?}，
+//     side = 墙在桌宠的哪一边（'left'：桌宠 left = x；'right'：桌宠 right = x）；top–bottom = 桌宠中心能待的上下端。kind：
+//       screen  活动范围（#phone 矩形，同 pet.js range()）内侧的左右两边（手机开着、过了锁屏）；
+//       frame   范围是整个窗口（宽屏勾了 RP）且手机开着时，手机壳外侧的左右两边（桌宠贴在壳外面）；
+//       window  范围是整个窗口时窗口的左右两边；
+//       tile    桌面图标方板 .ph-tile-plate 的左右两侧面（和沿 tile 同一批元素）；被拎起 .ph-desk-lifted / 桌面 .ph-desk-dragging / 没了 / 藏了 = 不在。
+//     聊天气泡、图片、输入框、面板没有侧面（用户定的，先不做）。
+//   扒上去：只在松手那一刻（和刷新后核对脚下 scheduleSettle）判断，下落途中不抓墙：脚下 snapReach 以内有沿 → 站着（沿优先）；否则桌宠左边 / 右边离某面墙 ≤ PET_MS.wallReach（24）
+//     且中心 y 在墙上下端各放宽 h/4 以内 → 贴上去（取最近的那面；身体侧边对齐墙面，中心夹在墙的上下端里）；都没有 → 往下掉。
+//   对外：data-pet-state="climb"；data-pet-ledge="wall-screen" | "wall-frame" | "wall-window" | "wall-tile"；data-pet-wall="left" | "right"（不扒时没有这个属性）。
+//   扒着：不走、不吃、不换 music 帧、不睡；隔 climbMin–climbMax 有 climbChance 的机会上下爬 climbDistMin–climbDistMax 像素（climbSpeed 像素 / 秒，每 climbFrame 一步，.pet-climb 给 top 线性过渡）；
+//     图标侧面往上爬到顶端 = 翻上去站在方板顶上靠这一侧的地方（变成沿 tile）；往下爬脚碰到下面的沿 / 地面 = 落地站好；屏幕 / 壳 / 窗口的墙到头掉头。
+//     prefers-reduced-motion：能扒，不爬。待机说话照常（talkTick 认 climb）；可以点（摸摸，放完回到扒着）、长按出菜单、拎走。
+//   松手（往下掉，现成的 fall）：扒够 clingMin–clingMax（20–60 秒，扒上去那一刻抽）、墙没了 / 被藏了 / 图标被拎起 / 桌面进入拖动、该睡了（先掉下去站稳，落地后照常按没人碰的时间睡）。
+//     屏幕的墙在手机里换应用（含聊天室切走）不算没了；手机收起 / 回锁屏 = 屏幕和壳的墙都没了。图标挪位置时跟着挪（同站在沿上的跟随：MutationObserver / ResizeObserver）。
+//   位置记忆：扒着时照常记比例；刷新后按记下的位置摆好，核对时先找沿、再找墙（还贴着就接着扒）、都没有就掉。
+//   测试开关 cookie：smalltalk_test_pet_climb=1（扒着时 0.3–0.5 秒一次、必爬）、smalltalk_test_pet_letgo=1（扒 2.5 秒就松手）。
+// ── 补记：桌宠第七步——一次导一只、多图格子图、新的自带狐狸、缩小、几个新帧（2026-12-21；和前面几节桌宠补记冲突的以这里为准）──
+//   ■ 导入（pet-pack-ui.js importPetFiles；「导入桌宠」的文件框 pet-file 可多选）：一次只导一只——
+//     一张或几张图片（png / webp / jpg）= 一只新桌宠，进多图格子图弹框（pet-images-ui.js importSheetFiles）；一个 zip = 一只（一个 .juttu-pet.json，或一包散图，可带 pet.json）；
+//     一个 .juttu-pet.json = 一只格子包。装着好几只的 zip（几个 .juttu-pet.json / 几个带 pet.json 的文件夹 / 两种都有）拒收「一次只能导入一只（这个 zip 里有 N 只）」；
+//     混着选（图片 + zip、几个 zip、几个 json）拒收（PET_ONE_AT_A_TIME）。都不写任何东西。原来"一个 zip 导好几只"的代码删了；导出本来就一次一只。
+//   ■ 多图格子图弹框（pet-sheet-dialog，pet-images-ui.js askSheets；「编辑」里的「添加图片」pet-frames-file 同样可多选、走同一个弹框，不问名字、不要求 idle、带「替换」）：
+//     名字 pet-sheet-name（新导入才有）；几张图时「上一张」pet-sheet-prev /「第 i / n 张」pet-sheet-page /「下一张」pet-sheet-next，
+//     行列 pet-sheet-rows / pet-sheet-cols、预览 pet-sheet-preview、每格动作 pet-sheet-pick:<i> 都是当前这张的；
+//     「去掉背景色」pet-sheet-key + 容差 pet-sheet-key-tol、「像素风」pet-sheet-pixel 对整只统一（去背景按每张图各自四角的颜色）。全部图里至少一格是 idle 才能确定（新导入）。
+//     切出来的格子一律裁掉透明边后水平居中、贴底（alignBoxes；没有别的对齐方式，用户定的；带小符号的格子外框被撑歪会让身体偏一点，靠出图提示词不画符号解决）。
+//   ■ 抠背景（keyOutPixels）多一条：不和边缘连通、但和底色距离 ≤ tol × PET_KEY_LIMITS.pocket（0.75）的像素（被角色围住的小块背景，如胳膊和身子之间）也去掉。
+//   ■ zip 里的散图本来就是不超过 PET_IMG_SIDE 的 png / webp、又不抠背景时：原样收（data URL = 原字节），不重新编码——导出再导入逐字节一样，判得出「已经有了」。
+//   ■ 新约定帧（两种包都认；格子包 news / wake / fidget1 / fidget2 进 PET_FRAME_NAMES，图片包 news / wake / fidget 进 PET_IMAGE_FRAME_NAMES 和下拉）：
+//     news = 来新未读时（PET_ACTS.news 第一段），没有按别名画 startled；wake = 被弄醒时，没有画 startled；
+//     fidget = 待着时偶尔的小动作（和摆尾 / 抖耳同一个时机，可多帧，每帧 PET_MS.fidget 700ms），没有就不做。
+//     没有 angry 帧时生气：照冒 💢，身体按别名画 startled（再没有 idle）。测试开关 cookie smalltalk_test_pet_fidget=1（0.4–0.7 秒一次小动作）。
+//   ■ 走路只有一帧（AI 出的图常这样）：走的时候桌宠元素挂 .pet-bob，画布随步频上下颠（CSS translate，两步一个来回）；减少动态不颠（本来也不走）。
+//   ■ 整体缩到原来的 2/3：格子包 SIZE_NARROW / SIZE_WIDE 43 / 64（原 64 / 96，仍按格子数取整数倍）；图片包 PET_IMG_SIZE 48 / 69（原 72 / 104）；
+//     跟着缩的距离：snapReach 20（原 28）、wallReach 16（原 24）、walkSpeed 20 / walkDist 16–64、climbSpeed 10 / climbDist 11–40。
+//   ■ 自带的狐狸换成图片包：pets/fox.json 是清单 {format, version, id: 'fox', name: '小狐狸', kind: 'images', frames: {帧名: [{file: 'fox/<名>.png', w, h}]}}，
+//     帧是 pets/fox/*.png（129×140，共 12 帧：idle walk sleep eat happy held fall startled music news wake fidget；没有 climb / angry / blink，walk 只有一帧），
+//     约 260 KB；整个 pets/ 进打包白名单和离线缓存（pack-common.mjs PAGE_DIRS）。pet-prefs.js builtinPetRaw 取清单后逐个取图换成 data URL（file 只认 <目录>/<名>.png|webp）。
+//     读法 pet-store-format.js parseBuiltinPet(raw) → {pet（判重 / 导出用）, pack（引擎 / 预览用）}，两种 kind 都认。导出自带狐狸 = 图片包 zip（pet.json 的 id 是 fox）；
+//     再导回来判为「已经有了」。smalltalk.pet = 'fox' 的老用户照常是它；pettalk:fox 不受影响。旧的字符格子狐狸挪成测试夹具 test/fixtures/pet-fox-grid.json。
+//     这只没有 climb 帧：自带狐狸暂时不会扒墙（扒墙的测试改用夹具格子包）。
+
+// ── 补记：桌宠第八步——照 Shimeji 补的一批行为（2026-12-21；和前面几节桌宠补记冲突的以这里为准）──
+//   全部是本地动画：不发请求、不写存储（只照旧写 smalltalk.petPos 位置）、不改桌面 / 聊天模块的文件。时长 / 速度 / 概率都在 pet-acts.js PET_MS（各带注释）。
+//   ■ 吃的时机 PET_MS.eatAfter 180000 → 60000（没人碰 1 分钟）。能吃的仍是桌面图标（tile）和聊天气泡（bubble）。
+//   ■ 新约定帧（格子包进 PET_FRAME_NAMES：run1 run2 creep1 creep2 sit dangle1 dangle2 ceiling1 ceiling2 jump thrown struggle trip；
+//     图片包进 PET_IMAGE_FRAME_NAMES 和格子图弹框的下拉：run creep sit dangle ceiling jump thrown struggle trip，中文标签在 PET_FRAME_LABELS）。
+//     缺帧时（PET_FRAME_ALIASES，以及引擎里的判断 FR.own = 包里自己有、不算别名）：
+//       run → walk；dangle → sit（再没有就不晃腿）；jump / thrown / struggle → fall → held（再没有 idle）；
+//       creep、sit 没有 = 没有这个行为；ceiling 没有 → 把 climb 帧转 90° 画（.pet-ceil-rot），climb 也没有 = 不挂顶；trip 没有 = 照常落地（land）。
+//   ■ 跑 / 匍匐爬：走路的每一段开头定步态（data-pet-gait = walk | run | creep，走完摘掉）：runChance 跑（runSpeed、runFrame、更长 runDist）、
+//     包里有 creep 时 creepChance 匍匐爬（约走路的一半速度）。
+//   ■ 坐（data-pet-state 'sit'，要有 sit 帧）：走完一段 sitChance 坐下，坐 sitMin–sitMax 再站起；坐着能摸 / 出菜单 / 说话；该睡了直接从坐着睡。
+//     晃腿（'dangle'，data-pet-dangle = 'left' | 'right'）：走到一条沿（图标 / 小面板 / 气泡 / 图片 / 输入框；地面不算）的一头、那一头不是活动范围的边时，
+//     dangleChance 坐在端点、身体往外探出 dangleOut（1/3 身宽），dangle 帧轮着画（dangleFrame）；晃 dangleMin–dangleMax 后挪回沿上站好；沿没了照旧掉。
+//   ■ 顶边（data-pet-state 'ceiling'，data-pet-ledge 'ceiling-screen' | 'ceiling-window'）：顶 = 活动范围的上边（手机屏幕上边；宽屏勾了 RP、在壳外时是窗口上边；
+//     pet-ledges.js listCeilings / ceilingNow / pickCeiling）。上去：扒着屏幕 / 窗口侧边爬到顶时 hangFromClimb 翻上去（头朝离开那面墙的方向）；
+//     或者松手时脚下没沿、身侧没墙、头顶离顶边 ≤ wallReach（刷新后按记下的位置同样重新判断）。挂着偶尔（hangMoveChance，间隔同扒墙）沿顶边左右爬、到角掉头，
+//     脸朝爬的方向；挂 hangMin–hangMax 后松手掉下来；能摸（只冒 ♥，不换姿势——挂着时所有一次性反应都只冒小气泡）、出菜单、拎下来、说话；不吃、不睡（该睡了先掉下来）。
+//     转着画 climb 时：素材朝左的包顺时针 90°，往左爬再上下翻（.pet-ceil-flip）；素材朝右的包逆时针（.pet-ceil-ccw）。
+//   ■ 摔一跤：这次往下掉的距离 > tripFall 且有 trip 帧 → 落地画 trip（PET_ACTS.trip，data-pet-state 'trip'），否则照旧 land。
+//   ■ 跳（'jump'，data-pet-jump = 目标的种类，测试用）：待着到了"走一段"的时间点，jumpChance 跳到附近另一条沿 / 一面墙（有 climb 才算墙）：
+//     水平 ≤ jumpMaxX、往上 ≤ jumpMaxUp、往下 ≤ jumpMaxDown、落点在活动范围里；抛物线（比高的那端再高 jumpArc），jumpMs，rAF 按时间算；
+//     途中目标没了 → 普通下落；被按住 = 拎起。rAF 只在飞的这一段跑。
+//   ■ 拎着跟着手甩：画布的行内 rotate（单独的属性，不碰 transform / scale），支点头顶；想歪的角度 = 手的水平速度 × swingGain、和手的方向相反、
+//     最多 ±swingMax（25°），弹簧 swingSpring + 阻尼 swingDamp 回摆，手不动时衰减成 ±swaySmall 的小摇晃（周期 swayPeriod）。rAF 只在拎着时跑；松手摘掉行内 rotate。
+//     第七步 CSS 的 pet-held-sway 删了。
+//   ■ 挣扎逃脱：连续被拎 escapeMin–escapeMax → 'struggle'（画 struggle + .pet-struggle 快速小抖）struggle 毫秒 → 挣脱：放掉指针捕获、结束这次拖动
+//     （之后这根手指 / 鼠标再动、再松开都不管它），按松手处理（吸附 / 扒墙 / 挂顶 / 掉；不算扔）。
+//   ■ 被扔出去（'thrown'）：真松手（pointerup）时，松手前 throwSample 毫秒里手的平均速度 > throwMin → 带着这个速度飞（上限 throwMax），重力 throwGravity，
+//     不反弹（2026-12-21 改，用户定的"碰到哪就挂在哪"）：身体侧边沿运动方向穿过一面墙（WALLS 和屏幕 / 壳外 / 窗口左右边）且中心在墙的上下范围里 →
+//     有 climb 帧当场扒住，没有就停在墙线上直着往下掉（fall）；头顶碰到顶边 → 能挂顶就当场挂上，不能就往下掉；
+//     往下运动时脚从上往下穿过一条沿就落在上面（地面也算），落地走 land / trip；
+//     超过 throwMaxMs 转普通下落；半空被按住 = 拎起；不够快 = 和以前一样。
+//   ■ 墙多了三种：桌面小面板（panel）、消息图片（image）、聊天气泡（bubble）的左右侧面（pet-ledges.js WALLS，规矩同图标侧面；气泡 / 图片要整个侧面露在聊天区里、
+//     滚出去 = 不在；聊天室重画后按消息 id 找回（cling 上多记 key）；扒着时跟着聊天区滚动）。输入框不做侧面。从这些侧面往上爬到顶 = 翻上去站着（同图标）。
+//   ■ 搬图标：做过一版，用户说不要，整个删了（没有 carry 帧名 / 常量 / 测试开关）；到了吃的时机就只吃。
+//   ■ 减少动态（prefers-reduced-motion）：跑 / 爬 / 坐 / 晃腿 / 跳 / 沿顶爬 / 爬到顶翻上去都不做（本来就不自己走）；松手照样能挂顶（静止挂着）；
+//     摔一跤照画 trip 帧（没有弹的动画）；拎着不甩；挣脱照样发生（不抖）；不扔（甩着松手照常往下掉）。
+//   ■ 测试开关 cookie（pet.js testOn；真实用户的浏览器里没有）：smalltalk_test_pet_run / _creep / _sit（坐 1.2 秒）/ _dangle（晃 1.5 秒）/
+//     _ceil（沿顶爬 0.3–0.5 秒一次、挂 2.5 秒；扒屏幕侧边时一律往上爬、到顶必挂）/ _jump / _escape（拎 1.2 秒挣扎、0.6 秒挣脱）——
+//     打开 = 一到时机就做、不抽概率；_nothrow 关掉"扔"（CDP 的拖动几步瞬间挪完，出手速度很大）。走路 / 扒墙 / 吃的老开关开着时，上面这些不随机出现。
+
+// ── 补记：标准格子图和 Shimeji 素材（2026-12-21；和前面几节桌宠补记冲突的以这里为准）──
+//   ■ 标准格子图（pet-images.js PET_SHEET_PRESETS，用户拿固定的提示词让 AI 出图，每张 3 列 2 行，从左到右、从上到下）：
+//     2026-12-22 最终安排（用户确认，取代之前各版；原则：会连着播的几格必须在同一张图里，跨图出的帧容易对不上）：
+//       base「待机」（必选）：idle、blink、fidget、fidget、sleep、sleep（小动作 = 抬 / 放；两格睡觉交替 = 呼吸）
+//       move「移动」：walk、walk、walk、climb、climb、jump
+//       react「反应」：happy、held、fall、startled、angry、wake
+//       play「互动」：eat、eat、gnaw、gnaw、music、news（2026-12-22 夜：吃自己的食物两格、啃脚下的东西两格）
+//       extra「进阶」：sit、back、dangle、dangle、creep、creep（trip、struggle、thrown 不在标准图里了，帧名和退路保留）
+//     没有 1×2 / 1×3 的「小动作」预设了，也不再按宽高比自动认预设（之前 2:1 → 小动作那条删了）。
+//     引擎：sleep 两帧按 PET_MS.sleepFrame 交替（呼吸，两种包都一样）；fidget 正好两帧时播 抬、放、抬、放（pet.js idleTick），播完回待着。
+//     sit 有多帧（格子包 sit1 / sit2、图片包 sit 几张）= 几种坐姿：每次坐下随机挑一帧、尽量别和上次同一帧，坐着期间一直是它、不轮播；
+//     只有一帧照旧（标准图里只有一格 sit，多帧要自己选格子或补图）。creep 只有一帧时照样匍匐爬、匀速挪、不加走路那种颠动。
+//     多图切分弹框（导入和「添加图片」共用）每张图在行列旁边有「这是哪一张」pet-sheet-preset（待机 / 移动 / 反应 / 互动 / 进阶 / 自己选，值 = id 或 ''）：
+//     选标准图 = 行列 2×3、六格的动作按表填好（格子的下拉照旧能改，改某一格不影响别的格，也不把预设变成「自己选」）；
+//     自己选 = 格子清回未选（第一张新导入时第一格照旧默认 idle）、行列自己填。
+//     默认值 defaultSheetPresets(n, have?)：新导入第 1–5 张依次 待机 / 移动 / 反应 / 互动 / 进阶，第 6 张起自己选；
+//     「添加图片」= 表里第一个"这只还没有它的首个动作"的预设起顺着往下排，都有了 = 自己选。
+//   ■ Shimeji-ee 素材（pet-images.js PET_SHIMEJI_MAP / shimejiNumber / planShimeji；导入 pet-images-ui.js importShimeji，入口 pet-pack-ui.js importPetFiles / importZip）：
+//     一批图（多选的图片，或一个 zip 里所有的图——可在子文件夹里，别的不是图的文件不管）文件名全是 shime<数字>.png|webp 时，
+//     不弹切分 / 去背景框，按固定表直接导成一只图片桌宠（导完照常问选卡写台词）：
+//       idle 1｜walk 1 2 1 3｜fall 4｜held 5｜struggle 5 6｜sit 11｜climb 12 13 14｜trip 19 18 20｜creep 20 21｜sleep 21｜jump 22｜
+//       ceiling 23 24 25｜fidget 26 15 27 16 28 17 29｜dangle 31 32 31 33（其余编号不用）。
+//     缺的编号就少那一帧 / 那个动作；没有 shime1 = 拒收「…没有 shime1.png…」；混着别的命名 = 不走这条路（照旧弹框）。
+//     图不裁边、不居中、不抠背景：不超过 PET_IMG_SIDE 的 png / webp 原字节收，大的只缩小；同一张图被几个动作用到各存一份（记录形状不变）；faces 默认朝左。
+//     名字：zip 里图所在的子文件夹名 → zip 文件名；多选的图片取不到文件夹名 = 「桌宠」。
+
+// ── 补记：桌宠头顶会动的小气泡（2026-12-21）──
+//   pet-acts.js PET_BUBBLE_FX：这几种小气泡画成几个会飘的文字符号（.pet-bubble.pet-fx 里的 .pet-fx-i，动画在 phone.css），不用彩色 emoji：
+//     zzz（睡觉，循环）三个 z 往斜上方飘、由小变大变淡；note（放歌且自己待着时一直有，循环；取代原来按概率偶尔冒一个 ♪，常量 noteChance 删了）两三个 ♪ ♫ 从两侧往上飘、左右摆；
+//     flower（开心 = 摸摸 / 吃饱，一次性）四朵 ✿ 转着向外散开淡出；heart（只给表白：说 love 场合的语录时和那句话一起出，一次性 PET_MS.loveHearts）几颗 ♥ 往上飘。
+//   开心原来的 'heart' 改成 'flower'（data-pet-bubble 取值：zzz / note / flower / heart / ! / ? / wait / anger / dice）。说话时符号小气泡照旧让路，只有表白的 ♥ 例外（挪到身体侧面）。
+//   位置：扒在右边墙上放左边、挂在顶上放脚下；画布翻转时符号不翻（兄弟元素）。prefers-reduced-motion：不挂 .pet-fx，照旧一个静止的符号（zzz / ♪ / ✿ / ♥）。
+//   测试开关 smalltalk_test_pet_love=1：待机说话的机会一律说表白（配合 _talkidle）。
+
+// ── 补记：桌宠点穿、大小、下落、退路、预览图用到才取（2026-12-22；和前面几节桌宠补记冲突的以这里为准）──
+//   ■ 透明处点穿：.pet 本身 pointer-events: none，只有画布接；画布 clip-path: var(--pet-hit)，pet.js updateHit 按当前这一帧的 alpha（≥ 16，和量脚底一样）
+//     在长边最多 48 格的格子上记"哪格有身体"，每行连着的格子拼一个矩形、四周外扩 3px，写成 path()（按帧量一次、按"帧 + 显示大小"缓存，pointermove 里不算）。
+//     轮廓外的按下完全不归桌宠（下面的元素照常收到 click / 滚动 / 长按）；画布的翻转、挂顶旋转、拎着甩都一起作用在这个范围上；蹭、光标 grab、右键 / 长按菜单也只在身体上。
+//     小气泡、说话气泡 pointer-events: none（原来就是）。
+//   ■ 每只的大小：localStorage smalltalk.petScale = {桌宠id: 0.5–2，步长 0.1}（pet-prefs.js petScaleOf / setPetScale / dropPetScale；100% 不写，全默认删键，坏数据当没设；
+//     不进备份 / 镜像，data-inventory.js 登记）。「编辑桌宠」弹框「大小」滑杆 pet-scale（50–200，步长 10）+ pet-scale-value；拖的时候当场生效。删桌宠时删那一项。
+//     引擎：显示尺寸 × 倍数（格子包不再保证整数倍，照旧 pixelated）；贴沿 / 扒墙的够得着距离、走 / 跑 / 爬 / 沿顶爬 / 跳的速度和距离、下落速度都 × 倍数（pet.js px）；
+//     改了大小后按新尺寸重新贴到原来那条沿 / 墙 / 顶边上；点击范围按新尺寸重拼。
+//   ■ 下落：rAF 按时间算——从静止以 PET_MS.fallAccel（0.0026 px/ms²）加速，约 170ms 到终端速度 fallMaxSpeed（0.45 px/ms = 450px/s），之后匀速落到目标；
+//     没有总时长上限（只留保险 fallSafetyMs 20 秒）。fall 有好几帧时每 fallFrame（160ms）换一帧，只有一帧定住。.pet-fall 只是个标记（不再有 CSS 过渡）。
+//     被扔出去时往下的速度也不超过 fallMaxSpeed。减少动态 / 页面不可见：直接到位（照旧）。原来的 fallPer100 / fallMin / fallMax 删了。
+//   ■ 退路（PET_FRAME_ALIASES，只查一层，互相借不会绕圈）：fall → struggle → held → idle；struggle → fall → held；jump / thrown → fall → struggle → held；
+//     eat → happy → idle（没有 eat 帧也照样把脚下的图标 / 气泡吃掉）；walk 没有退路（没有 walk 就不走；只有一帧照旧颠着走）。
+//   ■ 样式页「桌宠」一栏用到才列：打开 Settings 会建一遍样式页，但 pet-settings.js 等这一栏真的有了盒子（样式页显示出来，ResizeObserver）才 listPets
+//     （才取自带狐狸的预览图 pets/fox.json + 12 张图）。选「无」又没进样式页 = 一次都不取；选了狐狸的引擎照常在启动后取。
+//   ■ 格子图按身体对齐（pet-images.js PET_ALIGN / bestBodyShift / shiftedLayout，pet-images-ui.js bodyAlign）：切格子、裁透明边、居中贴底之后，
+//     以 idle 为基准（这一批里的 idle；「添加图片」没带 idle 时用这只已有的 idle，按引擎的画法比），别的帧只做水平平移搜索（±30% 帧宽，
+//     轮廓先缩到长边 64 粗找、再在长边 256 上细找），取交并比最大的位置；最佳 ≥ 0.4 且比居中高 ≥ 0.05 才挪，不然保持居中（睡觉 / 走路 / 被拎起这类不挪）。
+//     竖直仍贴底。画布以 idle 的中线对称加宽到装得下所有帧（不裁内容）。适用：格子图导入 / 多张格子图 / 添加图片；不适用：zip 散图、Shimeji、带 pet.json 的包。
+//     只在"所有用到的格子都是透明底或抠过背景"时做（和原来裁边的条件一样）。
+//   ■ fidget（小动作）每帧 PET_MS.fidget 350ms（原 700，摇尾巴太慢）。
+//   ■ （2026-12-22 晚 第三版取代这一条：五张图走「导入文件」→ 切分弹框逐格指定，帧 130×140，有 walk×3、climb×2、blink、angry、eat×2、sit、back、dangle、creep、trip、jump、
+//     fidget×2（×2 轮），sleep×2（另出的 1×2，交替 = 呼吸），没有 wake（走 startled）；晃腿竖直按身体对齐（pet-images.js PET_ALIGN_DOWN）、小动作缩到和 idle 一样高（PET_SAME_BODY）。
+//     导入时（pet-images-ui.js bodyAlign）同一动作的几帧（走路、吃、扒墙、睡觉、小动作…）以这个动作的第一帧为基准再对一次身体：第一帧照旧和 idle 比，
+//     后面几帧和挪完之后的第一帧比（姿势和 idle 差得远的动作也能对上）；没有 idle 当基准时只做这一步。以下是第二版）
+//   ■ 自带狐狸重做：三张图（3×2 两张 + 摇尾巴 1×2）按身体对齐后缩到高 140，帧 167×140；fidget = 摇尾巴两格交替两轮（清单里 fox/fidget-1、fox/fidget-2 各引用两次），原来的歪头图删了。
+//   ■ 长按 / 右键菜单 pet-menu：「吃什么」pet-menu-food、「去设置」pet-menu-settings（= phone.js openSettings('#pet-settings')：打开手机 → Settings 样式页、滚到桌宠那一栏）。
+//   ■ 2026-12-22 晚 节奏调密（用户嫌它一直趴着）：PET_MS walk 4–10 秒（原 12–30）、walkChance 0.8（原 0.6）、jumpChance 0.25（原 0.15）、
+//     sitChance 0.45 / sit 5–12 秒（原 0.35 / 8–20）、dangleChance 0.6 / 晃 4–10 秒（原 0.5 / 6–14）、fidget 5–10 秒一次（原 8–16）、扒墙 / 挂顶爬的间隔 climb 2–5 秒（原 4–9）。
+//     入睡（2 分钟 / 夜里 30 秒）、吃（1 分钟）不变。
+//   ■ 吃完背过身：约定帧 back（两种包都认；格子包名单 pet-pack.js PET_FRAME_NAMES、图片包 PET_IMAGE_FRAME_NAMES、下拉「背过身」）。所有吃（图标 / 气泡）吃完 →
+//     state 'back'，画 back；没有 back 借 sit（几种坐姿随机一种，PET_FRAME_ALIASES back → sit）；sit 也没有 = 直接回 idle。保持 PET_MS backMin–backMax（6–12 秒，
+//     测试 cookie smalltalk_test_pet_back = 1.5 秒）再回 idle；期间能摸（只冒花、不转身、不换计时）、出菜单、拎走、说话；不走不吃；该睡了直接睡。减少动态照样。
+//     标准格子图「互动」第 6 格就是 back。
+//   ■ 落在聊天气泡上就啃：松手吸附 / 掉下来 / 被扔过来 / 跳过来落在 bubble 这种沿上（pet.js landPlay）→ 落地动作播完马上吃这条气泡（不等 1 分钟）。
+//     走路走上去、聊天重画后按消息 id 接着趴都不算。同一次落上去只吃这一个；1 分钟没人碰会吃的老规矩对气泡照旧。桌面图标仍只按 1 分钟。
+//   ■ 依附的东西没了（藏了 / 被拿掉 / 所在视图不显示 / 手机收起）只走一处 pet.js holdCheck → lostHold：正在吃的当场复原、坐 / 晃腿 / 背身 / 吃 / 爬的计时停掉，
+//     再往下掉（扒着的松手、挂着的掉）；没真掉（正下方的沿就在脚下）也回到待着。屏幕两侧 / 顶边在手机里换应用不算没了（不变）。
+//   ■ 贴的是看得见的边：扒墙按身体不透明的最左 / 最右列贴墙（climb 几帧合起来量，翻转后左右对调；pet.js clingX），挂顶按最上面的不透明行贴顶边
+//     （ceiling 帧；没有时 climb 转 90° 后的上边；hangY）。松手时"离墙够不够近"仍按元素盒子判（按被拎着那帧的身体判会让很多原本扒得上的松手扒不上）。桌面图标看得见的那块按主题换（pet-ledges.js TILE_LOOK / tileLookRect）：
+//     bubble gum 量线稿 svg 实际画出来的范围，其余主题（含用户导入的）量方板 .ph-tile-plate。
+//   ■ 样式页「桌宠」一栏：分隔行只剩「在 RP 页也显示」；格子最后一格「自定义」（pet-new，加号）→ 页内弹框「新增桌宠」pet-new-dialog：
+//     一行说明、名字 pet-new-name、PET_SHEET_PRESETS 每张一行（必选 / 可选、动作、「复制提示词」pet-new-copy:<id>、「上传图片」pet-new-file:<id> /
+//     文件框 pet-new-input:<id>、缩略图 pet-new-thumb:<id> + × pet-new-clear:<id>）、底部「取消」pet-new-cancel /「导入文件」pet-new-import（文件框 pet-file，
+//     = 原来「导入桌宠」那条路 importPetFiles）/「生成」pet-new-go（基础有图、名字不空才可点）。生成 = 每张按自己的预设切、不弹切分弹框，其余同导入
+//     （pet-pack-ui.js importPresetPet → pet-images-ui.js importPresetSheets）；像素风不问；成功后不自动选中、照常问选卡；失败留在表单、什么都不写。
+//     提示词全文在 src/pet-prompts.js PET_SHEET_PROMPTS（逐字取自 docs/pet-vinegar.md，和 PET_SHEET_PRESETS 绑定，test/pet-prompts.test.mjs 拴住格数）。
+//   ■ 下落 / 被扔改成 Shimeji-ee 那套（用户嫌抛物线手感不如它）：一个积分器 pet.js physBody，每 PET_MS.physTick 40ms 一拍，
+//     vx −= vx × physDragX（0.05）；vy = vy − vy × physDragY（0.1）+ physGravity（2 像素 / 拍²），终端 500px/s；重力 / 上限按大小倍数放大。
+//     下落 = 初速度 0（fall(vy0) 只走竖直）；松手 = 松手前 physSample（100ms）的手速（像素 / 拍，上限 physMaxV 100：60 往上扔碰不到手机顶），没有"够快才算扔"的门槛。
+//     手速 < physSnapV（3）时才先看 吸附 / 扒墙 / 挂顶，否则直接飞（轻轻一带也会飘一小段）。出手速度（水平或竖直任一）> physThrownVx（2）这次飞行画 thrown，不然画 fall。
+//     手速取松手前 physSample（100ms）里相邻样本（含按下那一点、松手那一点）各算的速度里最大的（短促一甩也飞得出去）；松手前停住超过 100ms = 0。
+//     飞行中：脚穿过沿的上沿 = 落上去；碰墙有 climb 就扒、没有就水平速度清零接着落；碰顶能挂就挂、不能就竖直速度清零接着落；不反弹。throwMaxMs 6000 保险。
+//     删掉的常量：fallAccel、fallMaxSpeed、throwMin、throwMax、throwGravity、throwSample。测试 cookie smalltalk_test_pet_nothrow = 松手初速度按 0 算。
+//     飞行速度上限 physMaxV 28 像素 / 拍（≈ 700px/s，用户：甩得猛时嗖一下就到边上）：初速度和飞行中任何时刻的合成速度都按方向等比压到它以内；
+//     代价是往上扔最多升约 110px（离顶边远时扔不上去挂顶）。
+//   ■ 扒墙 / 挂顶尽快爬（用户：扒上去看着一直不动）：刚扒上 / 挂上 climbFirstMin–Max（0.3–0.8 秒）就爬第一段，之后每段间隔 climbMin–Max 1–2.5 秒、
+//     机会 climbChance 0.85、每段 climbDistMin–Max 40–120px、climbSpeed 25px/s、换帧 climbFrame 180ms（挂顶沿着爬同一组数）；方向随机（用户说不用优先往上）。
+//   ■ 吃（用户：放到图标上也不会吃）：根因（实测 + 读代码）——"没人碰 1 分钟"到点时它多半已经不在图标上了：4–10 秒就走 / 跳一次（跳的机会 0.25），
+//     跳到墙上 / 地面后自己回不到图标上，2 分钟就睡了；另外来新消息时引擎调了 touch() 把计时清零。改成：
+//     · "没人碰"的计时只由用户的操作（点、拖、蹭、菜单）重置，来消息不再重置；
+//     · 被用户放到（松手落到 / 扔到）桌面图标上 → 落地动作完了再过 PET_MS.tileBiteMin–Max（3–6 秒）就开吃（pet.js tileBite，landPlay 里按 byUser 设），
+//       这几秒不走不跳不睡；自己走上去 / 跳上去的不算；离开那个图标 / 被拎起就作废；
+//     · 到点后在能吃的东西上（站着或坐着）就在当前动作结束后马上吃（坐着时 holdUntil 里也查）；扒在侧面时不吃（没做）。
+//   ■ 2026-12-22 夜（取代上面"吃"的时机那几条）：「吃」eat 和「啃」gnaw 分开。
+//     · gnaw（新约定帧，格子包 gnaw1 / gnaw2，下拉「啃」，退路 gnaw → eat → happy → idle）：啃脚下的桌面图标 / 聊天气泡，state 'gnaw'。
+//       eat 只在「吃什么」摇完、菜名出来后播 PET_MS.foodEat（3 秒），state 'eat'；没有 eat 图就不播。
+//     · 时机：被用户放上去的（松手落到 / 扔到图标或气泡上）落稳后 userBiteMin–Max（2–4 秒）就啃、这几秒不走开；自己过去的（走 / 跳 / 爬上去）
+//       有 selfBiteChance（0.5）决定啃、原地等 selfBiteMin–Max（8–25 秒）再啃（不走不跳，小动作照常；被用户碰 / 拎走 / 脚下换了作罢）；
+//       "没人碰满 1 分钟就啃"删了（eatAfter / eatJitter、tileBite 没了）；同一个东西长回来后冷却 gnawCooldown（60 秒）；等啃 / 正在啃时不睡。
+//       测试开关 cookie smalltalk_test_pet_gnaw：自己过去的一律啃、只等 1 秒，放上去的只等 0.3 秒。
+//     · 啃完最后一口：那个东西在长回来之前不算沿 / 墙（元素或它的方板上挂 data-pet-gone，pet-ledges.js gone 认它），桌宠掉下去，落稳后背过身。
+//     · 效果：按 gnawCell（约 7px）分方格，从身前那一侧的上角往外、带抖动的顺序，分 gnawBites（6）口硬切掉；mask 是现画的和元素一样大的位图（data URL，
+//       Web Animations 挂上，fill forwards），长回来反过来一批批出现；减少动态一次没了 / 一次回来；复原时清掉 mask、class、data-pet-gone。
+//   ■ 改名：「编辑桌宠」最上面「名字」pet-name（导入的两种包都能改；自带狐狸是只读文字）。失焦 / 回车存（pet-pack-ui.js renamePet，一个事务只改 name，
+//     清洗同导入 pet-store-format.js cleanPetName；空的不存、恢复原名；只读页说原因）。名字算在"一模一样"的指纹里（petFingerprint 没改）：
+//     改名后再恢复改名前的备份，会当成另一只多一份。

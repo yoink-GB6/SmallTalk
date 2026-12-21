@@ -264,8 +264,9 @@ export function closeMenu() {
  * @param {{label: string, fk: string, onclick?: () => void, disabled?: boolean, why?: string, danger?: boolean}[]} items
  *   disabled 的项灰着、点不了；why 写在它下面一行（告诉用户为什么不能点）
  * @param {string} [label]   读屏用的名字
+ * @param {{fk?: string}} [o]  fk：菜单本身的 data-fk（默认 pc-menu；桌宠的菜单用 pet-menu，2026-12-21）
  */
-export function popupMenu(at, items, label = '菜单') {
+export function popupMenu(at, items, label = '菜单', { fk = 'pc-menu' } = {}) {
     closeMenu();
     const rows = items.map(it => {
         const b = h('button', {
@@ -275,7 +276,7 @@ export function popupMenu(at, items, label = '菜单') {
         }, h('span', null, it.label), it.disabled && it.why ? h('small', { class: 'ph-chat-menu-why' }, it.why) : null);
         return b;
     });
-    menuEl = h('div', { class: 'pop ph-chat-menu', role: 'menu', 'aria-label': label, 'data-fk': 'pc-menu' }, rows);
+    menuEl = h('div', { class: 'pop ph-chat-menu', role: 'menu', 'aria-label': label, 'data-fk': fk }, rows);
     document.body.append(menuEl);
     // 先放上去量尺寸，再夹进视口（右边 / 下边放不下就往左 / 往上翻）
     const r = menuEl.getBoundingClientRect();
