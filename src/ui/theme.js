@@ -19,7 +19,7 @@
 
 import { DEFAULT_THEME, THEME_STORAGE_KEY, THEME_SHEET_ID, THEME_CACHE_KEY, themeSheet, themeOrDefault, allThemes, findTheme, isLegacyThemeId,
     setImportedThemes, putImportedTheme, dropImportedTheme, DECO_VAR, DECO_FIT_ATTR, DECO_POS_ATTR, DECO_RAW_ATTR, DECO_ATTRS, TRYON_IDS, setTryOnInfo } from '../themes.js';
-import { CATALOG, isCatalogId, catalogPreview, installedIdOf, MIGRATED_KEY, isOldBrowser } from '../theme-catalog.js';
+import { isCatalogId, catalogPreview, installedIdOf, MIGRATED_KEY, isOldBrowser } from '../theme-catalog.js';
 import { watchTopbarTint } from './topbar-tint.js';
 import { h, toast } from './dom.js';   // h：建出来的 <link> 算"我们自己的"节点（page-guard.js 撤销直通脚本时不清它）
 import { openImportMenu } from './import-menu.js';   // 「⋯」菜单（叶子，只依赖 dom.js）
@@ -32,7 +32,6 @@ import { dataUrlToBlob } from '../bytes.js';
 const packUi = () => import('./theme-pack-ui.js');
 const exportTheme = id => packUi().then(m => m.exportTheme(id));
 const deleteThemes = ids => packUi().then(m => m.deleteThemes(ids));
-const addCatalog = id => packUi().then(m => m.addCatalogTheme(id));
 const openNewStyle = o => import('./theme-tryon.js').then(m => m.openTryOn(o));
 
 // ── 一次性迁移的"老用户"判据（2026-12-17，src/theme-catalog.js isOldBrowser；做迁移的是 ./theme-migrate.js，app.js 启动末尾调）──
@@ -351,8 +350,7 @@ function fillTiles(cur) {
     //   · 已有的主题（默认、导入 / 添加过的；旧 id 兼容显示那套）：点预览 = 切过去；预览内侧右上角「⋯」（theme-menu:<id>）= 菜单：
     //       「编辑」（theme-edit，打开「新增样式」窗口、保存 = 覆盖这一套）「导出」（theme-export，单个 .juttu-theme.json）「删除」（theme-del，确认一次、真删）。
     //       默认主题的菜单只有「导出」；旧 id 兼容显示那套没有菜单（等迁移装成主题文件之后）。
-    //   · 随包带着、还没装的几套（src/theme-catalog.js CATALOG，原来在「获取更多主题」弹框里）：样子同上（预览 + 名字），下面「添加」（theme-cat-add:<id>）
-    //       = theme-pack-ui.js addCatalogTheme，装好后这一格变成普通主题格（不自动切过去）。没有菜单，点预览不切换。
+    //   · （第四版第一稿里还没装的随包主题也在网格里带「添加」；同日用户改了：不在网格里了，改成「新增样式」窗口代码区的「查看示例」——点一套把它的文件放进代码框）
     //   · 最后一格「自定义」（theme-new）：预览位置是一个加号，下面「自定义」，点了打开空白的「新增样式」窗口（./theme-tryon.js）。
     const shown = allThemes();
     if (isLegacyThemeId(cur)) shown.splice(1, 0, findTheme(cur));
@@ -407,31 +405,12 @@ function fillTiles(cur) {
         cell.append(hit);
         return cell;
     });
-    // 随包带着、还没装的几套：装了（或正以旧 id 兼容显示着）的不出现
-    for (const c of CATALOG) {
-        if (findTheme(installedIdOf(c.id))?.imported) continue;
-        cells.push(catalogCell(c));
-    }
     cells.push(newStyleCell());
     const grid = document.createElement('div');
     grid.className = 'st-theme-grid';
     grid.dataset.fk = 'theme-grid';
     grid.append(...cells);
     box.replaceChildren(grid);
-}
-
-/** 预览框里那张图（<picture>，深浅两张）；取不到就藏掉 */
-function picOf(pv) {
-    const pic = document.createElement('picture');
-    pic.className = 'st-tile-pic';
-    const dark = document.createElement('source');
-    dark.media = '(prefers-color-scheme: dark)';
-    dark.srcset = pv.dark;
-    const img = document.createElement('img');
-    img.src = pv.light; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.draggable = false;
-    img.addEventListener('error', () => { pic.hidden = true; });
-    pic.append(dark, img);
-    return pic;
 }
 
 /** 一格已有主题的「⋯」按钮：点了弹公共菜单（import-menu.js），不触发切换 */
@@ -448,28 +427,6 @@ function menuButton(t) {
         openImportMenu(btn, items);
     });
     return btn;
-}
-
-/** 随包带着、还没装的一套：预览 + 名字 +「添加」（点预览不切换） */
-function catalogCell(c) {
-    const cell = document.createElement('section');
-    cell.className = 'st-theme-row st-theme-cell';
-    cell.dataset.fk = `theme-cat:${c.id}`;
-    cell.dataset.avail = '1';
-    const b = h('div', { class: 'st-theme-prev' }, picOf(catalogPreview(c.id)));
-    const hit = h('div', { class: 'st-theme-pick' }, b, h('div', { class: 'st-tile-name' }, c.name));
-    const btn = h('button', { type: 'button', class: 'btn', 'data-fk': `theme-cat-add:${c.id}` }, '添加');
-    btn.addEventListener('click', async () => {
-        if (btn.disabled) return;
-        btn.disabled = true;
-        btn.textContent = '添加中…';
-        const r = await addCatalog(c.id);
-        if (r.ok) toast(r.existed ? `「${c.name}」已经有了` : `已添加主题「${c.name}」，点它就能换上`, 'ok');
-        else toast(`没有添加「${c.name}」：${r.error}`, 'error');
-        fillThemeSelect();   // 装好了这一格变成普通主题格；没装成按钮复原
-    });
-    cell.append(hit, btn);
-    return cell;
 }
 
 /** 最后一格「自定义」：加号 +「自定义」，点了打开空白的「新增样式」窗口 */

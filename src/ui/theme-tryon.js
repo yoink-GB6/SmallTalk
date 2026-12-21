@@ -7,7 +7,9 @@
 //   标题行：「新增样式」/「编辑样式：<名字>」+ 右边一个「预览」（theme-new-preview）：收成右上角的小药丸（theme-try-pill），去各页面看效果；点药丸回到窗口。
 //   上半：和 AI 的聊天记录（theme-new-chat；用户右、AI 左，纯文本，不渲染 HTML / Markdown）+ 输入栏：「添加格式文件」（theme-new-attach）/ 输入框（theme-try-ask，多行，回车换行）/
 //     「生成」（theme-try-gen，生成中变「停止」theme-try-stop）。
-//   下半：代码（theme-try-text）+ 校验状态（theme-try-status），标题行有「导入文件」（theme-new-file；单个 .json 放进代码框、zip 直接导入写进存储）。
+//   下半：代码（theme-try-text）+ 校验状态（theme-try-status；没内容时空着），标题行有「导入文件」（theme-new-file；单个 .json 放进代码框、zip 直接导入写进存储）
+//     和「查看示例」（theme-new-examples → 公共菜单 theme-example:<id>：默认 + 随包四套；点一套 = 它的文件放进代码框并预览，同"导入文件"不落盘；
+//     代码框有内容先问「用示例替换现在的代码？」。随包的几套 2026-12-21 起不在样式页网格里，要用就从这里拿、点保存装上）。
 //   最下一行：左「放弃」（theme-try-discard），右「保存」（theme-try-save）；不能保存时下面一行写原因（theme-try-why）。
 //   后退键：窗口展开时是一层（nav-history.js pushLayer），后退 = 点「预览」（收成药丸，内容不丢）；Esc 不做事。
 //
@@ -21,22 +23,26 @@
 //   走 llm.js complete（直通：system + prompt 原样交给模型，不套「角色扮演转录」的包装；外置记忆压缩用的也是它）——网页版 llm-direct.js、保险箱模式 llm-vault.js、
 //   本地版服务端 /api/generate（Claude Code / Codex 通道照常），这里不碰 key、不自己拼 fetch。模型 = RP 的聊天模型 state.chatModel。
 //   complete 只收一问一答，所以这次窗口里的对话拼进 prompt（theme-tryon-format.js buildTryOnRequest：之前的对话 → 当前代码框的 JSON → 这次的要求）；
-//   AI 历史回复里的旧代码不重复带，只带一份当前代码。system：附带了格式文件 = themes/theme-ai-prompt.md 全文（新窗口默认附带，可以点掉）；没附带 = 一句短话。
+//   AI 历史回复里的旧代码不重复带，只带一份当前代码，而且发之前把 images / preview 里的 base64 换成占位（elideImages），
+//   回复取出 JSON 后再按占位补回（restoreImages，在校验和预览之前）；摘完还超过 ELIDED_MAX 字就不发。system：附带了格式文件 = themes/theme-ai-prompt.md 全文（新窗口默认附带，可以点掉）；没附带 = 一句短话。
 //   不发的情况（聊天区里写一条系统小字）：只读 / 已停止保存 / 正在恢复备份、保险箱这次跳过了解锁、接口列表还没读回来、聊天模型没选好 / 接口没就绪 / 被删、没写要求、已经在生成。
 //   回来的文字：去掉开头的思维链 → theme-tryon-format.js extractThemeJson 分成 JSON 和聊天文字：聊天文字进聊天区（JSON 那个位置放一行小字），JSON 进代码框并预览；
 //   取不出 JSON：整段当聊天文字，代码框不动。停止 / 超时：代码框不动。
 //   聊天记录只在内存（关窗口就没了），不进任何聊天记录、不写存储、不触发记忆 / 脚本 / 事件；不报用量（complete 本来就不报）。
 
 import { h, toast } from './dom.js';
+import { confirmBox } from './dialog.js';
+import { openImportMenu } from './import-menu.js';
 import { complete } from '../llm.js';
 import { dropLeadingThinking } from '../reasoning.js';
 import { vaultLocked, VAULT_LOCKED_HINT } from '../vault-state.js';
-import { extractThemeJson, buildTryOnRequest, TRYON_MAX_TOKENS, TRYON_TIMEOUT_MS } from '../theme-tryon-format.js';
+import { extractThemeJson, buildTryOnRequest, elideImages, restoreImages, ELIDED_MAX, TRYON_MAX_TOKENS, TRYON_TIMEOUT_MS } from '../theme-tryon-format.js';
 import { makeThemeRecord, LIMITS } from '../theme-pack.js';
-import { findTheme } from '../themes.js';
+import { findTheme, DEFAULT_THEME } from '../themes.js';
+import { CATALOG } from '../theme-catalog.js';
 import { pushLayer } from './nav-history.js';                                           // 不导入任何模块
 import { tryOnTheme, endTryOn, chooseTheme } from './theme.js';                       // 循环依赖：只在函数体里调用
-import { checkThemeText, importThemeText, importThemeFile, buildThemeFile, looksLikeZip, PROMPT_URL } from './theme-pack-ui.js';   // 同上
+import { checkThemeText, importThemeText, importThemeFile, buildThemeFile, buildCatalogFile, looksLikeZip, PROMPT_URL } from './theme-pack-ui.js';   // 同上
 import { phoneWriteBlocked } from './phone/phone-store.js';                           // 同上
 import { state } from './state.js';                                                    // 同上
 import { refProblem, endpointById, endpointsLoading } from './model-picker.js';        // 同上
@@ -104,6 +110,7 @@ function buildBox(editTheme) {
     const genBtn = mk('theme-try-gen', '生成', 'btn primary');
     const fileInput = h('input', { type: 'file', accept: '.json,application/json,.zip,application/zip', hidden: true, 'data-fk': 'theme-new-file-input' });
     const fileBtn = mk('theme-new-file', '导入文件', 'btn', { title: '选一个 .juttu-theme.json 放进代码框（点保存才存）；选几套打成的 zip 会直接导入' });
+    const exBtn = mk('theme-new-examples', '查看示例', 'btn', { title: '把默认或随包的几套主题的文件放进代码框，照着改', 'aria-haspopup': 'menu' });
     const text = h('textarea', { class: 'st-try-text', 'data-fk': 'theme-try-text', spellcheck: 'false', placeholder: '{ "format": "smalltalk-theme", … }' });
     const status = h('div', { class: 'st-try-status', 'data-fk': 'theme-try-status', role: 'status' });
     const discardBtn = mk('theme-try-discard', '放弃');
@@ -112,7 +119,7 @@ function buildBox(editTheme) {
     const root = h('div', { class: 'pop st-try', 'data-fk': 'theme-try', role: 'dialog', 'aria-label': editTheme ? '编辑样式' : '新增样式' },
         head,
         h('div', { class: 'st-new-top' }, chat, h('div', { class: 'st-new-askrow' }, attachBtn, ask, genBtn)),
-        h('div', { class: 'st-new-code' }, h('div', { class: 'st-new-codehead' }, h('b', null, '代码'), fileBtn, fileInput), text, status),
+        h('div', { class: 'st-new-code' }, h('div', { class: 'st-new-codehead' }, h('b', null, '代码'), fileBtn, exBtn, fileInput), text, status),
         h('div', { class: 'st-try-foot' }, discardBtn, why, saveBtn));
     const pill = mk('theme-try-pill', editTheme ? '编辑样式中' : '新增样式中', 'btn st-try-pill', { hidden: true, title: '回到「新增样式」窗口' });
     const b = { root, pill, chatEl: chat, ask, genBtn, attachBtn, text, status, saveBtn, why, fileInput,
@@ -126,6 +133,7 @@ function buildBox(editTheme) {
     pill.addEventListener('click', () => setMin(false));
     attachBtn.addEventListener('click', () => { b.attach = !b.attach; paintAttach(); });
     fileBtn.addEventListener('click', () => fileInput.click());
+    exBtn.addEventListener('click', () => openImportMenu(exBtn, EXAMPLES().map(x => ({ label: x.name, fk: `theme-example:${x.id}`, onSelect: () => loadExample(x) }))));
     fileInput.addEventListener('change', () => {
         const f = fileInput.files?.[0];
         fileInput.value = '';   // 下次选同一个文件也会触发 change
@@ -173,7 +181,6 @@ function paintChat() {
         return el;
     });
     if (b.gen) rows.push(h('div', { class: 'st-new-msg', 'data-role': 'sys', 'data-fk': 'theme-new-pending' }, b.gen.got ? `生成中…（已收到 ${b.gen.got} 字）` : '生成中…'));
-    if (!rows.length) rows.push(h('div', { class: 'st-new-empty' }, '跟 AI 说想要什么风格，它写的代码会放到下面；也可以直接把主题 JSON 粘进下面的代码框'));
     b.chatEl.replaceChildren(...rows);
     b.chatEl.scrollTop = b.chatEl.scrollHeight;
 }
@@ -183,7 +190,7 @@ function paintStatus() {
     const b = box;
     if (!b) return;
     let text, bad = false;
-    if (!b.text.value.trim()) text = b.applied ? `正在预览「${b.applied}」（代码框是空的）` : '把主题 JSON 粘贴进来，或者在上面跟 AI 说想要什么';
+    if (!b.text.value.trim()) text = b.applied ? `正在预览「${b.applied}」（代码框是空的）` : '';   // 没内容时空着（用户定的：不要引导句）
     else if (b.check && !b.check.ok) { text = b.check.error; bad = true; }
     else if (b.check?.ok) text = `正在预览「${b.check.p.theme.name}」${b.check.extra ? `（${b.check.extra}）` : ''}`;
     else text = '…';
@@ -226,6 +233,29 @@ function applyText() {
     b.check = c;
     paintStatus();
     return c;
+}
+
+/** 「查看示例」的五套：默认（导出给的那份空起手文件）+ 随包的四套（theme-catalog.js 的顺序） */
+const EXAMPLES = () => [{ id: DEFAULT_THEME, name: '默认' }, ...CATALOG.map(c => ({ id: c.id, name: c.name }))];
+
+/**
+ * 「查看示例」点了一套：取它的主题文件（随包的 = buildCatalogFile strict，和老用户迁移 / 以前「添加」装进存储的是同一份；默认 = 导出的起手文件），
+ * 放进代码框并预览（同"导入文件选了单个 json"，不落盘，点保存才存）。代码框里已经有内容先问一句；聊天记录不清。
+ */
+async function loadExample(x) {
+    const b = box;
+    if (!b || b.gen) return;
+    if (b.text.value.trim() && !await confirmBox('用示例替换现在的代码？', { title: '查看示例', ok: '替换' })) return;
+    let text;
+    try {
+        text = x.id === DEFAULT_THEME ? (await buildThemeFile(DEFAULT_THEME)).text : (await buildCatalogFile(x.id, { strict: true })).text;
+    } catch (e) {
+        if (box === b) addMsg('sys', `没取到示例「${x.name}」：${e?.message ?? e}`, { bad: true });
+        return;
+    }
+    if (box !== b || b.gen) return;
+    b.text.value = JSON.stringify(JSON.parse(text), null, 2);
+    applyText();
 }
 
 /** 「导入文件」：单个 json 放进代码框（不写存储）；zip 走原来的批量导入（直接写进存储，toast 结果） */
@@ -287,7 +317,9 @@ async function generate() {
     const no = !ask ? '先在输入框里写一句想要什么风格 / 想怎么改' : genBlocked();
     if (no) { addMsg('sys', no, { bad: true }); return; }
     const history = b.chat.slice();   // 这次之前的对话（不含这一句）
-    const current = b.text.value;
+    // 当前代码：摘掉 images / preview 里的 base64 再发（theme-tryon-format.js elideImages）；摘完还太长就不发
+    const { text: current, kept } = elideImages(b.text.value);
+    if (current.length > ELIDED_MAX) { addMsg('sys', `主题文件太大，发不出去（去掉图片后还有 ${current.length} 字，上限 ${ELIDED_MAX}）`, { bad: true }); return; }
     const attach = b.attach;
     b.ask.value = '';
     const ac = new AbortController();
@@ -331,9 +363,10 @@ async function generate() {
         paintStatus();
         return;
     }
-    const c = checkThemeText(ex.json);
+    const json = restoreImages(ex.json, kept);   // 占位换回原来的图（校验和预览之前）
+    const c = checkThemeText(json);
     addMsg('ai', ex.chat, { note: c.ok ? CODE_NOTE : `${CODE_NOTE}，但没通过校验，原因在代码下面` });
-    b.text.value = ex.json;
+    b.text.value = json;
     applyText();
 }
 

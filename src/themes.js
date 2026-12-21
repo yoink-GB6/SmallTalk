@@ -6,7 +6,7 @@
 // 'default' 是「现在的样子」：<html> 上不设 data-theme、不挂样式文件，直接用 style.css / phone.css 里 :root 的值，浅色 / 深色跟随系统。
 //
 // 加一套新皮肤 = 做一个主题文件（.juttu-theme.json，格式见 src/types.js「补记：主题文件（导出 / 导入）」）给人导入，不用改代码；
-//   想随包带着、出现在样式页网格里（没装时带「添加」；2026-12-21 前是「获取更多主题」弹框），就照 ./theme-catalog.js 开头的说明加一项。
+//   想随包带着、出现在「新增样式」窗口的「查看示例」里（2026-12-21 前是「获取更多主题」弹框），就照 ./theme-catalog.js 开头的说明加一项。
 //
 // 选了哪个存在 localStorage['smalltalk.theme']（「这台设备的界面偏好」，不进 IndexedDB、不进整体备份，登记见 data-inventory.js 末尾）。
 // 页面一打开就是对的主题靠 index.html <head> 里的两小段内联脚本：样式表之前设 data-theme；phone.css 之后挂当前主题的样式

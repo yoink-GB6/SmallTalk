@@ -360,7 +360,7 @@
 /* Settings「样式」页（2026-12-14，原「锁屏壁纸」「桌面」「风格」三页合一；2026-12-17 用户定的顺序）：
    最上面 .st-seg 两段（锁屏、桌面）：左边缩小的手机屏幕预览，右边名字 + 说明 + 「恢复默认」「更换」；
    下面 .st-tiles 是主题（theme.js 画）：一条分隔线 → 主题平铺 .st-theme-grid（2026-12-21 起分隔行上的「导入主题」「获取更多主题」「选择」和选择模式都删了：
-   每格预览图右上角一个「⋯」菜单（编辑 / 导出 / 删除），还没装的随包主题直接在网格里带「添加」，最后一格「自定义」打开「新增样式」窗口）。
+   每格预览图右上角一个「⋯」菜单（编辑 / 导出 / 删除），最后一格「自定义」打开「新增样式」窗口；没装的随包主题不在网格里，在窗口的「查看示例」里）。
    颜色只用页面通用变量（--line / --accent / --panel / --text / --bad），五套主题各自覆盖这些变量，所以各主题下不用另写。
    #theme-select 是同步着的隐藏下拉框：挪到屏幕外（仍有盒子，按 id 找它的脚本照常能用），不可聚焦、读屏不读。 */
 .st-sync { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
@@ -382,9 +382,8 @@
 /* 预览框内侧右上角的「⋯」菜单按钮（theme.js，.btn 的样子，只改位置和大小；菜单是公共的 import-menu.js） */
 .ph-settings .st-theme-menu.btn { position: absolute; top: 4px; right: 4px; z-index: 1; display: grid; place-items: center; width: 26px; height: 26px; min-width: 0; min-height: 0; padding: 0; margin: 0; border-radius: 50%; }
 .ph-settings .st-theme-menu svg { width: 18px; height: 18px; }
-/* 还没装的随包主题（点预览不切换，下面「添加」）和最后的「自定义」格：名字 / 加号下面一个按钮，按钮撑满格宽 */
+/* 最后的「自定义」格：加号下面一个按钮，按钮撑满格宽 */
 .st-theme-cell > .btn { width: 100%; margin-top: 6px; }
-.st-theme-row[data-avail="1"] .st-theme-pick { cursor: default; }
 .ph-settings .st-theme-plus { display: grid; place-items: center; width: 100%; aspect-ratio: 140 / 287; background: var(--panel); color: var(--dim); }
 .ph-settings .st-theme-plus .ph-ico { display: grid; place-items: center; width: 40%; }
 .ph-settings .st-theme-plus svg { width: 100%; height: auto; }
@@ -410,7 +409,6 @@
 .st-new-msg[data-role="sys"] { align-self: center; max-width: 95%; padding: 2px 6px; font-size: var(--font-size-sm); color: var(--dim); background: none; text-align: center; }
 .st-new-msg[data-role="sys"].st-try-bad { color: var(--bad); }
 .st-new-note { display: block; margin-top: 4px; font-size: var(--font-size-sm); color: var(--dim); }
-.st-new-empty { margin: auto; font-size: var(--font-size-sm); color: var(--dim); text-align: center; }
 .st-new-askrow { flex: none; display: flex; align-items: flex-end; gap: 6px; }
 .st-new-askrow > .btn { flex: none; white-space: nowrap; }
 .st-new-askrow .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }

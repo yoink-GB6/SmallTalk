@@ -2,7 +2,7 @@
 //
 // 用户定的：Juttu 自带的主题只有「默认」一套（src/themes.js THEMES）。下面这四套不是"自带主题"，而是随包带着的【主题文件的来源】：
 //   样式、图、预览图照旧放在 themes/<id>/、themes/previews/（打包和离线缓存的白名单不变，离线也取得到），
-//   用户在样式页「获取更多主题」点「添加」时（2026-12-21 起：样式页网格里没装的那几格直接有「添加」），才把包里的文件打成主题数据（src/theme-pack.js packBuiltinTheme），
+//   用户在样式页「获取更多主题」点「添加」时（2026-12-21 起：这几套不在样式页里了，在「新增样式」窗口的「查看示例」里，放进代码框后点保存装上；老用户迁移照旧直接装），才把包里的文件打成主题数据（src/theme-pack.js packBuiltinTheme），
 //   走和「导入主题」同一条写入路径存成 theme:u-<原 id>（src/ui/theme-pack-ui.js addCatalogTheme）——之后它就是一个普通的主题文件：能导出、能真的删除，删了回默认。
 // 老用户（这个浏览器以前用过 Juttu）升级时一次性把四套装成主题文件（src/ui/theme-migrate.js；规则见 src/types.js「补记：只有默认是自带的」）。
 // 旧 id 兼容显示：localStorage smalltalk.theme 还是这四个旧 id 之一、记录还没装上的时候（迁移前、只读标签页、迁移失败），

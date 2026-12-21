@@ -1,4 +1,4 @@
-// 主题文件的界面（2026-12-17 起；2026-12-21 第四版改了入口）：样式页每格「⋯」菜单的「导出」「删除」、没装的随包主题的「添加」，
+// 主题文件的界面（2026-12-17 起；2026-12-21 第四版改了入口）：样式页每格「⋯」菜单的「导出」「删除」，
 // 以及「新增样式」窗口（theme-tryon.js）用到的校验 / 保存 / 从文件导入。
 // 纯逻辑（打包、清洗、改前缀、挪 !important）在 src/theme-pack.js；挂样式、登记、首绘缓存、样式页的画法在 src/ui/theme.js（本模块由它在用到时动态加载）。
 // 契约见 src/types.js「补记：主题文件（导出 / 导入）」「补记：主题试穿」。
@@ -11,7 +11,7 @@
 //   每个走和单文件一样的流程 → 清洗（坏文件 / 超限 → 提示原因，什么都不写）→ 起 id（u- + 文件里的 id）→ 这个 id 已经有了、名字也一样就问「覆盖 / 另存一套 / 取消」
 //   （包里每套各问一次）→ 写进存储 theme:<id> → 登记、重画列表。不自动切过去。
 // 删除（deleteThemes）：一次确认 → 里面有当前在用的就先切回默认 → 删存储里那条 → 撤登记。自带的只有默认（删不了），别的都是真删。
-// 随包主题的「添加」（addCatalogTheme）：把包里的样式和图打成主题文件（theme-pack.js packBuiltinTheme，strict：缺一张图就不装）→
+// 随包主题直接装进存储（addCatalogTheme；2026-12-21 起界面上不再用它——随包的在「新增样式」的「查看示例」里，走 buildCatalogFile + 保存；只剩老用户迁移在用）：把包里的样式和图打成主题文件（theme-pack.js packBuiltinTheme，strict：缺一张图就不装）→
 //   走和导入文件同一条写入路径（parseThemeFile → saveParsedTheme）存成 theme:u-<原 id>。不自动切换。老用户的一次性迁移（theme-migrate.js）也调它。
 // 写之前过手机的写闸（只读标签页、正在恢复备份时不写，phone-store.js phoneWriteBlocked），和样式页的壁纸一样。
 // 「新增样式」窗口（theme-tryon.js）：套用前的校验用这里的 checkThemeText（和导入同一段），「保存」走 importThemeText（和导入同一条写入路径；从「编辑」进来的覆盖原来那套）。
@@ -292,7 +292,7 @@ export async function deleteThemes(ids) {
     const blocked = phoneWriteBlocked();
     if (blocked) { toast(blocked, 'error'); return false; }
     const names = list.map(t => `「${t.name}」`).join('');
-    const ok = await confirmBox(`删除主题${names}？删了要重新导入文件（随包的那几套可以在样式页再「添加」）才能再用。`, { title: '删除主题', ok: '删除', danger: true });
+    const ok = await confirmBox(`删除主题${names}？删了要重新导入文件（随包的那几套可以在「自定义」里的「查看示例」再装）才能再用。`, { title: '删除主题', ok: '删除', danger: true });
     if (!ok) return false;
     if (phoneWriteBlocked()) { toast(phoneWriteBlocked(), 'error'); return false; }
     // 试穿中删掉了试穿前的那套：照样切回默认（= 换主题，试穿随之结束，见 theme.js 试穿一节）

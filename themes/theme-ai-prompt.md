@@ -159,6 +159,8 @@
 
 你没法可靠地生成 base64，所以：**不要写 `images`、`decoPick`、`preview`**。要图案的话，直接在 CSS 里内嵌小 SVG：
 
+- 例外：你拿到的当前主题文件里如果已经有 `images` / `preview`，图片数据被换成了形如 `"<图片 名字，省略>"`、`"<预览图 light，省略>"` 的占位——**这些占位原样照抄、不要改动**（程序会换回真图）；不想要某张图就连键一起删掉。`decoPick` 也原样保留。
+
 - 写成 `url('data:image/svg+xml,…')`：SVG 里的 `<` `>` `#` 分别写成 `%3C` `%3E` `%23`，属性引号写 `%27`（**整段里不能出现双引号和裸单引号**），SVG 根元素带 `xmlns=%27http://www.w3.org/2000/svg%27`（它在 `data:` 地址里面，不会被当外链清掉）。
 - 适合放：`--bg-image-page`、`--bg-image-chat`（配合 `--bg-image-repeat` / `--bg-image-size`）、某个元素的 `background-image`。示例 2 里有一个点阵底纹。
 - 单张图别超过几 KB；整个文件几十 KB 就够了。
@@ -198,7 +200,7 @@
 3. JSON 合法：`css` 是单个字符串、换行是 `\n`、里面没有未转义的双引号（CSS 全用单引号）。
 4. `{ } ( ) [ ]` 全部配对，`/* */` 和引号全部闭合。
 5. 没有 `@import`、`@layer`、外链 `url()`、相对路径、`image-set()` / `src()`、网络字体、脚本。
-6. 没有 `images` / `decoPick` / `desk` / `preview` 字段；图案只用内嵌 SVG（`<`、`>`、`#` 已编码，没有双引号）。
+6. 没有自己新写的 `images` / `decoPick` / `desk` / `preview` 字段（原文件里带着的照抄，占位不动）；图案只用内嵌 SVG（`<`、`>`、`#` 已编码，没有双引号）。
 7. 浅色块和 `prefers-color-scheme: dark` 块都给了，所有改过的颜色变量深浅各有一份，`color-scheme` 对应写好。
 8. 文字与底色对比度够；没有改布局属性；没有写裸的 `button` / `input` / `*` / `:focus-visible` 规则；`!important` 能不用就不用。
 9. `--bg`、`--panel`、`--accent`、`--text` 是直接写的颜色值（不是 `var()`），浅色块在最前。

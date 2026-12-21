@@ -17,8 +17,10 @@ export const TRYON_TIMEOUT_MS = 5 * 60 * 1000;
 export const HISTORY_TURNS = 12;
 export const HISTORY_CHARS = 20_000;
 export const HISTORY_ITEM_CHARS = 4_000;
-/** 没附带格式文件时的 system：只说清"代码块放 JSON、外面写话"，不带格式说明 */
-export const SHORT_SYSTEM = '你在帮用户修改一个 Juttu 主题文件。每次都把完整的主题 JSON 放在一个 ```json 代码块里（给完整文件，不给片段或差异）；代码块外面用一两句话告诉用户改了什么。';
+/** 没附带格式文件时的 system：只说清"代码块放 JSON、外面写话"、占位别动，不带格式说明 */
+export const SHORT_SYSTEM = '你在帮用户修改一个 Juttu 主题文件。每次都把完整的主题 JSON 放在一个 ```json 代码块里（给完整文件，不给片段或差异）；代码块外面用一两句话告诉用户改了什么。images / preview 里形如「<图片 名字，省略>」的占位不要改动，原样照抄。';
+/** 摘掉图片之后的主题文件还超过这么多字就不发（一次请求几十万字既贵又会超上下文） */
+export const ELIDED_MAX = 120_000;
 /** 附带格式文件、但通道放不下长 system（Claude Code：命令行参数，服务端限 4000 字）时的 system；格式文件挪进 prompt 开头 */
 const INLINE_SYSTEM = '按用户消息里【格式文件】一节的要求，帮用户生成 / 修改一个 Juttu 主题。完整的主题 JSON 放在一个 ```json 代码块里，代码块外面写给用户看的话。';
 /** 回复里最多看几段代码块（防一大串 ``` 拖慢；每段都是线性扫一遍） */
@@ -94,6 +96,74 @@ export function extractThemeJson(text) {
         if (tryParse(body)) return { ok: true, json: body, chat: joinChat(t.slice(0, s), t.slice(e + 1)) };
     }
     return { ok: false, error: sawCandidate ? '回复里的 JSON 不完整或有写错的地方，解析不了（可能是输出太长被截断了）' : '回复里没有主题代码', chat: whole };
+}
+
+// ───────── 发给模型前摘掉图片、回来后补回去 ─────────
+// 带图的主题（随包的 Princesse 约 34 万字、señorita 约 58 万字）几乎全是 images / preview 里的 base64，整份拼进 prompt 不行。
+// 发之前：images 每个值、preview 每个值换成占位「<图片 名字，省略>」/「<预览图 light，省略>」，原数据留在 kept；其余一字不动（但会重新排版成两格缩进的 JSON）。
+// 回来后（取出 JSON 之后、校验和预览之前）：
+//   · images 里值仍是占位的 → 按占位里写的名字（找不到再按键名）从 kept 补回；占位指向的图本来就没有 → 这个键去掉；
+//   · 模型删掉了某个键 = 真删（不补）；只有整个 images 字段都不见了才整份补回（模型多半是嫌长省掉了，不是想删光所有图——这是有意的取舍）；
+//   · 模型新写的不是占位的值原样留着（后面 checkThemeText 会校验）；preview 同理。
+// 线性：只有一次 JSON.parse / stringify。
+const PH_RE = /^<(图片|预览图) ([^<>\n]{1,100})，省略>$/;
+/** 占位字符串（常量格式，restoreImages 认得出） */
+export const imagePlaceholder = (kind, name) => `<${kind === 'preview' ? '预览图' : '图片'} ${String(name).slice(0, 100)}，省略>`;
+/** 是不是占位：{kind: 'image'|'preview', name} / null */
+export function parsePlaceholder(v) {
+    if (typeof v !== 'string' || v.length > 130) return null;
+    const m = PH_RE.exec(v);
+    return m ? { kind: m[1] === '预览图' ? 'preview' : 'image', name: m[2] } : null;
+}
+const isPlainObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * 主题文件文字 → 摘掉图片后的文字 + 摘下来的数据。不是 JSON 对象 / 没有可摘的图 = 原文、kept 为 null。
+ * @param {string} jsonText
+ * @returns {{text: string, kept: {images: Record<string,string>, preview: Record<string,string>} | null}}
+ */
+export function elideImages(jsonText) {
+    const src = String(jsonText ?? '');
+    let obj;
+    try { obj = JSON.parse(src); } catch { return { text: src, kept: null }; }
+    if (!isPlainObj(obj)) return { text: src, kept: null };
+    const kept = { images: {}, preview: {} };
+    let n = 0;
+    if (isPlainObj(obj.images)) for (const [k, v] of Object.entries(obj.images)) if (typeof v === 'string' && !parsePlaceholder(v)) { kept.images[k] = v; obj.images[k] = imagePlaceholder('image', k); n++; }
+    if (isPlainObj(obj.preview)) for (const [k, v] of Object.entries(obj.preview)) if (typeof v === 'string' && !parsePlaceholder(v)) { kept.preview[k] = v; obj.preview[k] = imagePlaceholder('preview', k); n++; }
+    if (!n) return { text: src, kept: null };
+    return { text: JSON.stringify(obj, null, 2), kept };
+}
+
+/**
+ * 回复里取出的 JSON 文字 + elideImages 留下的数据 → 补回图片后的文字。kept 为空 / 回复不是 JSON 对象 = 原样返回（解析失败的走原来"校验不过"的路）。
+ * @param {string} replyJsonText
+ * @param {{images: Record<string,string>, preview: Record<string,string>} | null} kept
+ * @returns {string}
+ */
+export function restoreImages(replyJsonText, kept) {
+    const src = String(replyJsonText ?? '');
+    if (!kept) return src;
+    let obj;
+    try { obj = JSON.parse(src); } catch { return src; }
+    if (!isPlainObj(obj)) return src;
+    let changed = false;
+    const fix = (field, kind) => {
+        const store = kept[field] ?? {};
+        if (!Object.keys(store).length) return;
+        if (obj[field] === undefined) { obj[field] = { ...store }; changed = true; return; }   // 整个字段不见了：整份补回
+        if (!isPlainObj(obj[field])) return;   // 形状不对：交给校验去拒
+        for (const [k, v] of Object.entries(obj[field])) {
+            const ph = parsePlaceholder(v);
+            if (!ph) continue;
+            const data = (ph.kind === kind && Object.hasOwn(store, ph.name)) ? store[ph.name] : Object.hasOwn(store, k) ? store[k] : null;
+            if (data === null) delete obj[field][k]; else obj[field][k] = data;
+            changed = true;
+        }
+    };
+    fix('images', 'image');
+    fix('preview', 'preview');
+    return changed ? JSON.stringify(obj, null, 2) : src;
 }
 
 /**
