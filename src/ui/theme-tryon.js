@@ -5,6 +5,7 @@
 //
 // 样子：全屏窗口（四边留 12px，窄屏整屏），挂在 <body> 上，z-index 23（高过手机壳 19；低于页内弹框 25、菜单 26、toast 30）。
 //   标题行：「新增样式」/「编辑样式：<名字>」+ 右边一个「预览」（theme-new-preview）：收成右上角的小药丸（theme-try-pill），去各页面看效果；点药丸回到窗口。
+//     药丸能拖（鼠标 / 触屏，夹在视口里；移动 < PILL_DRAG_PX 算点击），松手离某条边 ≤ PILL_DOCK_PX 就贴上去（data-dock，样子见 phone.css：纯静态，没有动画）；位置只在内存。
 //   上半：和 AI 的聊天记录（theme-new-chat；用户右、AI 左，纯文本，不渲染 HTML / Markdown）+ 输入栏：「＋」（theme-new-plus）/ 输入框（theme-try-ask，多行，回车换行）/
 //     「生成」（theme-try-gen，生成中变「停止」theme-try-stop）。输入栏上方一行小标签：「格式文件 ×」（theme-new-attach）、参考图缩略图（theme-new-ref，每张带 ×）。
 //   「＋」菜单（import-menu.js，2026-12-21 第四次改）：「添加 / 移除样式格式文件」theme-plus-attach、「复制格式文件」theme-plus-copy（themes/theme-ai-prompt.md 进剪贴板）、
@@ -73,6 +74,8 @@ export function openTryOn({ editId } = {}) {
     const t = editId ? findTheme(editId) : null;
     box = buildBox(t?.imported ? t : null);
     document.body.append(box.root, box.pill);
+    window.addEventListener('resize', onPillResize);
+    document.addEventListener('visibilitychange', onPillHidden);
     box.layer = pushLayer(() => setMin(true), { id: 'theme-new' });
     paintChat();
     paintStatus();
@@ -103,8 +106,11 @@ function closeBox() {
     clearTimeout(b.timer);
     b.gen?.ac.abort();
     b.layer?.done();
+    endPillDrag(b, false);
     b.root.remove();
     b.pill.remove();
+    window.removeEventListener('resize', onPillResize);
+    document.removeEventListener('visibilitychange', onPillHidden);
 }
 
 function buildBox(editTheme) {
@@ -145,7 +151,25 @@ function buildBox(editTheme) {
     discardBtn.addEventListener('click', discard);
     genBtn.addEventListener('click', () => (b.gen ? b.gen.ac.abort() : generate()));
     previewBtn.addEventListener('click', () => setMin(true));
-    pill.addEventListener('click', () => setMin(false));
+    // 药丸：点 = 回到窗口；按住拖动超过 PILL_DRAG_PX 算拖动（松手不算点）。拖动收尾见 endPillDrag
+    pill.addEventListener('click', () => { if (b.pillNoClick) { b.pillNoClick = false; return; } setMin(false); });
+    pill.addEventListener('pointerdown', e => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        if (b.pillDrag) endPillDrag(b);   // 上一次的抬起丢了：先收尾
+        const r = pill.getBoundingClientRect();
+        b.pillDrag = { pid: e.pointerId, sx: e.clientX, sy: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false };
+        b.pillNoClick = false;
+        try { pill.setPointerCapture(e.pointerId); } catch { /* 指针已经抬起 */ }
+    });
+    pill.addEventListener('pointermove', e => {
+        const d = b.pillDrag;
+        if (!d || e.pointerId !== d.pid) return;
+        if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < PILL_DRAG_PX) return;
+        if (!d.moved) { d.moved = true; pill.classList.add('st-pill-dragging'); delete pill.dataset.dock; }
+        placePill(b, e.clientX - d.dx, e.clientY - d.dy, null);
+    });
+    pill.addEventListener('pointerup', e => { if (b.pillDrag && e.pointerId === b.pillDrag.pid) endPillDrag(b, true); });
+    for (const t of ['pointercancel', 'lostpointercapture']) pill.addEventListener(t, e => { if (b.pillDrag && e.pointerId === b.pillDrag.pid) endPillDrag(b, false); });
     attachBtn.addEventListener('click', () => { b.attach = false; paintAttach(); });
     // 「＋」菜单：选文件的两项要在点击里同步调 input.click()（浏览器只在用户手势里放行），import-menu.js 的 onSelect 正好是同步调的
     plusBtn.addEventListener('click', () => {
@@ -300,6 +324,60 @@ function paintImages(b = box) {
     }));
 }
 
+// ── 药丸的位置（只在内存：这次窗口存活期间，收起 / 展开之间保持）──
+// pillPos = {x, y, dock}：左上角坐标 + 贴着哪条边（'left'|'right'|'top'|'bottom'|null）。第一次收起 = 右上角、贴右边。
+/** 按住后移动超过这么多像素才算拖动（以内算点击） */
+export const PILL_DRAG_PX = 6;
+/** 松手时离视口某条边不超过这么多像素就贴上去（紧贴，间距 0） */
+export const PILL_DOCK_PX = 24;
+/** 第一次收起时离视口顶的距离（顶栏下面） */
+const PILL_TOP0 = 56;
+const vp = () => ({ w: document.documentElement.clientWidth || innerWidth, h: document.documentElement.clientHeight || innerHeight });
+
+/** 把药丸放到 (x, y)（夹在视口里）；dock 给了就贴那条边（那一维改成 0 / 最大值），写 data-dock；null = 不贴 */
+function placePill(b, x, y, dock) {
+    const { w, h: vh } = vp();
+    // 先换好 data-dock 再量尺寸：贴边那一侧没有边框，宽 / 高会差一条边框线
+    if (dock) b.pill.dataset.dock = dock; else delete b.pill.dataset.dock;
+    const pw = b.pill.offsetWidth, ph = b.pill.offsetHeight;
+    let nx = Math.max(0, Math.min(x, w - pw)), ny = Math.max(0, Math.min(y, vh - ph));
+    if (dock === 'left') nx = 0; else if (dock === 'right') nx = Math.max(0, w - pw);
+    else if (dock === 'top') ny = 0; else if (dock === 'bottom') ny = Math.max(0, vh - ph);
+    b.pillPos = { x: Math.round(nx), y: Math.round(ny), dock: dock ?? null };
+    b.pill.style.left = b.pillPos.x + 'px';
+    b.pill.style.top = b.pillPos.y + 'px';
+}
+
+/** 松手时判定贴哪条边：离哪条边 ≤ PILL_DOCK_PX；同时靠近两条取更近的；都不靠 = null */
+function dockOf(b) {
+    const r = b.pill.getBoundingClientRect(), { w, h: vh } = vp();
+    const ds = [['left', r.left], ['right', w - r.right], ['top', r.top], ['bottom', vh - r.bottom]].filter(([, d]) => d <= PILL_DOCK_PX).sort((a, c) => a[1] - c[1]);
+    return ds[0]?.[0] ?? null;
+}
+
+/** 拖动收尾（松手 / 被打断 / 失去捕获 / 页面藏起来都走这里；没在拖 = 什么都不做）。drop：正常松手 → 拖过的话判定贴边、并吞掉接下来那次 click */
+function endPillDrag(b, drop = false) {
+    const d = b?.pillDrag;
+    if (!d) return;
+    b.pillDrag = null;
+    b.pill.classList.remove('st-pill-dragging');
+    try { if (b.pill.hasPointerCapture?.(d.pid)) b.pill.releasePointerCapture(d.pid); } catch { /* 已经释放了 */ }
+    if (!d.moved) return;
+    // 拖过了：松手那一下的 click 不算"回到窗口"（click 紧跟着 pointerup 在同一轮里派发；下一轮就清掉，浏览器没派 click 也不会吞掉之后真的点击）
+    if (drop) { b.pillNoClick = true; setTimeout(() => { b.pillNoClick = false; }, 0); }
+    placePill(b, b.pillPos?.x ?? 0, b.pillPos?.y ?? 0, dockOf(b));
+}
+
+/** 摆药丸：有记下的位置就用它（贴边的保持贴着那条边，沿边方向夹回视口），没有 = 右上角贴右边 */
+function layoutPill(b = box) {
+    if (!b || b.pill.hidden) return;
+    const p = b.pillPos;
+    if (p) placePill(b, p.x, p.y, p.dock);
+    else placePill(b, Infinity, PILL_TOP0, 'right');
+}
+function onPillResize() { if (box) layoutPill(box); }
+function onPillHidden() { if (box) endPillDrag(box, false); }
+
 /** 收成药丸（预览）/ 展开。展开时是后退键的一层；收起时不是 */
 function setMin(on) {
     const b = box;
@@ -307,6 +385,7 @@ function setMin(on) {
     b.min = on;
     b.root.hidden = on;
     b.pill.hidden = !on;
+    if (on) layoutPill(b); else endPillDrag(b, false);
     if (on) { b.layer?.done(); b.layer = null; }
     else b.layer = pushLayer(() => setMin(true), { id: 'theme-new' });
     (on ? b.pill : b.ask).focus({ preventScroll: true });

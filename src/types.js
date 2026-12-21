@@ -4035,7 +4035,12 @@ export {};
 //   · 入口：样式页主题网格最后一格「自定义」（theme-new）= 空白窗口；已有主题「⋯」（theme-menu:<id>）→「编辑」（theme-edit，默认主题没有）= 代码框里是那套的文件（theme-pack-ui.js buildThemeFile，
 //     和导出同一份），保存 = 覆盖那一套（id 不变、不问）。窗口开着（含药丸）时再点「自定义」/「编辑」：不开第二个，展开现有的 + toast「先保存或放弃当前这个」。
 //   · 窗口（theme-try）：挂在 <body> 上的全屏 .pop（四边 12px，≤ 600px 宽整屏），z-index 23。标题「新增样式」/「编辑样式：<名字>」，右边只有「预览」（theme-new-preview）=
-//     收成右上角药丸（theme-try-pill），点药丸回来。展开时是后退键的一层（nav-history.js pushLayer），后退 = 收成药丸（内容不丢）；Esc 不做事。没有拖动 / 放大。
+//     收成右上角药丸（theme-try-pill），点药丸回来。展开时是后退键的一层（nav-history.js pushLayer），后退 = 收成药丸（内容不丢）；Esc 不做事。窗口本身没有拖动 / 放大。
+//     【同日第五次改】药丸能拖（鼠标 / 触屏，指针捕获，夹在视口里；移动 < PILL_DRAG_PX 6px 算点击 = 回到窗口，超过算拖动、松手不触发点击；pointercancel / 失去捕获 / 页面藏起来都收尾）。
+//     松手时离视口左 / 右 / 上 / 下边 ≤ PILL_DOCK_PX 24px 就紧贴那条边（同时靠近两条取更近的），记 data-dock="left|right|top|bottom"；不靠边没有 data-dock。
+//     第一次收起 = 右上角、贴右边。位置只在内存（这次窗口存活期间，收起 / 展开之间保持）；视口变了贴边的仍贴着那条边、沿边方向夹回视口。
+//     贴边的样子纯静态（phone.css，没有动画 / 过渡 / 滤镜）：贴边那一侧平的（两个圆角 0、没有那条边框、没有阴影），和屏幕边相接的两个角各一个内凹小圆弧
+//     （::before / ::after + radial-gradient，颜色用药丸自己的 --pill-bg = --control-bg、--pill-line = --control-line）。拖动中不显示贴边样子，松手才判定。
 //   · 上半：聊天记录（theme-new-chat，纯文本气泡：用户右、AI 左、系统小字居中；只在内存）+ 输入栏：「添加格式文件」（theme-new-attach，aria-pressed；附带时显示「格式文件 ×」）、
 //     输入框（theme-try-ask，多行，回车换行）、「生成」（theme-try-gen / 生成中「停止」theme-try-stop）。
 //   · 下半：代码（theme-try-text）+ 校验状态（theme-try-status：导入时同一句原因 / 「正在预览「名字」」），标题行「导入文件」（theme-new-file，隐藏的 input theme-new-file-input）：

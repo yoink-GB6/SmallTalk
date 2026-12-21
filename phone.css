@@ -432,8 +432,34 @@
 .st-try-status.st-try-bad { color: var(--bad); }
 .st-try-why[hidden] { display: none; }
 .st-try-foot { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); }
-.st-try-pill { position: fixed; z-index: 23; top: 56px; right: 12px; border-radius: 999px; box-shadow: var(--shadow-dropdown); }
+/* 药丸（2026-12-21）：能拖动（位置由 JS 写在行内 left / top），松手时靠近哪条边就贴上去（data-dock）。
+   底色 / 边框色写死成按钮的那两个变量（主题若给 .btn 画了别的底，药丸也用这两个，保证下面的内凹角和药丸同色、没有接缝）。
+   贴边 = 纯静态的"从屏幕边上长出来"：贴边那一侧平的（两个圆角 0、没有那条边框线、没有阴影），和屏幕边相接的两个角各一个内凹小圆弧（伪元素 + radial-gradient）。没有任何动画 / 过渡 / 滤镜 */
+.st-try-pill { --pill-bg: var(--control-bg); --pill-line: var(--control-line); --pill-r: 10px;
+  position: fixed; z-index: 23; left: 0; top: 0; border-radius: 999px; box-shadow: var(--shadow-dropdown); background: var(--pill-bg); border-color: var(--pill-line);
+  touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; transition: none; }
 .st-try-pill[hidden] { display: none; }
+.st-try-pill:hover { --pill-line: var(--accent); }   /* 同 style.css button:hover 的边框色，内凹角的线跟着一起变 */
+.st-try-pill.st-pill-dragging { cursor: grabbing; }
+.st-try-pill[data-dock] { box-shadow: none; overflow: visible; }
+.st-try-pill[data-dock]:focus-visible { outline-offset: -3px; }   /* 键盘焦点圈收进药丸里面，不在贴边那一侧画出一道线 */
+.st-try-pill[data-dock]::before, .st-try-pill[data-dock]::after { content: ""; position: absolute; width: var(--pill-r); height: var(--pill-r); pointer-events: none; }
+/* 贴左：左侧平；上、下两个内凹角贴着屏幕左边（在药丸外面：上面那块和下面那块） */
+.st-try-pill[data-dock="left"] { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-color: transparent; border-left-width: 0; }
+.st-try-pill[data-dock="left"]::before { left: 0; bottom: 100%; background: radial-gradient(circle at 100% 0, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+.st-try-pill[data-dock="left"]::after { left: 0; top: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+/* 贴右：镜像 */
+.st-try-pill[data-dock="right"] { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right-color: transparent; border-right-width: 0; }
+.st-try-pill[data-dock="right"]::before { right: 0; bottom: 100%; background: radial-gradient(circle at 0 0, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+.st-try-pill[data-dock="right"]::after { right: 0; top: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+/* 贴上：上侧平；内凹角在左右两端（贴着屏幕上边） */
+.st-try-pill[data-dock="top"] { border-top-left-radius: 0; border-top-right-radius: 0; border-top-color: transparent; border-top-width: 0; }
+.st-try-pill[data-dock="top"]::before { top: 0; right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+.st-try-pill[data-dock="top"]::after { top: 0; left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+/* 贴下：镜像 */
+.st-try-pill[data-dock="bottom"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; border-bottom-width: 0; }
+.st-try-pill[data-dock="bottom"]::before { bottom: 0; right: 100%; background: radial-gradient(circle at 0 0, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+.st-try-pill[data-dock="bottom"]::after { bottom: 0; left: 100%; background: radial-gradient(circle at 100% 0, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
 .st-segs { display: flex; flex-direction: column; margin-top: 4px; }
 .st-segs > .st-seg:first-child { border-top: 0; padding-top: 4px; }   /* 锁屏一段在页首（2026-12-17 起），上面不画线 */
 .st-seg { display: flex; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
