@@ -5,8 +5,11 @@
 //
 // 样子：全屏窗口（四边留 12px，窄屏整屏），挂在 <body> 上，z-index 23（高过手机壳 19；低于页内弹框 25、菜单 26、toast 30）。
 //   标题行：「新增样式」/「编辑样式：<名字>」+ 右边一个「预览」（theme-new-preview）：收成右上角的小药丸（theme-try-pill），去各页面看效果；点药丸回到窗口。
-//   上半：和 AI 的聊天记录（theme-new-chat；用户右、AI 左，纯文本，不渲染 HTML / Markdown）+ 输入栏：「添加格式文件」（theme-new-attach）/ 输入框（theme-try-ask，多行，回车换行）/
-//     「生成」（theme-try-gen，生成中变「停止」theme-try-stop）。
+//   上半：和 AI 的聊天记录（theme-new-chat；用户右、AI 左，纯文本，不渲染 HTML / Markdown）+ 输入栏：「＋」（theme-new-plus）/ 输入框（theme-try-ask，多行，回车换行）/
+//     「生成」（theme-try-gen，生成中变「停止」theme-try-stop）。输入栏上方一行小标签：「格式文件 ×」（theme-new-attach）、参考图缩略图（theme-new-ref，每张带 ×）。
+//   「＋」菜单（import-menu.js，2026-12-21 第四次改）：「添加 / 移除样式格式文件」theme-plus-attach、「复制格式文件」theme-plus-copy（themes/theme-ai-prompt.md 进剪贴板）、
+//     「添加参考图」theme-plus-ref（只给模型看一次，最多 REF_MAX 张，缩到长边 REF_LONG_SIDE；只能传文字的通道下灰着）、
+//     「添加图片到主题」theme-plus-image（写进代码框 JSON 的 images，代码区上方列出现有的图 theme-new-images，× = 删掉并把样式里的引用换成 none）。
 //   下半：代码（theme-try-text）+ 校验状态（theme-try-status；没内容时空着），标题行有「导入文件」（theme-new-file；单个 .json 放进代码框、zip 直接导入写进存储）
 //     和「查看示例」（theme-new-examples → 公共菜单 theme-example:<id>：默认 + 随包四套；点一套 = 它的文件放进代码框并预览，同"导入文件"不落盘；
 //     代码框有内容先问「用示例替换现在的代码？」。随包的几套 2026-12-21 起不在样式页网格里，要用就从这里拿、点保存装上）。
@@ -33,10 +36,13 @@
 import { h, toast } from './dom.js';
 import { confirmBox } from './dialog.js';
 import { openImportMenu } from './import-menu.js';
-import { complete } from '../llm.js';
+import { icon } from './phone/icons.js';
+import { complete, generate as llmGenerate } from '../llm.js';
 import { dropLeadingThinking } from '../reasoning.js';
 import { vaultLocked, VAULT_LOCKED_HINT } from '../vault-state.js';
-import { extractThemeJson, buildTryOnRequest, elideImages, restoreImages, ELIDED_MAX, TRYON_MAX_TOKENS, TRYON_TIMEOUT_MS } from '../theme-tryon-format.js';
+import { canSeeImages, photoErrorHint, scrubImageData } from '../phone-photo.js';
+import { extractThemeJson, buildTryOnRequest, buildTryOnMessages, elideImages, restoreImages, ELIDED_MAX, TRYON_MAX_TOKENS, TRYON_TIMEOUT_MS,
+    REF_MAX, REF_LONG_SIDE, THEME_IMG_LONG_SIDE, SRC_MAX_BYTES, SRC_MAX_PIXELS, imageKeyFor, addThemeImage, removeThemeImage, themeImagesOf } from '../theme-tryon-format.js';
 import { makeThemeRecord, LIMITS } from '../theme-pack.js';
 import { findTheme, DEFAULT_THEME } from '../themes.js';
 import { CATALOG } from '../theme-catalog.js';
@@ -51,6 +57,8 @@ import { refProblem, endpointById, endpointsLoading } from './model-picker.js'; 
 export const TRYON_DEBOUNCE_MS = 400;
 /** 聊天区里 AI 那条代替代码的小字 */
 export const CODE_NOTE = '（主题代码已更新到下面）';
+/** 选的是只能传文字的通道（命令行类接口）时「添加参考图」灰着的原因（网页版里不出现命令行接口的名字） */
+const NO_VISION_REF = '现在的聊天模型（接口）只能传文字，看不了图：到右侧面板「预设」页顶部换一个 OpenAI 兼容接口再加参考图';
 
 let box = null;          // 开着的窗口；没开 = null
 let promptCache = null;  // 格式文件全文（取到一次就复用）
@@ -105,7 +113,14 @@ function buildBox(editTheme) {
     const previewBtn = mk('theme-new-preview', '预览', 'btn', { title: '收成一个小按钮，去各个页面看现在的效果；点它回来' });
     const head = h('div', { class: 'st-try-head' }, title, previewBtn);
     const chat = h('div', { class: 'st-new-chat', 'data-fk': 'theme-new-chat', role: 'log', 'aria-live': 'polite' });
-    const attachBtn = mk('theme-new-attach', '', 'btn', { title: '把 Juttu 主题的格式说明附带给 AI（不附带时 AI 不知道主题文件该怎么写）' });
+    // 输入栏上方的小标签：「格式文件 ×」（附带着时）+ 参考图缩略图（每张带 ×）
+    const attachBtn = mk('theme-new-attach', '格式文件 ×', 'btn st-new-chip', { title: '附带着 Juttu 主题的格式说明；点了取消附带' });
+    const chips = h('div', { class: 'st-new-chips', 'data-fk': 'theme-new-chips' });
+    const plusBtn = mk('theme-new-plus', '', 'btn st-new-plus', { title: '格式文件、参考图、往主题里加图片', 'aria-label': '更多', 'aria-haspopup': 'menu' });
+    plusBtn.append(icon('chat-plus'));
+    const refInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: true, hidden: true, 'data-fk': 'theme-new-ref-input' });
+    const imgInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml', multiple: true, hidden: true, 'data-fk': 'theme-new-image-input' });
+    const imagesRow = h('div', { class: 'st-new-images', 'data-fk': 'theme-new-images', hidden: true });
     const ask = h('textarea', { class: 'st-try-ask', 'data-fk': 'theme-try-ask', placeholder: '想要什么风格 / 想怎么改', spellcheck: 'false' });
     const genBtn = mk('theme-try-gen', '生成', 'btn primary');
     const fileInput = h('input', { type: 'file', accept: '.json,application/json,.zip,application/zip', hidden: true, 'data-fk': 'theme-new-file-input' });
@@ -118,12 +133,12 @@ function buildBox(editTheme) {
     const why = h('div', { class: 'st-try-why', 'data-fk': 'theme-try-why', hidden: true });
     const root = h('div', { class: 'pop st-try', 'data-fk': 'theme-try', role: 'dialog', 'aria-label': editTheme ? '编辑样式' : '新增样式' },
         head,
-        h('div', { class: 'st-new-top' }, chat, h('div', { class: 'st-new-askrow' }, attachBtn, ask, genBtn)),
-        h('div', { class: 'st-new-code' }, h('div', { class: 'st-new-codehead' }, h('b', null, '代码'), fileBtn, exBtn, fileInput), text, status),
+        h('div', { class: 'st-new-top' }, chat, chips, h('div', { class: 'st-new-askrow' }, plusBtn, ask, genBtn, refInput, imgInput)),
+        h('div', { class: 'st-new-code' }, h('div', { class: 'st-new-codehead' }, h('b', null, '代码'), fileBtn, exBtn, fileInput), imagesRow, text, status),
         h('div', { class: 'st-try-foot' }, discardBtn, why, saveBtn));
     const pill = mk('theme-try-pill', editTheme ? '编辑样式中' : '新增样式中', 'btn st-try-pill', { hidden: true, title: '回到「新增样式」窗口' });
-    const b = { root, pill, chatEl: chat, ask, genBtn, attachBtn, text, status, saveBtn, why, fileInput,
-        editId: editTheme?.id ?? null, chat: [], attach: true, timer: 0, applied: null, check: null, gen: null, min: false, layer: null, pending: null };
+    const b = { root, pill, chatEl: chat, ask, genBtn, attachBtn, chipsEl: chips, imagesRow, text, status, saveBtn, why, fileInput,
+        editId: editTheme?.id ?? null, chat: [], attach: true, refs: [], timer: 0, applied: null, check: null, gen: null, min: false, layer: null, pending: null };
 
     text.addEventListener('input', () => { clearTimeout(b.timer); b.timer = setTimeout(() => applyText(), TRYON_DEBOUNCE_MS); });
     saveBtn.addEventListener('click', save);
@@ -131,7 +146,21 @@ function buildBox(editTheme) {
     genBtn.addEventListener('click', () => (b.gen ? b.gen.ac.abort() : generate()));
     previewBtn.addEventListener('click', () => setMin(true));
     pill.addEventListener('click', () => setMin(false));
-    attachBtn.addEventListener('click', () => { b.attach = !b.attach; paintAttach(); });
+    attachBtn.addEventListener('click', () => { b.attach = false; paintAttach(); });
+    // 「＋」菜单：选文件的两项要在点击里同步调 input.click()（浏览器只在用户手势里放行），import-menu.js 的 onSelect 正好是同步调的
+    plusBtn.addEventListener('click', () => {
+        const visionNo = !canSeeImages(state.chatModel?.endpoint);
+        openImportMenu(plusBtn, [
+            { label: b.attach ? '移除样式格式文件' : '添加样式格式文件', fk: 'theme-plus-attach', onSelect: () => { b.attach = !b.attach; paintAttach(); } },
+            { label: '复制格式文件', fk: 'theme-plus-copy', onSelect: () => copyFormat() },
+            { label: '添加参考图', fk: 'theme-plus-ref', disabled: visionNo, title: visionNo ? NO_VISION_REF : '选几张图给 AI 看（只看这一次，不进主题文件）', onSelect: () => refInput.click() },
+            { label: '添加图片到主题', fk: 'theme-plus-image', title: '把图片放进这个主题文件的 images 里，样式里写 url(\'img:名字\') 引用', onSelect: () => imgInput.click() },
+        ]);
+        const refItem = document.querySelector('[data-fk="import-menu"] [data-fk="theme-plus-ref"]');
+        if (refItem && visionNo) refItem.setAttribute('aria-disabled', 'true');
+    });
+    refInput.addEventListener('change', () => { const fs = [...(refInput.files ?? [])]; refInput.value = ''; if (fs.length) addRefs(fs); });
+    imgInput.addEventListener('change', () => { const fs = [...(imgInput.files ?? [])]; imgInput.value = ''; if (fs.length) addThemeImages(fs); });
     fileBtn.addEventListener('click', () => fileInput.click());
     exBtn.addEventListener('click', () => openImportMenu(exBtn, EXAMPLES().map(x => ({ label: x.name, fk: `theme-example:${x.id}`, onSelect: () => loadExample(x) }))));
     fileInput.addEventListener('change', () => {
@@ -143,11 +172,132 @@ function buildBox(editTheme) {
     return b;
 }
 
-/** 「添加格式文件」按钮：附带着 = 一个可取消的小标签「格式文件 ×」 */
+/** 输入栏上方的小标签：附带着格式文件 =「格式文件 ×」；参考图 = 缩略图 + ×（theme-new-ref）。都没有 = 这一行藏起来 */
 function paintAttach(b = box) {
     if (!b) return;
-    b.attachBtn.textContent = b.attach ? '格式文件 ×' : '添加格式文件';
     b.attachBtn.setAttribute('aria-pressed', String(b.attach));
+    const refs = b.refs.map((r, i) => {
+        const img = h('img', { src: r.dataUrl, alt: '' });
+        img.draggable = false;
+        const del = h('button', { type: 'button', class: 'btn st-new-x', 'data-fk': `theme-ref-del:${i}`, 'aria-label': '去掉这张参考图', title: '去掉这张参考图' }, '×');
+        del.addEventListener('click', () => { b.refs.splice(i, 1); paintAttach(b); });
+        return h('span', { class: 'st-new-ref', 'data-fk': 'theme-new-ref', title: r.name }, img, del);
+    });
+    b.chipsEl.replaceChildren(...(b.attach ? [b.attachBtn] : []), ...refs);
+    b.chipsEl.hidden = !b.attach && !refs.length;
+}
+
+/** 「复制格式文件」：themes/theme-ai-prompt.md 全文进剪贴板（clipboard 不行就退回临时文本框 + execCommand） */
+async function copyFormat() {
+    try {
+        const text = await loadPrompt();
+        try { await navigator.clipboard.writeText(text); }
+        catch {
+            const ta = h('textarea', { class: 'st-sync', 'aria-hidden': 'true' });
+            ta.value = text;
+            document.body.append(ta);
+            ta.select();
+            const ok = document.execCommand?.('copy');
+            ta.remove();
+            if (!ok) throw new Error('浏览器不让复制');
+        }
+        toast('已复制', 'ok');
+    } catch (e) {
+        toast(`没复制成功：${e?.message ?? e}`, 'error');
+    }
+}
+
+/**
+ * 图片文件 → 缩到长边 ≤ longSide 的 data URL（位图编码成 webp，浏览器不会编 webp 时它自己退成 png）。
+ * gif / svg（keepAsIs）不转码，原样读成 data URL。原图超过 SRC_MAX_BYTES / SRC_MAX_PIXELS 不收。失败抛给人看的 Error。
+ */
+async function fileToDataUrl(f, longSide, { keepAsIs = false, quality = 0.85 } = {}) {
+    if (f.size > SRC_MAX_BYTES) throw new Error(`「${f.name}」太大了（最多 ${SRC_MAX_BYTES / 1024 / 1024} MB）`);
+    if (keepAsIs) return await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(new Error(`读不出「${f.name}」`)); r.readAsDataURL(f); });
+    let bmp;
+    try { bmp = await createImageBitmap(f); } catch { throw new Error(`「${f.name}」不是能用的图片`); }
+    try {
+        if (bmp.width * bmp.height > SRC_MAX_PIXELS) throw new Error(`「${f.name}」像素太多了（最多 ${SRC_MAX_PIXELS / 1e6} 百万像素）`);
+        const k = Math.min(1, longSide / Math.max(bmp.width, bmp.height));
+        const w = Math.max(1, Math.round(bmp.width * k)), hh = Math.max(1, Math.round(bmp.height * k));
+        const c = document.createElement('canvas');
+        c.width = w; c.height = hh;
+        c.getContext('2d').drawImage(bmp, 0, 0, w, hh);
+        return c.toDataURL('image/webp', quality);
+    } finally { bmp.close?.(); }
+}
+
+/** 「添加参考图」：最多 REF_MAX 张，每张缩到长边 ≤ REF_LONG_SIDE；只在内存 */
+async function addRefs(files, { quiet = false } = {}) {
+    const b = box;
+    if (!b) return 0;
+    if (!canSeeImages(state.chatModel?.endpoint)) { if (!quiet) toast(NO_VISION_REF, 'error'); return 0; }
+    let added = 0;
+    for (const f of files) {
+        if (!/^image\/(png|jpeg|webp)$/.test(f.type)) { if (!quiet) toast(`「${f.name}」不是 png / jpeg / webp`, 'error'); continue; }
+        if (b.refs.length >= REF_MAX) { if (!quiet) toast(`参考图最多 ${REF_MAX} 张`, 'error'); break; }
+        try {
+            const dataUrl = await fileToDataUrl(f, REF_LONG_SIDE);
+            if (box !== b || b.refs.length >= REF_MAX) break;
+            b.refs.push({ dataUrl, name: f.name });
+            added++;
+        } catch (e) { if (!quiet) toast(String(e?.message ?? e), 'error'); }
+    }
+    paintAttach(b);
+    return added;
+}
+
+/**
+ * 「添加图片到主题」：每张缩好编码（位图 ≤ THEME_IMG_LONG_SIDE 的 webp；gif / svg 原样）、起键名（imageKeyFor），写进代码框 JSON 的 images（addThemeImage）。
+ * 代码框空着 = 先放默认的起手文件；代码框不是合法 JSON = 不加，toast。加好后聊天区说一句怎么引用，并把这张图当参考图挂到输入栏（挂不上就算了）。
+ */
+async function addThemeImages(files) {
+    const b = box;
+    if (!b || b.gen) return;
+    let text = b.text.value;
+    if (!text.trim()) {
+        try { text = JSON.stringify(JSON.parse((await buildThemeFile(DEFAULT_THEME)).text), null, 2); } catch (e) { toast(`没加图片：${e?.message ?? e}`, 'error'); return; }
+    }
+    try { JSON.parse(text); } catch { toast('代码框里不是合法的 JSON，先把代码修好再加图片', 'error'); return; }
+    const added = [];
+    for (const f of files) {
+        if (!/^image\/(png|jpeg|webp|gif|svg\+xml)$/.test(f.type)) { toast(`「${f.name}」不是 png / jpeg / webp / gif / svg`, 'error'); continue; }
+        let dataUrl;
+        try { dataUrl = await fileToDataUrl(f, THEME_IMG_LONG_SIDE, { keepAsIs: /gif|svg/.test(f.type), quality: 0.9 }); } catch (e) { toast(String(e?.message ?? e), 'error'); continue; }
+        if (box !== b) return;
+        const key = imageKeyFor(f.name, themeImagesOf(text).map(([k]) => k));
+        const r = addThemeImage(text, key, dataUrl);
+        if (!r.ok) { toast(`没加「${f.name}」：${r.error}`, 'error'); continue; }
+        text = r.text;
+        added.push({ key, file: f });
+    }
+    if (!added.length || box !== b) return;
+    b.text.value = text;
+    applyText();
+    for (const a of added) addMsg('sys', `已加入图片 ${a.key}（样式里写 url('img:${a.key}') 引用），可以让 AI 把它用在某处`);
+    // 也当一次参考图（模型既知道键名也看得到图长什么样）；受 3 张上限和通道限制，挂不上就算了
+    const bitmaps = added.map(a => a.file).filter(f => /^image\/(png|jpeg|webp)$/.test(f.type));
+    if (bitmaps.length) await addRefs(bitmaps, { quiet: true });
+}
+
+/** 代码区的图片列表（theme-new-images）：代码框 JSON 的 images 里每张一个缩略图 + 键名 + ×（removeThemeImage） */
+function paintImages(b = box) {
+    if (!b) return;
+    const list = themeImagesOf(b.text.value);
+    b.imagesRow.hidden = !list.length;
+    b.imagesRow.replaceChildren(...list.map(([k, v]) => {
+        const img = h('img', { src: /^data:image\//.test(v) ? v : '', alt: '' });
+        img.draggable = false;
+        const del = h('button', { type: 'button', class: 'btn st-new-x', 'data-fk': `theme-image-del:${k}`, 'aria-label': `从主题里删掉图片 ${k}`, title: '从主题里删掉这张图（样式里引用它的地方换成 none）' }, '×');
+        del.addEventListener('click', () => {
+            if (b.gen) return;
+            const r = removeThemeImage(b.text.value, k);
+            if (!r.ok) { toast(r.error, 'error'); return; }
+            b.text.value = r.text;
+            applyText();
+        });
+        return h('span', { class: 'st-new-img', 'data-fk': 'theme-new-image', 'data-key': k }, img, h('code', null, k), del);
+    }));
 }
 
 /** 收成药丸（预览）/ 展开。展开时是后退键的一层；收起时不是 */
@@ -211,6 +361,7 @@ function applyText() {
     if (!b) return null;
     clearTimeout(b.timer);
     const text = b.text.value;
+    paintImages(b);
     if (!text.trim()) { b.check = null; paintStatus(); return null; }
     const c = checkThemeText(text);
     c.text = text;
@@ -219,6 +370,9 @@ function applyText() {
         if (c.p.removed.urls) bits.push(`去掉了 ${c.p.removed.urls} 处外部图片`);
         if (c.p.removed.imports) bits.push('去掉了 @import');
         if (c.p.note) bits.push(c.p.note);
+        // 代码框里有、但样式 / 装饰图没引用的图：窗口里一直留着（代码框、发给模型的摘图版都在），保存时按清洗的规矩不带（theme-pack.js cleanThemeData）——先说一声
+        const unused = themeImagesOf(text).filter(([k]) => !Object.hasOwn(c.p.theme.images, k)).length;
+        if (unused) bits.push(`有 ${unused} 张图没被样式用到，保存时不会带上`);
         c.extra = bits.join('，');
         try {
             tryOnTheme(id => makeThemeRecord(c.p, id), why => { if (why === 'switched') closeBox(); });
@@ -316,16 +470,22 @@ async function generate() {
     const ask = b.ask.value.trim();
     const no = !ask ? '先在输入框里写一句想要什么风格 / 想怎么改' : genBlocked();
     if (no) { addMsg('sys', no, { bad: true }); return; }
+    // 带着参考图但现在的通道只能传文字（命令行类接口）：不发
+    if (b.refs.length && !canSeeImages(state.chatModel?.endpoint)) { addMsg('sys', `${NO_VISION_REF}（或者把参考图去掉再生成）`, { bad: true }); return; }
     const history = b.chat.slice();   // 这次之前的对话（不含这一句）
     // 当前代码：摘掉 images / preview 里的 base64 再发（theme-tryon-format.js elideImages）；摘完还太长就不发
     const { text: current, kept } = elideImages(b.text.value);
     if (current.length > ELIDED_MAX) { addMsg('sys', `主题文件太大，发不出去（去掉图片后还有 ${current.length} 字，上限 ${ELIDED_MAX}）`, { bad: true }); return; }
     const attach = b.attach;
+    // 参考图只给这一次：发出去就从输入栏清掉（因为图片被拒时放回去）
+    const refs = b.refs;
+    b.refs = [];
+    paintAttach(b);
     b.ask.value = '';
     const ac = new AbortController();
     const gen = b.gen = { ac, got: 0, timedOut: false };
     const timer = setTimeout(() => { gen.timedOut = true; ac.abort(); }, TRYON_TIMEOUT_MS);
-    addMsg('user', ask);
+    addMsg('user', ask, { note: refs.length ? `（附了 ${refs.length} 张参考图）` : '' });
     paintStatus();
     let raw;
     try {
@@ -334,19 +494,32 @@ async function generate() {
         const ep = endpointById(ref.endpoint);
         const { system, prompt } = buildTryOnRequest({ promptText, attach, history, current, ask, inlineSystem: ep?.type === 'claude-code' });
         if (ac.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-        raw = await complete(system, prompt, {
+        const opts = {
             signal: ac.signal,
             endpoint: ref.endpoint,
             model: ref.model || undefined,   // claude-code 下 '' = 默认模型，不传
             params: { max_tokens: TRYON_MAX_TOKENS },
             onDelta: soFar => { if (box === b && b.gen === gen) { gen.got = soFar.length; paintChat(); } },
-        });
+        };
+        // 没有参考图：照旧走直通的 complete(system, prompt)（和以前一字不差）。
+        // 有参考图：走 generate(messages)——和手机「看头像」phone-gen.js describeMyAvatar 同一条路（OpenAI 兼容接口原样发内容块；保险箱 / 本地版服务端 key 照常），
+        //   system 和 prompt 的文字和 complete 那条一样，只是 user 变成「文字块 + 图片块」；usageLog: false = 不把这次的用量记成 RP 的「上次请求」
+        raw = refs.length
+            ? await llmGenerate(buildTryOnMessages({ system, prompt, images: refs.map(r => r.dataUrl) }), { ...opts, usageLog: false })
+            : await complete(system, prompt, opts);
     } catch (e) {
         clearTimeout(timer);
         if (box !== b) return;
         b.gen = null;
         const aborted = ac.signal.aborted;
-        addMsg('sys', gen.timedOut ? `生成超时了（${TRYON_TIMEOUT_MS / 60000} 分钟还没写完），代码没动` : aborted ? '已停止，代码没动' : `生成失败：${e?.message ?? e}`, { bad: !aborted || gen.timedOut });
+        const msg = scrubImageData(e?.message ?? String(e));
+        // 带图的请求被上游拒了（看起来像不认图 / 图太大：phone-photo.js photoErrorHint 的判断）：不自动去图重发，参考图放回输入栏让用户自己决定
+        const imageRejected = !aborted && refs.length && photoErrorHint(msg) !== msg;
+        if (imageRejected) { b.refs = [...refs, ...b.refs].slice(0, REF_MAX); paintAttach(b); }
+        addMsg('sys', gen.timedOut ? `生成超时了（${TRYON_TIMEOUT_MS / 60000} 分钟还没写完），代码没动`
+            : aborted ? '已停止，代码没动'
+            : imageRejected ? `这个模型看不了图片（或图太大），去掉参考图再试（${msg}）`
+            : `生成失败：${msg}`, { bad: !aborted || gen.timedOut });
         paintStatus();
         return;
     }
@@ -371,4 +544,4 @@ async function generate() {
 }
 
 /** 测试用：窗口此刻的状态 */
-export const tryOnBoxState = () => (box ? { open: true, min: box.min, editId: box.editId, attach: box.attach, generating: !!box.gen, chat: box.chat.map(m => ({ role: m.role, text: m.text, note: m.note })) } : { open: false });
+export const tryOnBoxState = () => (box ? { open: true, min: box.min, editId: box.editId, attach: box.attach, refs: box.refs.length, generating: !!box.gen, chat: box.chat.map(m => ({ role: m.role, text: m.text, note: m.note })) } : { open: false });

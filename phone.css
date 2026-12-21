@@ -411,7 +411,19 @@
 .st-new-note { display: block; margin-top: 4px; font-size: var(--font-size-sm); color: var(--dim); }
 .st-new-askrow { flex: none; display: flex; align-items: flex-end; gap: 6px; }
 .st-new-askrow > .btn { flex: none; white-space: nowrap; }
-.st-new-askrow .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.st-new-plus.btn { display: grid; place-items: center; padding: 0; width: 2.4em; height: 2.4em; }
+.st-new-plus svg { width: 1.2em; height: 1.2em; }
+/* 输入栏上方的小标签（格式文件 ×、参考图缩略图）和代码区上方的图片列表：缩略图 + 名字 + × */
+.st-new-chips, .st-new-images { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.st-new-chips[hidden], .st-new-images[hidden] { display: none; }
+.st-new-chip.btn { padding: 2px 10px; font-size: var(--font-size-sm); }
+.st-new-ref, .st-new-img { position: relative; display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius-small, 6px); background: var(--bg); }
+.st-new-ref img { display: block; width: 44px; height: 44px; object-fit: cover; border-radius: 4px; }
+.st-new-img img { display: block; width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+.st-new-img code { font-family: var(--font-mono); font-size: var(--font-size-sm); }
+.st-new-x.btn { padding: 0 6px; min-width: 0; min-height: 0; line-height: 1.4; font-size: var(--font-size-sm); }
+.st-new-ref .st-new-x.btn { position: absolute; top: -6px; right: -6px; border-radius: 50%; }
+.st-new-chip.btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .st-try-ask { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: 3.2em; min-height: 2.2em; max-height: 9em; resize: vertical; line-height: 1.4; }
 .st-new-codehead { flex: none; display: flex; align-items: center; gap: 8px; }
 .st-new-codehead > b { flex: 1 1 auto; font-weight: 600; }

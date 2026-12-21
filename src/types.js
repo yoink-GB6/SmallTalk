@@ -4054,6 +4054,23 @@ export {};
 //     其余不动（重新排成两格缩进）；摘完超过 ELIDED_MAX（12 万字）不发，聊天区一条系统小字。回复取出 JSON 后、校验和预览之前补图（restoreImages）：
 //     值仍是占位的按占位里的名字（找不到按键名）补回、对不上的去掉；模型删掉的键 = 删掉；整个 images / preview 字段不见了才整份补回；模型新写的非占位值原样留（交给校验）。
 //     短 system 和格式文件里都写了"占位原样照抄"。
+//   · 【同日第四次改】输入栏最左是「＋」（theme-new-plus，公共菜单 import-menu.js）四项：「添加 / 移除样式格式文件」theme-plus-attach（附带着时输入框上方一个「格式文件 ×」标签 theme-new-attach，新窗口默认带着）、
+//     「复制格式文件」theme-plus-copy（格式文件全文进剪贴板，clipboard 不行退回 execCommand）、「添加参考图」theme-plus-ref、「添加图片到主题」theme-plus-image。
+//     参考图：png / jpeg / webp，最多 REF_MAX 3 张，每张缩到长边 ≤ REF_LONG_SIDE 1024 编码成 webp 的 data URL（控制花费）；原图 > SRC_MAX_BYTES 25 MB 或 > SRC_MAX_PIXELS 4000 万像素不收。
+//       只在内存，输入框上方缩略图（theme-new-ref，每张 ×）。只能传文字的通道（phone-photo.js canSeeImages 为假：命令行类内置接口）下菜单项灰着（disabled + aria-disabled + title），
+//       已经加了图再切到这种通道 → 点生成不发、聊天区说明。
+//       有参考图的那次请求走 llm.js generate(messages)（和手机「看头像」describeMyAvatar 同一条路；保险箱 / 本地版服务端照常，key 不经过这里），
+//       messages = theme-tryon-format.js buildTryOnMessages：[system, user: [文字块 = 和不带图时同一段 prompt, 图片块 image_url × N]]，usageLog: false；
+//       没有参考图的请求照旧 complete(system, prompt)，发出去的和以前一字不差。发出去就从输入栏清掉（模型只看一次），聊天区那条用户消息下小字「（附了 N 张参考图）」；
+//       之后的多轮只带文字历史。上游拒了带图的请求（phone-photo.js photoErrorHint 认得出：HTTP 400 / 413 / 415 / 422 或报错里提到图片）→ 不自动去图重发，系统小字「这个模型看不了图片（或图太大）…」，参考图放回输入栏。
+//       报错文字过 scrubImageData（不出现 base64）。
+//     加图片到主题：png / jpeg / webp / gif / svg；位图缩到长边 ≤ THEME_IMG_LONG_SIDE 2048 编码成 webp，gif / svg 原样；单张 ≤ THEME_IMG_MAX_CHARS 3 MB（data URL 字数），
+//       张数 ≤ LIMITS.images 64、整个文件 ≤ LIMITS.fileBytes 20 MB（theme-tryon-format.js addThemeImage）。键名 imageKeyFor：文件名去扩展名清成 IMG_NAME_RE，空 / 撞名 = img1、img2…
+//       写进代码框 JSON 的 images（代码框空 = 先放默认的起手文件；不是合法 JSON = 不加、toast）。代码区上方列出现有的图（theme-new-images：缩略图 + 键名 + × theme-image-del:<键>），
+//       × = removeThemeImage：去掉这个键、css / cssOuter 里 url("img:这个键") 经 theme-pack.js scanCss 换成 none、decoPick 里用它的项去掉。
+//       窗口里没被样式引用的图一直留着（代码框、摘图发给模型的版本里都在）；状态行提示「有 N 张图没被样式用到，保存时不会带上」，保存时按 cleanThemeData 的规矩不带。
+//       加好后聊天区一条系统小字「已加入图片 键（样式里写 url('img:键') 引用）…」，并把它（位图）当一次参考图挂到输入栏（3 张上限 / 通道不能看图时挂不上就算了）。
+//     格式文件第 5 节改成：images 由用户放、只引用已有的键（给了三种典型写法）、不编新键、不写图片数据、占位照抄；短 system 加了参考图和 img: 引用的两句。
 //   · 下面（第一版）讲悬浮框外观、"system 永远是提示词全文、prompt 只有一问"的几条作废；预览 / 保存 / 放弃 / 不发的条件 / 切主题就结束的规矩照旧。
 // （以下是第一版）「获取更多主题」弹框里提示词那一行的第三个按钮「试穿」（theme-try-open）：关弹框，开一个悬浮框（theme-try）。
 //   · 悬浮框：挂在 <body> 上，fixed，z-index 23（手机壳 19 < 它 < 页内弹框 25 < toast 30）；不是弹框也不是后退键的层（不压历史、Esc 不关）。

@@ -43,9 +43,9 @@ const DESKS = ['plain', 'joined', 'panels'];
 const FITS = ['corner', 'width'];
 const MODES = ['light', 'dark'];
 const POSES = ['left', 'right'];
-const IMG_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
+export const IMG_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;   // images 表的键名（「新增样式」窗口加图时按它起名，theme-tryon-format.js）
 // 表里的图只收 base64 的 data URL，类型限图片和字体（字体给 @font-face 用）
-const DATA_URL_RE = /^data:(image\/(?:png|jpeg|gif|webp|avif|svg\+xml)|font\/(?:woff2?|ttf|otf));base64,[A-Za-z0-9+/]*={0,2}$/;
+export const DATA_URL_RE = /^data:(image\/(?:png|jpeg|gif|webp|avif|svg\+xml)|font\/(?:woff2?|ttf|otf));base64,[A-Za-z0-9+/]*={0,2}$/;
 // 预览图（preview.light / preview.dark）只收图片，不收字体
 const PREVIEW_URL_RE = /^data:image\/(?:png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/]*={0,2}$/;
 /** 预览图：{light?, dark?} 里合格的留下，一张都没有 = null（字段不写）。不合格的静默丢掉（预览只是看着方便，不为它拒收整个文件） */

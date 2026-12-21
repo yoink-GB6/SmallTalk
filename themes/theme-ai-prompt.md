@@ -14,7 +14,8 @@
 | `name` | 字符串 | 是 | 显示名，最长 40 字，可以中文 |
 | `css` | 字符串 | 是 | 主样式，见下。最长 300 万字 |
 | `cssOuter` | 字符串 | 否 | 只放必须带 `!important` 的声明；一般不用写 |
-| `images` / `desk` / `decoPick` / `preview` | | 否 | **不要写**（原因见第 5 节）。`desk` 只认 `"joined"` / `"panels"`，但它只负责打标记，样子要你另写大量样式 |
+| `images` | 对象 | 否 | 图片表，由用户通过应用放进去；你只引用已有的键、占位原样照抄（见第 5 节） |
+| `desk` / `decoPick` / `preview` | | 否 | **不要新写**（原文件里有就照抄）。`desk` 只认 `"joined"` / `"panels"`，但它只负责打标记，样子要你另写大量样式 |
 | 其他字段（`script`、`js`、`html` 等） | | | 一律被忽略，不会执行 |
 
 整个文件最大 20 MB；图最多 64 张；`exportedAt` 可有可无。**JSON 必须合法**：`css` 是一个字符串，换行写成 `\n`，字符串里不要出现没转义的双引号。
@@ -31,7 +32,7 @@
 
 会被**清掉**（文件照样能用，只是这些地方不生效）：
 - `@import` 整条删除。
-- `url()` 里只允许 `data:` 开头的内嵌数据、`#片段`；**外链（`https://…`）、相对路径（`a.png`、`/x.png`）一律换成 `none`**。`@font-face` 的外链字体同理，所以不能引入网络字体，请用系统字体栈。
+- `url()` 里只允许 `data:` 开头的内嵌数据、`#片段`、`img:键名`（`images` 里有这个键才算，没有的也换成 `none`）；**外链（`https://…`）、相对路径（`a.png`、`/x.png`）一律换成 `none`**。`@font-face` 的外链字体同理，所以不能引入网络字体，请用系统字体栈。
 - 样式里一旦用了 `image-set()` / `src()`，**任何位置**形如网址的字符串（含 `://`、`//` 开头、`xxx:` 协议开头，`data:` 除外）都会被清空。别用这两个函数。
 - 脚本：没有任何办法执行 JS；`<script>`、`javascript:`、`expression()` 没有意义，别写。
 
@@ -157,9 +158,16 @@
 
 ### 5. 图片
 
-你没法可靠地生成 base64，所以：**不要写 `images`、`decoPick`、`preview`**。要图案的话，直接在 CSS 里内嵌小 SVG：
+主题文件支持图片：`images` 表（键名 → 图片数据）+ 样式里写 `url('img:键名')` 引用。**图片由用户通过应用放进去**，你拿到的文件里图片数据已经换成了占位，形如 `"<图片 键名，省略>"`、`"<预览图 light，省略>"`。
 
-- 例外：你拿到的当前主题文件里如果已经有 `images` / `preview`，图片数据被换成了形如 `"<图片 名字，省略>"`、`"<预览图 light，省略>"` 的占位——**这些占位原样照抄、不要改动**（程序会换回真图）；不想要某张图就连键一起删掉。`decoPick` 也原样保留。
+- **可以**在样式里引用 `images` 里**已经存在的键**，典型写法：
+  - 整页背景：`:root[data-theme='id'] { --bg-image-page: url('img:bg'); --bg-image-size: cover; }`
+  - 聊天区背景：`:root[data-theme='id'] { --bg-image-chat: url('img:paper'); --bg-image-repeat: repeat; }`
+  - 某个元素：`:root[data-theme='id'] .ph-tile-plate { background-image: url('img:petal'); background-size: cover; }`
+- **不许**编造新的键、不许自己写图片数据（base64）；`images` / `preview` 里的占位**原样照抄、不要改动**（程序会换回真图）；不想要某张图就连键一起删掉。原文件里带着的 `decoPick` 原样保留。
+- 用户可能附参考图（只是给你看的）：参考它的配色和气质；你不能把参考图本身放进主题，除非文件的 `images` 里已经有对应的键。
+- 自己不要新写 `decoPick`、`desk`、`preview`。
+- 要小图案（点阵、条纹、小花）仍可以直接在 CSS 里内嵌小 SVG：
 
 - 写成 `url('data:image/svg+xml,…')`：SVG 里的 `<` `>` `#` 分别写成 `%3C` `%3E` `%23`，属性引号写 `%27`（**整段里不能出现双引号和裸单引号**），SVG 根元素带 `xmlns=%27http://www.w3.org/2000/svg%27`（它在 `data:` 地址里面，不会被当外链清掉）。
 - 适合放：`--bg-image-page`、`--bg-image-chat`（配合 `--bg-image-repeat` / `--bg-image-size`）、某个元素的 `background-image`。示例 2 里有一个点阵底纹。
@@ -200,7 +208,7 @@
 3. JSON 合法：`css` 是单个字符串、换行是 `\n`、里面没有未转义的双引号（CSS 全用单引号）。
 4. `{ } ( ) [ ]` 全部配对，`/* */` 和引号全部闭合。
 5. 没有 `@import`、`@layer`、外链 `url()`、相对路径、`image-set()` / `src()`、网络字体、脚本。
-6. 没有自己新写的 `images` / `decoPick` / `desk` / `preview` 字段（原文件里带着的照抄，占位不动）；图案只用内嵌 SVG（`<`、`>`、`#` 已编码，没有双引号）。
+6. `url('img:…')` 只引用 `images` 里已有的键，没有编造新键、没有自己写图片数据；`images` / `preview` 的占位原样照抄；没有自己新写的 `decoPick` / `desk` / `preview`；小图案用内嵌 SVG（`<`、`>`、`#` 已编码，没有双引号）。
 7. 浅色块和 `prefers-color-scheme: dark` 块都给了，所有改过的颜色变量深浅各有一份，`color-scheme` 对应写好。
 8. 文字与底色对比度够；没有改布局属性；没有写裸的 `button` / `input` / `*` / `:focus-visible` 规则；`!important` 能不用就不用。
 9. `--bg`、`--panel`、`--accent`、`--text` 是直接写的颜色值（不是 `var()`），浅色块在最前。

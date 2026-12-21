@@ -1,5 +1,6 @@
 // 「新增样式」窗口（主题试穿，2026-12-21）的纯函数：从模型的回复里分出主题 JSON 和聊天文字、拼多轮对话的那次请求。
 // 不碰 DOM、不碰存储、不导入任何 ui 模块，单元测试直接跑（test/theme-tryon-format.test.mjs）。界面在 src/ui/theme-tryon.js，契约见 src/types.js「补记：主题试穿」。
+import { scanCss, IMG_NAME_RE, DATA_URL_RE, LIMITS } from './theme-pack.js';   // 纯模块
 //
 // 聊天和代码怎么分（和 themes/theme-ai-prompt.md 开头的输出要求是同一个约定）：模型把完整的主题 JSON 放在一个 ```json 代码块里，代码块外面是写给用户看的话。
 // llm.js complete 只收 (system, prompt) 一问一答，不收多条消息，所以多轮对话拼进 prompt（buildTryOnRequest 定格式）。
@@ -18,7 +19,99 @@ export const HISTORY_TURNS = 12;
 export const HISTORY_CHARS = 20_000;
 export const HISTORY_ITEM_CHARS = 4_000;
 /** 没附带格式文件时的 system：只说清"代码块放 JSON、外面写话"、占位别动，不带格式说明 */
-export const SHORT_SYSTEM = '你在帮用户修改一个 Juttu 主题文件。每次都把完整的主题 JSON 放在一个 ```json 代码块里（给完整文件，不给片段或差异）；代码块外面用一两句话告诉用户改了什么。images / preview 里形如「<图片 名字，省略>」的占位不要改动，原样照抄。';
+export const SHORT_SYSTEM = '你在帮用户修改一个 Juttu 主题文件。每次都把完整的主题 JSON 放在一个 ```json 代码块里（给完整文件，不给片段或差异）；代码块外面用一两句话告诉用户改了什么。images / preview 里形如「<图片 名字，省略>」的占位不要改动，原样照抄；样式里可以用 url(\'img:名字\') 引用 images 里已有的键。用户可能附参考图，参考它的配色和气质；你不能把图片本身放进主题，除非文件的 images 里已经有对应的键。';
+// ───────── 参考图 / 主题里的图（「新增样式」窗口的「＋」菜单）─────────
+/** 参考图最多几张（只给模型看一次，不进主题文件） */
+export const REF_MAX = 3;
+/** 参考图缩到长边多少像素再编码（控制花费：看图按图的像素计费，1024 足够看配色和气质） */
+export const REF_LONG_SIDE = 1024;
+/** 放进主题文件的位图缩到长边多少像素再编码成 webp（gif / svg 不转码） */
+export const THEME_IMG_LONG_SIDE = 2048;
+/** 选进来的原图上限：文件大小、像素数（再大的不收：解码本身就可能把手机内存撑爆） */
+export const SRC_MAX_BYTES = 25 * 1024 * 1024;
+export const SRC_MAX_PIXELS = 40_000_000;
+/** 放进主题文件的单张图（编码后的 data URL 字数）上限；gif / svg 不转码，也按它卡。整个文件的上限照 theme-pack.js LIMITS.fileBytes，张数照 LIMITS.images */
+export const THEME_IMG_MAX_CHARS = 3 * 1024 * 1024;
+
+/**
+ * 文件名 → images 表里的键名：去掉扩展名，不合规的字符换成 -，开头不是字母数字下划线的去掉，最长 40；空了或撞名 → img1、img2…
+ * @param {string} fileName
+ * @param {Iterable<string>} taken  已有的键
+ */
+export function imageKeyFor(fileName, taken) {
+    const have = new Set(taken);
+    const stem = String(fileName ?? '').slice(0, 200).replace(/\.[A-Za-z0-9]{1,5}$/, '');
+    let k = stem.replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^[^A-Za-z0-9_]+/, '').slice(0, 40).replace(/[.-]+$/, '');
+    if (k && IMG_NAME_RE.test(k) && !have.has(k)) return k;
+    for (let n = 1; n < 100000; n++) if (!have.has(`img${n}`)) return `img${n}`;
+    return `img${Date.now()}`;
+}
+
+/**
+ * 往主题文件文字的 images 表里加一张图。不是 JSON 对象 = {error}；张数 / 单张 / 整个文件超限 = {error}（给人看的原因）。
+ * @param {string} jsonText
+ * @param {string} key       已经按 imageKeyFor 起好的名字
+ * @param {string} dataUrl   data:image/...;base64,...
+ * @returns {{ok: true, text: string} | {ok: false, error: string}}
+ */
+export function addThemeImage(jsonText, key, dataUrl) {
+    let obj;
+    try { obj = JSON.parse(String(jsonText ?? '')); } catch { return { ok: false, error: '代码框里不是合法的 JSON，先把代码修好再加图片' }; }
+    if (!isPlainObj(obj)) return { ok: false, error: '代码框里不是一个主题文件（JSON 对象），先把代码修好再加图片' };
+    if (!IMG_NAME_RE.test(String(key))) return { ok: false, error: `图片的名字不合规矩：${String(key).slice(0, 40)}` };
+    if (typeof dataUrl !== 'string' || !/^data:image\//.test(dataUrl) || !DATA_URL_RE.test(dataUrl)) return { ok: false, error: '不是能用的图片数据（只收 png / jpeg / webp / gif / svg）' };
+    if (dataUrl.length > THEME_IMG_MAX_CHARS) return { ok: false, error: `这张图太大了（编码后 ${Math.round(dataUrl.length / 1024)} KB，单张最多 ${THEME_IMG_MAX_CHARS / 1024 / 1024} MB）` };
+    if (obj.images !== undefined && !isPlainObj(obj.images)) return { ok: false, error: '主题文件里的 images 不是对象，先把代码修好再加图片' };
+    const images = { ...(obj.images ?? {}) };
+    if (!Object.hasOwn(images, key) && Object.keys(images).length >= LIMITS.images) return { ok: false, error: `图太多了（一个主题最多 ${LIMITS.images} 张）` };
+    images[key] = dataUrl;
+    obj.images = images;
+    const text = JSON.stringify(obj, null, 2);
+    if (text.length > LIMITS.fileBytes) return { ok: false, error: `加上这张图后主题文件太大了（最多 ${LIMITS.fileBytes / 1024 / 1024} MB）` };
+    return { ok: true, text };
+}
+
+/**
+ * 从主题文件文字里删一张图：images 里去掉这个键，css / cssOuter 里 url("img:这个键") 换成 none（theme-pack.js scanCss，和清洗同一个扫描），
+ * decoPick 里用它的项去掉。不是 JSON 对象 / 样式扫不过（括号不配对之类）= {error}。
+ * @returns {{ok: true, text: string} | {ok: false, error: string}}
+ */
+export function removeThemeImage(jsonText, key) {
+    let obj;
+    try { obj = JSON.parse(String(jsonText ?? '')); } catch { return { ok: false, error: '代码框里不是合法的 JSON，先把代码修好' }; }
+    if (!isPlainObj(obj)) return { ok: false, error: '代码框里不是一个主题文件' };
+    const ref = 'img:' + key;
+    for (const f of ['css', 'cssOuter']) {
+        if (typeof obj[f] !== 'string') continue;
+        const r = scanCss(obj[f], v => (String(v).trim() === ref ? null : v));
+        if (!r.ok) return { ok: false, error: `样式改不了：${r.error}` };
+        obj[f] = r.text;
+    }
+    if (isPlainObj(obj.images)) delete obj.images[key];
+    if (isPlainObj(obj.decoPick) && Array.isArray(obj.decoPick.images)) obj.decoPick.images = obj.decoPick.images.filter(p => !(p && p.src === ref));
+    return { ok: true, text: JSON.stringify(obj, null, 2) };
+}
+
+/**
+ * 带参考图的那次请求的消息（llm.js generate 收的 messages，OpenAI 兼容的内容块；和手机「看头像」phone-avatar.js avatarDescMessages 同一种写法）：
+ *   [{role: 'system', content: system}, {role: 'user', content: [{type: 'text', text: prompt}, {type: 'image_url', image_url: {url}} …]}]
+ * system / prompt 和不带图时 complete(system, prompt) 发的两段一字不差（complete 在上游也是拼成 system + user 两条）。
+ * @param {{system: string, prompt: string, images: string[]}} o   images：data URL
+ */
+export function buildTryOnMessages({ system, prompt, images }) {
+    return [
+        { role: 'system', content: String(system ?? '') },
+        { role: 'user', content: [{ type: 'text', text: String(prompt ?? '') }, ...(images ?? []).map(url => ({ type: 'image_url', image_url: { url } }))] },
+    ];
+}
+
+/** 主题文件文字里 images 表的 [键, 值]（不是 JSON / 没有 images = []）。给窗口里的图片列表用 */
+export function themeImagesOf(jsonText) {
+    try {
+        const o = JSON.parse(String(jsonText ?? ''));
+        return isPlainObj(o) && isPlainObj(o.images) ? Object.entries(o.images).filter(([, v]) => typeof v === 'string') : [];
+    } catch { return []; }
+}
 /** 摘掉图片之后的主题文件还超过这么多字就不发（一次请求几十万字既贵又会超上下文） */
 export const ELIDED_MAX = 120_000;
 /** 附带格式文件、但通道放不下长 system（Claude Code：命令行参数，服务端限 4000 字）时的 system；格式文件挪进 prompt 开头 */
