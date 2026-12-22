@@ -6,7 +6,7 @@
 // 'default' 是「现在的样子」：<html> 上不设 data-theme、不挂样式文件，直接用 style.css / phone.css 里 :root 的值，浅色 / 深色跟随系统。
 //
 // 加一套新皮肤 = 做一个主题文件（.juttu-theme.json，格式见 src/types.js「补记：主题文件（导出 / 导入）」）给人导入，不用改代码；
-//   想随包带着、出现在「获取更多主题」里，就照 ./theme-catalog.js 开头的说明加一项。
+//   想随包带着、出现在「新增样式」窗口的「查看示例」里（2026-12-21 前是「获取更多主题」弹框），就照 ./theme-catalog.js 开头的说明加一项。
 //
 // 选了哪个存在 localStorage['smalltalk.theme']（「这台设备的界面偏好」，不进 IndexedDB、不进整体备份，登记见 data-inventory.js 末尾）。
 // 页面一打开就是对的主题靠 index.html <head> 里的两小段内联脚本：样式表之前设 data-theme；phone.css 之后挂当前主题的样式
@@ -89,10 +89,20 @@ export function putImportedTheme(info) {
     importedThemes = i < 0 ? [...importedThemes, info] : importedThemes.map((t, j) => (j === i ? info : t));
 }
 export function dropImportedTheme(id) { importedThemes = importedThemes.filter(t => t.id !== id); }
-/** 样式页列出来的：自带（只有默认）+ 导入的（按登记的先后）。不含旧 id 兼容显示的那套（theme.js 画列表时当前是它才单独补上） */
+
+// ── 正在试穿的主题（2026-12-21，src/ui/theme-tryon.js；契约 src/types.js「补记：主题试穿」）──
+// 试穿 = 临时挂上一套还没存的主题看效果。它的登记信息只放在这一格里（同一时间最多一套），不进 allThemes（样式页列表里不出现），
+// 但 findTheme / themeOrDefault 认得它（桌面模式、装饰图、currentTheme() 都按它算）。id 固定是 TRYON_IDS 两个之一（轮换着用，见 theme.js tryOnTheme）：
+// 中间有两个连着的 -，导入时的 id 永远生成不出来（cleanIdPart 把连续的 - 并成一个、也去掉开头的 -），所以撞不上任何存着的主题。
+export const TRYON_IDS = Object.freeze(['u--tryon-a', 'u--tryon-b']);
+let tryOnInfo = null;
+/** 换掉试穿那一格（null = 不在试穿）。只有 src/ui/theme.js 调 */
+export function setTryOnInfo(info) { tryOnInfo = info && TRYON_IDS.includes(info.id) ? info : null; }
+
+/** 样式页列出来的：自带（只有默认）+ 导入的（按登记的先后）。不含旧 id 兼容显示的那套（theme.js 画列表时当前是它才单独补上），也不含试穿中的那套 */
 export const allThemes = () => [...THEMES, ...importedThemes];
-/** 按 id 查登记信息：自带 / 导入的；都没有、而 id 是目录里的旧 id → 目录那份（legacy: true，旧 id 兼容显示时用：桌面模式、装饰图照旧） */
-export const findTheme = id => allThemes().find(t => t.id === id) ?? legacyOf(id);
+/** 按 id 查登记信息：自带 / 导入的 / 正在试穿的；都没有、而 id 是目录里的旧 id → 目录那份（legacy: true，旧 id 兼容显示时用：桌面模式、装饰图照旧） */
+export const findTheme = id => allThemes().find(t => t.id === id) ?? (tryOnInfo && tryOnInfo.id === id ? tryOnInfo : null) ?? legacyOf(id);
 /** 是不是"旧 id 兼容显示"：id 是目录里的旧 id（它从来不会出现在 allThemes 里） */
 export const isLegacyThemeId = id => !!legacyOf(id) && !allThemes().some(t => t.id === id);
 

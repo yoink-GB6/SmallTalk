@@ -3980,7 +3980,7 @@ export {};
 //     模型偶尔写真名开头时按真名认（照样归到那个成员，显示仍是代号）。
 
 // ───────────────────────────── 补记：主题文件（导出 / 导入，2026-12-17） ─────────────────────────────
-// 纯逻辑 src/theme-pack.js；界面 src/ui/theme-pack-ui.js（样式页分隔行上的「导入主题」、选择模式的「导出」「删除」）；挂样式 / 登记 / 首绘缓存 / 样式页画法 src/ui/theme.js。
+// 纯逻辑 src/theme-pack.js；界面 src/ui/theme-pack-ui.js（2026-12-21 起：样式页「⋯」菜单的「导出」「删除」、「新增样式」窗口的「导入文件」，入口变化见下面「补记：只有默认是自带的」末尾）；挂样式 / 登记 / 首绘缓存 / 样式页画法 src/ui/theme.js。
 //
 // 主题文件（.juttu-theme.json，一个主题一个文件；不带任何脚本，别的字段一律忽略）：
 //   { format: 'smalltalk-theme', version: 1, exportedAt?: ISO,
@@ -4018,6 +4018,7 @@ export {};
 //   id = 'u-' + 文件 id 清洗（小写、只留 [a-z0-9_-]、≤ 28 字，空 = theme）；自带主题的 id 不许以 u- 开头（所以永远撞不上；index.html 也靠这个前缀认"导入的"）。
 //   样式里的前缀在导入时从文件 id 改成新 id（rewriteThemeId：只改值正好是旧 id 的 [data-theme=…]）。同 id 已有：名字也相同 → 页内弹框（fk st-confirm）：覆盖（st-ok）/ 另存一套（st-no，u-…-2）/ 取消；
 //   名字不同 → 不问，直接另存一套（中文名的 id 都清洗成 u-theme，默认覆盖容易盖掉另一套）。
+//   导入文件时的 id 检查（theme-pack.js themeIdMismatch，只在 theme-pack-ui.js importText 里查；读档 / 备份恢复 / 获取更多主题不查）：文件没有 id，或 css / cssOuter 里没有任何一处 [data-theme=<这个 id>]（单双引号、无引号都算）= 拒收，红字「没有导入：文件里的 id 和样式里 data-theme 写的不一样（文件 id：…；样式里的 data-theme：…）」。以前这种文件会"导入成功"但选择器没被改写、换上后什么都不变。
 //   读档容错 normalizeThemeRecord：形状不对 / id 不是 u- 开头 = 当没有。没导入过主题的人没有这种键，存储形状不变。
 //   整体备份：顶层 themes: ThemeRecord[]（没有就没有这个字段）；恢复 planThemeImport 按 id 取并集（本机已有的 id 跳过、本机那套不改），和别的新记录同一个事务。
 //   镜像：主题/<主题名>.json（整条记录）。
@@ -4039,6 +4040,75 @@ export {};
 //     删除一次确认整批：自带的藏起来（smalltalk.themeHidden，界面上不再有恢复入口）、导入的真删；里面有当前主题先回默认。
 //     （2026-12-17 第三版改了：自带的只有默认，删除一律真删，见下一节）
 
+// ───────────────────────────── 补记：主题试穿（2026-12-21；界面 src/ui/theme-tryon.js，纯函数 src/theme-tryon-format.js，挂样式 src/ui/theme.js 试穿一节） ─────────────────────────────
+// 【2026-12-21 第二版，用户改版：悬浮框改成「新增样式」窗口；下面一段是现行规矩】【不是新的用户数据，什么都不存】。
+//   · 入口：样式页主题网格最后一格「自定义」（theme-new）= 空白窗口；已有主题「⋯」（theme-menu:<id>）→「编辑」（theme-edit，默认主题没有）= 代码框里是那套的文件（theme-pack-ui.js buildThemeFile，
+//     和导出同一份），保存 = 覆盖那一套（id 不变、不问）。窗口开着（含药丸）时再点「自定义」/「编辑」：不开第二个，展开现有的 + toast「先保存或放弃当前这个」。
+//   · 窗口（theme-try）：挂在 <body> 上的全屏 .pop（四边 12px，≤ 600px 宽整屏），z-index 23。标题「新增样式」/「编辑样式：<名字>」，右边只有「预览」（theme-new-preview）=
+//     收成右上角药丸（theme-try-pill），点药丸回来。展开时是后退键的一层（nav-history.js pushLayer），后退 = 收成药丸（内容不丢）；Esc 不做事。窗口本身没有拖动 / 放大。
+//     【同日第五次改】药丸能拖（鼠标 / 触屏，指针捕获，夹在视口里；移动 < PILL_DRAG_PX 6px 算点击 = 回到窗口，超过算拖动、松手不触发点击；pointercancel / 失去捕获 / 页面藏起来都收尾）。
+//     松手时离视口左 / 右 / 上 / 下边 ≤ PILL_DOCK_PX 24px 就紧贴那条边（同时靠近两条取更近的），记 data-dock="left|right|top|bottom"；不靠边没有 data-dock。
+//     第一次收起 = 右上角、贴右边。位置只在内存（这次窗口存活期间，收起 / 展开之间保持）；视口变了贴边的仍贴着那条边、沿边方向夹回视口。
+//     贴边的样子纯静态（phone.css，没有动画 / 过渡 / 滤镜）：贴边那一侧平的（两个圆角 0、没有那条边框、没有阴影），和屏幕边相接的两个角各一个内凹小圆弧
+//     （::before / ::after + radial-gradient，颜色用药丸自己的 --pill-bg = --control-bg、--pill-line = --control-line）。拖动中不显示贴边样子，松手才判定。
+//   · 上半：聊天记录（theme-new-chat，纯文本气泡：用户右、AI 左、系统小字居中；只在内存）+ 输入栏：「添加格式文件」（theme-new-attach，aria-pressed；附带时显示「格式文件 ×」）、
+//     输入框（theme-try-ask，多行，回车换行）、「生成」（theme-try-gen / 生成中「停止」theme-try-stop）。
+//   · 下半：代码（theme-try-text）+ 校验状态（theme-try-status：导入时同一句原因 / 「正在预览「名字」」），标题行「导入文件」（theme-new-file，隐藏的 input theme-new-file-input）：
+//     单个 .json = 放进代码框并预览（不落盘）；zip = theme-pack-ui.js importThemeFile 直接导入（toast 结果）。
+//   · 最下一行：左「放弃」（theme-try-discard），右「保存」（theme-try-save）；不能保存时中间写原因（theme-try-why）。
+//   · 「生成」的请求（llm.js complete 只收一问一答，多轮拼进 prompt；theme-tryon-format.js buildTryOnRequest）：
+//     system = 附带了格式文件 ? themes/theme-ai-prompt.md 全文 : SHORT_SYSTEM 一句话（新窗口默认附带，这次窗口里有效）；Claude Code 附带时格式文件挪进 prompt 开头【格式文件】。
+//     prompt =【之前的对话】（用户的话和 AI 的聊天文字，trimHistory：最近 12 轮、总 2 万字、单条 4000 字；AI 历史回复里的旧代码不带）→【当前的主题文件】（代码框里的 JSON，```json 块；空着写"还没有"）→【这次的要求】。
+//   · 回复：dropLeadingThinking → extractThemeJson 返回 {json, chat}（```json 块 / 整段 / 配对的 { … }；块外 / 括号外的文字 = chat）→ chat 进聊天区，JSON 位置放一行小字「（主题代码已更新到下面）」，
+//     JSON 进代码框并预览（没通过校验也放进去、小字说明、状态行给原因）；取不出 JSON = 整段当聊天文字，代码框不动。失败 / 被拦下 / 停止 / 超时都是聊天区里一条系统小字，代码框不动。
+//   · 【同日第三次改】状态行没内容时空着（不放引导句），聊天区没消息时也空着。代码区标题行「导入文件」旁「查看示例」（theme-new-examples）：公共菜单列五套
+//     （theme-example:default / princesse / mivida / senorita / bubblegum，名字「默认」+ CATALOG 的名字和顺序），点一项 = 那一套的文件放进代码框并预览（不落盘）：
+//     随包的 = theme-pack-ui.js buildCatalogFile(id, {strict: true})（和老用户迁移装进存储的同一份），默认 = 导出的起手文件；代码框有内容先 confirmBox「用示例替换现在的代码？」；聊天记录不清。
+//     保存照导入的规矩起 id（u-<原 id>，同 id 同名问覆盖 / 另存 / 取消）。
+//   · 发给模型前摘图（theme-tryon-format.js elideImages）：当前代码里 images 每个值、preview 每个值换成占位「<图片 名字，省略>」/「<预览图 light，省略>」（imagePlaceholder / parsePlaceholder），
+//     其余不动（重新排成两格缩进）；摘完超过 ELIDED_MAX（12 万字）不发，聊天区一条系统小字。回复取出 JSON 后、校验和预览之前补图（restoreImages）：
+//     值仍是占位的按占位里的名字（找不到按键名）补回、对不上的去掉；模型删掉的键 = 删掉；整个 images / preview 字段不见了才整份补回；模型新写的非占位值原样留（交给校验）。
+//     短 system 和格式文件里都写了"占位原样照抄"。
+//   · 【同日第四次改】输入栏最左是「＋」（theme-new-plus，公共菜单 import-menu.js）四项：「添加 / 移除样式格式文件」theme-plus-attach（附带着时输入框上方一个「格式文件 ×」标签 theme-new-attach，新窗口默认带着）、
+//     「复制格式文件」theme-plus-copy（格式文件全文进剪贴板，clipboard 不行退回 execCommand）、「添加参考图」theme-plus-ref、「添加图片到主题」theme-plus-image。
+//     参考图：png / jpeg / webp，最多 REF_MAX 3 张，每张缩到长边 ≤ REF_LONG_SIDE 1024 编码成 webp 的 data URL（控制花费）；原图 > SRC_MAX_BYTES 25 MB 或 > SRC_MAX_PIXELS 4000 万像素不收。
+//       只在内存，输入框上方缩略图（theme-new-ref，每张 ×）。只能传文字的通道（phone-photo.js canSeeImages 为假：命令行类内置接口）下菜单项灰着（disabled + aria-disabled + title），
+//       已经加了图再切到这种通道 → 点生成不发、聊天区说明。
+//       有参考图的那次请求走 llm.js generate(messages)（和手机「看头像」describeMyAvatar 同一条路；保险箱 / 本地版服务端照常，key 不经过这里），
+//       messages = theme-tryon-format.js buildTryOnMessages：[system, user: [文字块 = 和不带图时同一段 prompt, 图片块 image_url × N]]，usageLog: false；
+//       没有参考图的请求照旧 complete(system, prompt)，发出去的和以前一字不差。发出去就从输入栏清掉（模型只看一次），聊天区那条用户消息下小字「（附了 N 张参考图）」；
+//       之后的多轮只带文字历史。上游拒了带图的请求（phone-photo.js photoErrorHint 认得出：HTTP 400 / 413 / 415 / 422 或报错里提到图片）→ 不自动去图重发，系统小字「这个模型看不了图片（或图太大）…」，参考图放回输入栏。
+//       报错文字过 scrubImageData（不出现 base64）。
+//     加图片到主题：png / jpeg / webp / gif / svg；位图缩到长边 ≤ THEME_IMG_LONG_SIDE 2048 编码成 webp，gif / svg 原样；单张 ≤ THEME_IMG_MAX_CHARS 3 MB（data URL 字数），
+//       张数 ≤ LIMITS.images 64、整个文件 ≤ LIMITS.fileBytes 20 MB（theme-tryon-format.js addThemeImage）。键名 imageKeyFor：文件名去扩展名清成 IMG_NAME_RE，空 / 撞名 = img1、img2…
+//       写进代码框 JSON 的 images（代码框空 = 先放默认的起手文件；不是合法 JSON = 不加、toast）。代码区上方列出现有的图（theme-new-images：缩略图 + 键名 + × theme-image-del:<键>），
+//       × = removeThemeImage：去掉这个键、css / cssOuter 里 url("img:这个键") 经 theme-pack.js scanCss 换成 none、decoPick 里用它的项去掉。
+//       窗口里没被样式引用的图一直留着（代码框、摘图发给模型的版本里都在）；状态行提示「有 N 张图没被样式用到，保存时不会带上」，保存时按 cleanThemeData 的规矩不带。
+//       加好后聊天区一条系统小字「已加入图片 键（样式里写 url('img:键') 引用）…」，并把它（位图）当一次参考图挂到输入栏（3 张上限 / 通道不能看图时挂不上就算了）。
+//     格式文件第 5 节改成：images 由用户放、只引用已有的键（给了三种典型写法）、不编新键、不写图片数据、占位照抄；短 system 加了参考图和 img: 引用的两句。
+//   · 下面（第一版）讲悬浮框外观、"system 永远是提示词全文、prompt 只有一问"的几条作废；预览 / 保存 / 放弃 / 不发的条件 / 切主题就结束的规矩照旧。
+// （以下是第一版）「获取更多主题」弹框里提示词那一行的第三个按钮「试穿」（theme-try-open）：关弹框，开一个悬浮框（theme-try）。
+//   · 悬浮框：挂在 <body> 上，fixed，z-index 23（手机壳 19 < 它 < 页内弹框 25 < toast 30）；不是弹框也不是后退键的层（不压历史、Esc 不关）。
+//     标题栏拖动（指针捕获；pointerup / pointercancel / lostpointercapture / 页面藏起来 / 窗口失焦都收尾），夹在视口里；收起 = 药丸 theme-try-pill（点它展开）；
+//     theme-try-max 在普通 / 大（四边留 12px）两档间切。位置、档位、文本框内容只在内存。
+//   · 内容：一行 theme-try-ask +「生成」theme-try-gen（生成中换成「停止」theme-try-stop）；文本框 theme-try-text；状态行 theme-try-status；「放弃」theme-try-discard、「保存」theme-try-save（primary）；
+//     不能保存时下面一行 theme-try-why 写原因（phone-store.js phoneWriteBlocked：只读 / 已停止保存 / 正在恢复备份）。
+//   · 实时套用：文本框改动后 400ms → theme-pack-ui.js checkThemeText（= 导入文件那一段：parseThemeFile 解析清洗挪 !important + themeIdMismatch）→ 通过就 theme.js tryOnTheme：
+//     建 <style id="theme-sheet" data-theme-id="<试穿 id>">（resolveThemeText，和导入的主题同一种挂法）、设 <html data-theme>、登记信息放进 src/themes.js 的试穿那一格（setTryOnInfo，不进 allThemes / 样式页列表，findTheme 认得）。
+//     试穿 id 是 TRYON_IDS（'u--tryon-a' / 'u--tryon-b'，每次套用轮换，让靠 data-theme 变化重画的桌面装饰、装饰图、顶栏底色跟上；连着两个 - 导入时生成不出来，撞不上存着的主题）。
+//     【不写】存储 theme:*、localStorage smalltalk.theme、首绘缓存 smalltalk.themeCache；刷新页面 = 回到试穿前的主题。没通过：保留上一次成功的样子，状态行红字是导入时同一句原因。
+//   · 结束试穿（theme.js endTryOn）：「放弃」= 'discard'，换回试穿前的主题（它在试穿期间被删了就照常退回默认）、关悬浮框；
+//     试穿期间任何"换主题"（theme.js applyTheme：样式页点一格、删当前在用的主题切回默认、「保存」后切过去）= 'switched'，以那次换的为准、悬浮框关掉。
+//     导入 / 添加 / 删别的主题不打断试穿。删主题时"当前在用的"按试穿前的那套算（theme.js baseTheme）。
+//   · 「保存」：theme-pack-ui.js importThemeText（= 导入文件的写入路径，同 id 同名照旧问「覆盖 / 另存一套 / 取消」）→ chooseTheme(新 id) → toast。只读标签页不可点。
+//   · 「生成」：只在点了才发一次，失败 / 取不出 JSON 都不重试。走 llm.js complete（直通请求，和外置记忆压缩同一个入口：网页版 llm-direct、保险箱 llm-vault、本地版服务端，key 不经过这里）；
+//     接口和模型 = RP 的聊天模型 state.chatModel；params 只有 max_tokens: TRYON_MAX_TOKENS（8192）；总时长上限 TRYON_TIMEOUT_MS（5 分钟，到点中止）。
+//     system = themes/theme-ai-prompt.md 全文；prompt = 文本框空 ? 那句要求 : "这是当前的主题文件：\n<全文>\n\n请按下面的要求修改，仍然输出完整的 JSON：\n<要求>"。
+//     聊天模型是 Claude Code 时（system 走命令行参数，服务端限 4000 字）提示词全文挪进 prompt 开头、system 换一句短的（theme-tryon-format.js buildTryOnRequest inlineSystem）。
+//     不发（状态行说原因）：phoneWriteBlocked、保险箱这次跳过了解锁（vaultLocked）、接口列表还没读回来、model-picker.js refProblem(state.chatModel)、没写要求。RP 生成中也可以发。
+//     回来：dropLeadingThinking → extractThemeJson（整段 / 代码块围栏里以 { 开头的 / 第一个 { 到配对的 }，线性扫描，回复超过 TRYON_TEXT_MAX 不找）→ 校验通过才放进文本框并套用；
+//     否则原文进文本框、状态行说原因（之前的试穿保留）。停止 / 超时不动文本框。不进聊天记录、不写存储、不发酒馆事件、不报用量。
+
 // ───────────────────────────── 补记：只有默认是自带的（2026-12-17 第三版；和上面各主题小节冲突的以这里为准） ─────────────────────────────
 // 用户定的：Juttu 自带的主题只有「默认」。Princesse、mi vida、señorita、bubble gum 不再是自带主题，而是主题文件——和别人做了导入的主题完全同一种东西
 //   （theme:u-<id> 记录、能导出、能真的删除，删了回默认）。
@@ -4051,6 +4121,13 @@ export {};
 //     已经有 u-<id> 的不覆盖（当成功）。取不到（离线又没缓存等）→ toast 原因，什么都不写。
 //   · 删除：选择模式的「删除」对所有非默认主题都是真删（确认框一句：删了要重新导入文件（或在「获取更多主题」里添加）才能再用）。默认勾不了。
 //   · smalltalk.themeHidden：界面不再读写；只在迁移时读一次（藏起来的不装）。键留着不清。
+//   · 【2026-12-21 第四版改了样式页，上面"分隔行三个按钮 / 「获取更多主题」弹框 / 选择模式的删除"作废】：分隔行上的按钮和选择模式都没了，主题网格依次是——
+//     已有主题（点预览 = 切换；预览内侧右上角「⋯」theme-menu:<id> = 公共菜单 import-menu.js：「编辑」theme-edit /「导出」theme-export /「删除」theme-del；默认只有「导出」，
+//     导出的是一个空的起手文件 id my-theme；旧 id 兼容显示那套没有菜单）→ 最后一格「自定义」theme-new（打开「新增样式」窗口，见「补记：主题试穿」）。
+//     【同日再改】还没装的随包主题不在网格里（第一稿的「添加」格子 theme-cat:<id> 删了）；要用就在「新增样式」窗口代码区「查看示例」里选，放进代码框、点保存装上（起 id 照导入：u-<原 id>）。
+//     已装的（含老用户迁移装好的、旧 id 兼容显示的）照旧显示。addCatalogTheme 只剩老用户迁移（theme-migrate.js）在用。
+//     导出只剩一套一个文件（几套打成 zip 的导出删了，导入仍收 zip）；删除确认框一句改成「删了要重新导入文件（随包的那几套可以在「自定义」里的「查看示例」再装）才能再用」。
+//     从文件导入的入口挪进「新增样式」窗口的「导入文件」。
 //
 // 老用户一次性迁移（src/ui/theme-migrate.js；纯判断 src/theme-catalog.js planThemeMigration / migrationOutcome）：
 //   · 谁算老用户（isOldBrowser）：localStorage 里有 smalltalk.theme / themeHidden / guideCardPlaced / deskLayout / backupState / firstRunGuideOff 任一个。

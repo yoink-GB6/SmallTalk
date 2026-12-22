@@ -68,7 +68,7 @@ fs.mkdirSync(OUT, { recursive: true });
 copyWhitelist(OUT, {
   files: PAGE_FILES,
   dirs: PAGE_DIRS,
-  filter: (rel) => !rel.toLowerCase().endsWith('.md') || rel === 'vendor/README.md',
+  filter: (rel) => !rel.toLowerCase().endsWith('.md') || rel === 'vendor/README.md' || rel === 'themes/theme-ai-prompt.md',   // 后者：「获取更多主题」弹窗里「复制 / 展开」要 fetch 的给 AI 的主题提示词
 });
 
 // 通行密钥（WebAuthn + PRF）探测用的试验页：自包含、不读写应用数据，只在网页版里发布（压缩包版不带）。
@@ -193,7 +193,7 @@ const bad = [];
     if (e.isDirectory()) {
       if (['server', 'test', 'browser-tests', 'test-char-preset', 'scripts', 'node_modules', '.git'].includes(e.name)) bad.push(rel + '/');
       walk(p);
-    } else if (/^server\.m?js$/.test(e.name) || e.name === 'node.exe' || (rel.toLowerCase().endsWith('.md') && rel !== 'vendor/README.md' && rel !== 'changelog.md')) {   // changelog.md 是「关于 Juttu」页要 fetch 的更新日志，唯一允许发布的根目录 .md
+    } else if (/^server\.m?js$/.test(e.name) || e.name === 'node.exe' || (rel.toLowerCase().endsWith('.md') && rel !== 'vendor/README.md' && rel !== 'changelog.md' && rel !== 'themes/theme-ai-prompt.md')) {   // changelog.md 是「关于 Juttu」页要 fetch 的更新日志，唯一允许发布的根目录 .md
       bad.push(rel);
     }
   }
@@ -201,6 +201,7 @@ const bad = [];
 if (bad.length) throw new Error(`产物里出现了不该发布的文件：${bad.join('、')}`);
 if (!fs.existsSync(path.join(OUT, 'sw.js')) || !sw.files.includes('index.html')) throw new Error('离线缓存脚本没生成，或清单里没有 index.html');
 if (!sw.files.includes('changelog.md')) throw new Error('离线缓存清单里没有 changelog.md（「关于 Juttu」页的更新日志离线时要靠它）');
+if (!sw.files.includes('themes/theme-ai-prompt.md')) throw new Error('离线缓存清单里没有 themes/theme-ai-prompt.md（「获取更多主题」弹窗的主题提示词离线时要靠它）');
 // 说明书卡（src/ui/guide-card.js 启动时 fetch 这两个文件；离线时只能靠离线缓存回答）：presets/ 整个目录在白名单里，这里只是确认它们真的进了清单
 for (const f of ['presets/guide-card.json', 'presets/guide-card-avatar.jpg']) {
   if (!sw.files.includes(f)) throw new Error(`离线缓存清单里没有说明书卡的文件：${f}`);

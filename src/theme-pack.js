@@ -43,9 +43,9 @@ const DESKS = ['plain', 'joined', 'panels'];
 const FITS = ['corner', 'width'];
 const MODES = ['light', 'dark'];
 const POSES = ['left', 'right'];
-const IMG_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;
+export const IMG_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/;   // images 表的键名（「新增样式」窗口加图时按它起名，theme-tryon-format.js）
 // 表里的图只收 base64 的 data URL，类型限图片和字体（字体给 @font-face 用）
-const DATA_URL_RE = /^data:(image\/(?:png|jpeg|gif|webp|avif|svg\+xml)|font\/(?:woff2?|ttf|otf));base64,[A-Za-z0-9+/]*={0,2}$/;
+export const DATA_URL_RE = /^data:(image\/(?:png|jpeg|gif|webp|avif|svg\+xml)|font\/(?:woff2?|ttf|otf));base64,[A-Za-z0-9+/]*={0,2}$/;
 // 预览图（preview.light / preview.dark）只收图片，不收字体
 const PREVIEW_URL_RE = /^data:image\/(?:png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/]*={0,2}$/;
 /** 预览图：{light?, dark?} 里合格的留下，一张都没有 = null（字段不写）。不合格的静默丢掉（预览只是看着方便，不为它拒收整个文件） */
@@ -466,6 +466,25 @@ export function rewriteThemeId(css, from, to) {
     const text = String(css ?? '');
     if (!from || from === to) return text;
     return text.replace(THEME_ATTR_RE, (m, a, b, c) => ((a ?? b ?? c) === from ? `[data-theme="${to}"]` : m));
+}
+
+/**
+ * 「从文件导入」专用的检查：文件的 id 必须在 css / cssOuter 里至少被一处 [data-theme=…] 用到。
+ * 为什么：导入时按 id 改写选择器前缀（rewriteThemeId），id 缺失或对不上时一处都没改，主题"导入成功"但换上后什么都不变，用户和 AI 都看不出哪错了。
+ * 只在导入文件这一步用（theme-pack-ui.js importText）；读档、从备份恢复、「获取更多主题」都不查（那些记录 / 随包文件本来就是对的，不能误伤）。
+ * @returns {string|null}  null = 通过；否则给人看的原因（带上两边的值，方便贴回给 AI）
+ */
+export function themeIdMismatch(fileId, css, cssOuter = '') {
+    const seen = [];
+    for (const text of [css, cssOuter]) {
+        for (const m of String(text ?? '').matchAll(THEME_ATTR_RE)) {
+            const v = m[1] ?? m[2] ?? m[3];
+            if (fileId && v === fileId) return null;
+            if (!seen.includes(v) && seen.length < 5) seen.push(v);
+        }
+    }
+    const shown = s => `「${String(s).slice(0, 40)}」`;
+    return `文件里的 id 和样式里 data-theme 写的不一样（文件 id：${fileId ? shown(fileId) : '没写'}；样式里的 data-theme：${seen.length ? seen.map(shown).join('、') : '一处都没有'}）。请让 AI 把两边改成同一个 id`;
 }
 
 // ───────────────────────────── 自带主题文件 → 两段 ─────────────────────────────

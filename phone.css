@@ -359,15 +359,14 @@
 
 /* Settings「样式」页（2026-12-14，原「锁屏壁纸」「桌面」「风格」三页合一；2026-12-17 用户定的顺序）：
    最上面 .st-seg 两段（锁屏、桌面）：左边缩小的手机屏幕预览，右边名字 + 说明 + 「恢复默认」「更换」；
-   下面 .st-tiles 是主题（theme.js 画）：分隔行 .st-theme-bar（上下两条线，行上「导入主题」「获取更多主题」「选择」/ 选择模式的批量条）→ 主题平铺 .st-theme-grid。
+   下面 .st-tiles 是主题（theme.js 画）：一条分隔线 → 主题平铺 .st-theme-grid（2026-12-21 起分隔行上的「导入主题」「获取更多主题」「选择」和选择模式都删了：
+   每格预览图右上角一个「⋯」菜单（编辑 / 导出 / 删除），最后一格「自定义」打开「新增样式」窗口；没装的随包主题不在网格里，在窗口的「查看示例」里）。
    颜色只用页面通用变量（--line / --accent / --panel / --text / --bad），五套主题各自覆盖这些变量，所以各主题下不用另写。
    #theme-select 是同步着的隐藏下拉框：挪到屏幕外（仍有盒子，按 id 找它的脚本照常能用），不可聚焦、读屏不读。 */
 .st-sync { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .st-tiles { position: relative; display: flex; flex-direction: column; margin: 0 0 6px; }
-.st-theme-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.st-theme-bar .btn[disabled] { opacity: .45; cursor: not-allowed; }
-/* 平铺：按宽度自适应几列；每格 = 预览图 + 正下方的名字 */
-.st-theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 16px 12px; padding: 14px 0 4px; }
+/* 平铺：按宽度自适应几列；每格 = 预览图 + 正下方的名字（没装的随包主题、「自定义」格下面再多一个按钮） */
+.st-theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 16px 12px; padding: 14px 0 4px; border-top: 1px solid var(--line); }
 .st-theme-cell { min-width: 0; }
 .st-theme-pick { display: flex; flex-direction: column; align-items: stretch; gap: 6px; cursor: pointer; }
 .st-theme-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
@@ -380,25 +379,87 @@
 /* 当前那套：预览框描强调色边框、名字加粗（没有徽标） */
 .st-theme-row[data-on="1"] .st-theme-prev { border-color: var(--accent); }
 .st-theme-row[data-on="1"] .st-tile-name { font-weight: 700; }
-/* 选择模式：预览框右上角一个勾选框；勾上的格子描强调色虚线外框；默认主题不能勾，变淡 */
-.ph-settings .st-theme-check { position: absolute; top: 6px; right: 6px; z-index: 1; margin: 0; width: 18px; height: 18px; accent-color: var(--accent); }
-.st-theme-row[data-picked="1"] .st-theme-prev { outline: 2px dashed var(--accent); outline-offset: 2px; }
-.st-theme-row[data-nopick="1"] .st-theme-pick { opacity: .45; cursor: default; }
+/* 预览框内侧右上角的「⋯」菜单按钮（theme.js，.btn 的样子，只改位置和大小；菜单是公共的 import-menu.js） */
+.ph-settings .st-theme-menu.btn { position: absolute; top: 4px; right: 4px; z-index: 1; display: grid; place-items: center; width: 26px; height: 26px; min-width: 0; min-height: 0; padding: 0; margin: 0; border-radius: 50%; }
+.ph-settings .st-theme-menu svg { width: 18px; height: 18px; }
+/* 最后的「自定义」格：加号下面一个按钮，按钮撑满格宽 */
+.st-theme-cell > .btn { width: 100%; margin-top: 6px; }
+.ph-settings .st-theme-plus { display: grid; place-items: center; width: 100%; aspect-ratio: 140 / 287; background: var(--panel); color: var(--dim); }
+.ph-settings .st-theme-plus .ph-ico { display: grid; place-items: center; width: 40%; }
+.ph-settings .st-theme-plus svg { width: 100%; height: auto; }
 /* 导入的主题没带预览图（旧文件）时，预览框里画几个主色（上面页面底色 + 名字首字，下面一条面板色和强调色；颜色由 theme.js 写在行内，取不到时用这里的底） */
 .ph-settings .st-tile-swatch { position: relative; display: flex; flex-direction: column; width: 100%; aspect-ratio: 140 / 287; background: var(--panel); }
 .ph-settings .st-tile-swatch > b { flex: 1 1 auto; display: grid; place-items: center; font-size: 30px; line-height: 1; color: var(--text); }
 .ph-settings .st-tile-band { flex: none; display: flex; height: 26%; }
 .ph-settings .st-tile-band > i { flex: 1 1 0; }
-/* 「获取更多主题」弹框（2026-12-17 第三版，theme-pack-ui.js openThemeCatalog；挂在 <body> 上的 .bk-panel，不在手机里，所以不用 #phone 的变量）：
-   每格 = 预览图 + 名字 + 「添加」/「已添加」（.btn），按宽度自适应几列 */
-.st-cat-panel { width: min(560px, calc(100vw - 24px)); }
-.st-cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 14px 12px; }
-.st-cat-cell { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; }
-.st-cat-pic { display: block; box-sizing: border-box; width: 100%; aspect-ratio: 140 / 287; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.st-cat-pic[hidden] { display: none; }
-.st-cat-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.st-cat-name { text-align: center; font-size: var(--font-size-md); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st-cat-cell .btn[disabled] { opacity: .55; cursor: default; }
+/* 「新增样式」窗口（2026-12-21，src/ui/theme-tryon.js）：挂在 <body> 上的全屏窗口（四边留 12px，窄屏整屏），z-index 23 = 高过手机壳 19 和划线按钮 22，
+   低于页内弹框的遮罩 25、import 菜单 26、toast 30。外观用公共浮层 .pop（底色 --panel、字色 --text）：预览的主题也会把它染上，这两个变量是每套主题成对定的。
+   上半聊天（.st-new-chat + 输入栏），下半代码（.st-new-code），最下一行「放弃」「保存」。「预览」把它收成右上角的小药丸 .st-try-pill */
+.st-try { position: fixed; z-index: 23; inset: 12px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; font-size: var(--font-size-md); }
+@media (max-width: 600px) { .st-try { inset: 0; border-radius: 0; } }
+.st-try[hidden] { display: none; }
+.st-try-head { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.st-try-title { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-new-top, .st-new-code { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; }
+.st-new-code { border-top: 1px solid var(--line); }
+.st-new-chat { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.st-new-msg { max-width: 85%; padding: 6px 10px; border-radius: var(--radius-card); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.st-new-msg[data-role="user"] { align-self: flex-end; background: var(--accent); color: var(--accent-text); }
+.st-new-msg[data-role="ai"] { align-self: flex-start; background: var(--bg); color: var(--text); border: 1px solid var(--line); }
+.st-new-msg[data-role="sys"] { align-self: center; max-width: 95%; padding: 2px 6px; font-size: var(--font-size-sm); color: var(--dim); background: none; text-align: center; }
+.st-new-msg[data-role="sys"].st-try-bad { color: var(--bad); }
+.st-new-note { display: block; margin-top: 4px; font-size: var(--font-size-sm); color: var(--dim); }
+.st-new-askrow { flex: none; display: flex; align-items: flex-end; gap: 6px; }
+.st-new-askrow > .btn { flex: none; white-space: nowrap; }
+.st-new-plus.btn { display: grid; place-items: center; padding: 0; width: 2.4em; height: 2.4em; }
+.st-new-plus svg { width: 1.2em; height: 1.2em; }
+/* 输入栏上方的小标签（格式文件 ×、参考图缩略图）和代码区上方的图片列表：缩略图 + 名字 + × */
+.st-new-chips, .st-new-images { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.st-new-chips[hidden], .st-new-images[hidden] { display: none; }
+.st-new-chip.btn { padding: 2px 10px; font-size: var(--font-size-sm); }
+.st-new-ref, .st-new-img { position: relative; display: inline-flex; align-items: center; gap: 4px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius-small, 6px); background: var(--bg); }
+.st-new-ref img { display: block; width: 44px; height: 44px; object-fit: cover; border-radius: 4px; }
+.st-new-img img { display: block; width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+.st-new-img code { font-family: var(--font-mono); font-size: var(--font-size-sm); }
+.st-new-x.btn { padding: 0 6px; min-width: 0; min-height: 0; line-height: 1.4; font-size: var(--font-size-sm); }
+.st-new-ref .st-new-x.btn { position: absolute; top: -6px; right: -6px; border-radius: 50%; }
+.st-new-chip.btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.st-try-ask { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: 3.2em; min-height: 2.2em; max-height: 9em; resize: vertical; line-height: 1.4; }
+.st-new-codehead { flex: none; display: flex; align-items: center; gap: 8px; }
+.st-new-codehead > b { flex: 1 1 auto; font-weight: 600; }
+.st-try-text { flex: 1 1 auto; min-height: 4em; box-sizing: border-box; width: 100%; max-width: 100%; resize: none; font-family: var(--font-mono); font-size: var(--font-size-sm); line-height: 1.4; }
+.st-try-status, .st-try-why { flex: none; font-size: var(--font-size-sm); line-height: 1.4; overflow-wrap: anywhere; color: var(--dim); }
+.st-try-status.st-try-bad { color: var(--bad); }
+.st-try-why[hidden] { display: none; }
+.st-try-foot { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); }
+/* 药丸（2026-12-21）：能拖动（位置由 JS 写在行内 left / top），松手时靠近哪条边就贴上去（data-dock）。
+   底色 / 边框色写死成按钮的那两个变量（主题若给 .btn 画了别的底，药丸也用这两个，保证下面的内凹角和药丸同色、没有接缝）。
+   贴边 = 纯静态的"从屏幕边上长出来"：贴边那一侧平的（两个圆角 0、没有那条边框线、没有阴影），和屏幕边相接的两个角各一个内凹小圆弧（伪元素 + radial-gradient）。没有任何动画 / 过渡 / 滤镜 */
+.st-try-pill { --pill-bg: var(--control-bg); --pill-line: var(--control-line); --pill-r: 10px;
+  position: fixed; z-index: 23; left: 0; top: 0; border-radius: 999px; box-shadow: var(--shadow-dropdown); background: var(--pill-bg); border-color: var(--pill-line);
+  touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; transition: none; }
+.st-try-pill[hidden] { display: none; }
+.st-try-pill:hover { --pill-line: var(--accent); }   /* 同 style.css button:hover 的边框色，内凹角的线跟着一起变 */
+.st-try-pill.st-pill-dragging { cursor: grabbing; }
+.st-try-pill[data-dock] { box-shadow: none; overflow: visible; }
+.st-try-pill[data-dock]:focus-visible { outline-offset: -3px; }   /* 键盘焦点圈收进药丸里面，不在贴边那一侧画出一道线 */
+.st-try-pill[data-dock]::before, .st-try-pill[data-dock]::after { content: ""; position: absolute; width: var(--pill-r); height: var(--pill-r); pointer-events: none; }
+/* 贴左：左侧平；上、下两个内凹角贴着屏幕左边（在药丸外面：上面那块和下面那块） */
+.st-try-pill[data-dock="left"] { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-color: transparent; border-left-width: 0; }
+.st-try-pill[data-dock="left"]::before { left: 0; bottom: 100%; background: radial-gradient(circle at 100% 0, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+.st-try-pill[data-dock="left"]::after { left: 0; top: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+/* 贴右：镜像 */
+.st-try-pill[data-dock="right"] { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right-color: transparent; border-right-width: 0; }
+.st-try-pill[data-dock="right"]::before { right: 0; bottom: 100%; background: radial-gradient(circle at 0 0, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+.st-try-pill[data-dock="right"]::after { right: 0; top: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+/* 贴上：上侧平；内凹角在左右两端（贴着屏幕上边） */
+.st-try-pill[data-dock="top"] { border-top-left-radius: 0; border-top-right-radius: 0; border-top-color: transparent; border-top-width: 0; }
+.st-try-pill[data-dock="top"]::before { top: 0; right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+.st-try-pill[data-dock="top"]::after { top: 0; left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+/* 贴下：镜像 */
+.st-try-pill[data-dock="bottom"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; border-bottom-width: 0; }
+.st-try-pill[data-dock="bottom"]::before { bottom: 0; right: 100%; background: radial-gradient(circle at 0 0, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
+.st-try-pill[data-dock="bottom"]::after { bottom: 0; left: 100%; background: radial-gradient(circle at 100% 0, transparent calc(var(--pill-r) - 1px), var(--pill-line) calc(var(--pill-r) - 1px), var(--pill-line) var(--pill-r), var(--pill-bg) var(--pill-r)); }
 .st-segs { display: flex; flex-direction: column; margin-top: 4px; }
 .st-segs > .st-seg:first-child { border-top: 0; padding-top: 4px; }   /* 锁屏一段在页首（2026-12-17 起），上面不画线 */
 .st-seg { display: flex; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }

@@ -581,8 +581,8 @@ export const STORE_KEYS = {
     theme: {
         key: 'theme:<id>', what: '用户导入的一套主题（2026-12-17，types.js「补记：主题文件（导出 / 导入）」）：ThemeRecord {v: 1, id: u-…, name, desk?, decoPick?, css, cssOuter?, images: {名字: data URL}, preview?: {light?, dark?}（列表预览图，2026-12-17 补）, importedAt}。'
             + '只有样式和图，没有脚本；没导入过主题的人没有这种键。2026-12-17 第三版起自带的只有默认：Princesse 等四套也是这种记录（u-princesse…），'
-            + '来自样式页「获取更多主题」的「添加」或老用户升级时的一次性迁移（src/ui/theme-migrate.js，标记 localStorage smalltalk.themeMigrated）',
-        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '样式页选择模式的「导出」（一套 = .juttu-theme.json、几套 = 一个 zip）/ 分隔行上的「导入主题」（收 .juttu-theme.json 或 zip；同 id 同名时问覆盖还是另存）/「获取更多主题」（随包带着的几套）',
+            + '来自老用户升级时的一次性迁移（src/ui/theme-migrate.js，标记 localStorage smalltalk.themeMigrated），或「新增样式」窗口里写好 / 选了「查看示例」后「保存」（2026-12-21）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: '样式页每格「⋯」菜单的「导出」（一套 = 一个 .juttu-theme.json）/「新增样式」窗口的「导入文件」（单个 .json 放进代码框、点保存才写；zip 直接导入；同 id 同名时问覆盖还是另存）/「⋯」→「编辑」保存 = 覆盖那一套 /「查看示例」选随包主题后保存',
         how: '进整体备份顶层的 themes（整条记录原样，buildBackup；没有就没有这个字段，备份和以前逐字相同）。恢复（theme-pack.js planThemeImport）：按 id 取并集——本机已有这个 id 的跳过、本机那套不改，'
             + '备份里新的原样加进来（空浏览器同样）；每条先过 normalizeThemeRecord（同导入的清洗：外链 url 去掉、括号要配对、只认已知字段），坏的跳过并计入跳过。'
             + '和别的新记录同一个事务写、读回核对、出错一起撤。进镜像（主题/<主题名>.json，整条记录）。读档容错：坏记录当没有，当前主题指着它就回默认主题。'

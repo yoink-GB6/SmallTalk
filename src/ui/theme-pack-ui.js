@@ -1,30 +1,31 @@
-// 主题文件的界面（2026-12-17）：样式页选择模式的「导出」「删除」、分隔行上的「导入主题」。
+// 主题文件的界面（2026-12-17 起；2026-12-21 第四版改了入口）：样式页每格「⋯」菜单的「导出」「删除」，
+// 以及「新增样式」窗口（theme-tryon.js）用到的校验 / 保存 / 从文件导入。
 // 纯逻辑（打包、清洗、改前缀、挪 !important）在 src/theme-pack.js；挂样式、登记、首绘缓存、样式页的画法在 src/ui/theme.js（本模块由它在用到时动态加载）。
-// 契约见 src/types.js「补记：主题文件（导出 / 导入）」。
+// 契约见 src/types.js「补记：主题文件（导出 / 导入）」「补记：主题试穿」。
 //
-// 导出（exportThemes）：勾了一套 = 一个 .juttu-theme.json；勾了几套 = 一个 zip（zip.js buildZip，和酒馆导出同一套写法），里面每套一个 .juttu-theme.json。
-//   自带主题 = 取它的样式文件 themes/<id>/theme.css、用到的图和 themes/previews/ 下的两张预览图，图读进来内嵌；导入过的主题 = 存储里那条记录原样写出（id 去掉 u- 前缀）。
+// 导出（exportTheme）：一套 = 一个 .juttu-theme.json。（2026-12-21 起没有多选了，"几套打成一个 zip"的导出删掉了；导入照旧收以前导出的 zip。）
+//   随包的主题 = 取它的样式文件 themes/<id>/theme.css、用到的图和 themes/previews/ 下的两张预览图，图读进来内嵌；导入过的主题 = 存储里那条记录原样写出（id 去掉 u- 前缀）；
+//   默认主题 = 一个空的起手文件（样式里只有一条空规则，导回来就是"和默认一样"的一套，可以拿去改）。
 //   文件里只有主题的东西：登记信息、样式、图。不读也不带任何接口配置、key（theme-pack-ui 浏览器测试断言过）。
-// 导入（importThemeFile）：读文件 → 是 zip（开头 PK）就逐个取包里的 .juttu-theme.json，每个走和单文件一样的流程 → 清洗（坏文件 / 超限 → 提示原因，什么都不写）→
-//   起 id（u- + 文件里的 id）→ 这个 id 已经有了、名字也一样就问「覆盖 / 另存一套 / 取消」（包里每套各问一次）→ 写进存储 theme:<id> → 登记、重画列表。
-//   不自动切过去（和自带的一样点那一格才换）。
-// 删除（deleteThemes）：一次确认整批 → 里面有当前在用的就先切回默认 → 删存储里那条 → 撤登记。2026-12-17 第三版起自带的只有默认（删不了），别的都是真删。
-// 获取更多主题（openThemeCatalog / addCatalogTheme，2026-12-17）：列出 src/theme-catalog.js 目录里随包带着的几套，「添加」= 把包里的样式和图打成主题文件
-//   （theme-pack.js packBuiltinTheme，strict：缺一张图就不装）→ 走和导入文件同一条写入路径（parseThemeFile → saveParsedTheme）存成 theme:u-<原 id>。不自动切换。
-//   老用户的一次性迁移（theme-migrate.js）也调 addCatalogTheme。
+// 导入（importThemeFile，现在的入口：「新增样式」窗口里选了 zip、Feedback 附件的「导入」）：读文件 → 是 zip（开头 PK）就逐个取包里的 .juttu-theme.json，
+//   每个走和单文件一样的流程 → 清洗（坏文件 / 超限 → 提示原因，什么都不写）→ 起 id（u- + 文件里的 id）→ 这个 id 已经有了、名字也一样就问「覆盖 / 另存一套 / 取消」
+//   （包里每套各问一次）→ 写进存储 theme:<id> → 登记、重画列表。不自动切过去。
+// 删除（deleteThemes）：一次确认 → 里面有当前在用的就先切回默认 → 删存储里那条 → 撤登记。自带的只有默认（删不了），别的都是真删。
+// 随包主题直接装进存储（addCatalogTheme；2026-12-21 起界面上不再用它——随包的在「新增样式」的「查看示例」里，走 buildCatalogFile + 保存；只剩老用户迁移在用）：把包里的样式和图打成主题文件（theme-pack.js packBuiltinTheme，strict：缺一张图就不装）→
+//   走和导入文件同一条写入路径（parseThemeFile → saveParsedTheme）存成 theme:u-<原 id>。不自动切换。老用户的一次性迁移（theme-migrate.js）也调它。
 // 写之前过手机的写闸（只读标签页、正在恢复备份时不写，phone-store.js phoneWriteBlocked），和样式页的壁纸一样。
+// 「新增样式」窗口（theme-tryon.js）：套用前的校验用这里的 checkThemeText（和导入同一段），「保存」走 importThemeText（和导入同一条写入路径；从「编辑」进来的覆盖原来那套）。
 
 import { store } from '../store.js';
 import { h, toast, download } from './dom.js';
-import { askChoice, confirmBox, openShell } from './dialog.js';
+import { askChoice, confirmBox } from './dialog.js';
 import { findTheme, themeSheet, DEFAULT_THEME } from '../themes.js';
-import { CATALOG, catalogEntry, catalogPreview, installedIdOf } from '../theme-catalog.js';
-import { packBuiltinTheme, packImportedTheme, parseThemeFile, makeThemeRecord, normalizeThemeRecord, themeFileName, themeKey, cleanIdPart, nextFreeId,
-    IMPORTED_PREFIX, THEME_KEY_PREFIX, THEME_FILE_EXT, LIMITS } from '../theme-pack.js';
+import { catalogEntry, installedIdOf } from '../theme-catalog.js';
+import { packBuiltinTheme, packImportedTheme, parseThemeFile, makeThemeRecord, normalizeThemeRecord, themeIdMismatch, themeFileName, themeKey, cleanIdPart, nextFreeId,
+    IMPORTED_PREFIX, THEME_KEY_PREFIX, THEME_FORMAT, THEME_VERSION, THEME_FILE_EXT, LIMITS } from '../theme-pack.js';
 import { bytesToBase64 } from '../bytes.js';
-import { pad2 } from '../util-small.js';
-import { openZip, readEntry, buildZip } from '../zip.js';
-import { chooseTheme, currentTheme, adoptImportedTheme, forgetImportedTheme } from './theme.js';   // 循环依赖：只在函数体里调用
+import { openZip, readEntry } from '../zip.js';
+import { chooseTheme, baseTheme, adoptImportedTheme, forgetImportedTheme } from './theme.js';   // 循环依赖：只在函数体里调用
 import { phoneWriteBlocked } from './phone/phone-store.js';                                                  // 同上
 
 /** 导入 zip 的上限：条目数、解压后总大小（超了整包拒收） */
@@ -48,7 +49,8 @@ async function fetchDataUrl(abs) {
  */
 export async function buildThemeFile(id) {
     const t = findTheme(id);
-    if (!t || id === DEFAULT_THEME) throw new Error('默认主题没有可导出的样式');
+    if (id === DEFAULT_THEME) return { fileName: themeFileName('默认'), text: JSON.stringify(defaultStarter()) };
+    if (!t) throw new Error('这套主题找不到了');
     if (!t.imported) return buildCatalogFile(id);   // 目录里的旧 id（还没装成主题文件的兼容显示）
     const rec = normalizeThemeRecord(await store.get(themeKey(id)));
     if (!rec) throw new Error('这套主题找不到了');
@@ -72,31 +74,20 @@ export async function buildCatalogFile(id, { strict = false } = {}) {
     return { fileName: themeFileName(info.name), text: JSON.stringify(file) };
 }
 
-/** 几套主题打成的 zip 的文件名：带 Juttu 和日期 */
-export const themeZipName = (d = new Date()) => `Juttu主题-${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}.zip`;
+/** 默认主题的"导出"：一个空的起手文件（id my-theme，样式里一条空规则；导回来 = 和默认一样的一套，可以照着改） */
+function defaultStarter(now = new Date()) {
+    return { format: THEME_FORMAT, version: THEME_VERSION, exportedAt: now.toISOString(), id: 'my-theme', name: '默认（副本）',
+        css: ':root[data-theme="my-theme"] {\n}\n', images: {} };
+}
 
 /**
- * 选择模式的「导出」：一套 = 下载一个 .juttu-theme.json；几套 = 一个 zip。返回 true = 导出了（调用方退出选择模式）。
- * @param {string[]} ids
+ * 「⋯」菜单的「导出」：下载这一套的 .juttu-theme.json。返回 true = 导出了。
+ * @param {string} id
  */
-export async function exportThemes(ids) {
-    const list = ids.filter(id => id !== DEFAULT_THEME && findTheme(id));
-    if (!list.length) return false;
+export async function exportTheme(id) {
     try {
-        const files = [];
-        for (const id of list) files.push(await buildThemeFile(id));
-        if (files.length === 1) { download(files[0].fileName, new Blob([files[0].text], { type: 'application/json' })); return true; }
-        // 包里的文件名撞了（两套同名）：后面的加 (2)、(3)
-        const taken = new Set();
-        const enc = new TextEncoder();
-        const entries = files.map(f => {
-            const stem = f.fileName.slice(0, -THEME_FILE_EXT.length);
-            let name = f.fileName, n = 2;
-            while (taken.has(name.toLowerCase())) name = `${stem} (${n++})${THEME_FILE_EXT}`;
-            taken.add(name.toLowerCase());
-            return { name, data: enc.encode(f.text) };
-        });
-        download(themeZipName(), await buildZip(entries));
+        const f = await buildThemeFile(id);
+        download(f.fileName, new Blob([f.text], { type: 'application/json' }));
         return true;
     } catch (e) {
         toast(`导出失败：${e?.message ?? e}`, 'error');
@@ -105,7 +96,8 @@ export async function exportThemes(ids) {
 }
 
 /**
- * 「导入主题」选了文件之后（.juttu-theme.json 或几套打成的 zip）。返回写进去的 id 列表；什么都没导入 = []。
+ * 导入一个主题文件（.juttu-theme.json 或以前几套打成的 zip），直接写进存储。返回写进去的 id 列表；什么都没导入 = []。
+ * 入口：「新增样式」窗口里选了 zip（单个 json 是放进代码框，不走这里）、Feedback 附件的「导入」。
  * @param {File} file
  */
 export async function importThemeFile(file) {
@@ -128,8 +120,8 @@ export async function importThemeFile(file) {
     }
 }
 
-/** 看开头两个字节是不是 PK（zip）；名字以 .zip 结尾也算 */
-async function looksLikeZip(file) {
+/** 看开头两个字节是不是 PK（zip）；名字以 .zip 结尾也算（「新增样式」窗口的「导入文件」用它分流：zip 直接导入，单个 json 进代码框） */
+export async function looksLikeZip(file) {
     if (/\.zip$/i.test(file.name ?? '')) return true;
     try { const b = new Uint8Array(await file.slice(0, 2).arrayBuffer()); return b[0] === 0x50 && b[1] === 0x4B; } catch { return false; }
 }
@@ -167,13 +159,51 @@ async function importZip(file) {
 }
 
 /**
+ * 主题文件的文字 → 解析、清洗、挪 !important、查 id 对不对得上。导入文件和试穿（theme-tryon.js）共用这一段：试穿套上去的和导入后存下的是同一份东西，
+ * 不许另写一套宽松的路径。返回 {ok: true, p}（p = parseThemeFile 的 ok 结果）/ {ok: false, error}（和导入时提示的是同一句原因）。不写任何东西。
+ * @param {string} text
+ */
+export function checkThemeText(text) {
+    const p = parseThemeFile(text);
+    if (!p.ok) return { ok: false, error: p.error };
+    const idBad = themeIdMismatch(p.fileId, p.theme.css, p.theme.cssOuter);   // 只在导入文件 / 试穿时查（读档 / 随包主题不走这里）
+    if (idBad) return { ok: false, error: idBad };
+    return { ok: true, p };
+}
+
+/**
+ * 「新增样式」窗口的「保存」：一段主题文件的文字走和导入文件完全相同的写入路径（同 id 同名问「覆盖 / 另存一套 / 取消」照旧）。
+ * overwriteId（从样式页「⋯」→「编辑」进来时）：直接覆盖这一套（id 不变，不问），校验仍是同一段 checkThemeText。
+ * 返回同 importText：{id, name, bits} / {error} / {}（取消）。不弹提示、不切主题（调用方切）。
+ * @param {string} text
+ * @param {{overwriteId?: string}} [o]
+ */
+export async function importThemeText(text, { overwriteId } = {}) {
+    try {
+        const blocked = phoneWriteBlocked();
+        if (blocked) return { error: blocked };
+        if (!overwriteId) return await importText(text);
+        const c = checkThemeText(text);
+        if (!c.ok) return { error: c.error };
+        if (!findTheme(overwriteId)?.imported) return { error: '要覆盖的那套主题已经不在了' };
+        const saved = await saveParsedTheme(c.p, overwriteId);
+        if (saved.error) return saved;
+        return { id: overwriteId, name: saved.rec.name, bits: [] };
+    } catch (e) {
+        console.error('保存试穿的主题失败', e);
+        return { error: String(e?.message ?? e) };
+    }
+}
+
+/**
  * 一个主题文件的文字 → 写进存储。返回 {id, name, bits}（导入了）/ {error}（坏文件、不能写）/ {}（撞 id 时选了取消）。
  * 不弹结果提示（单文件和 zip 的提示由调用方各自给）。
  */
 async function importText(text) {
-    const p = parseThemeFile(text);
+    const c = checkThemeText(text);
     text = null;
-    if (!p.ok) return { error: p.error };
+    if (!c.ok) return { error: c.error };
+    const p = c.p;
     let taken;
     try { taken = new Set((await store.keys(THEME_KEY_PREFIX)).map(k => k.slice(THEME_KEY_PREFIX.length))); } catch (e) { return { error: String(e?.message ?? e) }; }
     const base = IMPORTED_PREFIX + cleanIdPart(p.fileId || p.theme.name);
@@ -248,45 +278,12 @@ export async function addCatalogTheme(id) {
     }
 }
 
-/**
- * 「获取更多主题」：弹框列出目录里的几套（预览图 + 名字 + 「添加」；已经装了的是灰着的「已添加」）。添加完不关弹框、不切主题。
- * 弹框走 dialog.js openShell（fk theme-catalog；后退键 / Esc / 点外面 = 关），格子 data-fk="theme-cat:<id>"、按钮 theme-cat-add:<id>。
- */
-export async function openThemeCatalog() {
-    const shell = openShell({ fk: 'theme-catalog', title: '获取更多主题', panelClass: 'st-cat-panel' });
-    let have = new Set();
-    try { have = new Set(await store.keys(THEME_KEY_PREFIX)); } catch { /* 读不出来：都当没装，添加时 addCatalogTheme 会再查 */ }
-    const cells = CATALOG.map(t => {
-        const uid = installedIdOf(t.id);
-        const pv = catalogPreview(t.id);
-        const img = h('img', { src: pv.light, alt: '', loading: 'lazy', decoding: 'async' });
-        img.draggable = false;
-        const pic = h('picture', { class: 'st-cat-pic' }, h('source', { media: '(prefers-color-scheme: dark)', srcset: pv.dark }), img);
-        img.addEventListener('error', () => { pic.hidden = true; });
-        const btn = h('button', { type: 'button', class: 'btn', 'data-fk': `theme-cat-add:${t.id}` });
-        const mark = done => { btn.textContent = done ? '已添加' : '添加'; btn.disabled = done; };
-        mark(have.has(themeKey(uid)));
-        btn.addEventListener('click', async () => {
-            if (btn.disabled) return;
-            btn.disabled = true;
-            btn.textContent = '添加中…';
-            const r = await addCatalogTheme(t.id);
-            if (r.ok) { mark(true); toast(r.existed ? `「${t.name}」已经有了` : `已添加主题「${t.name}」，在样式页点它就能换上`, 'ok'); }
-            else { mark(false); toast(`没有添加「${t.name}」：${r.error}`, 'error'); }
-        });
-        return h('div', { class: 'st-cat-cell', 'data-fk': `theme-cat:${t.id}` }, pic, h('div', { class: 'st-cat-name' }, t.name), btn);
-    });
-    shell.panel.append(
-        h('div', { class: 'bk-body imp-body' }, h('div', { class: 'st-cat-grid' }, ...cells)),
-        h('div', { class: 'bk-foot' }, h('button', { type: 'button', 'data-fk': 'theme-catalog-close', onclick: () => shell.close(null) }, '关闭')));
-    document.body.append(shell.overlay);
-    shell.panel.querySelector('[data-fk="theme-catalog-close"]')?.focus();
-    return shell.result;
-}
+/** 给 AI 的主题提示词（随包文件，docs 里的原稿同内容）。相对页面地址取，和 changelog.md 一样 */
+export const PROMPT_URL = 'themes/theme-ai-prompt.md';   // 「新增样式」窗口的「添加格式文件」附带的就是它（theme-tryon.js）
 
 /**
- * 选择模式的「删除」：一次确认整批，都是真的删掉（2026-12-17 第三版起自带的只有默认，它不在其中；旧 id 兼容显示的那套勾不了）。
- * 里面有当前在用的就先切回默认。返回 true = 做了（调用方退出选择模式）；取消 / 不能写 = false。
+ * 「⋯」菜单的「删除」（以前选择模式的批量删除也用它，所以收的是 id 列表）：一次确认，都是真的删掉（默认、旧 id 兼容显示的那套不在其中）。
+ * 里面有当前在用的就先切回默认。返回 true = 做了；取消 / 不能写 = false。
  * @param {string[]} ids
  */
 export async function deleteThemes(ids) {
@@ -295,10 +292,11 @@ export async function deleteThemes(ids) {
     const blocked = phoneWriteBlocked();
     if (blocked) { toast(blocked, 'error'); return false; }
     const names = list.map(t => `「${t.name}」`).join('');
-    const ok = await confirmBox(`删除主题${names}？删了要重新导入文件（或在「获取更多主题」里添加）才能再用。`, { title: '删除主题', ok: '删除', danger: true });
+    const ok = await confirmBox(`删除主题${names}？删了要重新导入文件（随包的那几套可以在「自定义」里的「查看示例」再装）才能再用。`, { title: '删除主题', ok: '删除', danger: true });
     if (!ok) return false;
     if (phoneWriteBlocked()) { toast(phoneWriteBlocked(), 'error'); return false; }
-    if (list.some(t => t.id === currentTheme())) await chooseTheme(DEFAULT_THEME);
+    // 试穿中删掉了试穿前的那套：照样切回默认（= 换主题，试穿随之结束，见 theme.js 试穿一节）
+    if (list.some(t => t.id === baseTheme())) await chooseTheme(DEFAULT_THEME);
     for (const t of list) {
         try { await store.del(themeKey(t.id)); } catch (e) { toast(`「${t.name}」没有删掉：${e?.message ?? e}`, 'error'); continue; }
         forgetImportedTheme(t.id);
