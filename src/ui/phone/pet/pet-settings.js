@@ -11,16 +11,15 @@
 //   窄屏 ≤ 900px 不显示「在 RP 页也显示」：用户定的，窄屏在 RP 页一律不出现桌宠。
 // 预览图不存：用素材包的 idle 帧现画到 canvas 上（位图 = 格子数，CSS 撑大 + image-rendering: pixelated，像素不糊）。
 // class 都是 pet- 开头的自己一套（不借 .st-theme-*：主题的测试 / 脚本按那些 class 全页数格子），样子照抄主题格子，在 phone.css「桌宠：样式页」一段。
-// 控件只用现成的：按钮 .btn、勾选框 label.inline、菜单 popupMenu、弹框 dialog.js openDialog。不自己画浮层。
+// 控件只用现成的：按钮 .btn、勾选框 label.inline、菜单 popupMenu、弹框 pet-images-ui.js openLayer（= dialog.js openDialog，叠着时 Esc 只关最上面一层）。不自己画浮层。
 // 本模块只在函数体里用别的 ui 模块（src/ui/*.js 之间有故意保留的循环依赖）。
 
 import { h } from '../../dom.js';
-import { openDialog } from '../../dialog.js';
 import { petFrameRgba } from '../../../pet-pack.js';
 import { BUILTIN_PET_ID } from '../../../pet-store-format.js';
 import { currentPetId, petRpOn, choosePet, setPetRp, petScaleOf, setPetScale, PET_SCALE_LIMITS } from './pet-prefs.js';
 import { listPets, importPetFiles, exportPet, deletePets } from './pet-pack-ui.js';
-import { renderPetFrames } from './pet-images-ui.js';   // 只在函数体里调用
+import { renderPetFrames, openLayer } from './pet-images-ui.js';   // 只在函数体里调用
 import { renderPetTalk } from './pet-talk-ui.js';   // 只在函数体里调用
 import { renderPetFood } from './pet-food-ui.js';   // 只在函数体里调用
 import { popupMenu } from '../chat/chat-ui.js';   // 只在函数体里调用
@@ -105,8 +104,9 @@ function newCell() {
     return h('section', { class: 'pet-cell pet-cell-new', 'data-pet-id': '' }, hit);
 }
 
-/** 表单最上面那一行（用户定的原话） */
-export const PET_NEW_HINT = '将参考图发送给某个可生图模型，每张提示词获得的图片添加入对应位置后点击生成';
+/** 表单最上面那一行、「导入文件」左边的小字（用户定的） */
+export const PET_NEW_HINT = '将参考图发送给某个可生图模型，每张提示词获得的图片添加入对应位置后点击生成（最好根据角色设定调整提示词的动作和姿势哦）';
+export const PET_IMPORT_HINT = '支持酒馆立绘包、Shimeji-ee 图片包、Juttu 包';
 const SHEET_ACCEPT = '.png,.webp,.jpg,.jpeg,image/png,image/webp,image/jpeg';
 
 /** 把一段字复制到剪贴板：先 navigator.clipboard，不行退回临时文本框 + execCommand('copy')。失败抛错 */
@@ -123,17 +123,20 @@ async function copyText(text) {
 
 /**
  * 「新增桌宠」表单（2026-12-22，用户定的）：一行说明 → 名字 → 每张标准图一行（PET_SHEET_PRESETS 数据驱动：名字 + 必选 / 可选、动作小字、
- * 「复制提示词」「上传图片」，选了图出缩略图和 ×）→ 底部「取消」「导入文件」「生成」。
- * 「生成」= 每个放了图的槽按它自己的标准图切（不弹切分弹框），其余走现成导入管线（pet-pack-ui.js importPresetPet）；
- *   「基础」有图、名字不空才可点；失败留在表单里 toast 原因、什么都不写；成功关表单、重画格子（不自动选中）。
+ * 「复制提示词」「上传图片」，选了图出缩略图和 ×）→ 底部「取消」、小字 +「导入文件」、「生成」。
+ * 「生成」= 每个放了图的槽按它自己的标准图切（不弹切分弹框）→ 核对页（pet-images-ui.js reviewFrames：每一帧按名字列出、能单独更换）→
+ *   「保存」才写存储（pet-pack-ui.js importPresetPet）、关表单、重画格子（不自动选中）；「返回」回到表单，图都还在。
+ *   「待机」有图、名字不空才可点；切不出来 / 存不成都 toast 原因、什么都不写。
  * 「导入文件」= 原来「导入桌宠」按钮那条路（importPetFiles）：关掉表单再导。
  */
 async function openNewPetForm() {
-    const { PET_SHEET_PRESETS, PET_FRAME_LABELS, PET_IMG_LIMITS } = await import('../../../pet-images.js');
+    const { PET_SHEET_PRESETS, PET_FRAME_LABELS } = await import('../../../pet-images.js');
+    const { decodeImageFile, encodeRegion, cutPresetSheets, reviewFrames } = await import('./pet-images-ui.js');
+    const { phoneWriteBlocked } = await import('../phone-store.js');
     const { PET_SHEET_PROMPTS } = await import('../../../pet-prompts.js');
     const { importPresetPet } = await import('./pet-pack-ui.js');
     const { toast } = await import('../../dom.js');
-    const shell = openDialog('pet-new-dialog', '新增桌宠', { panelClass: 'ph-chat-dlg pet-new-dlg' });
+    const shell = openLayer('pet-new-dialog', '新增桌宠', 'ph-chat-dlg pet-new-dlg');
     const picked = new Map();   // 预设 id → {file, url}
     const name = h('input', { type: 'text', class: 'ph-chat-dlg-input', 'data-fk': 'pet-new-name', maxLength: 40, 'aria-label': '名字', placeholder: '名字' });
     const go = h('button', { type: 'button', class: 'btn primary', 'data-fk': 'pet-new-go' }, '生成');
@@ -152,28 +155,21 @@ async function openNewPetForm() {
             thumb.hidden = clear.hidden = !got;
             check();
         };
-        file.addEventListener('change', () => {
+        file.addEventListener('change', async () => {
             const f = file.files?.[0];
             file.value = '';
             if (!f) return;
             if (!/\.(png|webp|jpe?g)$/i.test(f.name) && !/^image\/(png|webp|jpeg)$/.test(f.type)) { toast('只收 png / webp / jpg 图片', 'error'); return; }
-            if (f.size > PET_IMG_LIMITS.fileBytes) { toast(`「${f.name}」太大了（单张最多 ${PET_IMG_LIMITS.fileBytes / 1024 / 1024} MB）`, 'error'); return; }
-            const url = URL.createObjectURL(f);
-            // 像素数照现有上限：解得开、宽高不超才收（真正导入时还会按文件头再判一次）
-            const img = new Image();
-            img.onload = () => {
-                if (img.naturalWidth * img.naturalHeight > PET_IMG_LIMITS.srcPixels || Math.max(img.naturalWidth, img.naturalHeight) > PET_IMG_LIMITS.srcSide) {
-                    URL.revokeObjectURL(url); toast(`「${f.name}」像素太多了`, 'error'); return;
-                }
-                const old = picked.get(p.id);
-                if (old) URL.revokeObjectURL(old.url);
-                picked.set(p.id, { file: f, url });
-                show();
-            };
-            img.onerror = () => { URL.revokeObjectURL(url); toast(`「${f.name}」解不开`, 'error'); };
-            img.src = url;
+            // 和导入同一个解码函数：收不收的规矩一样（大图缩小）；缩略图存一张小的，不让页面一直挂着几张原尺寸大图
+            let url;
+            try {
+                const bmp = await decodeImageFile(f);
+                try { url = encodeRegion(bmp, 0, 0, bmp.width, bmp.height).src; } finally { bmp.close?.(); }
+            } catch (e) { toast(`没有放进去：${e?.message ?? e}`, 'error'); return; }
+            picked.set(p.id, { file: f, url });
+            show();
         });
-        clear.onclick = () => { const old = picked.get(p.id); if (old) URL.revokeObjectURL(old.url); picked.delete(p.id); show(); };
+        clear.onclick = () => { picked.delete(p.id); show(); };
         const copy = h('button', { type: 'button', class: 'btn', 'data-fk': `pet-new-copy:${p.id}` }, '复制提示词');
         copy.onclick = () => copyText(PET_SHEET_PROMPTS[p.id] ?? '').then(() => toast('已复制', 'ok'), e => toast(`没复制成：${e?.message ?? e}`, 'error'));
         const up = h('button', { type: 'button', class: 'btn', 'data-fk': `pet-new-file:${p.id}`, onclick: () => file.click() }, '上传图片');
@@ -194,34 +190,43 @@ async function openNewPetForm() {
         if (got.length) await fillPetSettings();
     });
     const imp = h('button', { type: 'button', class: 'btn', 'data-fk': 'pet-new-import', title: '不是按上面的提示词出的图，或别人的素材包（.juttu-pet.json / zip / Shimeji 图）', onclick: () => more.click() }, '导入文件');
+    let cut = null;   // 上次切好的 {slots, cells}：从核对页返回、图没动过就接着用，不重切，核对页里换好的也不丢
     go.onclick = async () => {
         check();
         if (go.disabled || shell.busy()) return;
+        const why = phoneWriteBlocked();   // 先说，别等核对完了才发现存不了（保存时还会再查）
+        if (why) { toast(why, 'error'); return; }
         const slots = PET_SHEET_PRESETS.filter(p => picked.has(p.id)).map(p => ({ preset: p.id, file: picked.get(p.id).file }));
-        shell.setBusy(true);
-        let r;
-        try { r = await importPresetPet(name.value.trim(), slots); } finally { if (!shell.closed()) shell.setBusy(false); }
-        if (r?.id) {
-            toast(`已导入桌宠「${r.name}」`, 'ok');
-            shell.close(r.id);
-            await fillPetSettings();
-            return;
+        if (!cut || cut.slots.length !== slots.length || cut.slots.some((s, i) => s.file !== slots[i].file || s.preset !== slots[i].preset)) {
+            shell.setBusy(true);
+            let r;
+            try { r = await cutPresetSheets(slots); } finally { shell.setBusy(false); }
+            check();
+            if (r.error) { toast(`没有生成：${r.error}`, 'error'); return; }
+            cut = { slots, cells: r.cells };
         }
-        if (r?.dup) toast(`没有导入：「${r.dup}」已经有了`, 'error');
-        else if (r?.error) toast(`没有导入：${r.error}`, 'error');
-        check();
+        const petName = name.value.trim();
+        const saved = await reviewFrames({ title: `核对「${petName}」`, cells: cut.cells, onSave: async cells => {
+            const r = await importPresetPet(petName, cells);
+            if (r.id) toast(`已导入桌宠「${r.name}」`, 'ok');
+            else if (r.dup) toast(`没有导入：「${r.dup}」已经有了`, 'error');
+            else if (r.error) toast(`没有导入：${r.error}`, 'error');
+            return !!r.id;
+        } });
+        if (!saved) { if (go.isConnected) go.focus({ preventScroll: true }); return; }
+        shell.close(null);
+        await fillPetSettings();
     };
     shell.panel.append(
         h('div', { class: 'bk-body imp-body pet-new-body' },
             h('p', { class: 'dim pet-new-hint', 'data-fk': 'pet-new-hint' }, PET_NEW_HINT),
             h('label', { class: 'pet-sheet-row' }, h('span', null, '名字'), name),
             ...rows),
-        h('div', { class: 'bk-foot pet-new-foot' }, cancel, h('span', { class: 'pet-new-gap' }), imp, more, go));
+        h('div', { class: 'bk-foot pet-new-foot' }, cancel, h('span', { class: 'dim pet-import-hint', 'data-fk': 'pet-import-hint' }, PET_IMPORT_HINT), imp, more, go));
     document.body.append(shell.overlay);
     check();
     name.focus({ preventScroll: true });
     await shell.result;
-    for (const v of picked.values()) URL.revokeObjectURL(v.url);
 }
 
 /** 一格：预览框（canvas 现画 idle 帧；「无」是空框）+ 名字；每只（「无」除外）预览框右上角一个「⋯」菜单按钮 */
@@ -272,7 +277,7 @@ function openTileMenu(btn, p) {
  * 改动各自当场落盘（和原来铺在格子下面时一样），关掉时重画格子（预览可能跟着换了）。
  */
 async function openEditDialog(p) {
-    const shell = openDialog('pet-edit-dialog', `编辑桌宠：${p.name}`, { panelClass: 'ph-chat-dlg pet-edit-dlg' });
+    const shell = openLayer('pet-edit-dialog', `编辑桌宠：${p.name}`, 'ph-chat-dlg pet-edit-dlg');
     const frames = h('div', { class: 'pet-frames', 'data-fk': 'pet-frames', hidden: true });
     const talk = h('div', { class: 'pet-talk', 'data-fk': 'pet-talk' });
     // 第六步：「吃什么」也挪进来（语录下面）。数据仍是全局一份 petfood，在哪只的弹框里改都是同一份（标题旁小字说明）

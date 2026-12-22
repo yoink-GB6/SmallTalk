@@ -6,25 +6,30 @@
 //     items：条目（text 一行、≤ MEM_TEXT_MAX 字；at = 记的是哪天的事（那批消息最后一条的时间，毫秒；手写的 = 写的那一刻）；by: 'me' = 用户手写 / 手改过的，模型整理时不动、修剪时最后去）
 //     upto：已经整理到哪条消息（消息 id）；uptoAt：那条消息的时间。那条消息后来被删了（删气泡、重说换掉）就按 uptoAt 认：
 //       只有比它新的消息才算「还没整理」——绝不因为找不到 upto 就把整段聊天当成新的重发一大批。（清空聊天记录时整个 mem 连条目一起去掉，见 phone-store.js clearSessionMessages）
-//   手机的全局设置 PhoneRecord.memory = {on?: true, every?, pick?, max?, since?}（默认值不写；全默认 = 不写字段）
-//     on 总开关（默认关）；every 每攒多少条新消息整理一次（默认 60，20–300）；pick 每次最多记几条（默认 5，1–20）；
-//     max 每个会话最多留几条（不写 = 都留；超出时去掉最旧的，用户手写的最后去——真删）；
+//   手机的全局设置 PhoneRecord.memory = {on?: true, every?, pick?, max?, merge?: false, since?}（默认值不写；全默认 = 不写字段）
+//     on 总开关（默认关）；every 每攒多少条新消息整理一次（默认 100，20–300）；pick 每次最多记几条（默认 3，1–20）；
+//     max 每个会话最多留几条（默认 100；0 = 不限，要明写，因为「不写」= 默认 100）；
+//     merge 满了怎么办（默认开，只在关掉时写 false）：开 = 不删，整理完再发一次请求把最早的 30 条合并（下面「满了合并最早的」）；关 = 超出时去掉最旧的，用户手写的最后去——真删；
 //     since = 打开开关的那一刻（毫秒，只在开着时写）：比它早的消息永远不算「还没整理」。打开时还会先把每个已有会话的 upto 定在它现在的末尾（phone-store.js setMemorySettings），
 //       两道一起保证刚打开开关不回填历史、关了再开也不补关着那段。
 //
 // ── 花钱的规矩（这是自动花额度的请求；执行在 phone-memory-run.js，这里只给它算）──
 //   时机只有一个：用户亲手发的一次请求成功、回复写完之后看一眼这个会话；够 every 条才发【一次】，先把 upto 推到这批末尾并落盘，再发；
 //   失败 / 解析不出 = 这批就算了，不重试、不回退。积压很多时只取最近的 2×every 条（memoryPlan）。
+//   合并请求（2026-12-22）只跟在一次成功写完条目的整理后面、最多一次：没有自己的时机，所以次数不会超过整理的次数。
 
 import { stripThinking } from './reasoning.js';
 
 /** 一条最多几个字（按码点） */
 export const MEM_TEXT_MAX = 100;
-export const MEM_EVERY_DEFAULT = 60, MEM_EVERY_MIN = 20, MEM_EVERY_MAX = 300;
-export const MEM_PICK_DEFAULT = 5, MEM_PICK_MIN = 1, MEM_PICK_MAX = 20;
-/** 「每个会话最多保留」能填的范围（空 = 不限） */
-export const MEM_MAX_MIN = 1, MEM_MAX_MAX = 1000;
-/** 读入时一个会话最多认多少条（防手改的数据把页面 / 请求撑爆；设了 max 时写入就按 max 修剪，一般到不了这里） */
+// 默认值 2026-12-22 用户改的：60 → 100、5 → 3、不限 → 100（原来一天能记十多条，太频繁）
+export const MEM_EVERY_DEFAULT = 100, MEM_EVERY_MIN = 20, MEM_EVERY_MAX = 300;
+export const MEM_PICK_DEFAULT = 3, MEM_PICK_MIN = 1, MEM_PICK_MAX = 20;
+/** 「每个会话最多保留」：默认、能填的最大值；0 = 不限（存成 max: 0；界面上空着 = 0） */
+export const MEM_MAX_DEFAULT = 100, MEM_MAX_MAX = 1000;
+/** 满了合并最早的：一次最多拿几条模型记的去合并、合并成最多几条、不足几条就不合并 */
+export const MEM_MERGE_TAKE = 30, MEM_MERGE_INTO = 10, MEM_MERGE_MIN = 10;
+/** 读入时一个会话最多认多少条（防手改的数据把页面 / 请求撑爆；满了合并 / 修剪，一般到不了这里） */
 export const MEM_ITEMS_HARD = 1000;
 /** 模型说「没有值得记的」的那句 */
 export const MEM_NONE = '[无]';
@@ -45,8 +50,8 @@ const num = v => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() 
 
 /**
  * PhoneRecord.memory 的规范化：默认值不写；超范围的夹回去；since 只在 on 时留；什么都没有 = null（不写字段）。
- * max：正整数（夹到 1–1000）才写；空 / 0 / 坏值 = 不写（= 不限）。
- * @returns {{on?: true, every?: number, pick?: number, max?: number, since?: number}|null}
+ * max：0 = 不限，照写；正数夹到 1–1000；没有 / 负数 / 坏值 = 不写（= 默认 100）。merge：只认 false（其余 = 默认开，不写）。
+ * @returns {{on?: true, every?: number, pick?: number, max?: number, merge?: false, since?: number}|null}
  */
 export function normalizeMemorySettings(v) {
     if (!isObj(v)) return null;
@@ -57,20 +62,24 @@ export function normalizeMemorySettings(v) {
     const pk = num(v.pick);
     if (Number.isFinite(pk)) { const n = clampInt(pk, MEM_PICK_MIN, MEM_PICK_MAX); if (n !== MEM_PICK_DEFAULT) out.pick = n; }
     const mx = num(v.max);
-    if (Number.isFinite(mx) && mx >= 1) out.max = clampInt(mx, MEM_MAX_MIN, MEM_MAX_MAX);
+    if (Number.isFinite(mx) && mx >= 0) { const n = clampInt(mx, 0, MEM_MAX_MAX); if (n !== MEM_MAX_DEFAULT) out.max = n; }
+    if (v.merge === false) out.merge = false;
     if (out.on && typeof v.since === 'number' && Number.isFinite(v.since) && v.since > 0) out.since = Math.round(v.since);
     return Object.keys(out).length ? out : null;
 }
 
 /**
- * 现在生效的设置（缺的补默认）。
+ * 现在生效的设置（缺的补默认）。max：不限（存的是 0）在这里给 null。
  * @param {Object|null} record   PhoneRecord
- * @returns {{on: boolean, every: number, pick: number, max: number|null, since: number}}
+ * @returns {{on: boolean, every: number, pick: number, max: number|null, merge: boolean, since: number}}
  */
 export function memorySettings(record) {
     const s = normalizeMemorySettings(record?.memory) ?? {};
-    return { on: s.on === true, every: s.every ?? MEM_EVERY_DEFAULT, pick: s.pick ?? MEM_PICK_DEFAULT, max: s.max ?? null, since: s.since ?? 0 };
+    return { on: s.on === true, every: s.every ?? MEM_EVERY_DEFAULT, pick: s.pick ?? MEM_PICK_DEFAULT, max: (s.max ?? MEM_MAX_DEFAULT) || null, merge: s.merge !== false, since: s.since ?? 0 };
 }
+
+/** 写入时按几条修剪（真删）：「满了合并」开着 = 任何地方都不删（null）；关着 = max。写条目的地方都用它，别直接拿 max */
+export const memoryTrimMax = settings => (settings.merge ? null : settings.max);
 
 // ───────────────────────────── 会话上的条目（PhoneSession.mem） ─────────────────────────────
 
@@ -237,6 +246,9 @@ export function memoryPlan(session, settings) {
 /** 整理请求的 max_tokens */
 export const memoryMaxTokens = pick => clampInt(pick ?? MEM_PICK_DEFAULT, MEM_PICK_MIN, MEM_PICK_MAX) * MEM_ITEM_TOKENS + MEM_THINK_ROOM;
 
+/** 请求里交代「谁和谁」的那一句（整理、合并共用）。group：群的称呼（可以是 ''），私聊 = null */
+const whoLine = ({ userName, charName, group }) => (group === null ? `聊天的双方：${userName}（用户）和${charName}。` : `群聊${group ? `「${group}」` : ''}，成员：${charName}；用户是${userName}。`);
+
 /**
  * 整理请求的两条消息（不带固定规则、不带预设条目、不带角色卡正文：这是整理，不是聊天）。
  * @param {{items: Object[], transcript: string, pick: number, userName: string, charName: string, group?: string|null, anon?: boolean}} o
@@ -256,7 +268,7 @@ export function memoryRequestMessages({ items, transcript, pick, userName, charN
         `- 没有值得记的，就只回 ${MEM_NONE}。`,
         '- 只输出条目本身：不要编号、不要标题、不要别的话。',
     ].join('\n');
-    const who = group === null ? `聊天的双方：${userName}（用户）和${charName}。` : `群聊${group ? `「${group}」` : ''}，成员：${charName}；用户是${userName}。`;
+    const who = whoLine({ userName, charName, group });
     const known = (items ?? []).length ? items.map(it => `- ${it.text}`).join('\n') : '（还没有）';
     const user = `${who}\n\n已经记得的事：\n${known}\n\n这段聊天：\n${transcript}`;
     return [{ role: 'system', content: sys }, { role: 'user', content: user }];
@@ -288,10 +300,81 @@ export function parseMemoryReply(text, pick) {
     return out;
 }
 
-// ───────────────────────────── 用：带进聊天请求 ─────────────────────────────
-
 /** 条目上的日期：「12-20」（本地日期；at 是 0 = 不知道哪天，不写） */
 const mdOf = at => { if (!(at > 0)) return ''; const d = new Date(at); return `${d.getMonth() + 1}-${d.getDate()}`; };
+
+// ───────────────────────────── 满了合并最早的（2026-12-22，types.js「补记：手机聊天记忆满了合并」） ─────────────────────────────
+
+/**
+ * 要不要合并、合并哪些（纯判断，不花钱）：开着 + 「满了合并」开着 + 有上限 + 条目总数（手写的也算）≥ 上限 → 按日期最早的 MEM_MERGE_TAKE 条【模型记的】。
+ * 用户手写 / 改过的（by: 'me'）不拿去合并。模型记的不足 MEM_MERGE_MIN 条 = 不合并（省不出多少，白花一次请求）。
+ * @returns {Object[]|null} 要合并的条目（从早到晚）；不合并 = null
+ */
+export function memoryMergePlan(mem, settings) {
+    if (!settings?.on || !settings.merge || !settings.max) return null;
+    const items = mem?.items ?? [];
+    if (items.length < settings.max) return null;
+    const picked = byDate(items.filter(it => it.by !== 'me')).slice(0, MEM_MERGE_TAKE);
+    return picked.length < MEM_MERGE_MIN ? null : picked;
+}
+
+/**
+ * 合并请求的两条消息（和整理请求一样：不带固定规则、预设条目、角色卡正文）。
+ * 要求的条数 = min(10, 被合并的条数 − 1)：不比原来少的结果会作废，所以拿来的只有 10 条时就别让模型以为写 10 条也行。
+ * @param {{picked: Object[], userName: string, charName: string, group?: string|null, withDate?: boolean}} o   withDate：同 chatMemoryNote（会话不跟随现实时间 = 不写日期）
+ */
+export function memoryMergeMessages({ picked, userName, charName, group = null, withDate = true }) {
+    const n = Math.min(MEM_MERGE_INTO, picked.length - 1);
+    const sys = [
+        `你在帮一段手机聊天合并「记忆」：下面是最早记下的 ${picked.length} 条，把它们合并成更少的几条。`,
+        '要求：',
+        `- 合并成最多 ${n} 条，每条一行，不超过 ${MEM_TEXT_MAX} 字。`,
+        '- 同一个人、同一件事的并成一条；只保留以后还用得上的事，过时的、琐碎的可以不要。',
+        '- 只能用下面条目里有的内容，不许编造、不要猜。',
+        '- 仍然是「谁 + 做了 / 说了什么」的短句，写具体的人和事，不写感想、不写评价。',
+        '- 行首不要写日期；日期本身要紧时写进句子里。',
+        '- 只输出合并后的条目：不要编号、不要标题、不要解释。',
+    ].join('\n');
+    const list = picked.map(it => { const d = withDate ? mdOf(it.at) : ''; return `- ${d ? `${d} ` : ''}${it.text}`; }).join('\n');
+    return [{ role: 'system', content: sys }, { role: 'user', content: `${whoLine({ userName, charName, group })}\n\n要合并的条目（从早到晚）：\n${list}` }];
+}
+
+/**
+ * 合并请求的输出 → 条目文字；不能用 = null（调用方什么都不改、不重试）。
+ * 切行 / 去思考 / 去序号照用 parseMemoryReply（上限给 MEM_PICK_MAX，好认出「写多了」）；冒号结尾的行当标题丢掉；照抄在行首的日期去掉（条目自己有 at，留着会显示两遍）。
+ * 条数必须是 1–MEM_MERGE_INTO 而且比被合并的少：写多了不截断——截掉的就是丢掉的记忆。
+ * @returns {string[]|null}
+ */
+export function parseMergeReply(text, picked) {
+    const dates = new Set(picked.map(it => mdOf(it.at)).filter(Boolean));
+    const out = parseMemoryReply(text, MEM_PICK_MAX)
+        .filter(t => !/[:：]$/.test(t))
+        .map(t => { const m = /^(\d{1,2}-\d{1,2})\s+(.+)$/.exec(t); return m && dates.has(m[1]) ? m[2] : t; });
+    return out.length >= 1 && out.length <= MEM_MERGE_INTO && out.length < picked.length ? out : null;
+}
+
+/**
+ * 用合并结果替换那一批。请求在途时用户可能删改过条目、清空过聊天：picked 里只要有一条不在了 / 文字日期变了 / 成了手写的，就整个作废（返回原对象 = 不写）。
+ * 新条目放在那批第一条的位置，at = 那批里最晚的一条（不带 by），再按日期稳定排一次：比它们早的手写条目仍在前面，剩下的都在后面。
+ * @param {Object|null} mem
+ * @param {Object[]} picked   memoryMergePlan 的结果
+ * @param {string[]} texts    parseMergeReply 的结果
+ * @param {{newId: () => string}} o
+ */
+export function mergeMemoryItems(mem, picked, texts, { newId }) {
+    const items = mem?.items ?? [];
+    const byId = new Map(items.map(it => [it.id, it]));
+    const same = p => { const it = byId.get(p.id); return it && it.by !== 'me' && it.text === p.text && it.at === p.at; };
+    if (!picked.length || !texts.length || texts.length >= picked.length || !picked.every(same)) return mem;
+    const gone = new Set(picked.map(p => p.id));
+    const at = Math.max(...picked.map(p => p.at));
+    const merged = texts.map(text => ({ id: newId(), at, text }));
+    const first = items.findIndex(it => gone.has(it.id));
+    const rest = part => part.filter(it => !gone.has(it.id));
+    return { ...mem, items: byDate([...rest(items.slice(0, first)), ...merged, ...rest(items.slice(first))]) };
+}
+
+// ───────────────────────────── 用：带进聊天请求 ─────────────────────────────
 
 /**
  * 聊天请求里那一段（buildPhonePrompt args.chatMemory；放在最后一条 system 里、关联存档的记忆旁边，不进第一条 system）：

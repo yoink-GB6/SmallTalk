@@ -364,7 +364,7 @@ export const STORE_KEYS = {
             + '不调高的话下一次任何朋友圈写入就按 keep 裁掉最旧的帖子，可能是本机原有的（违反「内容取并集、本机的不删」）',
     },
     phoneMemorySettings: {
-        key: 'phone', what: 'PhoneRecord.memory：手机聊天记忆的设置 {on?: true（默认关）, every?: 每攒多少条新消息整理一次 20–300（默认 60）, pick?: 每次最多记几条 1–20（默认 5）, max?: 每个会话最多保留几条 1–1000（不写 = 不限）, since?: 打开开关的那一刻（只在开着时写）}（2026-12-20，types.js「补记：手机聊天记忆」；默认值不写，全默认 = 没有这个键）；'
+        key: 'phone', what: 'PhoneRecord.memory：手机聊天记忆的设置 {on?: true（默认关）, every?: 每攒多少条新消息整理一次 20–300（默认 100）, pick?: 每次最多记几条 1–20（默认 3）, max?: 每个会话最多保留几条 0–1000（默认 100；0 = 不限）, merge?: false（满了合并最早的，默认开、只在关掉时写）, since?: 打开开关的那一刻（只在开着时写）}（2026-12-20，types.js「补记：手机聊天记忆」和末尾「补记：手机聊天记忆满了合并」；默认值不写，全默认 = 没有这个键）；'
             + 'PhoneRecord.bookCtxLen：Reading 分享划线时附带前文的字数 0–200000（默认 10000 不写，0 = 不带；同一页、同一类）',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '和同一页的「自动消息」那组同类：会花额度的行为开关，存本机、导出时不带（phoneForBackup 不挑它）、恢复时本机的不动（planPhoneImport 以本机记录为底子）、空浏览器 = 关。'

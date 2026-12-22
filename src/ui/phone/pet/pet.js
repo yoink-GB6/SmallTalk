@@ -25,14 +25,14 @@
 //   · 走路：站在沿上自己待着时偶尔沿着脚下那条沿走一段，走到沿的尽头 / 范围边上转身（画布水平翻转，字不翻）；朝向停下后保持。
 //   · 趴在聊天气泡 / 消息图片上（沿的种类在 pet-ledges.js）：滚动时跟着走（scroll 事件 + 一次 rAF，只量站着的那一个），聊天室重画后按消息 id 找回同一条。
 //   · 啃（2026-12-22 晚起叫 gnaw，时机见 landPlay / idleTick；「吃」eat 只剩「吃什么」摇完后吃自己的食物）：把脚下那个"啃掉"——纯假象：只给那个元素放一段 Web Animations 的 mask 动画 + 一个标记 class，
-//     不删节点、不改存储、不发请求、不挡点击；过一会儿长回来，或者离开手机 / 桌面拖动 / 元素被重画掉时立刻复原。
+//     不删节点、不改存储、不发请求、不挡点击；先留牙印、再从嘴边一点点碎、最后没了，啃到一半被打断就停在那样；过一会儿长回来，或者离开手机 / 桌面拖动 / 元素被重画掉时立刻复原。
 //   · 带字的气泡 say(text)：这一步只有能力，不接任何语录来源。
 //   · 取帧收在一处（第四步改名 frameSource）。
 // 第四步（契约 types.js「补记：桌宠的图片帧、语录和「吃什么」」）：
 //   · 图片包（kind images）也能画：frameSource 先把图解码好，格子包 / 图片包对引擎一样；缺帧的别名表在 pet-acts.js PET_FRAME_ALIASES；素材朝向看包的 faces。
 //   · 手势：点一下 = 摸摸；长按不动 / 右键 = 菜单（chat-ui.js popupMenu，pet-menu）；菜单里「吃什么」= 骰子 + say(菜名)。
 //   · 按场合说语录（只读 pettalk:<id>）、喝水提醒（页面可见累计时间）。全部不发请求、不写存储。
-// 第六步（契约 types.js「补记：桌宠扒墙」）：包里有 climb 帧时，松手脚下没沿、身体左 / 右边贴着一面墙（屏幕两侧、壳外侧、窗口两侧、图标方板侧面）
+// 第六步（契约 types.js「补记：桌宠扒墙」；画法见「补记：桌宠爬行统一用 creep」，取帧顺序见「补记：扒墙取帧 climb 优先」）：包里有 climb 或 creep 帧时，松手脚下没沿、身体左 / 右边贴着一面墙（屏幕两侧、壳外侧、窗口两侧、图标方板侧面）
 //   就扒上去（state climb），扒着时偶尔上下爬，图标侧面爬到顶翻上去站着；扒够 / 墙没了 / 该睡了就松手掉下去。见「扒墙」一节。
 // 第八步（契约 types.js「补记：桌宠第八步」）：跑 / 匍匐爬（走路的步态）、坐、坐在沿的一头晃腿、倒挂在顶边、摔一跤、跳、拎着跟着手甩、
 //   挣扎逃脱、被扔出去、小面板 / 图片 / 气泡侧面也是墙（搬图标做过又按用户的意思删了）。rAF 只在跳 / 飞 / 拎着的那一段跑，平时仍然只有一个定时器。
@@ -45,7 +45,7 @@ import { store } from '../../../store.js';
 import { petFrameRgba, petFrames as listFrames } from '../../../pet-pack.js';
 import { petTalkKey, normalizePetTalk } from '../../../pet-talk.js';
 import { PET_FOOD_KEY, foodItemsOf, rollFood } from '../../../pet-food.js';
-import { PET_MS, PET_ACTS, PET_BUBBLES, PET_BUBBLE_FX, PET_FIDGETS, PET_EDIBLE, PET_FRAME_ALIASES, PET_IMG_SIZE, between, isNight } from './pet-acts.js';
+import { PET_MS, PET_ACTS, PET_BUBBLES, PET_BUBBLE_FX, PET_FIDGETS, PET_EDIBLE, PET_GNAW_MARK, PET_FRAME_ALIASES, PET_CRAWL_ART, PET_IMG_SIZE, between, isNight } from './pet-acts.js';
 import { petOn, petRpOn, PET_POS_KEY, currentPetId, onPetTalkChange, petScaleOf } from './pet-prefs.js';
 import { popupMenu, closeMenu } from '../chat/chat-ui.js';   // 长按 / 右键的小菜单（手机聊天同一个；只在函数体里调用）
 import { listLedges, ledgeNow, pickLedge, ledgeScroller, ledgeBox, listWalls, wallNow, pickWall, listCeilings, ceilingNow, pickCeiling } from './pet-ledges.js';
@@ -67,7 +67,7 @@ const testCookie = c => { try { return document.cookie.split(/;\s*/).includes(c)
 const fastForTest = () => testCookie(FAST_COOKIE);
 /**
  * 【同上，第三步】smalltalk_test_pet_walk=1：一待着就几乎马上走（间隔 0.6–0.9 秒、必走）；
- * smalltalk_test_pet_eat=1：「没人碰多久才吃」缩成 2.5 秒、不随机晚、吃完 3 秒就开始长回来。真实用户的浏览器里没有。每次用到时现读，测试中途能开关
+ * smalltalk_test_pet_eat=1：啃完 / 啃到一半被打断后 3 秒就开始长回来（不然 15 秒）。真实用户的浏览器里没有。每次用到时现读，测试中途能开关
  */
 const walkForTest = () => testCookie('smalltalk_test_pet_walk=1');
 const eatForTest = () => testCookie('smalltalk_test_pet_eat=1');
@@ -324,7 +324,7 @@ function createPet(pack, FR, petId) {
     // ── 第三步：走路、吃、说话 ──
     let facing = ART_FACES;    // 'left' | 'right'：朝哪边（走路时定，停下后保持）
     let nextWalkAt = 0;
-    let eaten = null;          // 正被吃着 / 等长回来的那个：{box, anim, mo, timer}；同一时间最多一个
+    let eaten = null;          // 正被啃着 / 残缺着等长回来的那个：{box, id, anim, mo, timer, plan, phase, cuts}（见「啃」一节）；同一时间最多一个
     let sayTimer = 0;
     let scrollBox = null;      // 站在聊天气泡 / 图片上时盯着的滚动框
     // ── 第四步：语录、喝水提醒、「吃什么」──
@@ -362,7 +362,8 @@ function createPet(pack, FR, petId) {
     const restSeq = () => (playing && FR.has('music') ? FR.seq('music') : [...FR.seq('idle'), ...FR.seq('breath')]);
     const restFrame = () => { const s = restSeq(); return s.length ? s[restIdx % s.length] : 'idle'; };
     // 被用户碰了（点、拖、蹭、菜单）：重新计"没人碰"的时间；定好要啃的作罢（2026-12-22 晚）
-    const touch = () => { lastTouch = Date.now(); bite = null; };
+    //   正啃着就当场停嘴、回到待着（2026-12-22 夜；离开 gnaw 时 setState 会把啃到一半的东西停在那个样子）。不等松手：按下去想长按出菜单的那半秒也不该接着啃
+    const touch = () => { lastTouch = Date.now(); bite = null; if (state === 'gnaw') enterIdle(); };
 
     function draw(want) {
         // 放歌时待着：一次性动作里写的 'idle'（落地弹一下之类）换成待机那一串（有 music 帧就是它）；走路、睡、拎起、下落、各种反应的帧照旧
@@ -437,22 +438,43 @@ function createPet(pack, FR, petId) {
             const g2 = c.getContext('2d', { willReadFrequently: true });
             FR.paint(g2, id);
             const d = g2.getImageData(0, 0, FR.w, FR.h).data;
-            let l = FR.w, r = -1, t = FR.h;
-            for (let y = 0; y < FR.h; y++) for (let x = 0; x < FR.w; x++) if (d[(y * FR.w + x) * 4 + 3] >= 16) { if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; }
-            if (r >= 0) b = { l, r: r + 1, t };
+            let l = FR.w, r = -1, t = FR.h, bot = -1;
+            for (let y = 0; y < FR.h; y++) for (let x = 0; x < FR.w; x++) if (d[(y * FR.w + x) * 4 + 3] >= 16) { if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; bot = y; }
+            if (r >= 0) b = { l, r: r + 1, t, b: bot + 1 };
         } catch { /* 量不出来：当没有留白 */ }
         bodyBoxes.set(id, b);
         return b;
     }
-    /** 几帧合起来的身体范围（爬墙时 climb1 / climb2 交替：按伸得最远的那帧贴，换帧时元素不跟着左右跳）；量不出 = 整块 */
+    /** 一帧里身体下半截（身体范围的下面一半）的左右边 {l, r}（位图坐标）：找嘴用（mouthX）。耳朵、翘起的尾巴尖不算进来；量不出 = 整块画布的宽 */
+    const lowerBodies = new Map();
+    function lowerBody(id) {
+        if (lowerBodies.has(id)) return lowerBodies.get(id);
+        const b = bodyBox(id);
+        let l = FR.w, r = -1;
+        if (b) {
+            try {
+                const c = document.createElement('canvas');
+                c.width = FR.w; c.height = FR.h;
+                const g2 = c.getContext('2d', { willReadFrequently: true });
+                FR.paint(g2, id);
+                const y0 = Math.floor((b.t + b.b) / 2);
+                const d = g2.getImageData(0, y0, FR.w, b.b - y0).data;
+                for (let i = 3; i < d.length; i += 4) if (d[i] >= 16) { const x = ((i - 3) / 4) % FR.w; if (x < l) l = x; if (x > r) r = x; }
+            } catch { /* 量不出来：下面当整块 */ }
+        }
+        const o = r >= 0 ? { l, r: r + 1 } : { l: 0, r: FR.w };
+        lowerBodies.set(id, o);
+        return o;
+    }
+    /** 几帧合起来的身体范围（爬墙时两帧交替：按伸得最远的那帧贴，换帧时元素不跟着左右跳）；量不出 = 整块 */
     function bodyOf(ids) {
         let o = null;
         for (const id of ids) {
             const b = bodyBox(id);
             if (!b) continue;
-            o = o ? { l: Math.min(o.l, b.l), r: Math.max(o.r, b.r), t: Math.min(o.t, b.t) } : { ...b };
+            o = o ? { l: Math.min(o.l, b.l), r: Math.max(o.r, b.r), t: Math.min(o.t, b.t), b: Math.max(o.b, b.b) } : { ...b };
         }
-        return o ?? { l: 0, r: FR.w, t: 0 };
+        return o ?? { l: 0, r: FR.w, t: 0, b: FR.h };
     }
     /** 现在画出来的样子里，身体左右边离元素左右边多远（元素像素；画布挂了 .pet-flip 就左右对调） */
     function sideGaps(ids) {
@@ -460,25 +482,63 @@ function createPet(pack, FR, petId) {
         const l = b.l * kx, r = (FR.w - b.r) * kx;
         return el.classList.contains('pet-flip') ? { l: r, r: l } : { l, r };
     }
+
+    // ── 墙上 / 顶边画哪套帧、creep 怎么转（2026-12-22，用户定的：有 climb 的包用 climb，没有的用地上匍匐那套 creep 转着画；
+    //    契约 types.js「补记：桌宠爬行统一用 creep」+「补记：扒墙取帧 climb 优先」）──
+    /** 扒墙（'wall'）/ 挂顶边（'ceiling'）用包里的哪套帧：PET_CRAWL_ART 里自己有的第一个；都没有 = null = 没有这个行为 */
+    const crawlArt = place => PET_CRAWL_ART[place].find(n => FR.own(n)) ?? null;
+    const CRAWL_CLS = { left: 'pet-crawl-left', right: 'pet-crawl-right', top: 'pet-crawl-top' };
+    let crawl = null;          // creep 现在转着贴在哪个面上：'left' | 'right'（那一边的墙）| 'top'；null = 没转
+    let wallHead = 'up';       // 扒在墙上时头朝上还是朝下（朝着爬的方向，停下保持；刚扒上去朝上）
+    /**
+     * 把 creep 转到 surface 这个面上（脚贴着它）、头朝 head（墙上 'up' | 'down'，顶边 'left' | 'right'）。
+     * 旋转由面决定（phone.css .pet-crawl-*），头的方向靠转之前要不要水平翻转：flat = 素材平躺着时头该朝哪边，转过去正好朝 head
+     */
+    function crawlPose(surface, head) {
+        const flat = surface === 'left' ? (head === 'up' ? 'left' : 'right')
+            : surface === 'right' ? (head === 'up' ? 'right' : 'left')
+            : (head === 'left' ? 'right' : 'left');   // 转 180° 左右对调
+        crawl = surface;
+        for (const [k, c] of Object.entries(CRAWL_CLS)) el.classList.toggle(c, k === surface);
+        el.classList.toggle('pet-flip', flat !== ART_FACES);
+    }
+    /** 不再转着画（离开墙 / 顶边，或扒着时临时换成站着画的帧）：朝向照常 */
+    function leaveCrawl() {
+        if (!crawl) return;
+        crawl = null;
+        el.classList.remove(...Object.values(CRAWL_CLS));
+        setFacing(facing);
+    }
+    /** creep 转过去之后，脚那一边（位图最底下的不透明行，几帧里最低的）离元素同一侧的边多远。绕画布中心转：脚离中心多远，转完还是多远。half = 那个方向上元素的半边长 */
+    const crawlGap = half => half - (bodyOf(FR.seq('creep')).b * (size.h / FR.h) - size.h / 2);
+
     /** 扒着墙 w 时元素的 left：身体贴墙的那一侧正好在墙上 */
     function clingX(w) {
-        const gap = sideGaps(FR.seq('climb'));
+        const art = crawlArt('wall');
+        if (art === 'creep' && crawl) { const g = crawlGap(size.w / 2); return w.side === 'left' ? w.x - g : w.x - size.w + g; }
+        // climb：不转，按身体侧边。creep 的包走到这里 = 扒着时临时画着站姿的帧（被摸了之类）：按眼下这一帧的身体侧边
+        const gap = sideGaps(art === 'creep' ? [frame] : FR.seq('climb'));
         return w.side === 'left' ? w.x - gap.l : w.x - size.w + gap.r;
     }
     /**
-     * 挂在顶边 y 上时元素的 top：身体最上面正好贴着顶边。有 ceiling 帧 = 那几帧最上面的不透明行；
-     * 没有、把 climb 转 90° 画（.pet-ceil-rot，绕中心转）：顺时针转时位图的左边到了上面，逆时针（.pet-ceil-ccw）是右边（上下翻 .pet-ceil-flip 不影响上边）
+     * 挂在顶边 y 上时元素的 top：身体最上面正好贴着顶边。有 ceiling 帧 = 那几帧最上面的不透明行；creep 倒过来 = 脚；
+     * climb 是转 90° 画（.pet-ceil-rot，绕中心转）：顺时针转时位图的左边到了上面，逆时针（.pet-ceil-ccw）是右边（上下翻 .pet-ceil-flip 不影响上边）
      */
     function hangY(y) {
-        if (!hangRot()) return y - bodyOf(FR.seq('ceiling')).t * (size.h / FR.h);
+        const art = crawlArt('ceiling');
+        if (art === 'ceiling') return y - bodyOf(FR.seq('ceiling')).t * (size.h / FR.h);
+        if (art === 'creep') return y - crawlGap(size.h / 2);
         const b = bodyOf(FR.seq('climb')), kx = size.w / FR.w;
         const top = ART_FACES === 'right' ? size.h / 2 - (b.r * kx - size.w / 2) : size.h / 2 + (b.l * kx - size.w / 2);   // 转完之后身体最上面离元素上边多远
         return y - top;
     }
 
     function setState(s) {
+        // 不啃了（不管是被拎走、被点还是被别的动作接管，都要经过这里）：收回探头；啃到一半的停在那个样子（haltEaten）
+        if (state === 'gnaw' && s !== 'gnaw') { gnawNod(); haltEaten(); }
         state = s;
         el.dataset.petState = s;
+        if (s !== 'climb' && s !== 'ceiling') leaveCrawl();   // 只有爬着 / 挂着的 creep 是转着画的，别的帧都是站着画的
         if (s !== 'dangle') delete el.dataset.petDangle;
         if (s !== 'jump') delete el.dataset.petJump;
         syncBubble();
@@ -555,8 +615,10 @@ function createPet(pack, FR, petId) {
                 return;
             }
             const [f, ms, st] = act.steps[i++];
+            const wasCrawl = crawl;
             if (st !== state) setState(st);
             draw(f);
+            if (cling && wasCrawl && !crawl) clingOn();   // 扒着被摸：creep 换成站着画的帧，留白不一样，按这一帧重新贴墙（播完 enterClimb 再贴回来）
             timer = setTimeout(step, ms);
         };
         step();
@@ -576,12 +638,13 @@ function createPet(pack, FR, petId) {
         byUser = false;
         play(name);
     }
-    /** 现在脚下能啃的那个东西的身份（桌面图标 = 元素；聊天气泡 = 消息 id，聊天室重画后还是同一个）；不能啃 = null */
+    /** 现在脚下能啃的那个东西的身份（桌面图标 = 元素；聊天气泡 = 消息 id，聊天室重画后还是同一个）；不能啃 = null。正残缺着的那个不能啃（不接着缺口啃），别的可以 */
     function edibleHere() {
-        if (eaten || !stand || !PET_EDIBLE.includes(stand.kind)) return null;
+        if (!stand || !PET_EDIBLE.includes(stand.kind)) return null;
         const box = ledgeBox(stand);
         if (!box?.isConnected || box.closest('.ph-desk-dragging, .ph-desk-lifted')) return null;
-        return stand.key ? `${stand.kind}:${JSON.stringify(stand.key)}` : stand.el;
+        const id = stand.key ? `${stand.kind}:${JSON.stringify(stand.key)}` : stand.el;
+        return eaten?.id === id ? null : id;
     }
     /** 同一个东西长回来之后的冷却（gnawCooldown 毫秒内落上去 / 走上去都不啃） */
     const cooling = id => (cooldown.get(id) ?? 0) > Date.now();
@@ -814,15 +877,27 @@ function createPet(pack, FR, petId) {
     }
 
     // ── 扒墙（第六步，契约 types.js「补记：桌宠扒墙」；墙的种类和量法在 pet-ledges.js）──
-    // 只在松手（和刷新后核对脚下）那一刻判断：脚下没有沿、左边或右边离一面墙不超过 wallReach、包里有 climb 帧 → 贴上去。
+    // 只在松手（和刷新后核对脚下）那一刻判断：脚下没有沿、左边或右边离一面墙不超过 wallReach、包里有 climb 或 creep 帧（crawlArt）→ 贴上去。
     // 扒着时不走、不吃、不换 music 帧；隔一阵有机会上下爬一小段；扒够 clingMin–clingMax、墙没了、该睡了 → 松手掉下去（fall）。
     const climbWait = () => (climbForTest() ? between(300, 500) : between(PET_MS.climbMin, PET_MS.climbMax));
-    /** 墙上能待的 top 范围：中心不出墙的上下端，元素不出活动范围上边、脚不低于范围底边 */
+    /**
+     * 墙上能待的 top 范围：中心不出墙的上下端，元素不出活动范围上边、脚不低于范围底边。
+     * over：creep 转过来之后身长变成了竖的，宽画布的包会比元素还高——多出来的这点要让出来，不然爬到顶时头伸出屏幕（一般的包 = 0）
+     */
     function climbTops(w) {
         const r = range();
-        return { min: Math.max(w.top - size.h / 2, r.top), max: Math.min(w.bottom - size.h / 2, r.top + r.height - size.h + footPad) };
+        let over = 0;
+        if (crawl) { const b = bodyOf(FR.seq('creep')), k = size.w / FR.w; over = Math.max(0, Math.max(size.w / 2 - b.l * k, b.r * k - size.w / 2) - size.h / 2); }
+        return { min: Math.max(w.top - size.h / 2, r.top + over), max: Math.min(w.bottom - size.h / 2, r.top + r.height - size.h + footPad), over };
     }
-    /** 扒上去（setCling）：和 stand 互斥；朝向 = 墙在哪边（素材画的是扒在自己左手边的墙上 → 扒右边的墙时翻转，规矩同 setFacing） */
+    /** 扒着时画成什么样：creep = 转过来、头朝 wallHead；climb = 不转，素材画的是扒在自己左手边的墙上，扒右边的墙时翻转（规矩同 setFacing） */
+    function wallLook() {
+        if (crawlArt('wall') !== 'creep') { setFacing(cling.side); return; }
+        facing = cling.side;
+        el.dataset.petFacing = cling.side;
+        crawlPose(cling.side, wallHead);
+    }
+    /** 扒上去（setCling）：和 stand 互斥；data-pet-facing = 墙在哪边 */
     function setCling(w) {
         stand = null;
         leaveHang();
@@ -831,7 +906,8 @@ function createPet(pack, FR, petId) {
         climbFresh = true;   // 刚扒上去：很快开始第一段爬（enterClimb / climbTick / climbMove）
         el.dataset.petLedge = 'wall-' + w.kind;
         el.dataset.petWall = w.side;
-        setFacing(w.side);
+        wallHead = 'up';
+        wallLook();   // 先转好：接着的 clingOn 按转过之后的身体贴墙
         watchLedge();
     }
     /** 照着正扒着的墙重新摆一次；墙没了返回 false（调用方让它松手） */
@@ -848,7 +924,7 @@ function createPet(pack, FR, petId) {
     }
     /** 松手时（脚下没沿之后）试着扒墙；扒上了返回 true */
     function tryCling() {
-        if (!FR.has('climb')) return false;
+        if (!crawlArt('wall')) return false;
         const w = pickWall(listWalls(ledgeCtx()), xy.left, xy.left + size.w, xy.top + size.h / 2, px(PET_MS.wallReach), size.h);
         if (!w) return false;
         setCling(w);
@@ -858,12 +934,14 @@ function createPet(pack, FR, petId) {
         enterClimb();
         return true;
     }
-    /** 扒着待着：画 climb 第一帧，排下一次"要不要爬 / 松手" */
+    /** 扒着待着：画爬墙那套帧的第一帧（头保持上一次爬的方向），排下一次"要不要爬 / 松手" */
     function enterClimb() {
         stopTimer();
         setState('climb');
-        setFacing(cling.side);
-        draw(FR.seq('climb')[0] ?? 'climb');
+        const back = !crawl;   // 刚从站着画的帧（被摸了）换回来
+        wallLook();
+        draw(FR.seq(crawlArt('wall'))[0]);
+        if (back && crawl) clingOn();   // 转回来之后重新贴墙；墙没了的话接着的 climbTick / holdCheck 会让它松手
         flushWater();
         if (!where || document.hidden) return;
         // 2026-12-22 晚（用户：扒上去之后看着像一直不动）：刚扒上去 climbFirstMin–Max 毫秒内就开始第一段爬（climbFresh，setCling 时设），之后照 climbWait
@@ -902,11 +980,11 @@ function createPet(pack, FR, petId) {
         play('drop');
     }
     /**
-     * 往上或往下爬一小段（返回 false = 这次不爬）：climb 有两帧时交替（.pet-climb 给 top 加同样时长的线性过渡）。
+     * 往上或往下爬一小段（返回 false = 这次不爬）：有两帧时交替，头朝着爬的方向（climb 头一直朝上）（.pet-climb 给 top 加同样时长的线性过渡）。
      * 往上到图标顶端 = 翻上去站在图标顶上；往下脚碰到沿 / 地面 = 落地站好；屏幕 / 壳 / 窗口的墙到头就掉头。
      */
     function climbMove() {
-        const seq = FR.seq('climb');
+        const seq = FR.seq(crawlArt('wall'));
         if (!seq.length || !cling || press || falling || !where || document.hidden || reduced()) return false;
         const w0 = wallNow(cling, ledgeCtx());
         if (!w0) { letGo(); return true; }
@@ -947,6 +1025,8 @@ function createPet(pack, FR, petId) {
                 if (top > t.max) { top = t.max; dir = -1; }
             }
             rest -= stepPx;
+            wallHead = dir < 0 ? 'up' : 'down';   // 掉头时头跟着掉
+            wallLook();
             setXY(clingX(w), top);
             cling.offY = xy.top - w.top;
             draw(seq[k++ % seq.length]);
@@ -958,26 +1038,30 @@ function createPet(pack, FR, petId) {
 
     // ── 第八步：顶边（倒挂）——契约 types.js「补记：桌宠第八步」；顶边的量法在 pet-ledges.js listCeilings ──
     // 上去的路：扒着屏幕 / 窗口侧边爬到顶（climbMove）；或松手时头顶离顶边 ≤ wallReach、脚下没沿、身侧没墙（tryHang）。
-    // 画法：包里有 ceiling 帧就用它（朝向照 setFacing）；没有就把 climb 旋转 90° 来画（.pet-ceil-rot：素材扒的是自己左手边的墙，转 90° 后墙在头顶、头朝右；
-    //   往左时先上下翻再转（.pet-ceil-flip：scale 1 -1），头就朝左。素材朝右的包反过来转 -90°，.pet-ceil-ccw）。两样都没有 = 不挂。
-    const canHang = () => FR.own('ceiling') || FR.own('climb');
+    // 画法（PET_CRAWL_ART.ceiling 的顺序）：包里有 ceiling 帧就用它（朝向照 setFacing）；没有、但有 climb：旋转 90° 来画
+    //   （.pet-ceil-rot：素材扒的是自己左手边的墙，转 90° 后墙在头顶、头朝右；往左时先上下翻再转（.pet-ceil-flip：scale 1 -1），头就朝左。
+    //   素材朝右的包反过来转 -90°，.pet-ceil-ccw）；再没有就把 creep 倒过来画（转 180°，脚贴着顶边，crawlPose）。都没有 = 不挂。
+    const canHang = () => !!crawlArt('ceiling');
     const hangWait = () => (testOn('ceil') ? between(300, 500) : climbWait());   // 挂着时隔多久看一次要不要沿顶爬（同扒墙的间隔）
-    const hangRot = () => !FR.own('ceiling');
     const HANG_CLS = ['pet-ceil-rot', 'pet-ceil-ccw', 'pet-ceil-flip'];
+    /** 挂着时画成什么样，头朝 dir */
     function hangLook(dir) {
-        if (!hangRot()) { el.classList.remove(...HANG_CLS); setFacing(dir); return; }
+        const art = crawlArt('ceiling');
+        if (art === 'ceiling') { setFacing(dir); return; }
         facing = dir;
         el.dataset.petFacing = dir;
+        if (art === 'creep') { crawlPose('top', dir); return; }
         el.classList.remove('pet-flip');
         el.classList.add('pet-ceil-rot');
         el.classList.toggle('pet-ceil-ccw', ART_FACES === 'right');
         const headDefault = ART_FACES === 'left' ? 'right' : 'left';   // 转过去之后头默认朝哪边
         el.classList.toggle('pet-ceil-flip', dir !== headDefault);
     }
-    const hangSeq = () => (hangRot() ? FR.seq('climb') : FR.seq('ceiling'));
+    const hangSeq = () => FR.seq(crawlArt('ceiling'));
     function setHang(c) {
         stand = null; cling = null;
         leaveHang();
+        leaveCrawl();   // 从墙上翻上来：先摘掉贴墙的旋转（hangLook 再转成贴顶的；有 ceiling 帧的包就不转了）
         delete el.dataset.petWall;
         hang = { kind: c.kind, which: c.which, offX: xy.left - c.left };
         hangUntil = Date.now() + (testOn('ceil') ? 2500 : between(PET_MS.hangMin, PET_MS.hangMax));
@@ -1028,7 +1112,7 @@ function createPet(pack, FR, petId) {
         if (!reduced() && (testOn('ceil') || climbFresh || Math.random() < PET_MS.hangMoveChance) && hangMove()) return;
         timer = setTimeout(hangTick, Math.max(50, Math.min(hangWait(), hangUntil - now)));
     }
-    /** 沿顶边左右爬一小段（到角上掉头）：climb / ceiling 的帧交替，.pet-walk 给 left 加过渡 */
+    /** 沿顶边左右爬一小段（到角上掉头）：挂顶那套帧交替，.pet-walk 给 left 加过渡 */
     function hangMove() {
         const seq = hangSeq();
         if (!seq.length || !hang || press || reduced()) return false;
@@ -1067,7 +1151,7 @@ function createPet(pack, FR, petId) {
     function hangFromWall(w, t) {
         if ((w.kind !== 'screen' && w.kind !== 'window') || !canHang()) return false;
         if (!(testOn('ceil') || (!climbForTest() && Math.random() < PET_MS.hangFromClimb))) return false;
-        const c = pickCeiling(listCeilings(ledgeCtx()), centerX(), t.min, px(PET_MS.wallReach));
+        const c = pickCeiling(listCeilings(ledgeCtx()), centerX(), t.min - t.over, px(PET_MS.wallReach));
         if (!c) return false;
         stopTimer();
         setXY(xy.left, t.min);
@@ -1078,10 +1162,11 @@ function createPet(pack, FR, petId) {
         enterHang();
         return true;
     }
-    /** 离开顶边（站上沿 / 扒上墙 / 被拎起 / 松手掉下去）：去掉转 90° 的画法，朝向照常 */
+    /** 离开顶边（站上沿 / 扒上墙 / 被拎起 / 松手掉下去）：去掉转着画的样式，朝向照常 */
     function leaveHang() {
         if (!hang) return;
         hang = null;
+        leaveCrawl();
         el.classList.remove(...HANG_CLS);
         setFacing(facing);
     }
@@ -1105,7 +1190,7 @@ function createPet(pack, FR, petId) {
         flight = null;
     }
     /**
-     * 待着时跳到附近另一条沿 / 一面墙上（有 climb 帧才把墙当目标）：只挑水平距离 ≤ jumpMaxX、高度差在 -jumpMaxUp…jumpMaxDown 之间、落点在活动范围里的。
+     * 待着时跳到附近另一条沿 / 一面墙上（能扒墙才把墙当目标）：只挑水平距离 ≤ jumpMaxX、高度差在 -jumpMaxUp…jumpMaxDown 之间、落点在活动范围里的。
      * 抛物线（比两端里高的那一端再高 jumpArc），空中画 jump（没有借 fall → held）。途中目标没了 → 普通下落；被按住 = 拎起（onDown）。返回 false = 这次没跳
      */
     function tryJump() {
@@ -1121,7 +1206,7 @@ function createPet(pack, FR, petId) {
             const x = lx - size.w / 2, top = l.top - (size.h - footPad);
             if (fits(x, top)) targets.push({ l, x, top });
         }
-        if (FR.own('climb')) {
+        if (crawlArt('wall')) {
             for (const w of listWalls(ctx)) {
                 const x = w.side === 'left' ? w.x : w.x - size.w;
                 const cy = Math.min(Math.max(xy.top + size.h / 2, w.top), w.bottom);
@@ -1171,7 +1256,7 @@ function createPet(pack, FR, petId) {
     /**
      * 松手时带着水平速度（2026-12-22 晚：没有门槛，见 afterRelease）→ 带着这个初速度飞（上限 physMaxV），按 Shimeji 的积分器（physBody）受重力和阻力；
      * 水平初速度够大（physThrownVx）画 thrown，不然画 fall（没有就按退路借）。不反弹（用户定的：碰到哪就挂在哪）：
-     *   · 身体侧边沿运动方向穿过一面墙（WALLS 那些 + 屏幕 / 壳外 / 窗口的左右边），且身体中心在墙的上下范围里 → 有 climb 帧就当场扒住；没有就停在墙线上、水平速度清零接着落；
+     *   · 身体侧边沿运动方向穿过一面墙（WALLS 那些 + 屏幕 / 壳外 / 窗口的左右边），且身体中心在墙的上下范围里 → 能扒墙就当场扒住；没有就停在墙线上、水平速度清零接着落；
      *   · 头顶碰到顶边 → 能挂顶就当场挂上；不能就停在顶上、竖直速度清零接着落；
      *   · 往下运动途中脚从上往下穿过一条沿的上沿就落在上面（地面也是一条沿）；落地走普通落地 / 摔一跤。
      * 最多飞 throwMaxMs，超时转普通下落。
@@ -1211,7 +1296,7 @@ function createPet(pack, FR, petId) {
                 : dirX > 0 ? walls.filter(w => w.side === 'right' && prevX + size.w <= w.x + 0.5 && x + size.w > w.x && cy >= w.top && cy <= w.bottom).sort((a, b) => a.x - b.x)[0] : null;
             if (hit) {
                 const hx = hit.side === 'left' ? hit.x : hit.x - size.w;
-                if (FR.own('climb')) {
+                if (crawlArt('wall')) {
                     stopFlight();
                     setXY(hx, y);
                     setCling(hit);
@@ -1226,7 +1311,7 @@ function createPet(pack, FR, petId) {
             // 活动范围的左右边（正常情况下上面那面屏幕 / 窗口的墙已经接住了；兜底：停在边上、水平速度清零）
             const maxX = r.left + Math.max(0, r.width - size.w);
             if (x < r.left || x > maxX) { x = Math.min(Math.max(x, r.left), maxX); body.vx = 0; body.moveTo(x, y); }
-            // 碰顶：能挂就挂（有 ceiling 帧，或有 climb 可以转着画）；不能就停在顶上、竖直速度清零接着落
+            // 碰顶：能挂就挂（canHang）；不能就停在顶上、竖直速度清零接着落
             if (body.vy < 0 && y < r.top) {
                 const c = canHang() ? pickCeiling(listCeilings(ledgeCtx()), x + size.w / 2, r.top, px(PET_MS.wallReach)) : null;
                 if (c) {
@@ -1339,7 +1424,7 @@ function createPet(pack, FR, petId) {
         const v = canThrow ? releaseVelocity() : { vx: 0, vy: 0 };
         samples = [];
         const slow = Math.hypot(v.vx, v.vy) < PET_MS.physSnapV;
-        // 第六步：脚下没沿时，左右边贴着一面墙（且包里有 climb）就扒上去；下落途中不抓墙（只在松手这一刻判断）；第八步：再看顶边
+        // 第六步：脚下没沿时，左右边贴着一面墙（且包里有 creep / climb）就扒上去；下落途中不抓墙（只在松手这一刻判断）；第八步：再看顶边
         if (slow && trySnap()) { savePos(); landPlay('drop'); return; }
         if (slow && (tryCling() || tryHang())) return;
         if (Math.hypot(v.vx, v.vy) < 0.05) { fall(); return; }   // 一点都没动：直着落到正下方的沿
@@ -1371,37 +1456,145 @@ function createPet(pack, FR, petId) {
     // 硬规矩：只给那个元素放 Web Animations 的 mask（不走 CSS 的 animation / transition 属性，不和主题、聊天室自己的动画抢同一个属性）+ 一个标记 class；
     //   不删节点、不改存储、不动消息、不发请求；mask 不影响点击命中，被啃掉的图标照样能点开应用（不用 visibility / pointer-events）。
     //   复原 = anim.cancel() + 去掉 class / data-pet-gone：元素上不留任何东西。元素被重画掉 / 拿走就当已复原（只清自己的定时器和观察）。
-    // 2026-12-22 晚（用户：现在像橡皮擦）：效果改成"从一个上角开始一小块一小块被啃掉"：元素按 gnawCell 像素一格分块，
-    //   按离起始角（桌宠朝左 = 左上角，朝右 = 右上角）的距离 + 一点随机抖动排顺序，分 gnawBites 口，每口硬切掉一批（边缘参差）；
-    //   mask 是现画的一张和元素一样大的位图（每格一个实心方块，硬边），每口换一张 data URL。长回来反过来一批批出现。减少动态：一次没了 / 一次回来。
-    //   啃完最后一口：这个元素在长回来之前不再算沿 / 墙（data-pet-gone，pet-ledges.js gone 认它），桌宠从上面掉下去，落稳后背过身。
+    //
+    // 三个阶段（2026-12-22 夜，用户定的；契约 types.js「补记：桌宠啃的三个阶段」）：先有牙印 → 一点点碎 → 最后消失，缺口一直在嘴边。
+    //   · 牙印：第一口只在嘴咬住的地方缺 PET_GNAW_MARK 那几个小凹口；
+    //   · 一点点碎：元素按 gnawCell 像素一格分块，之后每口切掉离嘴最近的一批（离嘴的距离 + 每格固定的一点随机 = 边缘参差），所以缺口从牙印往外长；
+    //     咬下去的那半拍身子朝缺口探一下；嘴边啃空了就在下一口之前沿着上边挪一小步（gnawShift）；
+    //   · 消失：最后一口全没 → 这个元素在长回来之前不再算沿 / 墙（data-pet-gone，pet-ledges.js gone 认它），桌宠从上面掉下去，落稳后背过身。
+    //   被打断（离开 state gnaw 就算，见 setState）：停在碎到一半的样子、仍算沿，过 eatRegrow 再长回来（haltEaten）。
+    //   mask 是现画的一张和元素一样大的位图（硬边），每口换一张 data URL。减少动态：没有牙印、不探头不挪步，一口就没 / 一次回来。
+    // 被啃的那个（eaten）里记着：
+    //   phase  'bite' 正在啃 | 'rest' 不啃了（被打断 / 啃完），等着长回来或正在长；
+    //   bitten 真咬下去过没有（没有就不算冷却）；
+    //   cuts   每一口之后一共切掉了几格（第一口的牙印不占格子 = 0）。长回来就是把它从后往前退，所以碎到哪一步都能照原路长回去。
+
+    /** 把元素分成格子，顺序还没定（切到哪一批由那一口时嘴在哪决定，见 gnawCut）。jit = 这一格固定的随机抖动 */
     function gnawPlan(box) {
         const r = box.getBoundingClientRect();
         const W = Math.max(1, Math.ceil(r.width)), H = Math.max(1, Math.ceil(r.height));
         const cs = Math.max(4, Math.round(Math.min(W, H) / Math.max(1, Math.round(Math.min(W, H) / PET_MS.gnawCell))));
         const cols = Math.max(1, Math.ceil(W / cs)), rows = Math.max(1, Math.ceil(H / cs));
-        const ox = facing === 'right' ? cols - 1 : 0;   // 起始角：身前那一侧的上角
         const cells = [];
-        for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) cells.push({ x, y, d: Math.hypot(x - ox, y) + Math.random() * PET_MS.gnawJitter });
-        cells.sort((a, b) => a.d - b.d);
-        return { W, H, cs, cells };
+        for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) cells.push({ x, y, jit: Math.random() * PET_MS.gnawJitter });
+        return { W, H, cs, cells, gone: 0, mark: null };   // cells 的前 gone 个 = 已经切掉的（按切掉的先后）；mark = 牙印左上角 {x, y}
     }
-    /** 一张 mask：顺序里前 gone 个格子是空的（被啃掉），其余实心。返回 data URL */
-    function gnawMask(plan, gone) {
+    const markW = () => PET_GNAW_MARK[0].length * PET_MS.gnawTooth;
+    /**
+     * 嘴离桌宠元素左边多远（显示像素）：从 gnaw 咬合那一帧（最后一帧；没有 gnaw 就是按退路借来的那帧）的身体轮廓里量，不让用户标。
+     *   取身体下半截（耳朵、翘起的尾巴尖多半在上半截，不算）朝向那一侧的边，再往里 gnawMouthIn 个身宽；画布翻转时左右对调。
+     *   量不出来（bodyBox 给 null）= 整块画布当身体，也就是朝向那侧的下角附近。
+     */
+    function mouthX(flip = el.classList.contains('pet-flip')) {
+        const b = lowerBody(FR.seq('gnaw').at(-1) ?? 'idle');
+        const inset = (b.r - b.l) * PET_MS.gnawMouthIn;
+        const x = (ART_FACES === 'left' ? b.l + inset : b.r - inset) * (size.w / FR.w);
+        return flip ? size.w - x : x;
+    }
+    /** 嘴在被啃的元素里的位置：左右 = mouthX；上下 = 它站着的那条上沿（脚踩着哪、低下头就咬到哪）。夹在元素里 */
+    function mouthAt(shift = 0) {
+        const r = eaten.box.getBoundingClientRect(), { W, H } = eaten.plan;
+        return { x: Math.min(Math.max(xy.left + shift + mouthX() - r.left, 0), W), y: Math.min(Math.max(footY() - r.top, 0), H) };
+    }
+    /** 一格的中心离 m 多远（像素）。behind = 在嘴后面（身子底下那一侧）的左右距离乘几倍 */
+    const cellDist = (plan, q, m, behind = 1) => {
+        const dx = (q.x + 0.5) * plan.cs - m.x;
+        return Math.hypot(dx * ((facing === 'left') === (dx > 0) ? behind : 1), (q.y + 0.5) * plan.cs - m.y);
+    };
+    /**
+     * 切掉离嘴最近的 count 格；返回这一批的中心（探头朝那边探），一格都没切 = null。
+     * 身子底下那一侧的算远一点（gnawBehind）：缺口先往身前和下面长，脚下的上边留到后面，它一边啃一边往后退（gnawShift），不会早早就悬空站着
+     */
+    function gnawCut(count, m) {
+        const { plan } = eaten;
+        const rest = plan.cells.splice(plan.gone);
+        const far = q => cellDist(plan, q, m, PET_MS.gnawBehind) / plan.cs + q.jit;
+        rest.sort((a, b) => far(a) - far(b));
+        plan.cells.push(...rest);
+        const cut = rest.slice(0, count);
+        plan.gone += cut.length;
+        if (!cut.length) return null;
+        const mean = k => (cut.reduce((s, q) => s + q[k], 0) / cut.length + 0.5) * plan.cs;
+        return { x: mean('x'), y: mean('y') };
+    }
+    /**
+     * 下一口之前要不要挪一小步（返回挪多少像素，0 = 不挪）：嘴边（一格半以内）还有没啃的就不挪；啃空了就在 ±gnawStep 里挑
+     * "离没啃的最近"的位置，一样近挑挪得少的。挪过去之后身子底下得还有没被啃掉的上沿、中心不出这条沿——不能悬空，找不到这样的位置就不挪。
+     * 眼下身子底下已经全空了（长气泡：一口有好几十像素宽），就放宽到 ±gnawStepFar，先挪到有东西垫着的地方。
+     */
+    function gnawShift() {
+        const { plan, box } = eaten, rest = plan.cells.slice(plan.gone);
+        const l = ledgeNow(stand, ledgeCtx());
+        if (!rest.length || !l) return 0;
+        const near = s => { const m = mouthAt(s); return Math.min(...rest.map(q => cellDist(plan, q, m))); };
+        let best = 0, bestD = near(0);
+        if (bestD <= plan.cs * 1.5) return 0;
+        const left0 = xy.left - box.getBoundingClientRect().left;
+        const b = lowerBody(FR.seq('gnaw').at(-1) ?? 'idle'), kx = size.w / FR.w;
+        const [bl, br] = el.classList.contains('pet-flip') ? [size.w - b.r * kx, size.w - b.l * kx] : [b.l * kx, b.r * kx];
+        const row = Math.min(Math.floor(mouthAt().y / plan.cs), Math.max(...plan.cells.map(q => q.y)));   // 脚踩着的那一行格子
+        const top = rest.filter(q => q.y === row);
+        const held = s => top.some(q => q.x * plan.cs >= left0 + s + bl - 1 && (q.x + 1) * plan.cs <= left0 + s + br + 1);   // 至少整整一格垫在身子底下
+        const hanging = !held(0);
+        if (hanging) bestD = Infinity;
+        const lim = walkRange(l), max = Math.round(px(hanging ? PET_MS.gnawStepFar : PET_MS.gnawStep));
+        for (let a = 1; a <= max; a++) {
+            for (const s of [-a, a]) {
+                if (xy.left + s < lim.min || xy.left + s > lim.max || !held(s)) continue;
+                const d = near(s) + (hanging ? a * 0.3 : 0);
+                if (d < bestD - 0.5) { best = s; bestD = d; }
+            }
+        }
+        return best;
+    }
+    /** 开始啃之前把嘴对到东西上：嘴（连牙印）伸在它外面就先试试转过身，还不行就往里挪；返回要挪的像素 */
+    function gnawAim() {
+        const r = eaten.box.getBoundingClientRect(), l = ledgeNow(stand, ledgeCtx());
+        // 圆角也让开大半：牙印落在圆角外面的那半截本来就是空的，看着就不像牙印了
+        const round = parseFloat(getComputedStyle(eaten.box).borderTopLeftRadius) || 0;
+        const half = Math.min(markW() / 2 + round * 0.6, r.width / 2);
+        const off = flip => { const x = xy.left + mouthX(flip); return x < r.left + half ? r.left + half - x : x > r.right - half ? r.right - half - x : 0; };
+        const flip = el.classList.contains('pet-flip');
+        if (Math.abs(off(!flip)) < Math.abs(off(flip))) setFacing(facing === 'left' ? 'right' : 'left');
+        const want = off(el.classList.contains('pet-flip'));
+        if (!want || !l) return 0;
+        const lim = walkRange(l);
+        return Math.min(Math.max(xy.left + want, lim.min), lim.max) - xy.left;
+    }
+    /** 啃着的时候沿着上边挪一小步（借走路那条 left 过渡，时长 ms；下一拍摘掉，见 gnaw）。stand.offX 跟着改，不然跟随沿的重量会把它拉回去 */
+    function gnawMove(s, ms) {
+        if (!s) return;
+        el.style.setProperty('--pet-step-ms', ms + 'ms');
+        el.classList.add('pet-walk');
+        actCls = 'pet-walk';
+        setXY(xy.left + s, xy.top);
+        const l = ledgeNow(stand, ledgeCtx());
+        if (l) stand.offX = xy.left - l.left;
+        noteRatio(xy.left, xy.top); savePos();
+    }
+    /** 探头：嘴在 m，身子朝 to（都是元素里的点）探 gnawNod 像素；不给 to = 收回来。写在画布的 translate 上（翻转用的是 scale，互不相干） */
+    function gnawNod(m, to) {
+        if (!to) { canvas.style.translate = ''; if (!canvas.getAttribute('style')) canvas.removeAttribute('style'); return; }
+        const dx = to.x - m.x, dy = Math.max(to.y - m.y, 1), k = px(PET_MS.gnawNod) / Math.hypot(dx, dy);   // 总是往下探：东西在脚下
+        canvas.style.translate = `${(dx * k).toFixed(1)}px ${(dy * k).toFixed(1)}px`;
+    }
+    /** 按 plan 现在的样子（切掉了哪些格、牙印在哪）画一张 mask 挂上去；上一张的动画撤掉 */
+    function setMask() {
+        if (!eaten) return;
+        const { plan, box } = eaten;
         const c = document.createElement('canvas');
         c.width = plan.W; c.height = plan.H;
         const g = c.getContext('2d');
         g.fillStyle = '#000';
-        for (let i = gone; i < plan.cells.length; i++) { const q = plan.cells[i]; g.fillRect(q.x * plan.cs, q.y * plan.cs, plan.cs, plan.cs); }
-        return c.toDataURL('image/png');
-    }
-    /** 给元素挂一张 mask（换上新的一张；上一张的动画撤掉） */
-    function setMask(url) {
-        if (!eaten) return;
+        for (let i = plan.gone; i < plan.cells.length; i++) { const q = plan.cells[i]; g.fillRect(q.x * plan.cs, q.y * plan.cs, plan.cs, plan.cs); }
+        const u = PET_MS.gnawTooth;
+        if (plan.mark) PET_GNAW_MARK.forEach((line, y) => [...line].forEach((ch, x) => { if (ch === '#') g.clearRect(plan.mark.x + x * u, plan.mark.y + y * u, u, u); }));
         try { eaten.anim?.cancel(); } catch { /* 元素已经没了 */ }
-        const m = `url("${url}")`;
-        eaten.anim = eaten.box.animate([{ maskImage: m, webkitMaskImage: m, maskSize: '100% 100%', webkitMaskSize: '100% 100%', maskRepeat: 'no-repeat', webkitMaskRepeat: 'no-repeat' }],
-            { duration: 1, fill: 'forwards' });
+        const m = `url("${c.toDataURL('image/png')}")`;
+        // 首尾两个关键帧写成一样的：只写一个时起点是"没有 mask"，每换一张都会闪一帧完好的样子
+        const k = { maskImage: m, webkitMaskImage: m, maskSize: '100% 100%', webkitMaskSize: '100% 100%', maskRepeat: 'no-repeat', webkitMaskRepeat: 'no-repeat' };
+        eaten.anim = box.animate([k, k], { duration: 1, fill: 'forwards' });
+        box.setAttribute('data-pet-bitten', `${plan.gone}/${plan.cells.length}`);   // 只给测试看：切掉几格 / 总几格（只有牙印 = 0/总数）
     }
     function gnaw() {
         const box = ledgeBox(stand);
@@ -1412,15 +1605,35 @@ function createPet(pack, FR, petId) {
         startEaten(box, id);
         speak('eat', PET_MS.eatTalkChance);
         const seq = FR.seq('gnaw');
-        const n = reduced() ? 1 : PET_MS.gnawBites;
+        const still = reduced();
+        const n = still ? 1 : PET_MS.gnawBites;
         const half = Math.round(PET_MS.eatBite / 2);
-        const per = Math.ceil(eaten.plan.cells.length / n);
+        const total = eaten.plan.cells.length;
+        const per = Math.ceil(total / Math.max(1, n - 1));   // 第一口是牙印，格子由后面几口分
         let i = 0;
+        // 一口两拍：偶数拍 = 抬头张嘴（该挪的这时候挪），奇数拍 = 咬下去，同一拍少一块
         const step = () => {
             timer = 0;
             if (!eaten) { enterIdle(); return; }   // 中途被复原（元素重画掉、桌面拖动……）
             if (i >= n * 2) { flash('flower'); afterGnaw(); return; }   // 吃饱了开心（开心是花）；啃完掉下去、落稳后背过身
-            if (i % 2 === 0) { const k = i / 2 + 1; setMask(gnawMask(eaten.plan, k >= n ? eaten.plan.cells.length : k * per)); }   // 每口硬切掉一批，最后一口全没
+            if (i % 2 === 0) {
+                gnawNod();
+                if (!still) gnawMove(i ? gnawShift() : gnawAim(), half);
+            } else {
+                if (actCls === 'pet-walk') { el.classList.remove('pet-walk'); actCls = null; }
+                const k = (i + 1) / 2, { plan } = eaten, m = mouthAt();
+                let to = null;
+                if (k >= n) to = gnawCut(total, m);   // 最后一口：剩下的全没
+                else if (k === 1) {
+                    const w = markW(), x = Math.min(Math.max(m.x - w / 2, 0), Math.max(0, plan.W - w));
+                    plan.mark = { x: Math.round(x), y: Math.round(m.y) };
+                    to = { x: x + w / 2, y: m.y + PET_GNAW_MARK.length * PET_MS.gnawTooth };
+                } else to = gnawCut(per, m);
+                eaten.bitten = true;
+                eaten.cuts.push(plan.gone);
+                setMask();
+                if (!still) gnawNod(m, to);
+            }
             draw(seq[i % seq.length]);
             i++;
             timer = setTimeout(step, half);
@@ -1429,55 +1642,68 @@ function createPet(pack, FR, petId) {
     }
     /** 啃完：被啃的东西不再算沿（data-pet-gone），从它上面掉下去；落稳了再背过身（play 的落地动作播完时看 backAfterLand） */
     function afterGnaw() {
-        if (eaten) eaten.box.setAttribute('data-pet-gone', '1');
+        if (eaten) { eaten.box.setAttribute('data-pet-gone', '1'); restEaten(); }
         backAfterLand = true;
         fall();
         if (!falling && !flight && !timer) { backAfterLand = false; enterBack(); }   // 没真掉（正下方的沿就在脚下）：原地背过身
     }
+    /**
+     * 啃到一半不啃了（被拎走 / 点 / 蹭 / 开菜单 / 来消息……：setState 发现离开了 gnaw 就调）：已经切掉的留着、剩下的完好、不再继续碎；
+     * 没有 data-pet-gone，所以它仍是一条沿，能站回去。还一口都没咬下去 = 什么都没发生，直接收拾掉（也不算冷却）。啃完的（phase 已是 'rest'）不归这里管
+     */
+    function haltEaten() {
+        if (eaten?.phase !== 'bite') return;
+        if (!eaten.cuts.length) restoreEaten(); else restEaten();
+    }
+    /** 从现在起过 eatRegrow 开始长回来 */
+    function restEaten() {
+        eaten.phase = 'rest';
+        clearTimeout(eaten.timer);
+        eaten.timer = setTimeout(regrowEaten, eatForTest() ? 3000 : PET_MS.eatRegrow);
+    }
     function startEaten(box, id) {
-        restoreEaten();
+        restoreEaten();   // 同一时间只有一个残缺的：上一个还没长回来就当场复原
         box.classList.add('pet-eaten');
         // 盯着它所在的桌面格子 / 聊天滚动框：桌面进入拖动、元素被重画掉 → 立刻复原
         const root = box.closest('.ph-grid') || box.closest('.ph-chat-msgs') || box.parentNode;
         const mo = new MutationObserver(checkEaten);
         if (root) mo.observe(root, { attributes: true, attributeFilter: ['class'], subtree: true, childList: true });
-        const total = PET_MS.eatBite * (reduced() ? 1 : PET_MS.gnawBites);
-        eaten = { box, id, anim: null, mo, plan: gnawPlan(box), timer: setTimeout(regrowEaten, total + (eatForTest() ? 3000 : PET_MS.eatRegrow)) };
+        eaten = { box, id, anim: null, mo, plan: gnawPlan(box), phase: 'bite', cuts: [], bitten: false, timer: 0 };
     }
     function checkEaten() {
         const b = eaten?.box;
         if (b && (!b.isConnected || b.closest('.ph-desk-dragging, .ph-desk-lifted'))) restoreEaten();
     }
-    /** 长回来：反过来，一批批方格从最后被啃的地方往起始角长回去（硬切），走完就彻底复原 */
+    /** 长回来：把每一口反着退回去（最后被啃的先长，往牙印收，最后牙印也没了），走完就彻底复原。碎到一半的从它碎到的那一步开始退 */
     function regrowEaten() {
         if (!eaten) return;
-        const { box, plan } = eaten;
+        const { box, plan, cuts } = eaten;
         box.classList.remove('pet-eaten');
         box.classList.add('pet-regrow');
-        const n = reduced() ? 1 : PET_MS.gnawBites;
-        const per = Math.ceil(plan.cells.length / n);
-        let k = n;
+        const gap = PET_MS.regrow / (reduced() ? 1 : PET_MS.gnawBites);
         const step = () => {
             if (!eaten) return;
-            k--;
-            if (k <= 0) { restoreEaten(); return; }
-            setMask(gnawMask(plan, k * per));
-            eaten.timer = setTimeout(step, PET_MS.regrow / n);
+            cuts.pop();
+            if (!cuts.length) { restoreEaten(); return; }
+            plan.gone = cuts.at(-1);
+            setMask();
+            eaten.timer = setTimeout(step, gap);
         };
         step();
     }
-    /** 立刻复原（离开手机 / 锁屏 / 桌面拖动 / 收起或换掉桌宠 / 长回来走完）；之后这个东西冷却 gnawCooldown 毫秒不再被啃 */
+    /** 立刻复原（离开手机 / 锁屏 / 桌面拖动 / 脚下的沿没了 / 收起或换掉桌宠 / 要啃下一个 / 长回来走完）；之后这个东西冷却 gnawCooldown 毫秒不再被啃 */
     function restoreEaten() {
         if (!eaten) return;
-        const { box, anim, mo, timer: t, id } = eaten;
+        const { box, anim, mo, timer: t, id, bitten } = eaten;
         eaten = null;
         clearTimeout(t);
         mo.disconnect();
         try { anim?.cancel(); } catch { /* 元素已经没了 */ }
         box.classList.remove('pet-eaten', 'pet-regrow');
         box.removeAttribute('data-pet-gone');
+        box.removeAttribute('data-pet-bitten');
         if (!box.getAttribute('class')) box.removeAttribute('class');
-        if (id) cooldown.set(id, Date.now() + PET_MS.gnawCooldown);
+        if (id && bitten) cooldown.set(id, Date.now() + PET_MS.gnawCooldown);   // 真咬过才冷却
     }
 
     // ── 带字的气泡（第三步，规矩见文件顶上导出的 say）──
@@ -1910,9 +2136,9 @@ function createPet(pack, FR, petId) {
         // 鼠标不按键在它身上来回移动 = 摸
         if (e.pointerType !== 'mouse' || e.buttons) return;
         const now = Date.now();
-        // 只在它"闲着"时才算蹭（待着、走、睡；不在掉、不在落地弹、不在转骰子）；松手后 rubAfterDrop 之内也不算——
+        // 只在它"闲着"时才算蹭（待着、走、睡、啃——蹭一蹭它就停嘴；不在掉、不在落地弹、不在转骰子）；松手后 rubAfterDrop 之内也不算——
         //   以前只排除了 happy / held / angry：松手时鼠标正好在它身上还在动，下落途中就被蹭成开心，fall 帧变成 happy 帧（实测复现过）
-        if (falling || flight || actCls === 'pet-drop' || diceTimer || now < noRubUntil || !['idle', 'walk', 'sleep', 'sit', 'dangle', 'ceiling', 'back'].includes(state)) { rub.sum = 0; rub.last = now; rub.x = e.clientX; rub.y = e.clientY; return; }
+        if (falling || flight || actCls === 'pet-drop' || diceTimer || now < noRubUntil || !['idle', 'walk', 'sleep', 'sit', 'dangle', 'ceiling', 'back', 'gnaw'].includes(state)) { rub.sum = 0; rub.last = now; rub.x = e.clientX; rub.y = e.clientY; return; }
         if (now - rub.last > PET_MS.rubGap) rub.sum = 0;
         else rub.sum += Math.hypot(e.clientX - rub.x, e.clientY - rub.y);
         rub.last = now; rub.x = e.clientX; rub.y = e.clientY;
@@ -1990,7 +2216,7 @@ function createPet(pack, FR, petId) {
         stopFlight();   // 跳 / 被扔到一半：停在原地，回来时脚下没沿就掉（resume → scheduleSettle）
         // 掉到一半：直接算落到了（摆到目标那条沿上，不播落地）
         if (falling) { cancelAnimationFrame(fallRaf); fallRaf = 0; falling = false; el.classList.remove('pet-fall'); if (stand) standOn(); }
-        if (['held', 'fall', 'struggle', 'jump', 'thrown'].includes(state)) setState('idle');
+        if (['held', 'fall', 'struggle', 'jump', 'thrown', 'gnaw'].includes(state)) setState('idle');   // 啃着时到了后台：停在啃到一半（回来不接着啃）
     }
     /** 重新显示 / 回到前台：睡着的接着睡，别的回到自己待着 */
     function resume() {

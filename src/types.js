@@ -4723,3 +4723,99 @@ export {};
 //   ■ 改名：「编辑桌宠」最上面「名字」pet-name（导入的两种包都能改；自带狐狸是只读文字）。失焦 / 回车存（pet-pack-ui.js renamePet，一个事务只改 name，
 //     清洗同导入 pet-store-format.js cleanPetName；空的不存、恢复原名；只读页说原因）。名字算在"一模一样"的指纹里（petFingerprint 没改）：
 //     改名后再恢复改名前的备份，会当成另一只多一份。
+
+// ── 补记：桌宠爬行统一用 creep（2026-12-22，用户定的；和前面几节桌宠补记冲突的以这里为准）──
+//   墙上爬、地上匍匐、天花板上爬用同一套帧：creep（趴着往前爬的那两格）。引擎转着画，素材只要一份。
+//   ■ 帧的取法顺序（只在一处：pet-acts.js PET_CRAWL_ART，pet.js crawlArt 按它取"包里自己有的第一个"）：
+//       墙上 wall：creep → climb；顶边 ceiling：ceiling → creep → climb；都没有 = 没有这个行为（墙边松手照旧往下掉、碰顶不挂）。
+//       地上匍匐照旧只认 creep（没有就不匍匐）。所以"能扒墙"= 有 creep 或 climb，"能挂顶"= 有 ceiling、creep 或 climb。
+//       climb 现在只是老包的退路：没有 creep 的包画法和以前完全一样（墙上不转、按墙的哪边翻转；顶边转 90°，.pet-ceil-*）。climb 仍是认得的帧名，Shimeji 映射不变。
+//   ■ creep 的转法（pet.js crawlPose，phone.css .pet-crawl-*）。素材约定和别的帧一样：头朝 faces（默认左）、脚在画布底边。绕画布中心转，让脚贴住那个面：
+//       左手边的墙 .pet-crawl-left 顺时针 90°；右手边的墙 .pet-crawl-right 逆时针 90°；顶边 .pet-crawl-top 180°。
+//       头朝着爬的方向：转之前先按需要水平翻转（.pet-flip，scale 先于 rotate 生效）。往上爬头朝上、往下爬头朝下、沿顶爬头朝移动方向；停下保持上一次的朝向，刚扒上去头朝上。
+//   ■ 贴的位置：转过之后脚那一边贴着墙 / 顶（pet.js crawlGap：creep 几帧合起来最底下的不透明行到贴着的那个面的距离），换帧时元素不跳。
+//       转过来的身体比元素高时（宽画布的包），爬到顶按身体量，头不出活动范围上边（climbTops 的 over）。
+//   ■ 扒着时临时换成别的帧（被摸 → happy 之类）：那些帧是站着画的，先摘掉旋转、按那一帧的身体侧边重新贴墙，播完再转回来。被拎起 / 掉下来 / 落地都摘掉。
+//   ■ 对外标记不变：state climb / ceiling、data-pet-ledge、data-pet-wall；data-pet-facing 扒墙时 = 墙在哪边（头朝上朝下不写在这里），挂顶时 = 头朝哪边。
+//   ■ 标准格子图：move「移动」= walk、walk、walk、creep、creep、jump；extra「进阶」= sit、back、dangle、dangle，改成 2×2（一张 4 格）；其余三张不变，标准图里不再有 climb。
+
+// ── 补记：桌宠啃的三个阶段（2026-12-22 夜，用户定的；和前面几节桌宠补记里"啃 / 吃"的效果冲突的以这里为准，啃的时机、冷却不变）──
+//   仍是纯假象（Web Animations 的 mask + 标记，不删节点、不改存储、不发请求、照样能点）。顺序：先有牙印 → 一点点碎 → 最后消失。
+//   ■ 一口 = PET_MS.eatBite，两拍：抬头张嘴（gnaw 第一帧，要挪步就这时候挪）→ 咬下去（第二帧），同一拍少一块、身子朝缺口探 gnawNod 像素。共 gnawBites（6）口：
+//       第 1 口  只留牙印：嘴咬住的地方缺 pet-acts.js PET_GNAW_MARK 那几个小凹口（gnawTooth 像素一格），一格方块都不碎；
+//       第 2–5 口 每口切掉离嘴最近的一批方格（gnawCell 一格；身子底下那一侧的左右距离按 gnawBehind 倍算 = 先啃身前的），缺口从牙印往外长，边缘参差；
+//       第 6 口  剩下的全没 → data-pet-gone（不算沿 / 墙）→ 桌宠掉下去、落稳背身 → eatRegrow 后一批批长回来 → 冷却。
+//   ■ 嘴在哪（pet.js mouthX / mouthAt，不让用户标）：gnaw 咬合那一帧（没有就按退路借来的那帧）身体下半截、朝向那一侧的边，再往里 gnawMouthIn 个身宽；高度 = 脚踩着的上边。
+//       朝左朝右镜像；量不出来 = 朝向那侧的下角附近。开啃前嘴（连牙印、让开圆角）伸在东西外面：先试转身，不行就往里挪。
+//   ■ 挪步（gnawShift）：嘴边一格半以内啃空了，下一口前沿着上边挪 ≤ gnawStep；身子底下已经全空了放宽到 gnawStepFar。目标位置身子底下必须还有没啃掉的上边，找不到就不挪。
+//   ■ 被打断（离开 state gnaw 就算：被按下 / 点 / 蹭 / 菜单 / 拎走，来消息、页面到后台也一样；touch() 当场停嘴，不等松手）：切掉的留着、剩下的完好、不继续碎；
+//       没有 data-pet-gone，仍是沿 / 墙，能站回去；eatRegrow 后从它碎到的那一步往牙印收、长回来，再冷却 gnawCooldown。残缺期间和冷却期内都不啃它。一口没咬下去就被打断 = 什么都没发生。
+//   ■ 同一时间只有一个残缺的：去啃另一个 → 上一个当场复原。立刻复原的情形不变（离开手机 / 锁屏 / 桌面拖动 / 收起或换掉桌宠 / 聊天室重画 / 脚下的沿没了）。
+//   ■ 减少动态：没有牙印、不探头、不挪步，一口就没 / 一次回来。
+//   ■ 测试用标记：被啃的元素上 data-pet-bitten="切掉几格/总几格"（只有牙印 = 0/总数），复原时摘掉。
+//   ■ 提示词：互动图第 3 / 4 格写明"嘴凑到身前（画面左侧）的脚边、张大嘴正要咬下去"和"嘴合上、用力咬住"（src/pet-prompts.js 和 docs/pet-vinegar.md 逐字一致），格子数和顺序没变。
+
+// ──────────────── 补记：桌宠上传的大图自动缩小（2026-12-22）────────────────
+//   用户定的：AI 出的格子图很大，缩小了用，不要拒收。和前面"原图 ≤ 4096×4096、单张文件 ≤ 8 MB"冲突的以这里为准。
+//   ■ 超过 PET_IMG_LIMITS.srcSide（8192）/ srcPixels（4096²）：解码时用 createImageBitmap 的 resize 选项整张等比缩到以内（像素风用 pixelated），
+//     格子图按行列等分切，不受影响。安静地缩：不弹框、没有开关、没有界面文字。JPEG 的 EXIF 旋转 90° 时按转过来的宽高算。浏览器不认 resize 时退回画布缩。
+//   ■ 拒收只剩：宽或高超过 hardSide（20000）、或超过 hardPixels（2 亿像素）（按文件头判，不解码），提示里写尺寸；
+//     直接选的图片文件超过 uploadBytes（30 MB）。zip 里单张仍是 fileBytes（8 MB）、解开总共仍是 totalBytes（32 MB）。
+//   ■ 解码只有一处：pet-images-ui.js decodeBytes（zip / Shimeji / 直接选的文件都走它；直接选的文件经 decodeImageFile，表单行的缩略图也用它）。
+//   ■ 不超限的小图和以前一样（zip 里本来就存得下的 png / webp 仍原样收）。
+
+// ──────────────── 补记：桌宠按动作名核对 / 更换（2026-12-22，用户定的；和前面几节桌宠补记冲突的以这里为准）────────────────
+//   不让人自己数第几行第几列：每一帧直接写动作名。存储形状没变。
+//   ■ 名字：pet-images.js PET_FRAME_LABELS（只此一处；叫法和 docs/pet-vinegar.md「格子对应」一致，这次把 吃东西 / 戴耳机听歌 / 坐在边缘晃腿 改成 吃 / 听歌 / 晃腿）。
+//     petFrameTitle(label, idx, total)：多帧带序号「走路 2」、单帧不带、表里没有的显示帧名本身。
+//   ■ 一格 = pet-images-ui.js frameCell：div[data-fk="pet-frame-cell"][data-frame][data-idx]（空位多 data-empty），缩略图 + 名字 + 按钮；三处共用。
+//     选单张图的文件框 pet-frame-file 全框一个（「更换」「添加」点了记住是哪一格）。
+//   ■ 「新增桌宠」：「生成」pet-new-go → cutPresetSheets(slots) 切好、不存 → 核对页 pet-review（reviewFrames）：按待机 / 移动 / 反应 / 互动 / 进阶分组，
+//     只列上传了的那几张；每格「更换」pet-frame-replace；底部「返回」pet-review-back、「保存」pet-review-save（这时才 importPresetPet(name, cells) 写存储、问选卡）。
+//     返回 / 后退键 / Esc / 点外面 = 回表单，图都在；图没动过再点生成，换好的那几格也还在。「导入文件」左边小字 pet-import-hint。
+//   ■ 「添加图片」pet-frames-add → 弹框 pet-add-dialog（openFramesDialog）：petFrameSlots(frames) 列出现有的每一帧（更换 / 删除 pet-frame-del）和还缺的标准动作（空位，添加 pet-frame-add），
+//     标准以外的动作在最后「其它」。每一步当场落盘（editFrames，写之前核对那一帧还是界面上看到的那张）。底部「完成」pet-add-done。
+//     「添加整张格子图」pet-add-sheet（文件框 pet-add-sheet-file）→ 选是标准五张里的哪一张（pet-add-which，下拉 pet-add-preset，默认这只还缺的第一张）→ 自动切 → 核对页（多一个「不要」pet-frame-skip）→ 保存。
+//     没了：行列输入、每格选动作、「替换这些动作原有的帧」勾选、一次选几张、往已有桌宠里加 zip（appendFramesFromFiles 整个删了；新导入的「导入文件」那条路不变）。
+//   ■ 写入：mergeImageFrames(rec, adds)，adds 每项可带 at = 顶掉第几帧（那个位置没有就接在后面）；原来的 {replace} 选项没了。
+//   ■ 能不能删只有 frameDropProblem(rec, name, idx?) 说了算（null = 能；界面给不给按钮、dropFrameName 真删都问它）：
+//     删完这个动作还有别的帧 = 能；删完这个动作就没了时，idle 不行、只剩这一个动作也不行。
+//   ■ 单独一张图的处理 singleFrame：大图缩小、四角同色就抠背景、裁边、居中、按身体对齐都和切格子图一样，另外缩放到和参照帧一样高、踩同一条脚底线、
+//     画布用待着那帧的大小（参照帧 = 同一动作的另一帧 → 被顶掉的这一帧 → 待着）。像素风照这只原来的（新增时没有像素风）。
+//   ■ 桌宠这几层弹框用 openLayer 开：叠着时 Esc 只关最上面那层（dialog.js 默认会一起关，表单里传好的图就没了）。
+//   ■ 2026-12-22 夜（靠后为准）：编辑弹框里「动作 ×N + 删除」那串列表删了（pet-frames-chip / pet-frames-del 不再有，前面写到它们的地方作废）——
+//     「素材朝向」下只留一张「待着」第一帧看朝向（.pet-faces-preview，不随朝左 / 朝右镜像：它是拿来判断素材本身画的朝哪边的）；
+//     打开格子界面的按钮改叫「查看动作」、格子界面标题是「「xxx」的动作」（前面叫「添加图片」的都是它，data-fk 没改）；删动作 = 在格子界面里一帧帧删。
+
+// ── 补记：扒墙取帧 climb 优先（2026-12-22，用户定的）──
+//   墙上 wall：climb → creep；顶边 ceiling：ceiling → climb → creep（仍只写在 pet-acts.js PET_CRAWL_ART）。
+//   前面「补记：桌宠爬行统一用 creep」里的取帧顺序（和"climb 只是老包的退路"）作废，其余不变：画法不变（climb 墙上原样画、顶边转 90°；
+//   creep 转着画），地上匍匐照旧只认 creep，"能扒墙 / 能挂顶"的条件也没变。
+//   climb 是给 Shimeji-ee 这类老素材包兼容用的（它们有专门画的扒墙图）；我们的标准格子图和自带狐狸没有 climb，不受影响。
+
+// ── 补记：进阶格子图加回 climb（2026-12-22，用户定的；和前面几节桌宠补记冲突的以这里为准）──
+//   「进阶」加回两格扒墙，五张又都是 3 列 2 行、六格；前面写"进阶 = 四格 / 2×2"和"标准图里没有 climb"的作废。现在的五张（pet-images.js PET_SHEET_PRESETS）：
+//       base「待机」：idle、blink、fidget、fidget、sleep、sleep（必选，其余可选）
+//       move「移动」：walk、walk、walk、creep、creep、jump
+//       react「反应」：happy、held、fall、startled、angry、wake
+//       play「互动」：eat、eat、gnaw、gnaw、music、news
+//       extra「进阶」：sit、back、dangle、dangle、climb、climb
+//   画了进阶：墙上用 climb、顶边把 climb 转 90°（取帧顺序见上一节，没变）；没画：照旧把 creep 转过来。
+//   climb 的素材约定不变：纯侧面，扒在画面左侧（自己左手边）的墙上。自带狐狸不加 climb（用户定的），走 creep。
+
+// ── 补记：手机聊天记忆满了合并（2026-12-22，用户定的；和「补记：手机聊天记忆」冲突的以这里为准；纯逻辑 src/phone-memory.js，请求 ui/phone/phone-memory-run.js mergeOldest）──
+//   PhoneRecord.memory? = {on?: true, every?, pick?, max?, merge?: false, since?}（默认值不写；全默认 = 不写字段；类别不变：当前选择，不进备份 / 镜像）
+//     默认值：every 60 → 100、pick 5 → 3、max 不限 → 100。以前没写 max 的人现在就是 100（用户要的）。
+//     max：0–1000；【0 = 不限】，必须明写（不写 = 默认 100）；memorySettings() 里不限给 null。界面上空着 / 填 0 都存成 0。
+//     merge：满了怎么办，默认开，只在关掉时写 false。Me →「聊天设置」→「聊天记忆」的 mem-merge。
+//       开 = 任何地方都不因为超过 max 删条目（整理并入、手写添加、改小上限；memoryTrimMax 给 null），只剩 MEM_ITEMS_HARD = 1000 兜底；
+//       关 = 原来的行为：写条目时、把 max 改成更小的数时，真删最旧的（手写的最后去）。单是把 merge 关掉不当场删。
+//   合并（花额度）的时机只有一个：一次整理请求成功、条目写完（tidyMemory 的 'done'）之后，条目总数（手写的也算）≥ max（不限 = 永不）→ 发【一次】合并请求。
+//     没整理 / 整理失败 / 回 [无] / 手写添加 / 打开记忆页 / 启动都不触发，没有定时器。整理本身先推 upto 落盘再发，所以合并次数 ≤ 成功整理的次数；中途刷新 = 这次不合并。
+//     整理占的手机先放开，再用 phoneAutoBlocked() 重新查、claimPhone 重新占（各有各的 3 分钟超时）：整理期间用户排着的消息先发，那次就不合并。
+//   合并哪些（memoryMergePlan）：按日期最早的 MEM_MERGE_TAKE = 30 条【模型记的】；by: 'me' 的不参与、原样留着；模型记的不足 MEM_MERGE_MIN = 10 条 = 不合并。
+//   请求（memoryMergeMessages）：system 说明 + user（谁和谁 + 那批条目，带日期，会话不跟随现实时间就不写日期）；不带固定规则 / 预设条目 / 角色卡正文；
+//     手机用的模型，max_tokens = memoryMaxTokens(10) = 4800，usageLog: false。要求最多 min(MEM_MERGE_INTO = 10, 那批条数 − 1) 条。
+//   成功条件（parseMergeReply）：解析出 1–10 条而且比那批少。写多了不截断、整个作废。空 / 不合格 / 报错 / 超时 = 什么都不改、不重试、界面不提示。
+//   写回（phone-store.js applyMemoryMerge → mergeMemoryItems）：现读核对——聊天记忆和 merge 还开着、那批每一条都还在且文字 / 日期没变 / 没变成手写的，有一条不对就整个作废。
+//     新条目替换那批：id 新的、at = 那批里最晚的一条、不带 by，放在原位置后整体按日期稳定排一次（比它们早的手写条目仍在前面）。upto / uptoAt 不动。

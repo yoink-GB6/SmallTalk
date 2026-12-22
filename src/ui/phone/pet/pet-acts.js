@@ -55,7 +55,7 @@ export const PET_MS = {
     fallFrame: 160,        // fall 有好几帧时，掉的途中每帧停多久（只有一帧就定住）
     fallSafetyMs: 20000,   // 保险：掉了这么久还没到就直接摆到目标上（正常远到不了）
     land: 420,             // 掉到底：吓一跳的那一帧 + 落地弹一下
-    // ── 扒墙（第六步；墙的种类表在 pet-ledges.js WALLS）：包里要有 climb（格子包 climb1 / climb2）才有这个行为 ──
+    // ── 扒墙（第六步；墙的种类表在 pet-ledges.js WALLS）：包里要有 creep 或 climb 才有这个行为（PET_CRAWL_ART） ──
     wallReach: 12,         // 松手时桌宠的左边 / 右边离一面墙不超过这么多像素（且脚下 snapReach 以内没有沿）= 扒上去（距离）。
                            //   第七步（原 24）：身体缩小后，正对着一个图标松手时身体两边离隔壁图标的侧面只有 15px 左右，再大就会误扒到隔壁上
     // 2026-12-22 晚（用户：扒上去之后看着像一直不动）：刚扒上墙 / 挂上顶 climbFirstMin–Max 毫秒内就爬第一段，之后每段之间停 climbMin–Max；
@@ -89,12 +89,19 @@ export const PET_MS = {
     selfBiteMin: 8000,
     selfBiteMax: 25000,
     gnawCooldown: 60000,
-    gnawBites: 6,          // 分几口啃完（每口硬切掉一批方格，最后一口全没）
+    gnawBites: 6,          // 分几口啃完：第一口只留牙印（PET_GNAW_MARK），之后每口硬切掉一批方格，最后一口全没
     gnawCell: 7,           // 啃掉的方格大约多大（像素，按元素大小取整）
-    gnawJitter: 1.5,       // 方格顺序的随机抖动（格数）：缺口边缘参差，不是整齐的斜线
-    eatBite: 520,          // 啃一口多久（两帧各占一半）；「吃」食物时换帧也按它的一半
+    gnawJitter: 1.5,       // 方格离嘴多远的随机抖动（格数）：缺口边缘参差，不是整齐的半圆
+    gnawBehind: 2.5,       // 算一格离嘴多远时，在嘴后面（身子底下那一侧）的左右距离乘几倍：先啃身前的，把自己脚下的留到后面
+    // 啃得"像真的在咬"（2026-12-22 夜，契约 types.js「补记：桌宠啃的三个阶段」）。下面几个是距离 / 比例，不是毫秒
+    gnawTooth: 2,          // 牙印的一个"像素"多大（牙印整个 = PET_GNAW_MARK 的列数 / 行数 × 它，约 22 × 12 像素）
+    gnawMouthIn: 0.25,     // 嘴在身体朝向那一侧往里多少（占身宽的比例）：出图提示词要的是"面朝左前方"，嘴不在最外缘、要往里一点
+    gnawNod: 4,            // 咬下去那半拍，身子朝缺口方向探多少像素（随桌宠大小放大），另半拍收回来
+    gnawStep: 12,          // 嘴边啃空了：下一口之前沿着上边最多挪多少像素（随桌宠大小放大）
+    gnawStepFar: 48,       // ……身子底下的上边也全啃空了（长气泡一口很宽）：最多挪这么多，挪到还有东西垫着的地方
+    eatBite: 520,          // 啃一口多久（两帧各占一半：先张嘴，再咬下去 = 少一块）；「吃」食物时换帧也按它的一半
     foodEat: 3000,         // 「吃什么」摇完后吃自己的食物（eat 帧）多久；没有 eat 帧就不播
-    eatRegrow: 15000,      // 啃完多久开始长回来（用户定的"十几秒"）
+    eatRegrow: 15000,      // 啃完 / 啃到一半被打断后多久开始长回来（用户定的"十几秒"）
     // 2026-12-22：吃完背过身（state 'back'，帧 back → sit → 没有就直接回 idle）保持 6–12 秒再回 idle；期间能摸（只冒花不换姿势）、出菜单、拎走、说话，不走不吃，该睡了直接睡
     backMin: 6000,
     backMax: 12000,
@@ -186,7 +193,7 @@ export const PET_IMG_SIZE = { narrow: 48, wide: 69, maxAspect: 1.6, pixelatedFro
  *   · 没有别名、也不退回的：walk（没有就不走，用户定的：不拿 idle 顶）——引擎先问 has 再做；sleep / held / music 没有就画 idle（music 只在有时才代替待机）。
  *   · eat ← happy ← idle（2026-12-22 改：原来没有 eat 就不吃，现在照样吃）。
  *   · fall ← struggle ← held（2026-12-22 改，原来只借 held），再没有就 idle。
- *   · climb（第六步，扒墙）：不配别名——包里没有 climb 就完全没有扒墙这个行为（照旧往下掉）。
+ *   · 扒墙 / 挂顶边画哪套帧不在这张表里，见下面 PET_CRAWL_ART（不同的帧要用不同的画法转过来，不是换个名字就行）。
  */
 export const PET_FRAME_ALIASES = Object.freeze({
     happy: ['joy', 'amusement', 'love'],
@@ -203,7 +210,7 @@ export const PET_FRAME_ALIASES = Object.freeze({
     wake: ['startled', 'surprise'],
     // 第八步新约定帧的退路（两种包都认；格子包写 run1 / run2…）。没写在这里的新帧没有退路，没有它就没有那个行为：
     //   creep（匍匐爬）、sit（坐下）——没有就不做；
-    //   ceiling（倒挂在顶边）——没有它时引擎把 climb 旋转 90° 来画（pet.js 顶边一节），climb 也没有就不挂；
+    //   ceiling（倒挂在顶边）——没有它时用什么顶见 PET_CRAWL_ART；
     //   trip（摔一跤）——没有就照旧落地（PET_ACTS.land：startled + 弹一下）。
     run: ['walk'],                       // 跑：没有就用走路的帧（换得更快）
     dangle: ['sit'],                     // 坐在边缘晃腿：没有就用坐下的帧（sit 也没有就不晃腿，见 pet.js）
@@ -215,6 +222,18 @@ export const PET_FRAME_ALIASES = Object.freeze({
     // 2026-12-22 晚：啃（gnaw，低头啃脚下的图标 / 气泡）没有图就借吃，再借开心，最后 idle。eat 只在「吃什么」摇完后播，没有 eat 图就不播（不借）
     gnaw: ['eat', 'happy', 'idle'],
 });
+
+/**
+ * 扒在墙上 / 挂在顶边时画哪套帧（2026-12-22，用户定的）：从左到右取包里自己有的第一个（pet.js crawlArt），
+ * 都没有 = 没有这个行为（墙边松手照旧往下掉、碰到顶边不挂）。取法只写在这里，画法各不相同（pet.js wallLook / hangLook）：
+ *   climb    扒墙帧（画的就是扒在墙上的样子）：墙上直接画，顶边转 90°
+ *   creep    趴着往前爬：头朝前、脚在画布底边。把它转过来，让脚贴着墙（±90°）/ 顶边（180°）
+ *   ceiling  专门画的倒挂：直接画
+ * climb 排在 creep 前面：有专门画的扒墙图就该用它（Shimeji-ee 素材包、标准格子图里可选的「进阶」那张）。没有的（自带狐狸、没画进阶的）
+ * 走 creep 一套（墙上、地上、天花板上爬同一套帧）
+ * 地上匍匐不查这张表：只认 creep，没有就不匍匐
+ */
+export const PET_CRAWL_ART = Object.freeze({ wall: Object.freeze(['climb', 'creep']), ceiling: Object.freeze(['ceiling', 'climb', 'creep']) });
 
 /**
  * 小气泡里画什么（只画符号，不写句子）。值是要显示的字；'anger' 用 💢（Unicode 6.0，老系统也有），别的都是普通字符。
@@ -269,6 +288,19 @@ export const PET_ACTS = {
 
 /** 哪几种沿上的东西能被"吃"（pet-ledges.js 的 kind）：用户定的只有桌面图标和聊天气泡 */
 export const PET_EDIBLE = ['tile', 'bubble'];
+
+/**
+ * 牙印（啃的第一口）长什么样：# = 缺掉的像素，一个字符放大成 PET_MS.gnawTooth 像素见方。最上面一行贴着被啃的东西的上边、左右中心对着嘴。
+ * 三颗牙并排咬进去的三个小凹口，中间留两道尖尖的没咬掉的——这两道尖就是"看得出是牙印、不是掉了一块方角"的关键，改的时候别填平
+ */
+export const PET_GNAW_MARK = Object.freeze([
+    '###########',
+    '###.###.###',
+    '###.###.###',
+    '###.###.###',
+    '##..###..##',
+    '....###....',
+]);
 
 /** 自己待着时的小动作（只是换几帧，状态仍是 idle）；need = 包里要有这些帧才做 */
 export const PET_FIDGETS = [

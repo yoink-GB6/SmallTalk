@@ -11,7 +11,8 @@
 //   · 认 png / webp / jpg（动态 webp 只取第一帧：浏览器 createImageBitmap 就是这么解的）；gif 不收（算"没要的文件"，见 IMG_EXT）。
 //   · 图片在顶层或同一个子文件夹里；__MACOSX/、点开头的文件不看。图分在好几个文件夹里又没有 pet.json → 拒收（说清楚）。
 //   · Juttu 自己导出的图片包多一个 pet.json（名字、头的位置、语录）；有它就认它（见 parsePetManifest）。
-// 上限（PET_IMG_LIMITS，超了整包拒收并说原因）：图的张数、单个文件字节、解开总字节、单张原图像素（先读文件头里的宽高再解码，防"小文件声称几万像素"）。
+// 上限（PET_IMG_LIMITS，超了整包拒收并说原因）：图的张数、单个文件字节、解开总字节、单张原图像素（先读文件头里的宽高：
+// 超过绝对上限的不解码，防"小文件声称几万像素"；只是偏大的解码时缩小再用，不拒收）。
 
 import { PET_FORMAT, PET_VERSION, PET_IMG_SIDE, cleanPetImage } from './pet-pack.js';
 
@@ -21,34 +22,44 @@ export const PET_IMAGE_FRAME_NAMES = Object.freeze(['idle', 'walk', 'sleep', 'ea
     'news', 'wake', 'fidget', 'run', 'creep', 'sit', 'dangle', 'ceiling', 'jump', 'thrown', 'struggle', 'trip',
     'back',     // 2026-12-22：吃完背过身
     'gnaw']);   // 2026-12-22 晚：啃脚下的图标 / 气泡（eat 只剩"吃自己的食物"）
-/** 格子图导入时下拉框里的说明（给人看）。climb（第六步）：扒在自己左手边的墙上（素材朝右的包反过来）。
+/** 帧名 → 界面上显示的动作名（只此一处：新增表单、切分弹框的下拉、核对页、「添加图片」都读它）。叫法和用户的说明 docs/pet-vinegar.md「格子对应」一致，
+ *  改一边要改另一边。climb（第六步）：扒在自己左手边的墙上（素材朝右的包反过来）；可选，有就优先用它，没有就把 creep 转过来画（pet-acts.js PET_CRAWL_ART）。
  *  news / wake / fidget（第七步）：来新消息、被弄醒、待着时偶尔的小动作（没有就照旧：startled / startled / 不做） */
-export const PET_FRAME_LABELS = Object.freeze({ idle: '待着', walk: '走路', sleep: '睡觉', eat: '吃东西', happy: '开心', held: '被拎起', fall: '下落',
-    startled: '吓一跳', angry: '生气', blink: '眨眼', breath: '呼吸', music: '戴耳机听歌', climb: '扒墙', news: '来消息', wake: '被弄醒', fidget: '小动作',
+export const PET_FRAME_LABELS = Object.freeze({ idle: '待着', walk: '走路', sleep: '睡觉', eat: '吃', happy: '开心', held: '被拎起', fall: '下落',
+    startled: '吓一跳', angry: '生气', blink: '眨眼', breath: '呼吸', music: '听歌', climb: '扒墙', news: '来消息', wake: '被弄醒', fidget: '小动作',
     // 第八步
-    run: '跑', creep: '匍匐爬', sit: '坐下', dangle: '坐在边缘晃腿', ceiling: '倒挂在顶边', jump: '跳', thrown: '被扔出去', struggle: '挣扎', trip: '摔一跤',
+    run: '跑', creep: '匍匐爬', sit: '坐下', dangle: '晃腿', ceiling: '倒挂在顶边', jump: '跳', thrown: '被扔出去', struggle: '挣扎', trip: '摔一跤',
     back: '背过身', gnaw: '啃' });
 /**
- * 标准格子图（2026-12-21，用户定的）：拿固定的提示词让 AI 出图，每张都是 3 列 2 行，每格画什么是定死的（从左到右、从上到下）。
- * 多图切分弹框里每张图选「这是哪一张」= 行列设成 2×3、六格的动作按这里自动填好（格子的下拉照旧能改）；「自己选」（id ''）= 行列、每格都自己来。
+ * 一帧的名字：「走路 2」；这个动作只有一帧就不带序号。表里没有的帧名（酒馆立绘包的 joy 之类）= 显示帧名本身。
+ * @param {string} label  @param {number} idx 从 0 数  @param {number} total 这个动作一共几帧（含还空着的位置）
+ */
+export function petFrameTitle(label, idx, total) {
+    const name = Object.hasOwn(PET_FRAME_LABELS, label) ? PET_FRAME_LABELS[label] : label;
+    return total > 1 ? `${name} ${idx + 1}` : name;
+}
+/**
+ * 标准格子图（2026-12-21，用户定的）：拿固定的提示词让 AI 出图，每张几列几行、每格画什么是定死的（从左到右、从上到下）。
+ * 多图切分弹框里每张图选「这是哪一张」= 行列和每格的动作按这里自动填好（格子的下拉照旧能改）；「自己选」（id ''）= 行列、每格都自己来。
  * 契约 types.js「补记：标准格子图和 Shimeji 素材」照抄这张表。
  */
 // 2026-12-22 最终安排（用户确认，取代之前各版）：原则是"会连着播的几格必须在同一张图里"（跨图出的帧容易对不上）——
-//   待机那张里有 眨眼、两格小动作（抬 / 放）、两格睡觉（呼吸）；移动那张三格走路 + 两格扒墙 + 跳；匍匐爬两格同在进阶。
+//   待机那张里有 眨眼、两格小动作（抬 / 放）、两格睡觉（呼吸）；移动那张三格走路 + 两格匍匐爬 + 跳；进阶那张有两格晃腿、两格扒墙。
+//   扒墙 climb 放在可选的进阶里：有就优先用；没画进阶，墙上、天花板上就把移动那张的匍匐爬转过来画（types.js「补记：进阶格子图加回 climb」）。
 //   不再有 1×2 / 1×3 的「小动作」预设，也不再按宽高比自动认预设。
 export const PET_SHEET_PRESETS = Object.freeze([
     { id: 'base', label: '待机', rows: 2, cols: 3, cells: Object.freeze(['idle', 'blink', 'fidget', 'fidget', 'sleep', 'sleep']) },
-    { id: 'move', label: '移动', rows: 2, cols: 3, cells: Object.freeze(['walk', 'walk', 'walk', 'climb', 'climb', 'jump']) },
+    { id: 'move', label: '移动', rows: 2, cols: 3, cells: Object.freeze(['walk', 'walk', 'walk', 'creep', 'creep', 'jump']) },
     { id: 'react', label: '反应', rows: 2, cols: 3, cells: Object.freeze(['happy', 'held', 'fall', 'startled', 'angry', 'wake']) },
     // 2026-12-22 晚：吃（自己的食物，「吃什么」摇完后）和啃（脚下的图标 / 气泡）分成两个动作，各两格；trip、struggle、thrown 不在标准图里了（帧名和退路保留）
     { id: 'play', label: '互动', rows: 2, cols: 3, cells: Object.freeze(['eat', 'eat', 'gnaw', 'gnaw', 'music', 'news']) },
-    { id: 'extra', label: '进阶', rows: 2, cols: 3, cells: Object.freeze(['sit', 'back', 'dangle', 'dangle', 'creep', 'creep']) },
+    { id: 'extra', label: '进阶', rows: 2, cols: 3, cells: Object.freeze(['sit', 'back', 'dangle', 'dangle', 'climb', 'climb']) },
 ].map(p => Object.freeze(p)));
 
 /**
- * 弹框里每张图「这是哪一张」的默认值（预设 id，'' = 自己选）。
- *   新导入（have 不给）：依次 待机 / 移动 / 反应 / 互动 / 进阶，第 6 张起自己选；
- *   给已有的桌宠添加图片（have = 它已有的动作名）：第 1 张 = 表里第一个"这只还没有它的首个动作"的预设，后面的图顺着表往下排；都有了 = 自己选。
+ * 每张图「这是哪一张」的默认值（预设 id，'' = 自己选）。
+ *   切分弹框（have 不给）：依次 待机 / 移动 / 反应 / 互动 / 进阶，第 6 张起自己选；
+ *   给已有的桌宠「添加整张格子图」（have = 它已有的动作名）：第 1 张 = 表里第一个"这只还没有它的首个动作"的预设，后面的图顺着表往下排；都有了 = ''。
  * @param {number} n  几张图
  * @param {string[]|null} [have]
  * @returns {string[]}
@@ -101,10 +112,13 @@ export const PET_MANIFEST_NAME = 'pet.json';
 export const PET_IMG_LIMITS = Object.freeze({
     images: 64,                        // 一包最多几张图（身体帧 + 配件）
     zipEntries: 300,                   // zip 里最多几个条目（含不是图的）
-    fileBytes: 8 * 1024 * 1024,        // 单张图的文件
+    fileBytes: 8 * 1024 * 1024,        // zip 里单张图解开后（Shimeji 散图也用它）
+    uploadBytes: 30 * 1024 * 1024,     // 直接选的图片文件（表单上传 / 导入文件 / 添加图片）：AI 出的格子图常有十几 MB，超过才拒收
     totalBytes: 32 * 1024 * 1024,      // 所有图解开后加起来
-    srcPixels: 4096 * 4096,            // 单张原图的像素数（解码前按文件头判）
-    srcSide: 8192,                     // 单张原图的宽或高
+    srcPixels: 4096 * 4096,            // 单张原图解码出来最多多少像素：超了不拒收，解码时按比例缩到这以内（shrinkTarget）
+    srcSide: 8192,                     // 同上，宽或高
+    hardPixels: 200_000_000,           // 绝对上限：超过直接拒收、不解码（解码时缩小也要先把原图读进内存，再大会卡死页面）
+    hardSide: 20000,                   // 同上，宽或高
     side: PET_IMG_SIDE,                // 存下来的长边（缩小到这么大）
     recordChars: 16_000_000,           // 一条记录里所有图的 data URL 加起来的字数
     manifestBytes: 256 * 1024,         // pet.json 的大小
@@ -238,11 +252,44 @@ export function imageSizeOf(b) {
     return null;
 }
 
-/** 原图的宽高能不能收：能 = null，否则是原因 */
+/**
+ * JPEG 的 EXIF 里写了"显示时转 90°"（orientation 5–8）吗。浏览器解码时会照着转，出来的宽高和文件头里的对调——
+ * 解码时缩小要先知道这件事，不然给定的宽会套到高上，反而解出一张比原图还大的。读不出 = false。
+ * @param {Uint8Array} b
+ */
+export function jpegSwapsSides(b) {
+    if (!(b instanceof Uint8Array) || b[0] !== 0xFF || b[1] !== 0xD8) return false;
+    for (let i = 2; i + 4 <= b.length && b[i] === 0xFF;) {
+        const m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+        if (m === 0xDA || len < 2) return false;   // 到图像数据了
+        // APP1 "Exif\0\0" + TIFF 头 + 第一个目录里找标签 0x0112
+        if (m === 0xE1 && String.fromCharCode(...b.subarray(i + 4, i + 8)) === 'Exif') {
+            const t = i + 10, le = b[t] === 0x49;
+            const u16 = p => (le ? b[p] | (b[p + 1] << 8) : (b[p] << 8) | b[p + 1]);
+            const u32 = p => (le ? u16(p) + u16(p + 2) * 65536 : u16(p) * 65536 + u16(p + 2));
+            const dir = t + u32(t + 4);
+            for (let k = 0, n = u16(dir); k < n && dir + 14 + k * 12 <= b.length; k++) {
+                const e = dir + 2 + k * 12;
+                if (u16(e) === 0x0112) { const o = u16(e + 8); return o >= 5 && o <= 8; }
+            }
+            return false;
+        }
+        i += 2 + len;
+    }
+    return false;
+}
+
+/** 原图的宽高能不能收：能 = null，否则是原因（只有超过绝对上限才不收；一般的大图解码时缩小，见 shrinkTarget） */
 export function srcSizeProblem(size) {
     if (!size) return '读不出图片的尺寸';
-    if (size.w > PET_IMG_LIMITS.srcSide || size.h > PET_IMG_LIMITS.srcSide || size.w * size.h > PET_IMG_LIMITS.srcPixels) return `图片太大了（${size.w}×${size.h}，单张最多 ${PET_IMG_LIMITS.srcPixels / 1024 / 1024 | 0} 百万像素）`;
+    if (size.w > PET_IMG_LIMITS.hardSide || size.h > PET_IMG_LIMITS.hardSide || size.w * size.h > PET_IMG_LIMITS.hardPixels) return `图片太大了（${size.w}×${size.h}，宽高最多 ${PET_IMG_LIMITS.hardSide}、一共最多 ${PET_IMG_LIMITS.hardPixels / 1e8} 亿像素）`;
     return null;
+}
+
+/** 超过 srcSide / srcPixels 的图要缩到多大（整张等比，格子图按行列等分切不受影响）；不用缩 = null。向下取整，保证落在上限内 */
+export function shrinkTarget({ w, h }) {
+    const k = Math.min(PET_IMG_LIMITS.srcSide / w, PET_IMG_LIMITS.srcSide / h, Math.sqrt(PET_IMG_LIMITS.srcPixels / (w * h)));
+    return k < 1 ? { w: Math.max(1, Math.floor(w * k)), h: Math.max(1, Math.floor(h * k)) } : null;
 }
 
 /** 缩小后的宽高：长边不超过 side，不放大，至少 1 */
@@ -654,24 +701,45 @@ export function sheetPicks(picks, { needIdle = true } = {}) {
 // ───────────────────────────── 给已有的图片桌宠追加 / 删帧（2026-12-21，用户定）─────────────────────────────
 
 /**
- * 把新的几张并进一只图片桌宠的帧：默认接在那个动作已有帧的后面；replace = 这次出现的动作先清掉原有的帧再放新的。
+ * 「添加图片」界面要列的格子（2026-12-22，用户定的：按名字、不按行列）：按标准五张的顺序，每个动作先列已有的每一帧，
+ * 不够标准图里那么多帧的，剩下的列成空位（img: null）；标准图以外的动作（Shimeji 的 trip、立绘包的 joy……）归在最后「其它」。
+ * @param {Object<string, Array<{src, w, h}>>} frames
+ * @returns {Array<{group: string, label: string, idx: number, name: string, img: Object|null}>}
+ */
+export function petFrameSlots(frames) {
+    const out = [], std = new Set();
+    const push = (group, label, want) => {
+        const have = Object.hasOwn(frames, label) ? frames[label] : [];
+        const n = Math.max(have.length, want);
+        for (let idx = 0; idx < n; idx++) out.push({ group, label, idx, name: petFrameTitle(label, idx, n), img: have[idx] ?? null });
+    };
+    for (const p of PET_SHEET_PRESETS) for (const label of new Set(p.cells)) {
+        std.add(label);
+        push(p.label, label, p.cells.filter(c => c === label).length);
+    }
+    for (const label of Object.keys(frames).sort(frameNameOrder)) if (!std.has(label)) push('其它', label, 0);
+    return out;
+}
+
+/**
+ * 把新的几张并进一只图片桌宠的帧：默认接在那个动作已有帧的后面；给了 at（从 0 数）且那个位置已经有一帧 = 顶掉那一帧（「走路 2」换「走路 2」，别的帧不动）。
  * 并完整包重新过一遍上限（cleanImagesRecord：张数、总字数、每张图），超了 = 不并、说原因。
  * @param {Object} rec   清洗过的图片包记录
- * @param {Array<{label: string, img: {src, w, h}}>} adds
- * @param {{replace?: boolean}} [o]
+ * @param {Array<{label: string, img: {src, w, h}, at?: number}>} adds
  * @returns {{ok: true, frames: Object, added: number} | {ok: false, error: string}}
  */
-export function mergeImageFrames(rec, adds, { replace = false } = {}) {
+export function mergeImageFrames(rec, adds) {
     if (!rec || rec.kind !== 'images') return { ok: false, error: '这只不是图片桌宠' };
     if (!Array.isArray(adds) || !adds.length) return { ok: false, error: '没有要加的图' };
     if (adds.length > PET_IMG_LIMITS.images) return { ok: false, error: `图太多了（一只桌宠最多 ${PET_IMG_LIMITS.images} 张）` };
     const frames = Object.fromEntries(Object.entries(rec.frames).map(([k, v]) => [k, [...v]]));
-    if (replace) for (const l of new Set(adds.map(a => a.label))) delete frames[l];
-    for (const { label, img } of adds) {
+    const before = Object.fromEntries(Object.entries(frames).map(([k, v]) => [k, v.length]));   // 只顶"原来就有的"，不会顶掉这一批里刚接上的
+    for (const { label, img, at } of adds) {
         if (!LABEL_RE.test(String(label))) return { ok: false, error: `帧名不对：${String(label).slice(0, 20)}` };
         const c = cleanPetImage(img);
         if (!c) return { ok: false, error: `「${label}」那张图处理后不合格` };
-        (frames[label] ??= []).push(c);
+        if (Number.isInteger(at) && at >= 0 && at < (before[label] ?? 0)) frames[label][at] = c;
+        else (frames[label] ??= []).push(c);
     }
     const count = Object.values(frames).reduce((s, l) => s + l.length, 0);
     if (count > PET_IMG_LIMITS.images) return { ok: false, error: `加上之后一共 ${count} 张，超过了上限 ${PET_IMG_LIMITS.images} 张，没有加` };
@@ -683,15 +751,28 @@ export function mergeImageFrames(rec, adds, { replace = false } = {}) {
 }
 
 /**
- * 删掉一只图片桌宠某个动作的全部帧。idle 不能删（引擎靠它）；只剩这一个动作也不能删。
+ * 这一帧（idx）/ 这个动作的全部帧（idx 不给）能不能删：能 = null，不能 = 原因。界面给不给「删除」按钮、真删之前的核对都只问它。
+ * 规则：删完这个动作就没了的时候——idle 不行（引擎靠它），只剩这一个动作也不行（空包不合法）。删完还剩别的帧的总能删。
+ */
+export function frameDropProblem(rec, name, idx = null) {
+    if (!rec || rec.kind !== 'images' || !Object.hasOwn(rec.frames ?? {}, name)) return '没有这个动作';
+    const list = rec.frames[name];
+    if (idx !== null && !list[idx]) return '没有这一帧';
+    if (idx !== null && list.length > 1) return null;
+    if (name === 'idle') return '「待着」（idle）不能删';
+    if (Object.keys(rec.frames).length === 1) return '只剩这一个动作了，不能删';
+    return null;
+}
+
+/**
+ * 删掉一只图片桌宠某个动作的一帧（idx）或全部帧（idx 不给）。能不能删见 frameDropProblem。
  * @returns {{ok: true, frames: Object} | {ok: false, error: string}}
  */
-export function dropFrameName(rec, name) {
-    if (!rec || rec.kind !== 'images' || !Object.hasOwn(rec.frames ?? {}, name)) return { ok: false, error: '没有这个动作' };
-    if (name === 'idle') return { ok: false, error: '「待着」（idle）不能删' };
-    const frames = Object.fromEntries(Object.entries(rec.frames).filter(([k]) => k !== name));
-    if (!Object.keys(frames).length) return { ok: false, error: '只剩这一个动作了，不能删' };
-    return { ok: true, frames };
+export function dropFrameName(rec, name, idx = null) {
+    const error = frameDropProblem(rec, name, idx);
+    if (error) return { ok: false, error };
+    const left = idx === null ? [] : rec.frames[name].filter((_, i) => i !== idx);
+    return { ok: true, frames: Object.fromEntries(Object.entries(rec.frames).map(([k, v]) => [k, k === name ? left : v]).filter(([, v]) => v.length)) };
 }
 
 /** 单张图的名字默认值：文件名去掉扩展名 */

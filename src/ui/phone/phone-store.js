@@ -53,7 +53,7 @@ import { normalizeBookCtx, normalizeBookCtxLen } from '../../phone-bookctx.js'; 
 import { stampAnon, anonRound, newAnonRound, anonStartMessage, anonEndMessage, anonRevealList, ANON_ME } from '../../phone-anon.js';   // 群聊匿名（2026-12-17）
 import { guessGate, guessOf, cleanGuessAnswer, guessStartMessage, guessEndMessage, planGuessMarks } from '../../phone-guess.js';   // 私聊猜猜看（2026-12-17）
 import { cleanStickerUrl } from '../../phone-data.js';
-import { normalizeMemorySettings, memorySettings, normalizeSessionMemory, withMemoryUpto, addMemoryItems, addMyMemoryItem, editMemoryItem, deleteMemoryItem, trimMemoryItems } from '../../phone-memory.js';   // 聊天记忆（2026-12-20）
+import { normalizeMemorySettings, memorySettings, normalizeSessionMemory, withMemoryUpto, addMemoryItems, addMyMemoryItem, editMemoryItem, deleteMemoryItem, trimMemoryItems, memoryTrimMax, mergeMemoryItems } from '../../phone-memory.js';   // 聊天记忆（2026-12-20）
 import { autoBaseAt, normalizeAutoSettings, bumpUsage, bumpSent } from '../../phone-auto.js';
 import { CAL_KEY, normalizeCalendar, addCharEvents, removeFriendEvents, normalizeHandledUntil } from '../../phone-calendar.js';
 import { adoptCalendar, reloadCalendarFromStore } from './calendar-store.js';   // 循环依赖（calendar-store 也 import 这里）：只在函数体里调用
@@ -1365,15 +1365,30 @@ export function setBookCtxLen(n) {
     });
 }
 
-/** 整理请求成功后加条目（重复的跳过，按现在的「每个会话最多保留」修剪）。at = 这批最后一条消息的时间 */
+/** 整理请求成功后加条目（重复的跳过；「满了合并」关着才按「每个会话最多保留」修剪，开着不删——memoryTrimMax）。at = 这批最后一条消息的时间 */
 export function addModelMemoryItems(id, texts, at) {
-    const max = memorySettings(phoneMem.record).max;
+    const max = memoryTrimMax(memorySettings(phoneMem.record));
     return updateMemory(id, cur => addMemoryItems(cur, texts, { at, newId: uid, max }));
+}
+
+/**
+ * 合并请求回来后写结果（2026-12-22）：现读的会话里再核对一遍——聊天记忆 / 「满了合并」还开着、被合并的那批一条没少没改（mergeMemoryItems）——对不上就不写。
+ * @returns {Promise<boolean>} 真的换上了
+ */
+export async function applyMemoryMerge(id, picked, texts) {
+    let done = false;
+    await updateMemory(id, cur => {
+        const st = memorySettings(phoneMem.record);
+        const next = st.on && st.merge ? mergeMemoryItems(cur, picked, texts, { newId: uid }) : cur;
+        done = next !== cur;
+        return next;
+    });
+    return done;
 }
 
 /** 记忆页「添加」：手写一条（by: 'me'）。at = 用户选的那天（毫秒；不给 = 现在） */
 export function addMyMemory(id, text, at = Date.now()) {
-    const max = memorySettings(phoneMem.record).max;
+    const max = memoryTrimMax(memorySettings(phoneMem.record));
     return updateMemory(id, cur => addMyMemoryItem(cur, text, { at, newId: uid, max }));
 }
 /** 记忆页「改」：换文字（at 给了就连日期一起换）、标 by: 'me' */
@@ -1382,10 +1397,11 @@ export const editMyMemory = (id, itemId, text, at) => updateMemory(id, cur => ed
 export const deleteMemory = (id, itemId) => updateMemory(id, cur => deleteMemoryItem(cur, itemId));
 
 /**
- * 改聊天记忆的设置（Me →「聊天设置」→「聊天记忆」）。patch：{on?, every?, pick?, max?: number|null}（null / '' = 不限）。默认值不写；没变 = 不写。
+ * 改聊天记忆的设置（Me →「聊天设置」→「聊天记忆」）。patch：{on?, every?, pick?, max?: number|null, merge?: boolean}（max：null / '' / 0 = 不限，存成 0）。默认值不写；没变 = 不写。
  * 打开（on 从关变开）时记 since = 现在——比它早的消息永远不算「还没整理」，
  * 所以刚打开不会把以前的聊天一口气补整理（不回填）；关掉时 since 一起去掉，下次打开重新从那一刻算。
- * max 改成一个数之后，已经超出的会话【当场】按它修剪（真删：先去最旧的模型记的，手写的最后去）。
+ * 「满了合并」关着时，max 改成一个数之后，已经超出的会话【当场】按它修剪（真删：先去最旧的模型记的，手写的最后去）；开着时改 max 不删任何东西，等下一次整理完再合并。
+ * 只是把「满了合并」关掉不当场删（万一是误点）：之后有条目写进来时才按上限修剪。
  */
 export async function setMemorySettings(patch) {
     let trimTo = null;
@@ -1410,11 +1426,13 @@ export async function setMemorySettings(patch) {
             else if (!patch.on) { delete want.on; delete want.since; }
         }
         for (const k of ['every', 'pick']) if (k in patch) want[k] = patch[k];
-        if ('max' in patch) { if (patch.max === null || patch.max === '' || !(Number(patch.max) >= 1)) delete want.max; else want.max = Number(patch.max); }
+        if ('max' in patch) want.max = Number(patch.max) >= 1 ? Number(patch.max) : 0;   // 空 / 0 / 坏值 = 不限（明写 0；不写 = 默认 100）
+        if ('merge' in patch) { if (patch.merge) delete want.merge; else want.merge = false; }
         const n = normalizeMemorySettings(want);
         const next = { ...r };
         if (n) next.memory = n; else delete next.memory;
-        if ('max' in patch && n?.max && n.max !== cur.max) trimTo = n.max;
+        const eff = memorySettings({ memory: n });
+        trimTo = 'max' in patch && eff.max !== memorySettings({ memory: cur }).max ? memoryTrimMax(eff) : null;
         return JSON.stringify(next) === JSON.stringify(r) ? null : { record: next };
     });
     if (trimTo) {

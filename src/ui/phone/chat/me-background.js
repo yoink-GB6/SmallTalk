@@ -7,7 +7,7 @@
 import { h, toast } from '../../dom.js';
 import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, setChatRule, setHandledUntil, phoneWriteBlocked, setPhoneProfile, setMemorySettings, setBookCtxLen } from '../phone-store.js';
 import { bookCtxLenOf, BOOK_CTX_MAX } from '../../../phone-bookctx.js';   // 分享划线带前文的字数（2026-12-20）
-import { memorySettings, MEM_EVERY_MIN, MEM_EVERY_MAX, MEM_PICK_MIN, MEM_PICK_MAX, MEM_MAX_MIN, MEM_MAX_MAX } from '../../../phone-memory.js';   // 聊天记忆（2026-12-20）
+import { memorySettings, MEM_EVERY_MIN, MEM_EVERY_MAX, MEM_PICK_MIN, MEM_PICK_MAX, MEM_MAX_MAX, MEM_MERGE_TAKE, MEM_MERGE_INTO } from '../../../phone-memory.js';   // 聊天记忆（2026-12-20）
 import { PAT_SUFFIX_MAX } from '../../../phone-pat.js';
 import { autoClock } from '../phone-auto.js';   // 循环依赖：只在函数体里用
 import { ruleOn, STICKER_HINT, PLAIN_RULE } from '../../../phone-data.js';
@@ -128,12 +128,14 @@ export function makeBackground() {
             h('span', { class: 'ph-me-hint' }, `超出的最老的帖子（连同它们的评论和配图）会被清掉。改小以后，下次有新动态时才会清掉更早的。（${MOMENTS_KEEP_MIN}–${MOMENTS_KEEP_MAX}）`)));
 
     // ── 聊天记忆（2026-12-20，types.js「补记：手机聊天记忆」；PhoneRecord.memory，读写走 phone-store.js setMemorySettings）──
-    // 一个开关 + 三个数字（控件和排版照上面「自动消息」那组现成的开关 / 数字行）。数字框清空 = 不改（退回原值）；「每个会话最多保留」清空 = 不限。
+    // 两个开关 + 三个数字（控件和排版照上面「自动消息」那组现成的开关 / 数字行）。数字框清空 = 不改（退回原值）；「每个会话最多保留」清空 / 0 = 不限（存成 max: 0）。
     // 关着时三个数字照样能改（值留着，打开后照用）。会花额度：小字说明里明说「会多发一次请求」
     const memOn = h('input', { type: 'checkbox', 'aria-label': '聊天记忆', 'data-w': '', 'data-fk': 'mem-toggle' });
     const memEvery = h('input', { type: 'number', class: 'ph-me-input', min: MEM_EVERY_MIN, max: MEM_EVERY_MAX, step: 1, 'aria-label': '每多少条消息整理一次', 'data-w': '', 'data-fk': 'mem-every' });
     const memPick = h('input', { type: 'number', class: 'ph-me-input', min: MEM_PICK_MIN, max: MEM_PICK_MAX, step: 1, 'aria-label': '每次最多记几条', 'data-w': '', 'data-fk': 'mem-pick' });
-    const memMax = h('input', { type: 'number', class: 'ph-me-input', min: MEM_MAX_MIN, max: MEM_MAX_MAX, step: 1, placeholder: '不限', 'aria-label': '每个会话最多保留', 'data-w': '', 'data-fk': 'mem-max' });
+    const memMax = h('input', { type: 'number', class: 'ph-me-input', min: 0, max: MEM_MAX_MAX, step: 1, placeholder: '不限', 'aria-label': '每个会话最多保留', 'data-w': '', 'data-fk': 'mem-max' });
+    const memMerge = h('input', { type: 'checkbox', 'aria-label': '满了合并最早的', 'data-w': '', 'data-fk': 'mem-merge' });   // 2026-12-22；默认开，存 memory.merge: false = 关
+    memMerge.addEventListener('change', async () => { await attempt(() => setMemorySettings({ merge: memMerge.checked })); syncMem(true); });
     memOn.addEventListener('change', async () => { await attempt(() => setMemorySettings({ on: memOn.checked })); syncMem(true); });
     const memNumber = (input, key, emptyMeans) => {
         input.addEventListener('change', async () => {
@@ -157,7 +159,9 @@ export function makeBackground() {
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每次最多记几条'), memPick,
             h('span', { class: 'ph-me-hint' }, `（${MEM_PICK_MIN}–${MEM_PICK_MAX}）`)),
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每个会话最多保留'), memMax,
-            h('span', { class: 'ph-me-hint' }, '超出时删掉最旧的（你自己写的最后删）。空着 = 不限。')));
+            h('span', { class: 'ph-me-hint' }, `空着或填 0 = 不限。（最多 ${MEM_MAX_MAX}）`)),
+        h('label', { class: 'ph-me-field check' }, memMerge, h('span', { class: 'ph-me-label' }, `满了合并最早的 ${MEM_MERGE_TAKE} 条（多发一次请求）`),
+            h('span', { class: 'ph-me-hint' }, `攒到上面那个数后，下次整理完会再发一次请求，把最早的 ${MEM_MERGE_TAKE} 条合并成最多 ${MEM_MERGE_INTO} 条（你自己写的不动）。关掉 = 超出时直接删掉最旧的（你自己写的最后删）。`)));
     // ── 分享划线时附带前文的字数（2026-12-20，PhoneRecord.bookCtxLen，phone-bookctx.js）：数字框，清空 = 不改；0 = 不带 ──
     const bookLen = h('input', { type: 'number', class: 'ph-me-input', min: 0, max: BOOK_CTX_MAX, step: 100, 'aria-label': '分享划线时附带前文的字数', 'data-w': '', 'data-fk': 'book-ctx-len' });
     bookLen.addEventListener('change', async () => {
@@ -174,6 +178,7 @@ export function makeBackground() {
         if (force || document.activeElement !== bookLen) bookLen.value = String(bookCtxLenOf(phoneMem.record));
         const m = memorySettings(phoneMem.record);
         memOn.checked = m.on;
+        memMerge.checked = m.merge;
         if (force || document.activeElement !== memEvery) memEvery.value = String(m.every);
         if (force || document.activeElement !== memPick) memPick.value = String(m.pick);
         if (force || document.activeElement !== memMax) memMax.value = m.max ? String(m.max) : '';

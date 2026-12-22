@@ -2,18 +2,18 @@
 // 纯规则（认文件名、读文件头宽高、上限、切格子、裁透明边后的对齐）在 src/pet-images.js；判重 / 起 id / 写存储走 pet-pack-ui.js storePet。
 // 两种来源最后都是同一条路：一串 {label, img:{src,w,h}} → pet-images.js buildImagesPet → storePet。
 //
-// 每张图：先读文件头里的宽高（imageSizeOf）判像素上限，过了才 createImageBitmap 解码（动态 webp 只取第一帧；gif 不收），解码后再按位图实际宽高判一次；
+// 每张图：先读文件头里的宽高（imageSizeOf）判绝对上限，过了才 createImageBitmap 解码（动态 webp 只取第一帧；gif 不收），偏大的图在解码这一步就缩小（decodeBytes）；
 // 长边缩到 PET_IMG_SIDE（不放大），编成 webp（浏览器编不了 webp 时退回 png），存 data URL。
 // 本模块只在函数体里用别的 ui 模块（循环依赖规矩）。
 
 import { store } from '../../../store.js';
 import { h, toast } from '../../dom.js';
 import { openDialog, askChoice, confirmBox } from '../../dialog.js';
-import { openZip, readEntry } from '../../../zip.js';
+import { readEntry } from '../../../zip.js';
 import { PET_IMG_SIDE } from '../../../pet-pack.js';
-import { PET_IMG_LIMITS, PET_IMAGE_FRAME_NAMES, PET_FRAME_LABELS, PET_SHEET_LIMITS, imageSizeOf, srcSizeProblem, fitSize, parsePetManifest, nameFromZip,
+import { PET_IMG_LIMITS, PET_IMAGE_FRAME_NAMES, PET_FRAME_LABELS, PET_SHEET_LIMITS, imageSizeOf, srcSizeProblem, shrinkTarget, jpegSwapsSides, fitSize, parsePetManifest, nameFromZip,
     buildImagesPet, guessSheetGrid, sheetGridProblem, sheetCells, sheetPicks, cornersTransparent, opaqueBox, alignBoxes, nameFromImageFile,
-    planImageZip, mergeImageFrames, dropFrameName, isSheetImageFile, PET_KEY_LIMITS, cornerKey, keyOutPixels,
+    mergeImageFrames, dropFrameName, frameDropProblem, petFrameTitle, petFrameSlots, isSheetImageFile, PET_KEY_LIMITS, cornerKey, keyOutPixels,
     PET_SHEET_PRESETS, defaultSheetPresets, planShimeji, shimejiNumber, PET_ALIGN, bestBodyShift, shiftedLayout,
     PET_ALIGN_DOWN, transposeMask, droppedLayout, PET_SAME_BODY, PET_SAME_BODY_TOL } from '../../../pet-images.js';
 import { makeImagesRecord, normalizePetRecord, petKey } from '../../../pet-store-format.js';
@@ -43,16 +43,49 @@ function bytesToDataUrl(bytes, type) {
     return `data:${type};base64,${btoa(s)}`;
 }
 
-/** 一张图的字节 → 解码好的位图。先按文件头判像素上限；不合格抛错（中文原因） */
-async function decodeBytes(bytes, type) {
-    const prob = srcSizeProblem(imageSizeOf(bytes));
+/**
+ * 一张图的字节 → 解码好的位图（所有上传入口和 zip 都走这里）。超过绝对上限 / 解不开抛错（中文原因）。
+ * 超过 srcSide / srcPixels 的安静地缩小：让浏览器在解码时缩（不先整张解出一大块位图再缩）。
+ * pixel = 像素风：用最近邻缩，不糊。返回的位图缩过的话带 petShrunk: true。
+ */
+async function decodeBytes(bytes, type, { pixel = false } = {}) {
+    const size = imageSizeOf(bytes);
+    const prob = srcSizeProblem(size);
     if (prob) throw new Error(prob);
+    const blob = new Blob([bytes], { type });
+    const quality = pixel ? 'pixelated' : 'high';
+    // 带旋转信息的照片：解出来的宽高和文件头对调，按对调后的算目标
+    const target = shrinkTarget(jpegSwapsSides(bytes) ? { w: size.h, h: size.w } : size);
     let bmp;
-    try { bmp = await createImageBitmap(new Blob([bytes], { type })); } catch { throw new Error('这张图解不开（文件坏了或格式不认）'); }
-    // 解码后再用位图的实际宽高判一次（文件头可能说小话）
-    const real = srcSizeProblem({ w: bmp.width, h: bmp.height });
-    if (real) { bmp.close?.(); throw new Error(real); }
+    // 只给宽、高让浏览器按比例算（万一上面判错了也只是尺寸不准，不会拉变形）
+    try { bmp = await createImageBitmap(blob, target ? { resizeWidth: target.w, resizeQuality: quality } : undefined); } catch { throw new Error('这张图解不开（文件坏了或格式不认）'); }
+    // 解码后再用位图的实际宽高看一次（文件头可能说小话；有的浏览器不认 resize 选项）
+    const real = { w: bmp.width, h: bmp.height };
+    const bad = srcSizeProblem(real);
+    if (bad) { bmp.close?.(); throw new Error(bad); }
+    const still = shrinkTarget(real);
+    // 差一两个像素是浏览器按比例算高时的取整，不用再缩
+    if (still && (real.w - still.w > 2 || real.h - still.h > 2)) {
+        const c = document.createElement('canvas');
+        c.width = still.w; c.height = still.h;
+        const g = c.getContext('2d');
+        g.imageSmoothingEnabled = !pixel;
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(bmp, 0, 0, still.w, still.h);
+        bmp.close?.();
+        bmp = await createImageBitmap(c);
+    }
+    if (target) bmp.petShrunk = true;
     return bmp;
+}
+
+/**
+ * 直接选的一个图片文件 → 解码好的位图（文件字节上限在这里判；大图缩小见 decodeBytes）。失败抛带文件名的错。
+ * @param {File} f
+ */
+export async function decodeImageFile(f, opts) {
+    if (f.size > PET_IMG_LIMITS.uploadBytes) throw new Error(`「${f.name}」太大了（单张最多 ${PET_IMG_LIMITS.uploadBytes / 1024 / 1024} MB）`);
+    return decodeBytes(new Uint8Array(await f.arrayBuffer()), f.type || 'image/png', opts);
 }
 
 /**
@@ -70,7 +103,7 @@ export async function importImagePack(zip, pack, fileName, budget) {
     }
     // 名字：pet.json 里的 → （多只一起导出的包里）那只的文件夹名 → zip 的文件名
     const name = man.name ?? (pack.manifest && pack.dir ? nameFromZip(pack.dir.split('/').pop()) : nameFromZip(fileName));
-    const dec = await decodePackImages(zip, pack.images, budget);
+    const dec = await decodePackImages(zip, pack.images, budget, { pixel: man.pixel === true });
     if (dec.error) return { error: dec.error };
     let images;
     try {
@@ -87,13 +120,13 @@ export async function importImagePack(zip, pack, fileName, budget) {
 }
 
 /** zip 里一包散图 → 解码好的位图 [{label, bmp}]（先按文件头判像素上限）。出错 = {error}（已解开的会关掉） */
-async function decodePackImages(zip, list, budget) {
+async function decodePackImages(zip, list, budget, opts) {
     const bmps = [];
     for (const img of list) {
         try {
             const bytes = await readEntry(zip, img.entry, { maxSize: Math.min(PET_IMG_LIMITS.fileBytes, budget.left) });
             budget.left -= bytes.length;
-            const bmp = await decodeBytes(bytes, img.type);
+            const bmp = await decodeBytes(bytes, img.type, opts);
             // 第七步：本来就是存得下的 png / webp（不超过 PET_IMG_SIDE）时记下原样的 data URL——不抠背景时原样收，不重新编码
             //   （导出再导入逐字节一样，"和已有的一模一样"才判得出来；也不会每导一次就多损失一次画质）
             const same = (img.type === 'image/png' || img.type === 'image/webp') && bmp.width <= PET_IMG_SIDE && bmp.height <= PET_IMG_SIDE;
@@ -135,8 +168,7 @@ function encodeBitmap(bmp, key, orig = null) {
 
 /**
  * zip 散图：有任意一张是不透明的纯色底（四角同色）就弹一次确认（pet-zip-dialog），里面「去掉背景色」pet-zip-key 默认勾上；都不是 = 不问。
- * extra：给已有的桌宠追加时的弹框里多放的东西（替换勾选）。返回 {color, tol} | null（不抠）| false（取消）
- * 追加时（addTo）不另弹框：调用方把 keyRow 放进自己的确认框，见 appendFramesFromFiles
+ * 返回 {color, tol} | null（不抠）| false（取消）
  */
 async function askZipKey(bmps, title, text) {
     const color = bmps.map(b => bitmapKey(b.bmp)).find(Boolean);
@@ -188,13 +220,10 @@ export async function importShimeji(items, name) {
 // 第七步（用户定的）：「导入桌宠」一次选几张图 = 一只新桌宠，每张图各有自己的行列和每格的动作；「去掉背景色」「像素风」「对齐方式」对整只统一。
 
 /** 读几张图片文件 → 解码好的位图（任何一张不合格就整批不要，已解开的关掉）。出错 = {error} */
-async function decodeImageFiles(files) {
+async function decodeImageFiles(files, opts) {
     const bmps = [];
     try {
-        for (const f of files) {
-            if (f.size > PET_IMG_LIMITS.fileBytes) throw new Error(`「${f.name}」太大了（单张最多 ${PET_IMG_LIMITS.fileBytes / 1024 / 1024} MB）`);
-            bmps.push(await decodeBytes(new Uint8Array(await f.arrayBuffer()), f.type || 'image/png'));
-        }
+        for (const f of files) bmps.push(await decodeImageFile(f, opts));
         return { bmps };
     } catch (e) {
         for (const b of bmps) b.close?.();
@@ -211,10 +240,17 @@ export async function importSheetFiles(files) {
     if (files.length > PET_IMG_LIMITS.images) { toast(`没有导入：图太多了（一只最多 ${PET_IMG_LIMITS.images} 张）`, 'error'); return []; }
     const dec = await decodeImageFiles(files);
     if (dec.error) { toast(`没有导入：${dec.error}`, 'error'); return []; }
-    const bmps = dec.bmps;
+    let bmps = dec.bmps;
     try {
         const pick = await askSheets(bmps, nameFromImageFile(files[0].name), { presets: defaultSheetPresets(bmps.length) });
         if (!pick) return [];
+        // 像素风是在弹框里才勾的，大图那时已经平滑缩过了：按最近邻重解一遍（尺寸一样，行列和选的格子照用）
+        if (pick.pixel && bmps.some(b => b.petShrunk)) {
+            const again = await decodeImageFiles(files, { pixel: true });
+            if (again.error) { toast(`没有导入：${again.error}`, 'error'); return []; }
+            for (const b of bmps) b.close?.();
+            bmps = again.bmps;
+        }
         let images;
         try { images = cutSheets(bmps, pick); } catch (e) { toast(`没有导入：${e?.message ?? e}`, 'error'); return []; }
         const built = buildImagesPet({ name: pick.name, images });
@@ -231,18 +267,17 @@ export async function importSheetFiles(files) {
 export const importSheetFile = file => importSheetFiles([file]);
 
 /**
- * 样式页「新增桌宠」表单点「生成」（2026-12-22）：每个放了图的槽按它自己的标准图（PET_SHEET_PRESETS 的行列和格子）切，不弹切分弹框；
- * 其余和 importSheetFiles 弹框点了确定之后完全一样（四角是同一个纯色 = 自动去背景、裁边、按身体对齐、缩小、上限检查、storePet 一次写入）。
- * 像素风不问、不勾。不问选卡（调用方 pet-pack-ui.js importPresetPet 问）。
- * @param {string} name
- * @param {Array<{preset: string, file: File}>} slots  按 PET_SHEET_PRESETS 的顺序；第一个应是 base（idle 在里面）
- * @returns {Promise<{id?: string, name?: string, dup?: string, error?: string}>}  不 toast，由表单说
+ * 按标准图切好、还不存（2026-12-22）：每张图按它自己的标准图（PET_SHEET_PRESETS 的行列和格子）切，不弹切分弹框；
+ * 其余和 importSheetFiles 弹框点了确定之后完全一样（四角是同一个纯色 = 自动去背景、裁边、按身体对齐、缩小）。
+ * 切出来的先给用户核对（reviewFrames），点了「保存」才写。「新增桌宠」和「添加整张格子图」共用。
+ * @param {Array<{preset: string, file: File}>} slots  按 PET_SHEET_PRESETS 的顺序
+ * @param {{needIdle?: boolean, pixel?: boolean, base?: {src, w, h}|null}} [o]  needIdle：新增时要有「待着」；base：给已有的桌宠加图时，拿它的待着帧当对齐的基准
+ * @returns {Promise<{cells: PetCell[]} | {error: string}>}  不 toast，由调用方说
  */
-export async function importPresetSheets(name, slots) {
+export async function cutPresetSheets(slots, { needIdle = true, pixel = false, base = null } = {}) {
     const use = slots.map(s => ({ ...s, p: PET_SHEET_PRESETS.find(p => p.id === s.preset) })).filter(s => s.p && s.file);
     if (!use.length) return { error: '没有图' };
-    if (use.length > PET_IMG_LIMITS.images) return { error: `图太多了（一只最多 ${PET_IMG_LIMITS.images} 张）` };
-    const dec = await decodeImageFiles(use.map(s => s.file));
+    const dec = await decodeImageFiles(use.map(s => s.file), { pixel });
     if (dec.error) return { error: dec.error };
     const bmps = dec.bmps;
     try {
@@ -259,12 +294,13 @@ export async function importPresetSheets(name, slots) {
             return { rows: s.p.rows, cols: s.p.cols, key: cornerKey(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height),
                 cells: s.p.cells.map((label, index) => ({ index, label })) };
         });
-        const sp = sheetPicks(sheets.flatMap(s => s.cells.map(c => c.label)), { needIdle: true });
+        const sp = sheetPicks(sheets.flatMap(s => s.cells.map(c => c.label)), { needIdle });
         if (!sp.ok) return { error: sp.error };
-        const images = cutSheets(bmps, { sheets, keyOn: sheets.some(s => s.key), tol: PET_KEY_LIMITS.tolDefault, pixel: false });
-        const built = buildImagesPet({ name, images });
-        if (!built.ok) return { error: built.error };
-        return await storePet(built.pet, name, id => makeImagesRecord(built.pet, id));
+        const images = cutSheets(bmps, { sheets, keyOn: sheets.some(s => s.key), tol: PET_KEY_LIMITS.tolDefault, pixel }, base && await loadFrame(base));
+        // cutSheets 按"图的顺序、再按格子顺序"交回来：和每张标准图的格子一一对上，配上组名、第几帧、显示的名字
+        const cells = use.flatMap(s => s.p.cells.map((label, i) => ({ group: s.p.label, label, idx: s.p.cells.slice(0, i).filter(c => c === label).length,
+            total: s.p.cells.filter(c => c === label).length })));
+        return { cells: cells.map(({ total, ...c }, i) => ({ ...c, name: petFrameTitle(c.label, c.idx, total), img: images[i].img })) };
     } catch (e) {
         return { error: String(e?.message ?? e) };
     } finally { for (const b of bmps) b.close?.(); }
@@ -395,7 +431,9 @@ function cutSheets(bmps, { sheets, keyOn = false, tol, pixel = false }, base = n
     if (!trim) return use.map(p => ({ label: p.label, img: encodeRegion(p.src, p.cell.x, p.cell.y, p.cell.w, p.cell.h, { pixel }) }));
     // 各格外框（格子内坐标）
     const boxes = use.map(p => opaqueBox(p.ctx.getImageData(p.cell.x, p.cell.y, p.cell.w, p.cell.h).data, p.cell.w, p.cell.h));
-    if (boxes.some(b => !b)) throw new Error('有一格是空的（全透明），换一下这一格的动作或选「不用这一格」');
+    const empty = use.findIndex((_, i) => !boxes[i]);
+    // 说清楚是哪一格：标准图那条路（不弹切分弹框）没有「不用这一格」可选，只能换图
+    if (empty >= 0) throw new Error(`「${petFrameTitle(use[empty].label, 0, 1)}」有一格是空的（全透明）：换一张图，或者用「导入文件」在切分框里选「不用这一格」`);
     // 2026-12-22：约定和 idle 同一个身体的帧（小动作）整组缩放到身体和 idle 一样高（pet-images.js PET_SAME_BODY）：换成缩放好的小画布再往下走
     {
         const ii = use.findIndex(p => p.label === 'idle');
@@ -428,7 +466,7 @@ function cutSheets(bmps, { sheets, keyOn = false, tol, pixel = false }, base = n
 }
 
 // ───────────────────────────── 给已有的图片桌宠追加 / 删帧 ─────────────────────────────
-// 用户定的：加图不弹选卡、不发任何请求；新帧接在同一动作已有帧的后面（弹框里勾了「替换」才替换）；并完整包重过上限，超了整次不写；一次原子写。
+// 用户定的：加图不弹选卡、不发任何请求；并完整包重过上限，超了整次不写；一次原子写。
 
 /** 读-改-写一只图片桌宠的帧（一个事务）。fn(rec) 返回 {ok, frames} / {ok:false, error}；不合格抛带原因的 Error */
 async function editFrames(petId, fn) {
@@ -445,79 +483,241 @@ async function editFrames(petId, fn) {
     if (currentPetId() === petId) restartPet().catch(e => console.warn('桌宠没换上', e));
 }
 
+/** 一条存着的帧 {src, w, h} → 解码好的 {img, w, h}（对齐、量身高时用） */
+async function loadFrame(f) {
+    const img = new Image();
+    img.src = f.src;
+    await img.decode();
+    return { img, w: f.w, h: f.h };
+}
+/** 一只桌宠"平时的样子"那一帧，当别的帧的基准：待着 → 立绘包的 neutral → 随便第一张（和 packFromRecord 顶替 idle 的规矩一致） */
+const baseFrameOf = frames => frames.idle?.[0] ?? frames.neutral?.[0] ?? Object.values(frames)[0][0];
+
 /**
- * 「添加图片」选了文件：一张或几张图 = 同一个多图格子图弹框（不问名字、不要求 idle、可勾替换；第七步起可多选）；
- * 一个 zip = 散图按文件名认动作，弹一次确认（可勾替换）。混着选 / 几个 zip = 拒收。
- * 返回 true = 写了。取消 / 失败 = false（失败有提示，什么都不写）。
- * @param {string} petId
- * @param {File[]|File} files
+ * 单独一张图 → 一帧（「更换」「添加」用）。处理和切格子图时一样：大图缩小、四角同色就抠背景、裁透明边、水平居中贴底、按身体和待着那帧对齐。
+ * 比整张切多一步"缩到和原来一样高"：整张切的时候几格一起缩，大小天然一致；单独选的图多大都有，不对着量一下，换上去就会忽大忽小。
+ * @param {File} file
+ * @param {{label: string, base: {src, w, h}, ref: {src, w, h}, pixel?: boolean}} o
+ *   base = 待着那一帧（画布大小用它的，引擎就是按它画的）；ref = 量身高和脚底用的那一帧（同一动作的另一帧 / 被顶掉的这一帧 / 待着）
+ * @returns {Promise<{src, w, h}>}
  */
-export async function appendFramesFromFiles(petId, files) {
-    const list = files instanceof Blob ? [files] : [...files];
-    if (!list.length) return false;
-    const why = phoneWriteBlocked();
-    if (why) { toast(why, 'error'); return false; }
-    const rec = normalizePetRecord(await store.get(petKey(petId)));
-    if (!rec || rec.kind !== 'images') { toast('这只桌宠不能加图片', 'error'); return false; }
-    let adds, replace = false;
-    const file = list[0];
-    const allImages = list.every(isSheetImageFile);
-    if (!allImages && list.length > 1) { toast('没有添加：一次只能选一个 zip，或者一张 / 几张图片（不能混着选）', 'error'); return false; }
-    if (!allImages && (/\.zip$/i.test(file.name ?? '') || await isZipFile(file))) {
-        const got = await zipFrames(file);
-        if (got.error) { toast(`没有添加：${got.error}`, 'error'); return false; }
-        try {
-            const labels = [...new Set(got.bmps.map(i => i.label))];
-            const box = h('input', { type: 'checkbox', 'data-fk': 'pet-add-replace' });
-            // 有图是不透明的纯色底：同一个框里多一个「去掉背景色」（默认勾），规则同导入
-            const color = got.bmps.map(b => bitmapKey(b.bmp)).find(Boolean);
-            const keyBox = h('input', { type: 'checkbox', 'data-fk': 'pet-zip-key' });
-            keyBox.checked = true;
-            const ans = await askChoice({ fk: 'pet-add-dialog', title: `给「${rec.name}」添加图片`, panelClass: 'ph-chat-dlg',
-                body: [h('p', null, `要加 ${got.bmps.length} 张：${labels.map(l => `${PET_FRAME_LABELS[l] ?? l}（${l}）`).join('、')}。`), h('label', { class: 'inline' }, box, ' 替换这些动作原有的帧'),
-                    color ? h('label', { class: 'inline' }, keyBox, ' 去掉背景色（图的底是同一种颜色）') : null],
-                buttons: [{ text: '取消', value: null, fk: 'pet-add-cancel' }, { text: '添加', value: 'ok', fk: 'pet-add-ok', primary: true }],
-                getValue: v => ({ v, replace: box.checked, key: keyBox.checked }), focus: 'pet-add-ok' });
-            if (!ans?.v) return false;
-            const key = color && ans.key ? { color, tol: PET_KEY_LIMITS.tolDefault } : null;
-            adds = got.bmps.map(b => ({ label: b.label, img: encodeBitmap(b.bmp, key, b.orig) }));
-            replace = ans.replace;
-        } finally { for (const b of got.bmps) b.bmp.close?.(); }
-    } else if (allImages) {
-        if (list.length > PET_IMG_LIMITS.images) { toast(`没有添加：图太多了（一只最多 ${PET_IMG_LIMITS.images} 张）`, 'error'); return false; }
-        const dec = await decodeImageFiles(list);
-        if (dec.error) { toast(`没有添加：${dec.error}`, 'error'); return false; }
-        try {
-            const pick = await askSheets(dec.bmps, rec.name, { addTo: rec.name, presets: defaultSheetPresets(dec.bmps.length, Object.keys(rec.frames ?? {})) });
-            if (!pick) return false;
-            // 追加时不问像素风：照这只原来的设置缩放
-            // 2026-12-22：按身体对齐时用这只已有的 idle 当基准（这一批里自己带了 idle 就用这一批的；取不到就只居中）
-            let base = null;
-            const f0 = rec.frames.idle?.[0];
-            if (f0?.src) { try { const im = new Image(); im.src = f0.src; await im.decode(); base = { img: im, w: f0.w, h: f0.h }; } catch { base = null; } }
-            try { adds = cutSheets(dec.bmps, { ...pick, pixel: rec.pixel === true }, base); } catch (e) { toast(`没有添加：${e?.message ?? e}`, 'error'); return false; }
-            replace = pick.replace;
-        } finally { for (const b of dec.bmps) b.close?.(); }
-    } else { toast('没有添加：只收图片（png / webp / jpg）或 zip', 'error'); return false; }
+async function singleFrame(file, { label, base, ref, pixel = false }) {
+    const bmp = await decodeImageFile(file, { pixel });
     try {
-        await editFrames(petId, r => mergeImageFrames(r, adds, { replace }));
-    } catch (e) { toast(`没有添加：${e?.message ?? e}`, 'error'); return false; }
-    toast(`给「${rec.name}」加了 ${adds.length} 张图${replace ? '（替换了原有的）' : ''}`, 'ok');
-    return true;
+        let key = bitmapKey(bmp), cut, box;
+        for (;;) {
+            cut = sheetCanvas(bmp, { rows: 1, cols: 1, key, pixel });
+            const d = cut.ctx.getImageData(0, 0, cut.W, cut.H).data;
+            box = key || cornersTransparent(d, cut.W, cut.H) ? opaqueBox(d, cut.W, cut.H) : { x: 0, y: 0, w: cut.W, h: cut.H };
+            if (box || !key) break;
+            key = null;   // 整张都是底色，抠完什么都不剩：这张不抠，原样收（同 encodeBitmap）
+        }
+        if (!box) throw new Error('这张图是空的（全透明）');
+        const W = base.w, H = base.h;
+        const b = await loadFrame(base), r = ref === base ? b : await loadFrame(ref);
+        // ref 在引擎里实际画成什么样（按比例缩进待着的画布、居中贴底，pet.js frameSource paint），量出身子的上下边
+        const rc = document.createElement('canvas');
+        rc.width = W; rc.height = H;
+        const rg = rc.getContext('2d', { willReadFrequently: true });
+        const rk = Math.min(1, W / r.w, H / r.h);
+        rg.drawImage(r.img, (W - r.w * rk) / 2, H - r.h * rk, r.w * rk, r.h * rk);
+        const rb = opaqueBox(rg.getImageData(0, 0, W, H).data, W, H) ?? { y: 0, h: H };
+        const foot = rb.y + rb.h;
+        const k = Math.min(rb.h / box.h, W / box.w);
+        const w = Math.max(1, Math.round(box.w * k)), hh = Math.max(1, Math.round(box.h * k));
+        const body = document.createElement('canvas');
+        body.width = w; body.height = hh;
+        const bg = body.getContext('2d');
+        bg.imageSmoothingEnabled = !pixel;
+        bg.imageSmoothingQuality = 'high';
+        bg.drawImage(cut.canvas, box.x, box.y, box.w, box.h, 0, 0, w, hh);
+        const centered = { w: W, h: H, at: [{ dx: Math.floor((W - w) / 2), dy: foot - hh }] };
+        const whole = { x: 0, y: 0, w, h: hh };
+        // 换的就是待着那帧：它自己是基准，只居中。挪了会超出画布的也只居中（画布不能变宽，不然引擎会把整帧缩小）
+        const moved = label === 'idle' ? centered : bodyAlign([{ label, src: body, cell: whole }], [whole], centered, b);
+        const at = (moved.w === W && moved.h === H ? moved : centered).at[0];
+        const out = document.createElement('canvas');
+        out.width = W; out.height = H;
+        out.getContext('2d').drawImage(body, at.dx, at.dy);
+        return encodeRegion(out, 0, 0, W, H, { pixel });
+    } finally { bmp.close?.(); }
 }
 
-async function isZipFile(file) {
-    try { const b = new Uint8Array(await file.slice(0, 2).arrayBuffer()); return b[0] === 0x50 && b[1] === 0x4B; } catch { return false; }
+// ───────────────────────────── 按名字列出每一帧（2026-12-22，用户定的：不要让人自己数第几行第几列）─────────────────────────────
+// 「新增桌宠」点生成之后的核对、「添加图片」、「添加整张格子图」的核对，三处画的都是同一种格子（frameCell）。
+/** @typedef {{group: string, label: string, idx: number, name: string, img: {src, w, h}|null, skip?: boolean}} PetCell */
+
+/**
+ * 开一层弹框：和 openDialog 一样，只是几层叠着时 Esc 只关最上面那层
+ * （dialog.js 每层各听各的 Esc，按一下会一起关：在核对页按 Esc 会连表单一起丢，传好的图就没了）。
+ */
+export function openLayer(fk, title, panelClass) {
+    const shell = openDialog(fk, title, { panelClass, onEscape: () => { if ([...document.querySelectorAll('.bk-overlay')].at(-1) === shell.overlay) shell.close(null); } });
+    return shell;
 }
 
-/** zip 里的散图 → 解码好的位图 {bmps: [{label, bmp}]}（规则同导入：同一层、按文件名认动作；pet.json 不看）。调用方用完要 close */
-async function zipFrames(file) {
-    let zip;
-    try { zip = await openZip(file); } catch (e) { return { error: `这个 zip 打不开（${e?.message ?? e}）` }; }
-    const plan = planImageZip(zip.entries);
-    if (!plan.ok) return { error: plan.error };
-    if (plan.packs.length !== 1) return { error: '包里有好几只桌宠，一次只能加一组图' };
-    return decodePackImages(zip, plan.packs[0].images, { left: PET_IMG_LIMITS.totalBytes });
+/** 画一格：缩略图（空位是空框）+ 动作名 + 按钮 */
+function frameCell(c, buttons) {
+    return h('div', { class: 'pet-frame-cell', 'data-fk': 'pet-frame-cell', 'data-frame': c.label, 'data-idx': String(c.idx), 'data-empty': c.img ? null : '1' },
+        h('div', { class: 'pet-frame-pic' }, c.img ? h('img', { src: c.img.src, alt: '', draggable: false }) : null),
+        h('div', { class: 'pet-frame-name' }, c.name),
+        h('div', { class: 'pet-frame-btns' }, buttons.map(b => h('button', { type: 'button', class: `btn${b.danger ? ' danger' : ''}`, 'data-fk': b.fk, 'aria-label': `${b.text}「${c.name}」`, onclick: b.onclick }, b.text))));
+}
+/** 一串格子按组（待机 / 移动……）排开，每组一个小标题 */
+function frameGroups(cells, draw) {
+    const groups = new Map();
+    for (const c of cells) groups.set(c.group, [...(groups.get(c.group) ?? []), draw(c)]);
+    return [...groups].map(([name, els]) => h('div', { class: 'pet-frame-group' }, h('b', null, name), h('div', { class: 'pet-frame-grid' }, els)));
+}
+/**
+ * 弹框里选单张图的那个隐藏文件框（全框共用一个）。ask(目标) = 记住是给谁选的、打开选文件；选好了调 use(file, 目标)，期间弹框是忙的，出错只提示。
+ */
+function framePicker(shell, fk, use) {
+    let target = null;
+    const input = h('input', { type: 'file', hidden: true, accept: 'image/png,image/webp,image/jpeg,.png,.webp,.jpg,.jpeg', 'data-fk': fk });
+    input.addEventListener('change', async () => {
+        const f = input.files?.[0];
+        input.value = '';
+        if (!f || !target || shell.busy()) return;
+        if (!isSheetImageFile(f)) { toast('只收 png / webp / jpg 图片', 'error'); return; }
+        const had = document.activeElement;   // 忙的时候按钮都被禁用、焦点会丢，忙完还回去
+        shell.setBusy(true);
+        let after = null;
+        try { after = await use(f, target); } catch (e) { toast(`没有换上：${e?.message ?? e}`, 'error'); }
+        if (shell.closed()) return;
+        shell.setBusy(false);
+        if (had?.isConnected) had.focus({ preventScroll: true });
+        // use 可以交回一个"忙完再做"的函数：要接着弹下一层框的不能在忙的时候弹
+        if (typeof after === 'function') await after();
+    });
+    return { input, ask: t => { target = t; input.click(); } };
+}
+
+/**
+ * 核对页：切好的每一帧一格，名字 +「更换」（canSkip 时再加「不要」= 这一格不加）。底部「返回」「保存」。后退 / Esc / 点外面 = 返回。
+ * cells 原地改（更换 / 不要直接写在传进来的对象上）：返回表单再点生成、图没换过时，换好的还在。
+ * @param {{title: string, cells: PetCell[], base?: {src, w, h}|null, pixel?: boolean, canSkip?: boolean, note?: string, onSave: (cells: PetCell[]) => Promise<boolean>}} o
+ *   base：这一批里没有「待着」时拿谁当基准；onSave 交回 true = 存好了，关掉；false = 没存成（原因由它自己提示），留在这页
+ * @returns {Promise<boolean>} true = 存了；false = 返回
+ */
+export async function reviewFrames({ title, cells, base = null, pixel = false, canSkip = false, note = '', onSave }) {
+    const shell = openLayer('pet-review', title, 'ph-chat-dlg pet-review-dlg');
+    const save = h('button', { type: 'button', class: 'btn primary', 'data-fk': 'pet-review-save' }, '保存');
+    const back = h('button', { type: 'button', class: 'btn', 'data-fk': 'pet-review-back', onclick: () => shell.close(null) }, '返回');
+    const picker = framePicker(shell, 'pet-frame-file', async (file, { cell, el }) => {
+        const std = cells.find(c => c.label === 'idle' && !c.skip)?.img ?? base ?? cell.img;
+        const ref = cells.find(c => c.label === cell.label && c !== cell)?.img ?? cell.img;
+        cell.img = await singleFrame(file, { label: cell.label, base: std, ref, pixel });
+        el().querySelector('.pet-frame-pic img').src = cell.img.src;   // 只换这一格的图，别的格不重画
+    });
+    const draw = cell => {
+        const el = frameCell(cell, [
+            { text: '更换', fk: 'pet-frame-replace', onclick: () => picker.ask({ cell, el: () => el }) },
+            ...(canSkip ? [{ text: '不要', fk: 'pet-frame-skip', onclick: () => { cell.skip = !cell.skip; showSkip(); } }] : []),
+        ]);
+        const showSkip = () => {
+            const btn = el.querySelector('[data-fk="pet-frame-skip"]');
+            if (!btn) return;
+            el.classList.toggle('pet-frame-off', !!cell.skip);
+            btn.textContent = cell.skip ? '要' : '不要';
+            btn.setAttribute('aria-label', `${btn.textContent}「${cell.name}」`);
+            save.disabled = cells.every(c => c.skip);
+        };
+        showSkip();
+        return el;
+    };
+    save.onclick = async () => {
+        if (shell.busy()) return;
+        shell.setBusy(true);
+        let done = false;
+        try { done = await onSave(cells.filter(c => !c.skip)); } catch (e) { toast(`没有保存：${e?.message ?? e}`, 'error'); }
+        shell.setBusy(false);
+        if (done) shell.close(true);
+    };
+    shell.panel.append(
+        h('div', { class: 'bk-body imp-body pet-review-body' }, note ? h('p', { class: 'dim', 'data-fk': 'pet-review-note' }, note) : null, frameGroups(cells, draw), picker.input),
+        h('div', { class: 'bk-foot' }, back, h('span', { class: 'pet-new-gap' }), save));
+    document.body.append(shell.overlay);
+    save.focus({ preventScroll: true });
+    return !!await shell.result;
+}
+
+/** 读一只图片桌宠；不是图片桌宠 / 已经不在了 = null */
+async function readImagesPet(petId) {
+    const rec = normalizePetRecord(await store.get(petKey(petId)));
+    return rec?.kind === 'images' ? rec : null;
+}
+
+/**
+ * 「「xxx」的动作」（编辑弹框的「查看动作」；2026-12-22 重做，用户定的）：这只现有的每一帧按名字列出来（更换 / 删除，不能删的不给删除按钮），标准动作里还没有的列成空位（添加），
+ * 最上面「添加整张格子图」。每一步当场落盘（编辑弹框里别的改动也是这样），底部只有「完成」。
+ */
+export async function openFramesDialog(petId) {
+    const why = phoneWriteBlocked();
+    if (why) { toast(why, 'error'); return; }
+    let rec = await readImagesPet(petId);
+    if (!rec) { toast('这只桌宠不能加图片', 'error'); return; }
+    const shell = openLayer('pet-add-dialog', `「${rec.name}」的动作`, 'ph-chat-dlg pet-review-dlg');
+    const list = h('div', { class: 'pet-review-body', 'data-fk': 'pet-add-list' });
+    /** 写一次、重读、重画。界面上看到的那一帧（was）要是已经变了（别处改过）就不写，免得换错 / 删错 */
+    const write = async (cell, fn) => {
+        await editFrames(petId, r => ((r.frames[cell.label]?.[cell.idx]?.src ?? null) === (cell.img?.src ?? null) ? fn(r) : { ok: false, error: '这一帧刚刚变过了，重新打开看看' }));
+        await redraw();
+    };
+    const picker = framePicker(shell, 'pet-frame-file', async (file, cell) => {
+        const base = baseFrameOf(rec.frames);
+        const ref = (rec.frames[cell.label] ?? []).find((_, i) => i !== cell.idx) ?? cell.img ?? base;
+        const img = await singleFrame(file, { label: cell.label, base, ref, pixel: rec.pixel === true });
+        await write(cell, r => mergeImageFrames(r, [{ label: cell.label, img, at: cell.idx }]));
+    });
+    const del = async cell => {
+        if (!await confirmBox(`删掉「${rec.name}」的「${cell.name}」？`, { title: '删除这一帧', ok: '删除', danger: true })) return;
+        // 确认期间可能变成只读、或这一帧已经不能删了：editFrames 和 dropFrameName 里都会再核对一遍
+        try { await write(cell, r => dropFrameName(r, cell.label, cell.idx)); } catch (e) { toast(`没有删：${e?.message ?? e}`, 'error'); }
+    };
+    const draw = c => frameCell(c, c.img
+        ? [{ text: '更换', fk: 'pet-frame-replace', onclick: () => picker.ask(c) },
+            ...(frameDropProblem(rec, c.label, c.idx) ? [] : [{ text: '删除', fk: 'pet-frame-del', danger: true, onclick: () => del(c) }])]
+        : [{ text: '添加', fk: 'pet-frame-add', onclick: () => picker.ask(c) }]);
+    const redraw = async () => {
+        rec = await readImagesPet(petId) ?? rec;
+        list.replaceChildren(...frameGroups(petFrameSlots(rec.frames), draw));
+    };
+    const sheet = framePicker(shell, 'pet-add-sheet-file', async file => async () => { if (await addSheet(petId, rec, file)) await redraw(); });
+    list.replaceChildren(...frameGroups(petFrameSlots(rec.frames), draw));
+    const done = h('button', { type: 'button', class: 'btn primary', 'data-fk': 'pet-add-done', onclick: () => shell.close(null) }, '完成');
+    shell.panel.append(
+        h('div', { class: 'bk-body imp-body pet-review-body' },
+            h('div', null, h('button', { type: 'button', class: 'btn', 'data-fk': 'pet-add-sheet', onclick: () => sheet.ask(true) }, '添加整张格子图')),
+            list, picker.input, sheet.input),
+        h('div', { class: 'bk-foot' }, done));
+    document.body.append(shell.overlay);
+    done.focus({ preventScroll: true });
+    await shell.result;
+}
+
+/** 「添加整张格子图」选好了图：问是标准五张里的哪一张 → 按那张自动切 → 核对 → 保存才写。返回 true = 写了 */
+async function addSheet(petId, rec, file) {
+    const actsOf = p => [...new Set(p.cells)].map(l => petFrameTitle(l, 0, 1)).join('、');
+    const sel = h('select', { 'data-fk': 'pet-add-preset', 'aria-label': '这是哪一张' }, PET_SHEET_PRESETS.map(p => h('option', { value: p.id }, p.label)));
+    sel.value = defaultSheetPresets(1, Object.keys(rec.frames))[0] || PET_SHEET_PRESETS[0].id;   // 默认 = 这只还缺的第一张
+    const acts = h('p', { class: 'dim' });
+    const show = () => { acts.textContent = actsOf(PET_SHEET_PRESETS.find(p => p.id === sel.value)); };
+    sel.onchange = show;
+    show();
+    const preset = await askChoice({ fk: 'pet-add-which', title: '这是哪一张', panelClass: 'ph-chat-dlg', body: [h('p', null, sel), acts],
+        buttons: [{ text: '取消', value: null, fk: 'pet-add-which-cancel' }, { text: '下一步', value: 'ok', fk: 'pet-add-which-ok', primary: true }], getValue: () => sel.value, focus: 'pet-add-which-ok' });
+    if (!preset) return false;
+    const base = baseFrameOf(rec.frames), pixel = rec.pixel === true;
+    const cut = await cutPresetSheets([{ preset, file }], { needIdle: false, pixel, base });
+    if (cut.error) { toast(`没有添加：${cut.error}`, 'error'); return false; }
+    return reviewFrames({ title: `给「${rec.name}」添加：${PET_SHEET_PRESETS.find(p => p.id === preset).label}`, cells: cut.cells, base, pixel, canSkip: true,
+        note: '保存后，已有的同名帧会换成这里的；点了「不要」的不加，原来的也不动。',
+        onSave: async cells => {
+            try { await editFrames(petId, r => mergeImageFrames(r, cells.map(c => ({ label: c.label, img: c.img, at: c.idx })))); } catch (e) { toast(`没有添加：${e?.message ?? e}`, 'error'); return false; }
+            toast(`给「${rec.name}」加了 ${cells.length} 张图`, 'ok');
+            return true;
+        } });
 }
 
 /**
@@ -542,20 +742,9 @@ export async function setPetFaces(petId, faces) {
     return true;
 }
 
-/** 删掉某个动作的全部帧（确认一次；idle 不能删）。返回 true = 删了 */
-export async function deleteFrameName(petId, name, petName = '') {
-    const why = phoneWriteBlocked();
-    if (why) { toast(why, 'error'); return false; }
-    if (name === 'idle') { toast('「待着」（idle）不能删', 'error'); return false; }
-    const ok = await confirmBox(`删掉${petName ? `「${petName}」的` : ''}「${PET_FRAME_LABELS[name] ?? name}」（${name}）的全部帧？`, { title: '删除动作', ok: '删除', danger: true });
-    if (!ok) return false;
-    try { await editFrames(petId, r => dropFrameName(r, name)); } catch (e) { toast(`没有删：${e?.message ?? e}`, 'error'); return false; }
-    return true;
-}
-
 /**
- * 样式页里当前那只是导入的图片桌宠时：现有哪些动作各几帧（每个动作一块：名字 × 帧数 +「删除」，idle 没有删除）+「添加图片」（隐藏的文件框收图片和 zip）。
- * 别的（格子包、狐狸、无）：清空 el。
+ * 「编辑桌宠」弹框里，这只是导入的图片桌宠时：素材朝向 + 一张看朝向用的图 +「查看动作」（openFramesDialog，一帧一帧地换 / 删 / 加）。
+ * 这里不再列各动作几帧、不再整个删动作（2026-12-22，用户定的：和「查看动作」里重复）。别的（格子包、狐狸、无）：清空 el。
  * @param {HTMLElement} el
  * @param {string} petId
  */
@@ -567,19 +756,6 @@ export async function renderPetFrames(el, petId) {
     if (!rec || rec.kind !== 'images') { el.replaceChildren(); el.hidden = true; return; }
     el.hidden = false;
     const redraw = () => renderPetFrames(el, petId);
-    // 第七步：可多选（几张图 = 一个多图格子图弹框）
-    const file = h('input', { type: 'file', hidden: true, multiple: true, accept: 'image/png,image/webp,image/jpeg,.png,.webp,.jpg,.jpeg,.zip,application/zip', 'data-fk': 'pet-frames-file' });
-    file.addEventListener('change', async () => {
-        const fs = [...(file.files ?? [])];
-        file.value = '';
-        if (fs.length && await appendFramesFromFiles(petId, fs)) await redraw();
-    });
-    const chips = Object.entries(rec.frames).map(([n, list]) => {
-        const del = n === 'idle' ? null : h('button', { type: 'button', class: 'btn', 'data-fk': `pet-frames-del:${n}`, title: '删掉这个动作的全部帧',
-            onclick: async () => { if (await deleteFrameName(petId, n, rec.name)) await redraw(); } }, '删除');
-        return h('span', { class: 'pet-frame-chip', 'data-fk': `pet-frames-chip:${n}`, 'data-count': String(list.length) },
-            h('img', { class: 'pet-frame-thumb', src: list[0].src, alt: '', draggable: false }), `${PET_FRAME_LABELS[n] ?? n} ×${list.length}`, del);
-    });
     // 素材朝向（两个单选，pet-faces:left / pet-faces:right）：改了就落盘、引擎重来一遍
     const faceRadio = (v, text) => {
         const r = h('input', { type: 'radio', name: `pet-faces-${petId}`, value: v, 'data-fk': `pet-faces:${v}` });
@@ -587,11 +763,13 @@ export async function renderPetFrames(el, petId) {
         r.onchange = async () => { if (r.checked && !await setPetFaces(petId, v)) await redraw(); };
         return h('label', { class: 'inline' }, r, ` ${text}`);
     };
+    // 看朝向用的图：素材原样，故意不跟着上面的单选镜像——用户是拿它判断"素材本来画的是朝哪边"
+    const face = baseFrameOf(rec.frames);
     el.replaceChildren(
         h('div', { class: 'pet-faces-row', 'data-fk': 'pet-faces' }, h('span', null, '素材朝向：'), faceRadio('left', '朝左'), faceRadio('right', '朝右')),
-        h('div', { class: 'pet-frames-list', 'data-fk': 'pet-frames-list' }, ...chips),
+        h('div', { class: 'pet-frame-pic pet-faces-preview' }, face ? h('img', { src: face.src, alt: '素材本来的样子', draggable: false, 'data-fk': 'pet-faces-preview' }) : null),
         h('div', { class: 'pet-frames-bar' },
-            h('button', { type: 'button', class: 'btn', 'data-fk': 'pet-frames-add', title: '选一张格子图或一个 zip，把图加进这只桌宠', onclick: () => file.click() }, '添加图片'), file),
+            h('button', { type: 'button', class: 'btn', 'data-fk': 'pet-frames-add', title: '更换、删除、添加每一帧', onclick: async () => { await openFramesDialog(petId); await redraw(); } }, '查看动作')),
     );
 }
 
@@ -604,17 +782,16 @@ const PREVIEW_SIDE = 280;
  *   几张图时上面一行「上一张」pet-sheet-prev /「第 i / n 张」pet-sheet-page /「下一张」pet-sheet-next，行列、预览、下拉框都是当前这张的（data-fk 不变）。
  *   对整只统一的：「去掉背景色」pet-sheet-key（任何一张的四角是同一个不透明纯色才出现，默认勾；每张按自己四角的颜色抠）+ 容差 pet-sheet-key-tol；
  *   「像素风」pet-sheet-pixel（新导入才有，默认不勾）。切出来的各格一律裁掉透明边后水平居中、贴底（没有别的对齐方式，用户定的）。
- * 「确定」只在：名字不空、每张的行列都合格、所有图里至少一格是 idle（新导入）/ 至少用一格（追加）时可点。取消 / Esc / 点外面 = null。
- * 给已有的桌宠追加（addTo = 那只的名字）：不问名字、不要求 idle，多一个「替换这些动作原有的帧」pet-sheet-replace（默认不勾），标题写明加到哪一只。
+ * 「确定」只在：名字不空、每张的行列都合格、所有图里至少一格是 idle 时可点。取消 / Esc / 点外面 = null。
+ * 只有「导入文件」那条路用它；给已有的桌宠加图 2026-12-22 起按名字来（openFramesDialog），不进这里。
  * @param {ImageBitmap[]} bmps
  * @returns {Promise<{name: string, sheets: Array<{rows, cols, cells: Array<{index: number, label: string}>, key: {r,g,b}|null}>,
- *   replace: boolean, keyOn: boolean, tol: number, pixel: boolean}|null>}
+ *   keyOn: boolean, tol: number, pixel: boolean}|null>}
  */
-function askSheets(bmps, defName, { addTo = null, presets = [] } = {}) {
-    const adding = addTo !== null;
+function askSheets(bmps, defName, { presets = [] } = {}) {
     const n = bmps.length;
     const presetOf = id => PET_SHEET_PRESETS.find(p => p.id === id) ?? null;
-    /** 套用一张标准格子图（pet-images.js PET_SHEET_PRESETS）：行列 2×3、六格的动作按表填好；'' = 自己选（格子清回未选，行列照旧可填） */
+    /** 套用一张标准格子图（pet-images.js PET_SHEET_PRESETS）：行列和每格的动作按表填好；'' = 自己选（格子清回未选，行列照旧可填） */
     const applyPreset = (s, id) => {
         const p = presetOf(id);
         s.preset = p ? p.id : '';
@@ -635,8 +812,7 @@ function askSheets(bmps, defName, { addTo = null, presets = [] } = {}) {
     });
     let cur = 0;
     const S = () => sheets[cur];
-    const shell = openDialog('pet-sheet-dialog', adding ? `给「${addTo}」添加图片` : n > 1 ? `导入格子图（${n} 张）` : '导入格子图', { panelClass: 'ph-chat-dlg pet-sheet-dlg' });
-    const replace = h('input', { type: 'checkbox', 'data-fk': 'pet-sheet-replace' });
+    const shell = openDialog('pet-sheet-dialog', n > 1 ? `导入格子图（${n} 张）` : '导入格子图', { panelClass: 'ph-chat-dlg pet-sheet-dlg' });
     const name = h('input', { type: 'text', class: 'ph-chat-dlg-input', 'data-fk': 'pet-sheet-name', maxLength: 40, 'aria-label': '名字' });
     name.value = defName;
     const num = (fk, max) => h('input', { type: 'number', min: '1', max: String(max), step: '1', class: 'pet-sheet-num', 'data-fk': fk });
@@ -651,7 +827,7 @@ function askSheets(bmps, defName, { addTo = null, presets = [] } = {}) {
     keyBox.checked = anyKey;   // 有纯色不透明底：默认勾上
     const tolIn = h('input', { type: 'range', min: String(PET_KEY_LIMITS.tolMin), max: String(PET_KEY_LIMITS.tolMax), step: '5', 'data-fk': 'pet-sheet-key-tol', 'aria-label': '容差', class: 'pet-sheet-tol' });
     tolIn.value = String(PET_KEY_LIMITS.tolDefault);
-    const pixelBox = h('input', { type: 'checkbox', 'data-fk': 'pet-sheet-pixel' });   // 像素风（默认不勾；追加时不问，照那只原来的）
+    const pixelBox = h('input', { type: 'checkbox', 'data-fk': 'pet-sheet-pixel' });   // 像素风（默认不勾）
     const keyOn = s => !!s.key && keyBox.checked;
     const list = h('div', { class: 'pet-sheet-picks', 'data-fk': 'pet-sheet-picks' });
     const msg = h('p', { class: 'dim pet-sheet-msg', 'data-fk': 'pet-sheet-msg' });
@@ -692,9 +868,9 @@ function askSheets(bmps, defName, { addTo = null, presets = [] } = {}) {
     };
     const check = () => {
         const bad = sheets.findIndex(gridProb);
-        const sp = sheetPicks(allPicks(), { needIdle: !adding });
+        const sp = sheetPicks(allPicks());
         const prob = (bad >= 0 ? (n > 1 ? `第 ${bad + 1} 张：` : '') + gridProb(sheets[bad]) : null)
-            ?? (adding || name.value.trim() ? null : '要填名字') ?? (sp.ok ? null : sp.error);
+            ?? (name.value.trim() ? null : '要填名字') ?? (sp.ok ? null : sp.error);
         msg.textContent = prob ?? '';
         ok.disabled = !!prob;
     };
@@ -702,7 +878,7 @@ function askSheets(bmps, defName, { addTo = null, presets = [] } = {}) {
         const s = S();
         if (gridProb(s)) { list.replaceChildren(); check(); return; }
         const m = s.rows * s.cols;
-        for (let i = 0; i < m; i++) s.picks[i] ??= i === 0 && s.first && !adding ? 'idle' : '';
+        for (let i = 0; i < m; i++) s.picks[i] ??= i === 0 && s.first ? 'idle' : '';
         list.replaceChildren(...s.picks.slice(0, m).map((v, i) => {
             const sel = h('select', { 'data-fk': `pet-sheet-pick:${i}`, 'aria-label': `第 ${i + 1} 格` },
                 h('option', { value: '' }, '不用这一格'),
@@ -724,7 +900,7 @@ function askSheets(bmps, defName, { addTo = null, presets = [] } = {}) {
     };
     const regrid = () => { S().rows = Number(rowsIn.value); S().cols = Number(colsIn.value); draw(); fillPicks(); };
     rowsIn.oninput = regrid; colsIn.oninput = regrid;
-    // 换「这是哪一张」：标准图 = 行列和六格一起换掉；自己选 = 格子清回未选（行列留着、可改）。单独改某一格不影响这里（也不变成「自己选」）
+    // 换「这是哪一张」：标准图 = 行列和每格的动作一起换掉；自己选 = 格子清回未选（行列留着、可改）。单独改某一格不影响这里（也不变成「自己选」）
     presetSel.onchange = () => { applyPreset(S(), presetSel.value); show(cur); };
     prev.onclick = () => show(cur - 1);
     next.onclick = () => show(cur + 1);
@@ -734,24 +910,22 @@ function askSheets(bmps, defName, { addTo = null, presets = [] } = {}) {
         if (ok.disabled) return;
         const out = sheets.map(s => ({ rows: s.rows, cols: s.cols, key: s.key,
             cells: s.picks.slice(0, s.rows * s.cols).map((label, index) => ({ index, label })).filter(c => c.label) }));
-        shell.close({ name: name.value.trim(), sheets: out, replace: adding && replace.checked,
-            keyOn: anyKey && keyBox.checked, tol: Number(tolIn.value), pixel: !adding && pixelBox.checked });
+        shell.close({ name: name.value.trim(), sheets: out,
+            keyOn: anyKey && keyBox.checked, tol: Number(tolIn.value), pixel: pixelBox.checked });
     };
     keyBox.onchange = draw;
     tolIn.oninput = draw;
     shell.panel.append(
         h('div', { class: 'bk-body imp-body pet-sheet-body' },
-            adding ? null : h('label', { class: 'pet-sheet-row' }, h('span', null, '名字'), name),
+            h('label', { class: 'pet-sheet-row' }, h('span', null, '名字'), name),
             anyKey ? h('div', { class: 'pet-sheet-row' }, h('label', { class: 'inline' }, keyBox, ' 去掉背景色'), h('label', { class: 'pet-sheet-row' }, h('span', null, '容差'), tolIn)) : null,
-            adding ? null : h('label', { class: 'inline pet-sheet-row' }, pixelBox, ' 像素风（缩放时不模糊）'),
+            h('label', { class: 'inline pet-sheet-row' }, pixelBox, ' 像素风（缩放时不模糊）'),
             n > 1 ? h('div', { class: 'pet-sheet-row pet-sheet-pager' }, prev, page, next) : null,
             h('div', { class: 'pet-sheet-row' }, h('label', null, '这是哪一张 ', presetSel), h('label', null, rowsIn, ' 行'), h('label', null, colsIn, ' 列')),
-            canvas, list,
-            adding ? h('label', { class: 'inline pet-sheet-row' }, replace, ' 替换这些动作原有的帧') : null,
-            msg),
+            canvas, list, msg),
         h('div', { class: 'bk-foot' }, cancel, ok));
     document.body.append(shell.overlay);
     show(0);
-    (adding ? rowsIn : name).focus();
+    name.focus();
     return shell.result;
 }

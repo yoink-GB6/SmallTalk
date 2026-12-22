@@ -20,13 +20,13 @@ import { store } from '../../../store.js';
 import { h, toast, download } from '../../dom.js';
 import { askChoice, confirmBox } from '../../dialog.js';
 import { openZip, readEntry, buildZip } from '../../../zip.js';
-import { BUILTIN_PET_ID, PET_KEY_PREFIX, PET_FILE_EXT, PET_LIMITS, petKey, parsePetFile, makePetRecord, normalizePetRecord,
+import { BUILTIN_PET_ID, PET_KEY_PREFIX, PET_FILE_EXT, PET_LIMITS, petKey, parsePetFile, makePetRecord, makeImagesRecord, normalizePetRecord,
     packImportedPet, packBuiltinPet, parseBuiltinPet, petFileName, importedPetIdBase, nextFreePetId, petFingerprint, packFromRecord, cleanPetName } from '../../../pet-store-format.js';
-import { planImageZip, imagesPetFiles, dataUrlBytes, PET_IMG_LIMITS, isSheetImageFile, planShimeji, petImagePathInfo, nameFromZip } from '../../../pet-images.js';
+import { planImageZip, buildImagesPet, imagesPetFiles, dataUrlBytes, PET_IMG_LIMITS, isSheetImageFile, planShimeji, petImagePathInfo, nameFromZip } from '../../../pet-images.js';
 import { petTalkKey, normalizePetTalk, cleanTalkLines } from '../../../pet-talk.js';
 import { builtinPetRaw, currentPetId, choosePet, restartPet, dropPetScale } from './pet-prefs.js';
 import { phoneWriteBlocked } from '../phone-store.js';   // 只在函数体里调用
-import { importImagePack, importSheetFiles, importShimeji, importPresetSheets } from './pet-images-ui.js';   // 只在函数体里调用
+import { importImagePack, importSheetFiles, importShimeji } from './pet-images-ui.js';   // 只在函数体里调用
 import { addTalkLines, offerCardAfterImport } from './pet-talk-ui.js';   // 只在函数体里调用
 
 /** 导入 zip 的上限：条目数、.juttu-pet.json 解压后总大小（超了整包拒收）。图片包另有 PET_IMG_LIMITS */
@@ -178,16 +178,18 @@ export async function renamePet(id, raw) {
 }
 
 /**
- * 样式页「新增桌宠」表单的「生成」（2026-12-22）：按标准图切好、写进存储（pet-images-ui.js importPresetSheets），成功后照常问选卡。
- * 不 toast 失败：返回 {error} / {dup} 让表单留着、自己说原因；成功 = {id, name}。
+ * 「新增桌宠」核对页的「保存」（2026-12-22）：切好、核对过的帧（pet-images-ui.js cutPresetSheets → reviewFrames）写成一只新桌宠，成功后照常问选卡。
+ * 不 toast 失败：返回 {error} / {dup} 让核对页留着、调用方说原因；成功 = {id, name}；撞 id 时选了取消 = {}。
  * @param {string} name
- * @param {Array<{preset: string, file: File}>} slots
+ * @param {Array<{label: string, img: {src, w, h}}>} cells
  */
-export async function importPresetPet(name, slots) {
+export async function importPresetPet(name, cells) {
     const blocked = phoneWriteBlocked();
     if (blocked) return { error: blocked };
     try {
-        const r = await importPresetSheets(name, slots);
+        const built = buildImagesPet({ name, images: cells });
+        if (!built.ok) return { error: built.error };
+        const r = await storePet(built.pet, name, id => makeImagesRecord(built.pet, id));
         if (r.id) offerCardAfterImport(r.id).catch(e => console.warn('桌宠：选卡弹框', e));
         return r;
     } catch (e) {
