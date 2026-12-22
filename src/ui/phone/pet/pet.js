@@ -1473,7 +1473,10 @@ function createPet(pack, FR, petId) {
     function gnawPlan(box) {
         const r = box.getBoundingClientRect();
         const W = Math.max(1, Math.ceil(r.width)), H = Math.max(1, Math.ceil(r.height));
-        const cs = Math.max(4, Math.round(Math.min(W, H) / Math.max(1, Math.round(Math.min(W, H) / PET_MS.gnawCell))));
+        let cs = Math.max(4, Math.round(Math.min(W, H) / Math.max(1, Math.round(Math.min(W, H) / PET_MS.gnawCell))));
+        // 格子总数封顶：先按面积估一个够大的边长，再补上边上不满一格的那些
+        cs = Math.max(cs, Math.floor(Math.sqrt(W * H / PET_MS.gnawCellsMax)));
+        while (Math.ceil(W / cs) * Math.ceil(H / cs) > PET_MS.gnawCellsMax) cs++;
         const cols = Math.max(1, Math.ceil(W / cs)), rows = Math.max(1, Math.ceil(H / cs));
         const cells = [];
         for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) cells.push({ x, y, jit: Math.random() * PET_MS.gnawJitter });
@@ -1526,13 +1529,14 @@ function createPet(pack, FR, petId) {
         const { plan, box } = eaten, rest = plan.cells.slice(plan.gone);
         const l = ledgeNow(stand, ledgeCtx());
         if (!rest.length || !l) return 0;
-        const near = s => { const m = mouthAt(s); return Math.min(...rest.map(q => cellDist(plan, q, m))); };
+        // 循环求最小值：Math.min(...几万个) 会爆栈
+        const near = s => { const m = mouthAt(s); let d = Infinity; for (const q of rest) d = Math.min(d, cellDist(plan, q, m)); return d; };
         let best = 0, bestD = near(0);
         if (bestD <= plan.cs * 1.5) return 0;
         const left0 = xy.left - box.getBoundingClientRect().left;
         const b = lowerBody(FR.seq('gnaw').at(-1) ?? 'idle'), kx = size.w / FR.w;
         const [bl, br] = el.classList.contains('pet-flip') ? [size.w - b.r * kx, size.w - b.l * kx] : [b.l * kx, b.r * kx];
-        const row = Math.min(Math.floor(mouthAt().y / plan.cs), Math.max(...plan.cells.map(q => q.y)));   // 脚踩着的那一行格子
+        const row = Math.min(Math.floor(mouthAt().y / plan.cs), Math.ceil(plan.H / plan.cs) - 1);   // 脚踩着的那一行格子（不超过最后一行）
         const top = rest.filter(q => q.y === row);
         const held = s => top.some(q => q.x * plan.cs >= left0 + s + bl - 1 && (q.x + 1) * plan.cs <= left0 + s + br + 1);   // 至少整整一格垫在身子底下
         const hanging = !held(0);

@@ -10,7 +10,7 @@ import { state } from '../state.js';
 import { phoneMem, getSession, advanceMemoryUpto, addModelMemoryItems, applyMemoryMerge } from './phone-store.js';
 import { phoneAutoBlocked, claimPhone, logAutoFail, memorySpeakers, AUTO_TIMEOUT_ERROR } from './phone-gen.js';
 import {
-    memorySettings, memoryPlan, memoryRequestMessages, parseMemoryReply, memoryMaxTokens, memoryMergePlan, memoryMergeMessages, parseMergeReply, MEM_MERGE_INTO,
+    memorySettings, memoryPlan, memoryRequestMessages, parseMemoryReply, memoryMaxTokens, memoryMergePlan, memoryMergeMessages, parseMergeReply, mergeMaxTokens,
 } from '../../phone-memory.js';
 import { memoryTranscriptText } from '../../phone-prompt.js';
 import { phoneModelRef, followsRealTime } from '../../phone-data.js';
@@ -85,7 +85,7 @@ async function runTidy(sessionId) {
 }
 
 /**
- * 满了合并最早的（2026-12-22，用户定的：不删，把最早的 30 条合并；types.js「补记：手机聊天记忆满了合并」）。只由 tidyMemory 在一次整理写完条目后调一次。
+ * 满了合并最早的（2026-12-22，用户定的：不删，把最早的几条（mergeTake，默认 50）合并；types.js「补记：手机聊天记忆满了合并」和「补记：记忆合并条数可设」）。只由 tidyMemory 在一次整理写完条目后调一次。
  * 为什么不会连发 / 重发：
  *   · 它没有自己的时机。这次整理的 upto 已经先落盘了，要再走到这里得再攒够 every 条新消息、再成功整理一次；所以合并次数 ≤ 成功整理的次数。
  *   · 失败 / 超时 / 结果不能用 / 期间条目变了 = 什么都不改、不重试。条目仍然是满的，但那只会让【下一次整理】之后再试一次。中途刷新也一样。
@@ -113,7 +113,7 @@ async function mergeOldest(sessionId) {
         try {
             text = await generate(messages, {
                 signal: claim.signal, endpoint: ref.endpoint, model: ref.model || undefined,
-                params: { max_tokens: memoryMaxTokens(MEM_MERGE_INTO), temperature: 0.3 },
+                params: { max_tokens: mergeMaxTokens(picked.length), temperature: 0.3 },
                 promptCache: state.promptCache !== false, usageLog: false,
             });
         } catch (e) {
@@ -121,7 +121,7 @@ async function mergeOldest(sessionId) {
             return 'merge-failed';
         }
         const texts = parseMergeReply(text, picked);
-        if (!texts) { logAutoFail('聊天记忆合并', '结果不能用（空的，或条数没变少）'); return 'merge-bad'; }
+        if (!texts) { logAutoFail('聊天记忆合并', '结果不能用（条数不对、有一条太长，或者像是拒答 / 报错），条目没动'); return 'merge-bad'; }
         // 现读现核对：被合并的有一条被删 / 改过，或聊天清空了、开关关了 = 不写
         return await applyMemoryMerge(sessionId, picked, texts) ? 'merged' : 'merge-stale';
     } finally {

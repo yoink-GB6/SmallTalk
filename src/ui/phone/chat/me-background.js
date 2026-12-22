@@ -7,7 +7,7 @@
 import { h, toast } from '../../dom.js';
 import { phoneMem, setWallpaper, clearWallpaper, setAutoSettings, setChatRule, setHandledUntil, phoneWriteBlocked, setPhoneProfile, setMemorySettings, setBookCtxLen } from '../phone-store.js';
 import { bookCtxLenOf, BOOK_CTX_MAX } from '../../../phone-bookctx.js';   // 分享划线带前文的字数（2026-12-20）
-import { memorySettings, MEM_EVERY_MIN, MEM_EVERY_MAX, MEM_PICK_MIN, MEM_PICK_MAX, MEM_MAX_MAX, MEM_MERGE_TAKE, MEM_MERGE_INTO } from '../../../phone-memory.js';   // 聊天记忆（2026-12-20）
+import { memorySettings, MEM_EVERY_MIN, MEM_EVERY_MAX, MEM_PICK_MIN, MEM_PICK_MAX, MEM_MAX_MAX, MEM_MERGE_TAKE_DEFAULT, MEM_MERGE_TAKE_MIN, MEM_MERGE_TAKE_MAX, canMergeAt } from '../../../phone-memory.js';   // 聊天记忆（2026-12-20）
 import { PAT_SUFFIX_MAX } from '../../../phone-pat.js';
 import { autoClock } from '../phone-auto.js';   // 循环依赖：只在函数体里用
 import { ruleOn, STICKER_HINT, PLAIN_RULE } from '../../../phone-data.js';
@@ -135,6 +135,8 @@ export function makeBackground() {
     const memPick = h('input', { type: 'number', class: 'ph-me-input', min: MEM_PICK_MIN, max: MEM_PICK_MAX, step: 1, 'aria-label': '每次最多记几条', 'data-w': '', 'data-fk': 'mem-pick' });
     const memMax = h('input', { type: 'number', class: 'ph-me-input', min: 0, max: MEM_MAX_MAX, step: 1, placeholder: '不限', 'aria-label': '每个会话最多保留', 'data-w': '', 'data-fk': 'mem-max' });
     const memMerge = h('input', { type: 'checkbox', 'aria-label': '满了合并最早的', 'data-w': '', 'data-fk': 'mem-merge' });   // 2026-12-22；默认开，存 memory.merge: false = 关
+    // 一次合并几条（用户 2026-12-22 加的）：排在「最多保留」下面。要比上限小：填大了数据层夹回来，显示夹过的值
+    const memTake = h('input', { type: 'number', class: 'ph-me-input', min: MEM_MERGE_TAKE_MIN, max: MEM_MERGE_TAKE_MAX, step: 1, placeholder: String(MEM_MERGE_TAKE_DEFAULT), 'aria-label': '满了一次合并最早的几条', 'data-w': '', 'data-fk': 'mem-merge-take' });
     memMerge.addEventListener('change', async () => { await attempt(() => setMemorySettings({ merge: memMerge.checked })); syncMem(true); });
     memOn.addEventListener('change', async () => { await attempt(() => setMemorySettings({ on: memOn.checked })); syncMem(true); });
     const memNumber = (input, key, emptyMeans) => {
@@ -150,6 +152,7 @@ export function makeBackground() {
     memNumber(memEvery, 'every');
     memNumber(memPick, 'pick');
     memNumber(memMax, 'max', null);   // 清空 = 不限
+    memNumber(memTake, 'mergeTake', null);   // 清空 = 回到默认
     const memBox = h('section', { class: 'ph-me-autobox', 'data-fk': 'me-mem' },
         h('h3', { class: 'ph-me-label ph-me-sechead' }, '聊天记忆'),
         h('label', { class: 'ph-me-field check' }, memOn, h('span', { class: 'ph-me-label' }, '聊天记忆'),
@@ -160,8 +163,11 @@ export function makeBackground() {
             h('span', { class: 'ph-me-hint' }, `（${MEM_PICK_MIN}–${MEM_PICK_MAX}）`)),
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '每个会话最多保留'), memMax,
             h('span', { class: 'ph-me-hint' }, `空着或填 0 = 不限。（最多 ${MEM_MAX_MAX}）`)),
-        h('label', { class: 'ph-me-field check' }, memMerge, h('span', { class: 'ph-me-label' }, `满了合并最早的 ${MEM_MERGE_TAKE} 条（多发一次请求）`),
-            h('span', { class: 'ph-me-hint' }, `攒到上面那个数后，下次整理完会再发一次请求，把最早的 ${MEM_MERGE_TAKE} 条合并成最多 ${MEM_MERGE_INTO} 条（你自己写的不动）。关掉 = 超出时直接删掉最旧的（你自己写的最后删）。`)));
+        h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '满了一次合并最早的几条'), memTake,
+            h('span', { class: 'ph-me-hint' }, `要比上面的上限小，空着 = ${MEM_MERGE_TAKE_DEFAULT}。（${MEM_MERGE_TAKE_MIN}–${MEM_MERGE_TAKE_MAX}）`)),
+        h('label', { class: 'ph-me-field check' }, memMerge, h('span', { class: 'ph-me-label' }, '满了合并最早的几条（多发一次请求）'),
+            h('span', { class: 'ph-me-hint' }, '条目攒满上限后，整理完会再发一次请求，把最早的那些合并成三分之一左右（你自己写的不动）。'
+                + `没有上限、或上限不到 ${MEM_MERGE_TAKE_MIN + 1} 时不会合并。关掉 = 超出时直接删掉最旧的（你自己写的最后删）。`)));
     // ── 分享划线时附带前文的字数（2026-12-20，PhoneRecord.bookCtxLen，phone-bookctx.js）：数字框，清空 = 不改；0 = 不带 ──
     const bookLen = h('input', { type: 'number', class: 'ph-me-input', min: 0, max: BOOK_CTX_MAX, step: 100, 'aria-label': '分享划线时附带前文的字数', 'data-w': '', 'data-fk': 'book-ctx-len' });
     bookLen.addEventListener('change', async () => {
@@ -174,11 +180,19 @@ export function makeBackground() {
         h('h3', { class: 'ph-me-label ph-me-sechead' }, '分享划线'),
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '分享划线时附带前文的字数'), bookLen,
             h('span', { class: 'ph-me-hint' }, `在 Reading 里把一段发给好友时，顺带把这段之前的这么多字给 TA 看（只在你发这条的那一次请求里带）。0 = 不带。（0–${BOOK_CTX_MAX}）`)));
+    /** 合并的两个控件用不上时灰掉（值留着）。同 syncMaster：能不能改照写入闸，sync 里要在 applyBlocked 之后再调一次 */
+    function syncMemOff() {
+        const m = memorySettings(phoneMem.record), blocked = !!phoneWriteBlocked();
+        memMerge.disabled = blocked || !m.max;                          // 没有上限 = 永远不会满，合不合并都一样
+        memTake.disabled = blocked || !m.merge || !canMergeAt(m.max);   // 上限太小时勾选框还能点：取消它才会改成按上限删
+    }
     function syncMem(force = false) {
         if (force || document.activeElement !== bookLen) bookLen.value = String(bookCtxLenOf(phoneMem.record));
         const m = memorySettings(phoneMem.record);
         memOn.checked = m.on;
         memMerge.checked = m.merge;
+        if (force || document.activeElement !== memTake) memTake.value = String(m.mergeTake);
+        syncMemOff();
         if (force || document.activeElement !== memEvery) memEvery.value = String(m.every);
         if (force || document.activeElement !== memPick) memPick.value = String(m.pick);
         if (force || document.activeElement !== memMax) memMax.value = m.max ? String(m.max) : '';
@@ -319,7 +333,7 @@ export function makeBackground() {
         if (document.activeElement !== patSuffix) patSuffix.value = phoneMem.record?.profile?.patSuffix ?? '';
         status.textContent = hasWall() ? '现在用的是你选的图片。' : '现在跟随主题（没有设置图片）。';
         applyBlocked(el);
-        syncMaster();   // 写在 applyBlocked 之后：总开关关着时那几项不被它重新放开
+        syncMaster(); syncMemOff();   // 写在 applyBlocked 之后：总开关关着 / 用不上合并时那几项不被它重新放开
         if (!hasWall()) resetBtn.disabled = true;   // 没有可恢复的：灰掉（写在 applyBlocked 之后，不被它覆盖）
     }
 

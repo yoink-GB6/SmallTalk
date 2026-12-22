@@ -119,6 +119,12 @@ export const PET_IMG_LIMITS = Object.freeze({
     srcSide: 8192,                     // 同上，宽或高
     hardPixels: 200_000_000,           // 绝对上限：超过直接拒收、不解码（解码时缩小也要先把原图读进内存，再大会卡死页面）
     hardSide: 20000,                   // 同上，宽或高
+    // zip 里的单张（含 Shimeji 散图）更严：超过就拒收、不缩。纯色的 14000×14000 压完只有二十几 KB，一个包塞 64 张也不会碰到字节上限，
+    //   可每张解码都要先展开近 2 亿像素；散图是一帧一张，正经素材没有这么大的。直接选的大图是用户自己的格子图，照旧自动缩小
+    zipPixels: 4096 * 4096,
+    zipSide: 8192,
+    zipWorkSide: 512,                  // zip 散图解码时就缩到长边这么多：一包的位图要一起留到用户答完「去掉背景色」，64 张也就约 64 MB。存下来只有 256、抠背景也在 512 上算（PET_KEY_LIMITS.workSide），不损失什么
+    openPixels: 6 * 4096 * 4096,       // 一次选好几张格子图时，同时开着的位图加起来最多多少像素（约 400 MB；标准格子图一套五张、每张都顶到上限也放得下）
     side: PET_IMG_SIDE,                // 存下来的长边（缩小到这么大）
     recordChars: 16_000_000,           // 一条记录里所有图的 data URL 加起来的字数
     manifestBytes: 256 * 1024,         // pet.json 的大小
@@ -286,9 +292,16 @@ export function srcSizeProblem(size) {
     return null;
 }
 
-/** 超过 srcSide / srcPixels 的图要缩到多大（整张等比，格子图按行列等分切不受影响）；不用缩 = null。向下取整，保证落在上限内 */
-export function shrinkTarget({ w, h }) {
-    const k = Math.min(PET_IMG_LIMITS.srcSide / w, PET_IMG_LIMITS.srcSide / h, Math.sqrt(PET_IMG_LIMITS.srcPixels / (w * h)));
+/** zip 里的单张能不能收：比 srcSizeProblem 严（zipSide / zipPixels，不缩小、直接拒收），原因见 PET_IMG_LIMITS */
+export function zipSizeProblem(size) {
+    if (!size) return '读不出图片的尺寸';
+    const { zipSide, zipPixels } = PET_IMG_LIMITS, side = Math.sqrt(zipPixels);
+    return size.w > zipSide || size.h > zipSide || size.w * size.h > zipPixels ? `图片太大了（${size.w}×${size.h}，散图单张宽高最多 ${zipSide}、一共最多 ${side}×${side} 像素）` : null;
+}
+
+/** 超过 maxSide（默认 srcSide）/ srcPixels 的图要缩到多大（整张等比，格子图按行列等分切不受影响）；不用缩 = null。向下取整，保证落在上限内 */
+export function shrinkTarget({ w, h }, maxSide = PET_IMG_LIMITS.srcSide) {
+    const k = Math.min(maxSide / w, maxSide / h, Math.sqrt(PET_IMG_LIMITS.srcPixels / (w * h)));
     return k < 1 ? { w: Math.max(1, Math.floor(w * k)), h: Math.max(1, Math.floor(h * k)) } : null;
 }
 

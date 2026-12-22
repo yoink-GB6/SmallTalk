@@ -11,7 +11,7 @@ import { h, toast } from '../../dom.js';
 import { openDialog, askChoice, confirmBox } from '../../dialog.js';
 import { readEntry } from '../../../zip.js';
 import { PET_IMG_SIDE } from '../../../pet-pack.js';
-import { PET_IMG_LIMITS, PET_IMAGE_FRAME_NAMES, PET_FRAME_LABELS, PET_SHEET_LIMITS, imageSizeOf, srcSizeProblem, shrinkTarget, jpegSwapsSides, fitSize, parsePetManifest, nameFromZip,
+import { PET_IMG_LIMITS, PET_IMAGE_FRAME_NAMES, PET_FRAME_LABELS, PET_SHEET_LIMITS, imageSizeOf, srcSizeProblem, zipSizeProblem, shrinkTarget, jpegSwapsSides, fitSize, parsePetManifest, nameFromZip,
     buildImagesPet, guessSheetGrid, sheetGridProblem, sheetCells, sheetPicks, cornersTransparent, opaqueBox, alignBoxes, nameFromImageFile,
     mergeImageFrames, dropFrameName, frameDropProblem, petFrameTitle, petFrameSlots, isSheetImageFile, PET_KEY_LIMITS, cornerKey, keyOutPixels,
     PET_SHEET_PRESETS, defaultSheetPresets, planShimeji, shimejiNumber, PET_ALIGN, bestBodyShift, shiftedLayout,
@@ -47,15 +47,16 @@ function bytesToDataUrl(bytes, type) {
  * 一张图的字节 → 解码好的位图（所有上传入口和 zip 都走这里）。超过绝对上限 / 解不开抛错（中文原因）。
  * 超过 srcSide / srcPixels 的安静地缩小：让浏览器在解码时缩（不先整张解出一大块位图再缩）。
  * pixel = 像素风：用最近邻缩，不糊。返回的位图缩过的话带 petShrunk: true。
+ * inZip = 压缩包里的散图：尺寸上限更严（zipSizeProblem，按文件头判，超了不解码）；maxSide = 解码时长边最多留多少（默认 srcSide）。
  */
-async function decodeBytes(bytes, type, { pixel = false } = {}) {
+async function decodeBytes(bytes, type, { pixel = false, inZip = false, maxSide } = {}) {
     const size = imageSizeOf(bytes);
-    const prob = srcSizeProblem(size);
+    const prob = inZip ? zipSizeProblem(size) : srcSizeProblem(size);
     if (prob) throw new Error(prob);
     const blob = new Blob([bytes], { type });
     const quality = pixel ? 'pixelated' : 'high';
     // 带旋转信息的照片：解出来的宽高和文件头对调，按对调后的算目标
-    const target = shrinkTarget(jpegSwapsSides(bytes) ? { w: size.h, h: size.w } : size);
+    const target = shrinkTarget(jpegSwapsSides(bytes) ? { w: size.h, h: size.w } : size, maxSide);
     let bmp;
     // 只给宽、高让浏览器按比例算（万一上面判错了也只是尺寸不准，不会拉变形）
     try { bmp = await createImageBitmap(blob, target ? { resizeWidth: target.w, resizeQuality: quality } : undefined); } catch { throw new Error('这张图解不开（文件坏了或格式不认）'); }
@@ -63,7 +64,7 @@ async function decodeBytes(bytes, type, { pixel = false } = {}) {
     const real = { w: bmp.width, h: bmp.height };
     const bad = srcSizeProblem(real);
     if (bad) { bmp.close?.(); throw new Error(bad); }
-    const still = shrinkTarget(real);
+    const still = shrinkTarget(real, maxSide);
     // 差一两个像素是浏览器按比例算高时的取整，不用再缩
     if (still && (real.w - still.w > 2 || real.h - still.h > 2)) {
         const c = document.createElement('canvas');
@@ -119,14 +120,17 @@ export async function importImagePack(zip, pack, fileName, budget) {
     return { ...r, idleFrom: built.idleFrom };
 }
 
-/** zip 里一包散图 → 解码好的位图 [{label, bmp}]（先按文件头判像素上限）。出错 = {error}（已解开的会关掉） */
+/**
+ * zip 里一包散图 → 解码好的位图 [{label, bmp}]（先按文件头判像素上限）。出错 = {error}（已解开的会关掉）。
+ * 解码时就缩到长边 ≤ zipWorkSide：整包位图要留到问完「去掉背景色」才编码，按原尺寸拿着 64 张大图有几个 GB。
+ */
 async function decodePackImages(zip, list, budget, opts) {
     const bmps = [];
     for (const img of list) {
         try {
             const bytes = await readEntry(zip, img.entry, { maxSize: Math.min(PET_IMG_LIMITS.fileBytes, budget.left) });
             budget.left -= bytes.length;
-            const bmp = await decodeBytes(bytes, img.type, opts);
+            const bmp = await decodeBytes(bytes, img.type, { ...opts, inZip: true, maxSide: PET_IMG_LIMITS.zipWorkSide });
             // 第七步：本来就是存得下的 png / webp（不超过 PET_IMG_SIDE）时记下原样的 data URL——不抠背景时原样收，不重新编码
             //   （导出再导入逐字节一样，"和已有的一模一样"才判得出来；也不会每导一次就多损失一次画质）
             const same = (img.type === 'image/png' || img.type === 'image/webp') && bmp.width <= PET_IMG_SIDE && bmp.height <= PET_IMG_SIDE;
@@ -204,7 +208,8 @@ export async function importShimeji(items, name) {
         try { bytes = await it.read(); } catch (e) { return { error: `${it.name}：${e?.message ?? e}` }; }
         if (bytes.length > PET_IMG_LIMITS.fileBytes || (left -= bytes.length) < 0) return { error: `${it.name}：太大了` };
         let bmp;
-        try { bmp = await decodeBytes(bytes, it.type || 'image/png'); } catch (e) { return { error: `${it.name}：${e?.message ?? e}` }; }
+        // 一次只开一张、用完就关，不用像 decodePackImages 那样在解码时缩
+        try { bmp = await decodeBytes(bytes, it.type || 'image/png', { inZip: true }); } catch (e) { return { error: `${it.name}：${e?.message ?? e}` }; }
         try {
             // 本来就存得下（不超过 PET_IMG_SIDE 的 png / webp）= 原字节原样收；不然只缩小（不裁、不抠）
             const same = /^image\/(png|webp)$/.test(it.type || 'image/png') && bmp.width <= PET_IMG_SIDE && bmp.height <= PET_IMG_SIDE;
@@ -219,11 +224,20 @@ export async function importShimeji(items, name) {
 // ───────────────────────────── 格子图（一张或几张 = 同一只的几组动作）─────────────────────────────
 // 第七步（用户定的）：「导入桌宠」一次选几张图 = 一只新桌宠，每张图各有自己的行列和每格的动作；「去掉背景色」「像素风」「对齐方式」对整只统一。
 
-/** 读几张图片文件 → 解码好的位图（任何一张不合格就整批不要，已解开的关掉）。出错 = {error} */
+/**
+ * 读几张图片文件 → 解码好的位图（任何一张不合格就整批不要，已解开的关掉）。出错 = {error}。
+ * 格子图要按原来的清晰度切，不能像 zip 散图那样先缩小，所以改成数总像素：加起来超过 openPixels 就停手不要了（最多多解一张）。
+ */
 async function decodeImageFiles(files, opts) {
     const bmps = [];
+    let open = 0;
     try {
-        for (const f of files) bmps.push(await decodeImageFile(f, opts));
+        for (const f of files) {
+            const bmp = await decodeImageFile(f, opts);
+            bmps.push(bmp);
+            open += bmp.width * bmp.height;
+            if (open > PET_IMG_LIMITS.openPixels) throw new Error('这几张图加起来太大了，请少选几张，或者先缩小再导入');
+        }
         return { bmps };
     } catch (e) {
         for (const b of bmps) b.close?.();
@@ -246,9 +260,10 @@ export async function importSheetFiles(files) {
         if (!pick) return [];
         // 像素风是在弹框里才勾的，大图那时已经平滑缩过了：按最近邻重解一遍（尺寸一样，行列和选的格子照用）
         if (pick.pixel && bmps.some(b => b.petShrunk)) {
+            for (const b of bmps) b.close?.();   // 先关掉旧的再解：两份一起开着就是双倍内存
+            bmps = [];
             const again = await decodeImageFiles(files, { pixel: true });
             if (again.error) { toast(`没有导入：${again.error}`, 'error'); return []; }
-            for (const b of bmps) b.close?.();
             bmps = again.bmps;
         }
         let images;

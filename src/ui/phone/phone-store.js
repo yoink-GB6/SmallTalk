@@ -1397,7 +1397,7 @@ export const editMyMemory = (id, itemId, text, at) => updateMemory(id, cur => ed
 export const deleteMemory = (id, itemId) => updateMemory(id, cur => deleteMemoryItem(cur, itemId));
 
 /**
- * 改聊天记忆的设置（Me →「聊天设置」→「聊天记忆」）。patch：{on?, every?, pick?, max?: number|null, merge?: boolean}（max：null / '' / 0 = 不限，存成 0）。默认值不写；没变 = 不写。
+ * 改聊天记忆的设置（Me →「聊天设置」→「聊天记忆」）。patch：{on?, every?, pick?, max?: number|null, merge?: boolean, mergeTake?: number|null}（max：null / '' / 0 = 不限，存成 0；mergeTake：null = 回到默认 50）。默认值不写；没变 = 不写。
  * 打开（on 从关变开）时记 since = 现在——比它早的消息永远不算「还没整理」，
  * 所以刚打开不会把以前的聊天一口气补整理（不回填）；关掉时 since 一起去掉，下次打开重新从那一刻算。
  * 「满了合并」关着时，max 改成一个数之后，已经超出的会话【当场】按它修剪（真删：先去最旧的模型记的，手写的最后去）；开着时改 max 不删任何东西，等下一次整理完再合并。
@@ -1425,7 +1425,7 @@ export async function setMemorySettings(patch) {
             if (patch.on && !cur.on) { want.on = true; want.since = Date.now(); }
             else if (!patch.on) { delete want.on; delete want.since; }
         }
-        for (const k of ['every', 'pick']) if (k in patch) want[k] = patch[k];
+        for (const k of ['every', 'pick', 'mergeTake']) if (k in patch) want[k] = patch[k];
         if ('max' in patch) want.max = Number(patch.max) >= 1 ? Number(patch.max) : 0;   // 空 / 0 / 坏值 = 不限（明写 0；不写 = 默认 100）
         if ('merge' in patch) { if (patch.merge) delete want.merge; else want.merge = false; }
         const n = normalizeMemorySettings(want);
