@@ -13,6 +13,7 @@ import { buildReadingView } from './reading/reading-app.js';   // Reading 应用
 import { buildMusicBody } from './music/music-app.js';   // Music 应用的内容区（曲库 / 歌单 / 播放画面）；<audio> 在 phone.js 的常驻层里，见 music/player.js
 import { buildFeedbackBody, feedbackTitleTap } from './feedback/feedback-app.js';   // Feedback（意见箱）的内容区、标题的暗门
 import { buildChatView } from './chat/chat-app.js';   // Chat 应用自己建整个画面（标题栏、底部三栏、会话、聊天画面），见 chat/chat-app.js
+import { buildPrepresetView } from './prepreset/prepreset-app.js';   // Prepreset 自己建整个画面（标题栏右边开抽屉），见 prepreset/prepreset-app.js
 
 /** kind: 'view' = 点了进它自己的画面；'exit' = 点了直接收起手机、露出后面的 RP 画面（现在没有应用用它，留着备用） */
 // 顺序 = 桌面的默认排列（2026-12-02 用户定的：Settings、Reading、Music、Clippings、Meetup、Chat，之后加的 Feedback 排在最后，从左上起行优先；用户可以长按拖动改，见 desk.js）。样式和测试都按 data-app 找图标，不按位置。
@@ -26,6 +27,8 @@ export const APPS = [
     { id: 'meetup', name: 'Meetup', icon: 'meetup', kind: 'view' },        // 原来的「存档」页：在这里选角色 / 存档，再进入 RP
     { id: 'chat', name: 'Chat', icon: 'chat', kind: 'view' },
     { id: 'feedback', name: 'Feedback', icon: 'feedback', kind: 'view' },   // 意见箱（2026-12-09）：访客和站长的一对一匿名对话 + 公告 / 投票，见 feedback/feedback-app.js
+    // 2026-12-30：从已有预设里勾条目拼新预设。排在最后：拖过图标的老用户，它进第一个空格（多半是删掉 Ideas 后空着的那格）
+    { id: 'prepreset', name: 'Prepreset', icon: 'prepreset', kind: 'view' },
 ];
 
 /**
@@ -54,6 +57,7 @@ const PLACEHOLDER = {
 export function buildAppView(app, nav) {
     if (app.id === 'chat') return buildChatView(app, nav);
     if (app.id === 'reading') return buildReadingView(app, nav);   // 同 Chat：自己管标题栏（阅读时标题是书名，右边有目录 / 字号）
+    if (app.id === 'prepreset') return buildPrepresetView(app, nav);
     const body = h('div', { class: 'ph-app-body' });
     if (app.id === 'settings') {
         // Settings 是两级菜单：menu（一行一项）→ 点一项进 #tab-misc 里的一页（phone.js 控制哪个显示）。

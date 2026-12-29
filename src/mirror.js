@@ -16,6 +16,7 @@ import { safeFileName } from './card-export.js';
 import { fnv1a } from './backup-remind.js';
 import { cleanBackupEndpoints, BACKUP_FORMAT, BACKUP_VERSION } from './backup.js';
 import { cleanBackupImgSearch, sameShape } from './phone-imgsearch.js';
+import { PREDRAFT_KEY, packPreDraft, unpackPreDraft } from './prepreset.js';   // Prepreset 暂存的草稿（2026-12-30）：不进整体备份、只进镜像的唯一一种
 
 export const MIRROR_FORMAT = 'smalltalk-mirror';
 export const ITEM_FORMAT = 'smalltalk-mirror-item';
@@ -45,7 +46,7 @@ const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 // ───────────────────────────── 哪些键进镜像 ─────────────────────────────
 
 /**
- * 存储键 → 它在镜像里的种类；不进镜像 = null。和整体备份的白名单一致（ui/backup.js isBackupKey + 音乐 / 书 + 两种接口列表），
+ * 存储键 → 它在镜像里的种类；不进镜像 = null。和整体备份的白名单一致（ui/backup.js isBackupKey + 音乐 / 书 + 两种接口列表），只多一种 predraft（Prepreset 暂存的草稿，用户定的：不进整体备份、进镜像）。
  * 不进的：meta、writer、index:*、phoneindex、musicstate、ideasCache（已删除的 Ideas 留下的）、state / state.v1.bak*（data-inventory.js 里 backup: 'no' 的）。
  * 'endpoints'（网页版接口，含 key）和 'imgsearch'（图片搜索接口，含 key）不按存储里的值写：ui/mirror.js 换成去掉 key 的导出列表。
  * @param {string} key
@@ -61,6 +62,7 @@ export function mirrorKind(key) {
     if (key === 'musicindex') return 'musicindex';
     if (key === 'bookindex') return 'bookindex';
     if (key === 'petfood') return 'petfood';   // 桌宠「吃什么」的候选菜（2026-12-21 第四步）
+    if (key === PREDRAFT_KEY) return 'predraft';
     for (const p of ['card', 'cardvars', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'bookcmt', 'theme', 'pet', 'pettalk']) {
         if (key.startsWith(p + ':') && key.length > p.length + 1) return p;
     }
@@ -115,6 +117,7 @@ export const MIRROR_PLACES = Object.freeze({
     pet: '桌宠/<桌宠名>.json（整条记录：格子画或图片包（图是 data URL，在记录里）；自带的狐狸不写）',
     pettalk: '桌宠/语录/<桌宠 id>.json（语录和绑定的卡，含自带狐狸的 fox）',
     petfood: '桌宠/吃什么.json（「吃什么」的候选菜；没改过 = 没有这个文件）',
+    preDraft: 'Prepreset/暂存.json（暂存的草稿；没有暂存 = 没有这个文件。不进整体备份，只在这里）',
 });
 
 // ───────────────────────────── 文件名 ─────────────────────────────
@@ -375,6 +378,11 @@ export function itemsForKey(key, value, ctx) {
         case 'petfood':
             // 「吃什么」的候选菜（2026-12-21 第四步，pet-food.js）：一个文件；恢复时原样放回键，buildBackup 收进 petFood，再和本机的取并集
             return isObj(value) ? [jsonItem(key, key, '桌宠/吃什么.json', value)] : [];
+        case 'predraft': {
+            // Prepreset 暂存的草稿：坏的当没有；连接信息在存的时候就去过，写之前再过一遍。恢复时 assembleEntries 单独交出来，不进备份对象
+            const d = unpackPreDraft(value);
+            return d ? [jsonItem(key, key, 'Prepreset/暂存.json', packPreDraft(d))] : [];
+        }
         default:
             return [];
     }
@@ -399,10 +407,10 @@ export function itemLeak(item, secrets) {
     if (item.key === 'endpoints' || item.key === 'imgsearch') {
         try { const d = JSON.parse(text).data; if (Array.isArray(d) && d.some(e => isObj(e) && 'apiKey' in e)) return 'apikey-field'; } catch { return 'apikey-field'; }
     }
-    if (item.key.startsWith('preset:') || item.id.startsWith('phone#preset:')) {
+    if (item.key.startsWith('preset:') || item.key === PREDRAFT_KEY || item.id.startsWith('phone#preset:')) {
         try {
             const d = JSON.parse(text).data;
-            const body = item.key.startsWith('preset:') ? d?.preset : d;
+            const body = item.key.startsWith('preset:') ? d?.preset : item.key === PREDRAFT_KEY ? d?.draft?.rest : d;
             if (isObj(body) && Object.keys(body).some(isSensitivePresetField)) return 'preset-sensitive';
         } catch { return 'preset-sensitive'; }
     }
@@ -554,11 +562,12 @@ export function classifyBinary(rel) {
  * @param {Array<{path: string, env: any}>} jsons     解析好的 JSON 文件（不是信封的会被跳过并记一条）
  * @param {{avatars: Map<string, string>, images: Map<string, {dataUrl: string, w?: number, h?: number}>}} bins
  *        avatars：卡 id → data URL；images：图 id → 图
- * @returns {{entries: Record<string, any>, endpoints: Object[], imgSearch: Object[], media: {musicindex: any, bookindex: any, books: Map<string, {rec?: any, meta?: any}>}, skipped: string[]}}
+ * @returns {{entries: Record<string, any>, endpoints: Object[], imgSearch: Object[], media: {musicindex: any, bookindex: any, books: Map<string, {rec?: any, meta?: any}>}, preDraft: Object|null, skipped: string[]}}
+ *        preDraft：Prepreset 暂存的草稿（存储值的原样）；整体备份里没有它的位置，所以单独交出来
  */
 export function assembleEntries(jsons, bins) {
     const entries = {}, skipped = [];
-    let endpoints = [], imgSearch = [];
+    let endpoints = [], imgSearch = [], preDraft = null;
     const media = { musicindex: undefined, bookindex: undefined, books: new Map() };
     const globalParts = { rest: null, books: [], personas: null, regex: undefined, notes: undefined };
     let phoneRest = null;
@@ -598,6 +607,11 @@ export function assembleEntries(jsons, bins) {
             case 'book': book(key.slice(5)).rec = data; break;
             case 'bookmeta': book(key.slice(9)).meta = data; break;
             case 'bookcmt': book(key.slice(8)).comments = data; break;
+            case 'predraft': {
+                const d = unpackPreDraft(data);
+                if (d) preDraft = packPreDraft(d); else skipped.push(`${path}：暂存的草稿形状不对`);
+                break;
+            }
             default:
                 // card vars / chat / preset / phonechat / phonemoments / phonecal：原样
                 entries[key] = data;
@@ -617,5 +631,5 @@ export function assembleEntries(jsons, bins) {
         entries.phone = { ...(phoneRest ?? {}), ...(phonePresets.length ? { presets: phonePresets.sort((a, b) => a.order - b.order).map(p => p.data) } : {}) };
     }
     for (const [id, img] of bins.images) entries[`phoneimg:${id}`] = { id, dataUrl: img.dataUrl, ...(img.w ? { w: img.w } : {}), ...(img.h ? { h: img.h } : {}) };
-    return { entries, endpoints, imgSearch, media, skipped };
+    return { entries, endpoints, imgSearch, media, preDraft, skipped };
 }

@@ -2000,3 +2000,75 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .ph-notes-txt { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 }
 /* ── 读书评论：私聊书评格 结束 ── */
+
+/* ── Prepreset 开始 ── */
+@layer juttu-base {
+.ph-prepreset-app .pre-toggle { font-size: 20px; }
+.ph-prepreset-app .pre-toggle[hidden] { display: none; }   /* .ph-back 的 display 会盖掉 hidden */
+.pre-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ph-app-body.pre-body { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.pre-body > * { flex: none; }
+.pre-kinds { display: flex; flex-direction: column; gap: 14px; padding: 8px; }
+.pre-kinds p { margin: 0; text-align: center; }
+.pre-kind.btn { min-height: 64px; font-size: var(--font-size-base); }
+.pre-top { display: flex; align-items: center; gap: 6px; }
+.pre-top .btn { flex: none; white-space: nowrap; }
+.pre-top .pre-name { flex: 1; min-width: 0; width: 0; text-align: center; }
+.pre-summary { font-size: var(--font-size-sm); }
+.pre-body .pitem { overflow-x: hidden; }
+.pre-body .pitem > header { min-height: 36px; }
+.pre-body .pitem > header .name { white-space: normal; overflow-wrap: anywhere; }
+.pre-from { margin-left: 6px; font-size: var(--font-size-xs); }
+.pre-edit-row > label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.pre-edit-row input { flex: 1; min-width: 0; }
+/* 左滑删除（card-swipe.js，同记忆页）：按钮平时不显示、留在 DOM 里给脚本点；没有鼠标的设备上停在行头右边外面，.pitem 藏住，行平移多少露出多少 */
+@media not all and (hover: hover) and (pointer: fine) {
+  .pre-body .pitem { overflow: hidden; overflow: clip; }
+  .pre-body .pitem > header { position: relative; touch-action: pan-y; transition: transform .2s ease; }
+  .pre-body .pitem > header:is(.arch-swiping, .arch-swipe-instant) { transition: none; }
+  .pre-body .pitem > header > .arch-swipe-act { display: flex; align-items: center; justify-content: center; position: absolute; top: 0; bottom: 0; left: 100%; width: 56px; min-width: 0; min-height: 0; margin: 0; padding: 0; box-sizing: border-box; border-radius: 0; visibility: hidden; transition: visibility 0s linear .2s; }
+  .pre-body .pitem[data-swipe] > header > .arch-swipe-act { visibility: visible; transition-delay: 0s; }
+}
+/* 关着的条目变淡（style.css 淡的是整个行头）：这里行头里还装着删除按钮，它不跟着淡 */
+.pre-body .pitem.disabled > header { opacity: 1; }
+.pre-body .pitem.disabled > header > :not(.arch-swipe-act) { opacity: .5; }
+.pre-entry.off .pre-entry-name, .pre-entry.off .badge { opacity: .5; }
+.pre-body textarea { width: 100%; box-sizing: border-box; }
+.pre-params.card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 8px 10px; overflow-wrap: anywhere; }
+
+/* 抽屉：从右侧滑出、盖在主页上，点露出来的那一条收起（同 RP 页右侧面板的窄屏样子） */
+.pre-mask { position: absolute; inset: 0; z-index: 4; background: var(--scrim); opacity: 0; visibility: hidden; transition: opacity var(--transition-slide), visibility var(--transition-slide); }
+.pre-drawer { position: absolute; top: 0; bottom: 0; right: 0; z-index: 5; width: 86%; display: flex; flex-direction: column;
+  background: var(--bg); border-left: var(--border-width) solid var(--line); box-shadow: var(--shadow-drawer);
+  transform: translateX(100%); visibility: hidden; transition: transform var(--transition-slide), visibility var(--transition-slide); }
+.pre-stage.open .pre-mask { opacity: 1; visibility: visible; }
+.pre-stage.open .pre-drawer { transform: none; visibility: visible; }
+.pre-tabs { flex: none; display: flex; justify-content: center; gap: 6px; padding: 8px; border-bottom: var(--border-width) solid var(--line); }
+.pre-tabs .btn { flex: 1; }
+.pre-pane { display: none; flex: 1; min-height: 0; overflow-y: auto; box-sizing: border-box; padding: 8px; }
+.pre-pane.active { display: block; }
+.pre-src > header { min-height: 40px; cursor: pointer; }
+.pre-src > header .name { white-space: normal; overflow-wrap: anywhere; }
+.pre-src > .body { gap: 2px; }
+/* 左边只读的开关用原生尺寸（同 RP 预设页条目行）；右边「加进主页」的勾选框外面包一块大一点的可点区，不和点名字展开挨在一起 */
+.pre-pick { display: flex; align-items: center; gap: 6px; min-height: 34px; }
+.pre-pick > .pre-src-on, .pre-nocheck { flex: none; }
+.pre-nocheck { width: 13px; margin: 0 3px 0 4px; }
+.pre-add { flex: none; display: flex; align-items: center; justify-content: center; align-self: stretch; width: 40px; min-height: 34px; }
+label.pre-add { cursor: pointer; }
+.pre-add > input { width: 18px; height: 18px; margin: 0; }
+.pre-pick-params { cursor: pointer; border-bottom: var(--border-width) solid var(--line); padding: 4px 0; }
+.pre-pick-text { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+#phone .pre-drawer button.pre-entry-name { flex: 1; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; }
+.pre-entry.marker { color: var(--dim); }
+.pre-content { margin: 0 0 4px 26px; font-size: var(--font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
+
+/* 左右滑切页签（drawer-swipe.js）：和右侧面板那几条一样（style.css 窄屏块），这里不分宽窄——手机壳在电脑上也能触屏划 */
+.pre-drawer, .pre-drawer .pre-pane { touch-action: pan-y; }
+.pre-drawer input:not([type=checkbox]) { touch-action: pan-x pan-y; }
+.pre-drawer.swipe-dragging { overflow: hidden; }
+.pre-drawer.swipe-dragging .pre-pane.active, .pre-drawer.swipe-dragging .pre-pane.swipe-peer { will-change: transform; }
+.pre-drawer.swipe-dragging .pre-pane.swipe-peer { display: block; position: absolute; left: 0; bottom: 0; width: 100%; }
+@media (prefers-reduced-motion: reduce) { .pre-mask, .pre-drawer { transition: none; } }
+}
+/* ── Prepreset 结束 ── */

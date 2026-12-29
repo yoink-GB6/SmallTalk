@@ -89,23 +89,27 @@ function selectingInField() {
 /**
  * @param {{renderTab?: (name: string) => boolean}} [opts]  renderTab：只画指定一页（shell.js renderInspectorTab，app.js 传进来；
  *   本模块不导入兄弟 ui 模块）。方向锁定成横向的那一刻用它把相邻页先画好，免得滑进来的是空白 / 旧内容。
+ *   下面几项是给别处的抽屉用的（手机 Prepreset，2026-12-30），不给 = 右侧面板：
+ *   root 抽屉、tabs 页签栏（按钮带 data-tab，对应的页 id 是 tab-<data-tab>）、panelClass 页的 class、
+ *   media 只在这个断点下生效（null = 不看宽窄）、isOpen 抽屉现在开着没有。
  */
-export function initDrawerSwipe({ renderTab, isFresh, onDrawn } = {}) {
-    const inspector = document.querySelector('#inspector');
-    const tabs = document.querySelector('#tabs');
+export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBar, panelClass = 'tab', media = NARROW,
+    isOpen = () => document.body.classList.contains('drawer-open') } = {}) {
+    const inspector = root ?? document.querySelector('#inspector');
+    const tabs = tabBar ?? document.querySelector('#tabs');
     if (!inspector || !tabs) return;
-    const mq = matchMedia(NARROW);
+    const mq = media ? matchMedia(media) : { matches: true };
     const reduce = matchMedia('(prefers-reduced-motion: reduce)');
     const isTouch = () => navigator.maxTouchPoints > 0 || 'ontouchstart' in window;
     /** 窄屏 + 触屏 + 抽屉开着：预画相邻页、图层预热才有意义 */
-    const armed = () => mq.matches && isTouch() && document.body.classList.contains('drawer-open');
+    const armed = () => mq.matches && isTouch() && isOpen();
     // s：这一划的状态。null = 不算数；phase = pending（还没判定方向）/ drag（横向拖动中）/ ignore（交还给纵向滚动）/ anim（松手后动画中）
     let s = null;
     let animating = false;
     let flushAnim = null;   // 松手后的滑动动画还在播时，指向"立刻收尾"的函数
 
     const btnsOf = () => [...tabs.querySelectorAll('button[data-tab]')];
-    const curPanel = () => inspector.querySelector('.tab.active');
+    const curPanel = () => inspector.querySelector(`.${panelClass}.active`);
 
     const blocked = target => {
         if (!(target instanceof Element)) return true;
@@ -118,7 +122,7 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn } = {}) {
     /** 清掉所有临时 class / 内联样式（不碰 DOM 位置） */
     function cleanup() {
         inspector.classList.remove('swipe-dragging');
-        for (const el of inspector.querySelectorAll('.tab')) {
+        for (const el of inspector.querySelectorAll(`.${panelClass}`)) {
             el.classList.remove('swipe-peer');
             el.style.transform = ''; el.style.transition = ''; el.style.top = '';
         }
@@ -153,7 +157,7 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn } = {}) {
     }
     onDrawn?.(schedulePre);                                     // 当前页被 renderInspector 重画后（shell.js）
     new MutationObserver(syncArmed).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-    mq.addEventListener?.('change', syncArmed);
+    if (media) mq.addEventListener?.('change', syncArmed);
     syncArmed();
 
     // ── 位移写入：一帧最多写一次 ──
@@ -246,7 +250,7 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn } = {}) {
         // 松手后的滑动动画还在播（只有 ~0.23 秒）时又按下：直接把上一次收尾（该切的页马上切好、清掉临时样式），这一划当成新的一划，
         // 不能忽略它——否则这一划没人接管，浏览器会拿去做横向过度滚动（整页跟着手指平移）
         if (animating) flushAnim?.();
-        if (!mq.matches || !document.body.classList.contains('drawer-open')) return;
+        if (!mq.matches || !isOpen()) return;
         if (e.touches.length !== 1) return;                     // 多指（捏合等）不算
         if (blocked(e.target)) return;
         const cur = curPanel();

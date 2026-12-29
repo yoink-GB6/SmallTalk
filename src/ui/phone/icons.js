@@ -27,6 +27,10 @@ const ICONS = {
     'mes-unhide-upto': wrap('<path d="M12 9.5V2.5M8.8 5.5L12 2.5l3.2 3"/><path d="M3 15.5S6 11 12 11s9 4.5 9 4.5-3 4.5-9 4.5-9-4.5-9-4.5Z"/><circle cx="12" cy="15.5" r="2.2"/><path d="M4.5 22L19.5 9"/>'),
     // Feedback（意见箱）：一只带投信口的箱子，一张纸条正往口里塞
     feedback: wrap('<rect x="3.5" y="10" width="17" height="10.5" rx="1.8"/><path d="M8.5 13.5h7"/><path d="M9 13.5V4h6v9.5"/><path d="M11 7h2M11 9.5h2"/>'),
+    // Prepreset：一张清单，两行各打了一个勾
+    prepreset: wrap('<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="m7.5 9 1.5 1.5 2.8-2.8M14.5 9.5h2.5M7.5 15l1.5 1.5 2.8-2.8M14.5 15.5h2.5"/>'),
+    // 删除（Prepreset 条目左滑露出的按钮）：一只垃圾桶
+    trash: wrap('<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10 10.5v5.5M14 10.5v5.5"/>'),
     // 锁屏的假指纹：几圈不闭合的弧
     fingerprint: wrap('<path d="M6.5 9.5a6 6 0 0 1 11 0"/><path d="M5 13a7 7 0 0 1 .3-2.2M19 13c0 3-.6 5.2-1.6 7"/><path d="M8.5 20c.6-1.3 1-3 1-5a2.5 2.5 0 0 1 5 0c0 2.4-.4 4.4-1.2 6"/><path d="M12 13v.5c0 2-.3 3.6-.9 5.2"/><path d="M8.5 11.5A4 4 0 0 1 15.5 11"/>'),
     back: wrap('<path d="M15 5l-7 7 7 7"/>'),

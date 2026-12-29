@@ -1,0 +1,326 @@
+// Prepreset（2026-12-30，types.js「补记：Prepreset」）：从已有的预设里勾条目，拼成一套新预设。这里是纯逻辑，Node 里可测（test/prepreset.test.mjs）；
+// 三个预设库的读写在 ui/phone/prepreset/prepreset-store.js。
+//
+// 两种原格式：RP 和读书 = 酒馆预设（prompts + prompt_order）；Chat = 条目式 blocks。草稿里统一成一个有序列表 entries，保存 / 导出时才变回目标那种的原格式。
+// 草稿平时只在内存，用户点「暂存」才整份存下来（只有一格，见文件末尾）。这里的函数都【原地改】传进来的草稿，来源（PreSource）从不改。
+
+import { cleanPresetBody } from './migrate.js';
+import { sanitizePreset } from './preset-sanitize.js';
+import { pickParams } from './openai-shared.js';
+import { presetFile, presetFileName, cleanPresetName, PRESET_FILE_MAX_BYTES } from './phone-presets.js';
+import { BOOK_PRESET_FILE_MAX_BYTES } from './reading-presets.js';
+import { builtinPreset, builtinBookPreset, normalizeChatPreset, normalizeBookPreset, cleanBlockName, FIXED_BLOCKS, MARKER_LABELS, BLOCKS_MAX, BLOCK_TEXT_MAX } from './phone-data.js';
+
+const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+
+export const PRE_KINDS = Object.freeze(['rp', 'chat', 'book']);
+/** 出厂那套作为来源时的 id（三种都是它）。Chat / 读书里改过的默认是另一套来源，id 是 'default' */
+export const BUILTIN_ID = '@builtin';
+const NEW_NAME = { rp: '新的预设', chat: '新的聊天预设', book: '新的书评预设' };
+
+/** 采样参数：[统一的键, 显示名]。草稿和来源里都用统一的键；酒馆格式里有两个键名字不同，见 TAVERN_KEY */
+export const PRE_PARAMS = Object.freeze([
+    ['temperature', '温度'], ['top_p', 'Top P'], ['top_k', 'Top K'], ['min_p', 'Min P'], ['repetition_penalty', '重复惩罚'],
+    ['frequency_penalty', '频率惩罚'], ['presence_penalty', '存在惩罚'], ['max_tokens', '回复长度上限'], ['max_context', '上下文上限'],
+]);
+/** 三种都认的。回复长度不算：各种的合适长度差太多（RP 几千、气泡几百，读书的由程序定） */
+const SHARED = PRE_PARAMS.slice(0, 7).map(([k]) => k);
+const KIND_PARAMS = { rp: PRE_PARAMS.map(([k]) => k), chat: [...SHARED, 'max_tokens'], book: SHARED };
+const TAVERN_KEY = { max_tokens: 'openai_max_tokens', max_context: 'openai_max_context' };
+const tavernKey = k => TAVERN_KEY[k] ?? k;
+
+const isTavern = kind => kind !== 'chat';
+const needKind = kind => { if (!PRE_KINDS.includes(kind)) throw new Error('不认识的预设种类'); };
+
+/** 从一套预设里读采样参数（统一的键；只要有限数字） */
+function readParams(kind, body) {
+    const from = isTavern(kind) ? body : body.params;
+    const out = {};
+    for (const k of KIND_PARAMS[kind]) { const v = from?.[isTavern(kind) ? tavernKey(k) : k]; if (isNum(v)) out[k] = v; }
+    return out;
+}
+
+// ───────────────────────────── 来源 ─────────────────────────────
+
+/** 酒馆格式：顺序表里的条目，按顺序。定义重名的认第一个（同 assemble.js）；没有顺序表 = 按条目自己的顺序；不在顺序表里的、找不到定义的不列 */
+function tavernEntries(body) {
+    const byId = new Map();
+    for (const p of Array.isArray(body.prompts) ? body.prompts : []) if (isObj(p) && typeof p.identifier === 'string' && p.identifier && !byId.has(p.identifier)) byId.set(p.identifier, p);
+    const lists = (Array.isArray(body.prompt_order) ? body.prompt_order : []).filter(o => isObj(o) && Array.isArray(o.order));
+    const order = (lists.find(o => o.character_id === 100001) ?? lists[0])?.order ?? [...byId.keys()].map(identifier => ({ identifier, enabled: true }));
+    const out = [], seen = new Set();
+    for (const o of order) {
+        const p = byId.get(o?.identifier);
+        if (!p || seen.has(p.identifier)) continue;
+        seen.add(p.identifier);
+        out.push({
+            id: p.identifier, name: typeof p.name === 'string' && p.name ? p.name : p.identifier, content: p.marker || typeof p.content !== 'string' ? '' : p.content,
+            enabled: Boolean(o.enabled), marker: Boolean(p.marker), role: ['user', 'assistant'].includes(p.role) ? p.role : 'system',
+            depth: p.injection_position === 1 ? (isNum(p.injection_depth) ? p.injection_depth : 4) : null, raw: p,
+        });
+    }
+    return out;
+}
+
+const chatEntries = preset => preset.blocks.map(b => ({
+    id: b.id, name: b.marker ? MARKER_LABELS[b.marker] : b.name, content: b.marker ? '' : b.content,
+    enabled: b.marker ? true : b.enabled, marker: Boolean(b.marker), role: 'system', depth: null, raw: b,
+}));
+
+/**
+ * 一套预设 → 来源：能勾哪些条目、采样参数是什么。marker 为真的不能勾。
+ * @param {'rp'|'chat'|'book'} kind
+ * @param {{id: string, name: string, builtin?: boolean, body: Object}} p   body：RP / 读书 = 酒馆预设本体；Chat = ChatPreset
+ * @returns {import('./types.js').PreSource}
+ */
+export function makePreSource(kind, { id, name, builtin = false, body }) {
+    needKind(kind);
+    const clean = isTavern(kind) ? cleanPresetBody(body).preset : normalizeChatPreset({ ...body, id });
+    return { kind, id, name, builtin, entries: isTavern(kind) ? tavernEntries(clean) : chatEntries(clean), params: readParams(kind, clean) };
+}
+
+/** 采样参数 → 给人看的列表（来源和草稿的 params 都能传） */
+export const listPreParams = params => PRE_PARAMS.filter(([k]) => k in params).map(([key, label]) => ({ key, label, value: params[key] }));
+
+// ───────────────────────────── 草稿 ─────────────────────────────
+
+/** 草稿里的一条（from 之外的字段从来源的条目来） */
+function makeEntry(draft, src, e) {
+    const out = { key: `pre-${++draft.seq}`, name: e.name, content: e.content, enabled: e.enabled, marker: e.marker, role: 'system', depth: null,
+        from: e.marker ? null : { kind: src.kind, id: src.id, entry: e.id } };
+    const own = src.kind === draft.kind && src.id === BUILTIN_ID;   // 底子自己的条目：认得回来，用原来的 identifier
+    if (draft.kind === 'chat') {
+        if (e.marker) out.block = { ...e.raw };
+        else {
+            out.name = cleanBlockName(e.name);
+            // 开头设定 / 性子和习惯 / 怎么回：这三个 id 在程序里有特别的意思（phone-data.js），换一套的「开头设定」要顶得上
+            if (src.kind === 'chat' && Object.hasOwn(FIXED_BLOCKS, e.id)) out.fixed = e.id;
+        }
+        return out;
+    }
+    if (src.kind === 'chat') {
+        out.prompt = { identifier: out.key, name: e.name, system_prompt: false, role: 'system', content: '', marker: false, injection_position: 0, injection_depth: 4, injection_order: 100, forbid_overrides: false };
+    } else {
+        const { content: _c, ...rest } = structuredClone(e.raw);
+        out.prompt = own ? rest : { ...rest, identifier: out.key, system_prompt: false };
+        out.role = e.role;
+        out.depth = e.depth;
+    }
+    return out;
+}
+
+/**
+ * 新草稿：底子 = 这一种的出厂默认（占位、文字条目、顺序、采样参数、别的设置都带上）。
+ * @param {'rp'|'chat'|'book'} kind
+ * @param {{rpDefault?: Object}} [o]   RP 的出厂预设本体（state.js DEFAULT_PRESET；它在界面模块里，由调用方给）。kind 是 'rp' 时必须给
+ * @returns {import('./types.js').PreDraft}
+ */
+export function createPreDraft(kind, { rpDefault } = {}) {
+    needKind(kind);
+    if (kind === 'rp' && !rpDefault) throw new Error('没有给 RP 的默认预设');
+    const body = structuredClone(kind === 'rp' ? rpDefault : kind === 'book' ? builtinBookPreset().preset : builtinPreset());
+    const src = makePreSource(kind, { id: BUILTIN_ID, name: '', builtin: true, body });
+    const rest = { ...body };
+    const drop = isTavern(kind) ? ['prompts', 'prompt_order', ...PRE_PARAMS.map(([k]) => tavernKey(k))] : ['id', 'name', 'createdAt', 'updatedAt', 'blocks', 'params'];
+    for (const k of drop) delete rest[k];
+    const draft = { kind, name: NEW_NAME[kind], entries: [], params: { ...src.params }, paramsFrom: { kind, id: BUILTIN_ID }, baseParams: { ...src.params }, rest, seq: 0 };
+    draft.entries = src.entries.map(e => makeEntry(draft, src, e));
+    return draft;
+}
+
+const sameFrom = (f, kind, id, entry) => f !== null && f.kind === kind && f.id === id && f.entry === entry;
+
+/** 这套来源里已经勾上的条目 id（一次算好给整页用） */
+export const checkedPreEntries = (draft, kind, id) => new Set(draft.entries.filter(e => e.from?.kind === kind && e.from.id === id).map(e => e.from.entry));
+/** 现在的采样参数是不是这套的 */
+export const isPreParamsFrom = (draft, kind, id) => draft.paramsFrom.kind === kind && draft.paramsFrom.id === id;
+
+const textError = (draft, text) => (draft.kind === 'chat' && text.length > BLOCK_TEXT_MAX ? `这一条太长了（聊天预设一条最多 ${BLOCK_TEXT_MAX} 字）` : null);
+
+/**
+ * 新条目插在哪。RP / 读书：「聊天记录」占位前面；没有这个占位 = 最后一个文字条目后面（一个都没有放最后）。
+ * Chat：最后一个文字条目后面；一个文字条目都没有放「程序规则」前。
+ */
+function insertAt(draft) {
+    if (draft.kind !== 'chat') {
+        const history = draft.entries.findIndex(e => e.prompt?.identifier === 'chatHistory');
+        if (history >= 0) return history;
+    }
+    const last = draft.entries.findLastIndex(e => !e.marker);
+    if (last >= 0) return last + 1;
+    const at = draft.kind === 'chat' ? draft.entries.findIndex(e => e.block?.marker === 'rules') : -1;
+    return at < 0 ? draft.entries.length : at;
+}
+
+/**
+ * 勾上一条：复制进草稿，开关照来源里的（关着的复制过来也关着，跨格式一样）。已经勾着 = 什么都不做，返回原来那条的 key。
+ * @returns {{ok: true, key: string} | {ok: false, error: string}}
+ */
+export function checkPreEntry(draft, source, entryId) {
+    const e = source.entries.find(x => x.id === entryId);
+    if (!e) return { ok: false, error: '这一条已经不在了' };
+    if (e.marker) return { ok: false, error: '占位条目不能勾' };
+    const had = draft.entries.find(x => sameFrom(x.from, source.kind, source.id, entryId));
+    if (had) return { ok: true, key: had.key };
+    if (draft.kind === 'chat' && draft.entries.length >= BLOCKS_MAX) return { ok: false, error: `条目太多了（聊天预设最多 ${BLOCKS_MAX} 条）` };
+    const long = textError(draft, e.content);
+    if (long) return { ok: false, error: long };
+    const added = makeEntry(draft, source, e);
+    draft.entries.splice(insertAt(draft), 0, added);
+    return { ok: true, key: added.key };
+}
+
+/** 取消勾选：按来源拿掉那条（改过文字的也拿掉）。返回有没有拿掉 */
+export function uncheckPreEntry(draft, kind, id, entryId) {
+    const i = draft.entries.findIndex(e => sameFrom(e.from, kind, id, entryId));
+    if (i < 0) return false;
+    draft.entries.splice(i, 1);
+    return true;
+}
+
+/**
+ * 勾上一套的采样参数，后勾的为准。
+ *   同一种：整组换掉（那套没写的项 = 去掉）；
+ *   跨种类：只取三种都认的七项里那套写了的，别的保留现在的值。换进 Chat 时「等于没设」的（top_k 0、min_p 0、重复惩罚 1）= 去掉那一项：
+ *     Chat 存着就会发出去，正规接口可能不认（同 llm.js samplerParamsFromPreset）。
+ */
+export function checkPreParams(draft, source) {
+    if (source.kind === draft.kind) draft.params = { ...source.params };
+    else {
+        const next = { ...draft.params };
+        for (const k of SHARED) if (k in source.params) next[k] = source.params[k];
+        draft.params = next;
+        if (draft.kind === 'chat') {
+            if (next.repetition_penalty === 1) delete next.repetition_penalty;
+            draft.params = readParams('chat', { params: pickParams(next) });
+        }
+    }
+    draft.paramsFrom = { kind: source.kind, id: source.id };
+}
+
+/** 取消勾选采样参数：回到底子的那组 */
+export function resetPreParams(draft) {
+    draft.params = { ...draft.baseParams };
+    draft.paramsFrom = { kind: draft.kind, id: BUILTIN_ID };
+}
+
+/** 主页上直接去掉一条。占位条目不能去掉（返回 false）：来源里勾不回来，而且酒馆会把缺的占位补到聊天记录后面 */
+export function removePreEntry(draft, key) {
+    const i = draft.entries.findIndex(e => e.key === key);
+    if (i < 0 || draft.entries[i].marker) return false;
+    draft.entries.splice(i, 1);
+    return true;
+}
+
+/** 拖动排序：第 from 条挪到第 to 条（占位也能挪）。越界 / 没动 = false */
+export function movePreEntry(draft, from, to) {
+    const n = draft.entries.length;
+    if (from === to || !(from >= 0 && from < n && to >= 0 && to < n)) return false;
+    draft.entries.splice(to, 0, ...draft.entries.splice(from, 1));
+    return true;
+}
+
+/**
+ * 改一条：name / content / enabled，给了哪个改哪个。占位条目：Chat 的什么都不能改；RP 的只能开关。
+ * @returns {{ok: true} | {ok: false, error: string}}   没改成 = 整个没改
+ */
+export function editPreEntry(draft, key, patch) {
+    const e = draft.entries.find(x => x.key === key);
+    if (!e) return { ok: false, error: '这一条已经不在了' };
+    if (e.marker && (draft.kind === 'chat' || 'name' in patch || 'content' in patch)) return { ok: false, error: '占位条目由程序填，不能改' };
+    if ('content' in patch) {
+        const long = textError(draft, String(patch.content));
+        if (long) return { ok: false, error: long };
+        e.content = String(patch.content);
+    }
+    if ('name' in patch) e.name = draft.kind === 'chat' ? cleanBlockName(String(patch.name)) : String(patch.name).trim();
+    if ('enabled' in patch) e.enabled = Boolean(patch.enabled);
+    return { ok: true };
+}
+
+// ───────────────────────────── 草稿 → 目标的形状 ─────────────────────────────
+
+/** 草稿的名字，按目标库的规矩清洗；空 = 出厂的新建名 */
+export function preDraftName(draft) {
+    const raw = String(draft.name ?? '');
+    return (draft.kind === 'rp' ? raw.trim() : cleanPresetName(raw)) || NEW_NAME[draft.kind];
+}
+
+const tooBig = (value, max) => new Blob([JSON.stringify(value, null, 2)]).size > max;
+
+/**
+ * 草稿 → 目标库存的正文（新造一份，已过各库自己的清洗）：RP / 读书 = 酒馆预设本体；Chat = 正文字段 {blocks, maxBubbles, history, contextTokens, timeHint, params}。
+ * 书评预设超过库的上限（5 MB）= 抛 Error。
+ */
+export function preDraftBody(draft) {
+    if (draft.kind === 'chat') {
+        const used = new Set();
+        const blocks = draft.entries.map(e => {
+            if (e.marker) return { ...e.block };
+            let id = e.key;
+            if (e.fixed && !used.has(e.fixed)) { id = e.fixed; used.add(id); }   // 同一个固定 id 只能有一条：排在最前面的那条
+            return { id, name: e.name, content: e.content, enabled: e.enabled };
+        });
+        const { id: _i, name: _n, createdAt: _c, updatedAt: _u, ...body } = normalizeChatPreset({ ...structuredClone(draft.rest), id: 'draft', blocks, params: { ...draft.params } });
+        return body;
+    }
+    const params = {};
+    for (const k of KIND_PARAMS[draft.kind]) if (k in draft.params) params[tavernKey(k)] = draft.params[k];
+    const body = cleanPresetBody({
+        ...structuredClone(draft.rest), ...params,
+        // 占位的定义原样；文字条目用主页上的名字和文字
+        prompts: draft.entries.map(e => (e.marker ? structuredClone(e.prompt) : { ...structuredClone(e.prompt), name: e.name, content: e.content })),
+        prompt_order: [{ character_id: 100001, order: draft.entries.map(e => ({ identifier: e.prompt.identifier, enabled: e.enabled })) }],
+    }).preset;
+    if (draft.kind === 'rp') return body;
+    const book = normalizeBookPreset({ id: 'draft', preset: body }).preset;
+    if (tooBig(book, BOOK_PRESET_FILE_MAX_BYTES)) throw new Error('这套书评预设太大了（超过 5 MB），去掉几条再试');
+    return book;
+}
+
+/**
+ * 草稿 → 导出文件：{file: 对象（界面自己 JSON.stringify(file, null, 2)）, fileName}。格式和对应的库自己导出的一样，能导回去。
+ * 大到导不回去（聊天预设 1 MB、书评预设 5 MB）= 抛 Error。
+ */
+export function preDraftFile(draft) {
+    const name = preDraftName(draft), body = preDraftBody(draft);
+    if (draft.kind !== 'chat') return { file: body, fileName: `${name.replace(/[\\/:*?"<>|\r\n]+/g, '-').trim() || 'preset'}.json` };
+    const file = presetFile({ ...body, id: 'draft', name });
+    if (tooBig(file, PRESET_FILE_MAX_BYTES)) throw new Error('这套聊天预设太大了（文件超过 1 MB，导不回来），去掉几条再导出');
+    return { file, fileName: presetFileName(name) };
+}
+
+// ───────────────────────────── 暂存 ─────────────────────────────
+
+/** 暂存的草稿：主库里一条键，只有一格。不进整体备份、进镜像（data-inventory.js preDraft） */
+export const PREDRAFT_KEY = 'predraft';
+
+/** 草稿 → 存下来的值（拷一份；去掉酒馆的连接信息） */
+export const packPreDraft = draft => ({ v: 1, draft: structuredClone({ ...draft, rest: sanitizePreset(draft.rest).preset }) });
+
+const isStr = v => typeof v === 'string';
+const okParams = p => isObj(p) && Object.entries(p).every(([k, v]) => isNum(v) && PRE_PARAMS.some(([x]) => x === k));
+const okFrom = f => isObj(f) && PRE_KINDS.includes(f.kind) && isStr(f.id);
+
+/** 存下来的值 → 草稿；哪里不对 = null（整份当没有：缺了几条的草稿比没有更糟）。不抛错 */
+export function unpackPreDraft(raw) {
+    const d = isObj(raw) && raw.v === 1 ? raw.draft : null;
+    if (!isObj(d) || !PRE_KINDS.includes(d.kind) || !isStr(d.name) || !Array.isArray(d.entries) || !isObj(d.rest)
+        || !okParams(d.params) || !okParams(d.baseParams) || !okFrom(d.paramsFrom) || !Number.isSafeInteger(d.seq)) return null;
+    const keys = new Set(), ids = new Set();
+    for (const e of d.entries) {
+        if (!isObj(e) || !isStr(e.key) || keys.has(e.key) || !isStr(e.name) || !isStr(e.content) || typeof e.enabled !== 'boolean' || typeof e.marker !== 'boolean'
+            || !['system', 'user', 'assistant'].includes(e.role) || !(e.depth === null || isNum(e.depth))
+            || !(e.from === null || (okFrom(e.from) && isStr(e.from.entry)))) return null;
+        keys.add(e.key);
+        if (Number(e.key.slice(4)) > d.seq) return null;   // 之后勾的条目会用到重复的 key
+        if (d.kind === 'chat') {
+            if (e.marker && (!isObj(e.block) || !Object.hasOwn(MARKER_LABELS, e.block.marker))) return null;
+        } else {
+            if (!isObj(e.prompt) || !isStr(e.prompt.identifier) || !e.prompt.identifier || ids.has(e.prompt.identifier)) return null;
+            ids.add(e.prompt.identifier);
+        }
+    }
+    return { ...d, rest: sanitizePreset(d.rest).preset };
+}

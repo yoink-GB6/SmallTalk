@@ -61,7 +61,8 @@ import { vaultInfo } from '../vault-state.js';   // 保险箱模式（第 ② �
 const VAULT_EXPORT_NOTE = 'key 加了密码（保险箱）：这一版的备份暂时不带 key（接口的名字、地址、模型名单照带），换设备后要重新填 key。';
 const VAULT_RESTORE_NOTE = 'key 加了密码（保险箱）：这一版暂时不从备份里恢复 key（接口的名字、地址、模型名单照常恢复），key 要到「接口」页在保险箱里重新填';
 import { h, toast, uid, download } from './dom.js';
-import { ui, persist, presets, flushNow, presetBlocked, reloadGlobalFromStore, reloadCardVars, stopSaving, STOPPED_TEXT, adoptRestoredHighlights, readOnlyText } from './state.js';
+import { ui, persist, presets, flushNow, presetBlocked, reloadGlobalFromStore, reloadCardVars, stopSaving, STOPPED_TEXT, adoptRestoredHighlights, readOnlyText, patchPhone } from './state.js';
+import { PREDRAFT_KEY, unpackPreDraft } from '../prepreset.js';
 import { runArchiveOp, openChat, showStoreError } from './archive.js';
 import { renderAll } from './shell.js';
 import { stopScripts, reconcileScripts } from './script-host.js';   // 循环依赖：只在函数体里调用
@@ -819,10 +820,11 @@ function askPassword(file, fileName, { label = '这个备份是加密的', lead 
  *   主体恢复成功之后问一次密码（可以「跳过」）；密码对了，用它解出来的接口（带 key）、图片搜索接口（带 key）、selection 代替主体备份里不带 key 的那份，
  *   接着走下面现成的 importEndpoints / importImgSearchFromBackup / applyBackupSelection（同地址补 key、不覆盖本机已有 key 等规则一条不变）。
  *   跳过 / 没有 keysFile → 和以前一样；keyNotes（「key 要重新填」之类）只在没解开时进摘要。
+ * preDraft（2026-12-30，只有镜像里有）：Prepreset 暂存的草稿（存储值）。主体恢复成功后，本机没有暂存才放进去，有就不动。
  * @param {File} file
- * @param {{media?: {zip: Object, marker: Object}|null, notes?: string[], keyNotes?: string[], keysFile?: Object|null}} [o]
+ * @param {{media?: {zip: Object, marker: Object}|null, notes?: string[], keyNotes?: string[], keysFile?: Object|null, preDraft?: Object|null}} [o]
  */
-export async function importBackupFile(file, { media: givenMedia = null, notes: extraNotes = [], keyNotes = [], keysFile = null } = {}) {
+export async function importBackupFile(file, { media: givenMedia = null, notes: extraNotes = [], keyNotes = [], keysFile = null, preDraft = null } = {}) {
     if (importing) return;
     const why = importBlocked();
     if (why) return void toast(why, 'error');
@@ -894,6 +896,12 @@ export async function importBackupFile(file, { media: givenMedia = null, notes: 
             return;
         }
         const { plan, switchTo } = result;
+        // 直接用 patchPhone（不走 prepreset-store.js）：这时恢复还没算结束，它的闸会拒绝。失败只影响这一项
+        if (preDraft) {
+            try {
+                if (await patchPhone([PREDRAFT_KEY], ([cur]) => (unpackPreDraft(cur) ? [] : [{ set: PREDRAFT_KEY, value: preDraft }]))) plan.summary.notes.push('Prepreset 里暂存的那套也回来了');
+            } catch (e) { console.warn('暂存的 Prepreset 草稿没有恢复', e?.message ?? e); }
+        }
         // 镜像里加密的接口和 key（2026-12-11）：主体已经恢复好了，这时才问密码（跳过 = 和以前一样不带 key）。
         // 解出来的明文只在 askPassword 返回值 → parseBackup 的局部变量里；带 key 的接口放进 backup.endpoints 后走下面同一条路，用完照旧 delete
         let keysBack = false;

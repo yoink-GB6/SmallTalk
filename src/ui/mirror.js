@@ -1009,7 +1009,7 @@ async function readEnvelope(file) {
 }
 
 /**
- * 读镜像子文件夹 → {ok, text（普通备份 JSON，不含 key）, media（虚拟 zip 或 null）, skipped, counts}。
+ * 读镜像子文件夹 → {ok, text（普通备份 JSON，不含 key）, media（虚拟 zip 或 null）, preDraft（Prepreset 暂存的草稿或 null）, skipped, counts}。
  * 一个像样的文件都没读出来 → ok: false。
  */
 export async function readMirror(sub, onProgress) {
@@ -1083,6 +1083,7 @@ export async function readMirror(sub, onProgress) {
         ok: okCount > 0 || zipEntries.length > 0,
         text: JSON.stringify(backup),
         media: zipEntries.length ? { zip: { virtual: true, entries: zipEntries }, marker: { music: hasMusic, books: hasBooks } } : null,
+        preDraft: a.preDraft,
         skipped,
     };
 }
@@ -1102,7 +1103,7 @@ export async function restoreFromMirror(sub) {
         r.text = null;
         const notes = r.skipped.length ? [`镜像里有 ${r.skipped.length} 个文件读不出来或缺了，跳过了：${r.skipped.slice(0, 5).join('；')}${r.skipped.length > 5 ? '……' : ''}`] : [];
         if (r.skipped.length) console.warn('从镜像恢复时跳过：', r.skipped);
-        await importBackupFile(file, { media: r.media, notes, keyNotes: [keyNote], keysFile });
+        await importBackupFile(file, { media: r.media, notes, keyNotes: [keyNote], keysFile, preDraft: r.preDraft });
         return;
     }
     // 散文件读不出一份像样的备份：用子文件夹里的每日整包

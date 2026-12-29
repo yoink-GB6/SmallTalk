@@ -41,7 +41,7 @@
 //           'remap' 换算后回来；'none' 不回来（写清为什么）
 //   export  有没有单独的导出 / 导入，在哪（没有就是 null）
 
-/** @typedef {{what: string, kind: 'content'|'setting'|'selection'|'pointer'|'legacy', backup: 'yes'|'no', restore: 'merge'|'ask'|'never'|'none', fresh: 'same'|'default'|'remap'|'none', export: string|null, how?: string}} InventoryEntry */
+/** @typedef {{what: string, kind: 'content'|'setting'|'selection'|'pointer'|'legacy', backup: 'yes'|'no', restore: 'merge'|'ask'|'never'|'none', fresh: 'same'|'default'|'remap'|'none', export: string|null, how?: string, mirror?: 'yes'}} InventoryEntry   mirror: 'yes' = 不进整体备份、但进镜像文件夹（别的都是：进备份的才进镜像）*/
 
 /**
  * 全局记录（存储键 'global'，types.js GlobalRecord）的每个字段。
@@ -587,6 +587,13 @@ export const STORE_KEYS = {
             + '不发给模型；沙箱里的前端卡和脚本碰不到这个库。注意：不可导出 ≠ 只能加密——AES-GCM 有 encrypt 权限又能自选 IV 就能还原密钥流，'
             + '所以拿到这条记录的同源代码（本页面、直通模式的卡）能解开用它加密过的所有文件版本（含网盘历史版本）；这些代码本来就读得到当前明文 key，多暴露的只是旧版本里已经删掉的 key。'
             + '它拿不到密码，也解不开完整备份导出的加密文件（盐不同）',
+    },
+    preDraft: {
+        key: 'predraft', what: '手机 Prepreset 里点「暂存」存下的那份草稿（2026-12-30，types.js「补记：Prepreset」）{v: 1, draft: PreDraft}。只有一格，新的覆盖旧的；没暂存过 = 没有这个键',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'none', export: null, mirror: 'yes',
+        how: '编到一半的中间状态：不进整体备份（一键、完整、每日整包都没有），从备份恢复时不动。【进镜像文件夹】（用户定的，唯一一种「不进备份、进镜像」的）：Prepreset/暂存.json；'
+            + '从镜像恢复时本机没有暂存才放回来，有就不动（ui/backup.js importBackupFile 的 preDraft）。「保存」成功、「丢弃」、「清空所有数据」时删。'
+            + '读入过 src/prepreset.js unpackPreDraft：形状不对 = 当没有，不抛错；写之前去掉酒馆的连接信息。不发给模型，前端卡和脚本读不到。提醒备份的数据指纹不看它',
     },
     ideasCache: {
         // 【已删除（2026-12-22）】Ideas 应用整个删掉了，没有代码再读写这个键。当时存的是公开表 ideas_items 的本机缓存（2026-12-08 起）：

@@ -1267,6 +1267,23 @@ export const addPreset = (json, name) => presetOp(async () => {
 });
 
 /**
+ * 往预设列表里加一套，【不切过去】（手机 Prepreset 存 RP 预设用）：只写这一条记录，当前预设和 global 都不碰，所以生成中也能存。
+ * 不走 presetOp（那个会弹提示、整页重画）；排在写入链后面写（patchPhone）。写不了 = 抛带原因的 Error。返回 {id, name}，撞名加序号。
+ */
+export async function addPresetQuietly(body, name) {
+    if (presets.migrating || presets.pending) throw new Error('预设存储正在升级 / 读取，稍等一下');
+    if (presets.mode !== 'v2') throw new Error('预设存储没能升级（见之前的提示），暂时不能存多个预设；刷新页面会再试一次');
+    const id = uid(), iso = new Date().toISOString(), preset = cleanPresetBody(structuredClone(body)).preset;
+    let rec;
+    await patchPhone([presetKey(id)], () => {
+        rec = { id, name: uniquePresetName(name, listPresets().map(m => m.name)), preset, createdAt: iso, updatedAt: iso };
+        return [{ set: presetKey(id), value: rec }];
+    });
+    presets.catalog.set(id, metaOf(rec));
+    return { id, name: rec.name };
+}
+
+/**
  * 删除当前预设（调用方先确认）：切到最近改过的另一个；一个都不剩就回到内置默认预设。
  * 「删记录 + 改 global」在同一个事务里。返回切到的预设名（'' = 内置默认预设；失败返回 false）。
  */

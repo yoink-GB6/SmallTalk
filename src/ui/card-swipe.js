@@ -81,7 +81,7 @@ export function attachCardSwipe(head) {
 
     head.addEventListener('pointerdown', e => {
         if (e.pointerType !== 'touch' || !e.isPrimary || !isTouchMode()) return;
-        if (e.target.closest?.('.arch-swipe-act, select, input, textarea')) return;   // 按在露出的按钮 / 开场白下拉框上：不是滑动
+        if (e.target.closest?.('.arch-swipe-act, .drag-handle, select, input, textarea')) return;   // 按在露出的按钮 / 开场白下拉框 / 拖动排序把手（Prepreset 条目行）上：不是滑动
         g = { id: e.pointerId, x0: e.clientX, y0: e.clientY, base: cur?.head === head ? cur.x : 0, mode: '', wNew: 0, wDel: 0, samples: [] };
     });
 

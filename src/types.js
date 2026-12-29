@@ -1535,6 +1535,7 @@ export {};
 //   .nomedia（设备子文件夹根上的空文件，让安卓相册不收录里面的图；不是数据，不进清单、恢复时跳过、写失败静默忽略；开启和每次全量对账时补）。
 //   全量对账（启动 / 「现在对账一遍」）会 verify：每个目录列一次文件名，清单里有、磁盘上没有的（如在相册里被删）按存储里的数据重写。
 //   JSON 文件都是一个信封 {format: 'smalltalk-mirror-item', v: 1, key: 存储键, part?, order?, data}：恢复时不靠清单、靠扫目录（已删除 / 整体备份除外）认信封和二进制文件的名字。
+//   Prepreset/暂存.json（2026-12-30，存储键 predraft：唯一一种不进整体备份、只进镜像的；见末尾「补记：Prepreset」）
 //   不进镜像（和整体备份一致）：meta、writer、index:*、phoneindex、musicstate、ideasCache、旧版本的 state / state.v1.bak*、localStorage 偏好、本机状态。
 //   （2026-12-22 删掉 Ideas 后，global.ideasMine 也不进了：以前写的「其它/Ideas 私人条目.json」下次写 global 时按通常规矩挪进「已删除」；旧镜像拼回时丢掉它）
 // 清单 .smalltalk-mirror.json = {format: 'smalltalk-mirror', v: 1, device, name, items: {条目 id: {key, path, want, fp, at, card?}}, at}：
@@ -5084,3 +5085,86 @@ export {};
 //   host（reading-reader.js 给）：segs() / rendered() / textNode(i) / top() / visibleAt(seg, off, len) / reveal(seg, off, len) → Range / changed()。
 //   后退键层（reading-app.js readingLayers）：模式层 → 'find' → 'toc'（目录或浮层）。
 //   CSS highlight 名：rd-find、rd-find-cur、rd-find-flash。
+
+// ═════════ 补记：Prepreset（2026-12-30，用户定的） ═════════
+//
+// 从已有的预设里勾条目，拼成一套新预设。三种：'rp' = RP 预设库、'chat' = 手机聊天预设库、'book' = 书评预设库。
+// RP 和读书是酒馆预设原格式，Chat 是条目式 blocks；草稿统一成一个有序列表，保存 / 导出时才变回目标那种。
+//
+// ── 规矩 ──
+//   · 先选要编哪一种；底子 = 那一种的【出厂】默认（不是用户改过的默认）：占位、文字条目、顺序、采样参数、别的设置都带上。
+//   · 来源 = 三个库的所有预设 + 各自的出厂默认。出厂那套的 id 一律是 BUILTIN_ID（'@builtin'）；Chat / 读书里用户改过的默认另列一行，id 是 'default'。
+//     只列在顺序表里的条目（RP「预设」页看得见的那些）；顺序表里没有的定义不列。
+//   · 勾一条 = 复制进草稿，开关照来源里的（用户 12-30 改的：开关是预设的一部分；跨格式也带过去，酒馆顺序表的 enabled ↔ Chat 条目的 enabled）；同一来源的同一条只能勾一次。取消勾 = 按来源拿掉，改过文字的也拿掉。占位条目不能勾。
+//     底子自己的文字条目在出厂那套上显示为勾着；去掉后再勾回来用原来的 identifier。
+//   · 新条目插在哪：RP / 读书插在「聊天记录」占位前面（没有这个占位 = 最后一个文字条目后面，一个都没有放最后）；
+//     Chat 插在最后一个文字条目后面，一个都没有时放「程序规则」前。占位条目能拖，不能去掉、不能改字；RP 的占位能开关，Chat 的不能。
+//   · 采样参数整组算一个可勾的，后勾的为准。同一种：整组换掉（那套没写的项 = 去掉）。跨种类：只取三种都认的七项（temperature、top_p、top_k、min_p、repetition_penalty、
+//     frequency_penalty、presence_penalty）里那套写了的，别的保留现在的值；回复长度、上下文上限只在同一种之间换。换进 Chat 时等于没设的（top_k 0、min_p 0、重复惩罚 1）= 去掉那一项。
+//   · 转换：RP ↔ 读书 = 整条复制（角色、位置、深度、不认识的字段都在），identifier 换新的，system_prompt 改成 false；
+//     酒馆 → Chat = 只剩名字（最长 80 字）和文字，角色 / 位置 / 深度 / 顺序 / injection_trigger 都丢；Chat → 酒馆 = 一条 system、相对位置、启用的条目。宏原样。
+//     Chat → Chat：来源是「开头设定 / 性子和习惯 / 怎么回」（id sys / traits / format）的，草稿里排在最前面的那条顶用这个固定 id（程序按 id 认它们，见「条目式聊天预设」）。
+//     Chat 里一条「开头设定」都没有时，程序会在「角色与资料」最前面放出厂的角色介绍（聊天预设本来的规矩）。
+//   · 跟着预设的正则、酒馆助手脚本、连接信息都不带。上限用目标库现成的：Chat 300 条、一条 10 万字（超了 = 勾不上 / 改不成，给原因），书评 5 MB；Chat 导出文件 1 MB。
+//
+// ── 界面的规矩（ui/phone/prepreset/prepreset-app.js、prepreset-drawer.js）──
+//   · 桌面第 8 个应用 'prepreset'（apps.js APPS 最后一个；老布局由 phone-desk.js 放进第一个空格）。
+//   · 画面：选种类（「选择编辑：」+ 三个按钮）→ 主页。草稿只在内存，离开应用留着、刷新才丢。进应用时内存里的草稿优先，其次暂存的，都没有才选种类。
+//   · 删条目：主页行左滑露出删除（card-swipe.js；起手在拖动把手上不算滑），鼠标右键菜单；不确认。占位条目不能滑。
+//     抽屉条目行：左边只读勾选框 = 它在来源那套里开没开（关着的整条变淡）；行最右的勾选框 = 加不加进主页（占位条目没有；采样参数行只有右边的）。
+//   · 主页标题栏右边「☰」开合抽屉（在应用内部、标题栏下面，右侧滑出）；页签 RP / 聊天 / 读书，左右滑切（drawer-swipe.js 带 root / tabs / panelClass / media / isOpen 参数）。
+//     抽屉里的页 class 是 pre-pane、id 是 tab-pre-<kind>（不能叫 .tab：右侧面板切页签会给全文档的 .tab 换 active）。
+//   · 后退键只多一层：抽屉开着（'prepreset:drawer'）；主页后退 = 回桌面，不弹确认。
+//   · 「丢弃」清不掉暂存（只读、正在恢复）时说原因，内存里的草稿照样扔掉。
+//   · 主页显示的就是结果。主页顶栏从左到右：丢弃、名字、保存、暂存。「丢弃」「保存」先弹确认框。
+//   · 暂存 = 整份草稿存到本机，只有一格，新的覆盖旧的。打开应用时有暂存的 → 直接进那一份（用户 12-30 改的，不弹框；想新开就「丢弃」）。
+//   · 丢弃 = 这份草稿整个不要：没暂存的改动和已经暂存的那一格都清掉（clearStashedPreDraft），回到选种类那一页。
+//   · 保存 = 对应库里新的一套（撞名加「 (2)」），不动已有的、当前选中和默认；成功后自动清掉暂存那一格——不管那一格里是不是同一份草稿。
+//
+// ── 存储 ──
+//   'predraft' = {v: 1, draft: PreDraft}，没暂存过 = 没有这条键。不进整体备份、恢复备份不动它；进镜像文件夹（Prepreset/暂存.json），从镜像恢复时本机没有暂存才用镜像里的。
+//   形状不对 = 当没有（unpackPreDraft 返回 null，不抛错）。写之前去掉连接信息。不发给模型，前端卡和脚本读不到。
+//   来源预设后来删了 / 改了：草稿里的条目是复制件，照常能用，只是来源那边显示不出「已勾」（从镜像恢复到新浏览器后预设换了 id，也一样）。
+//
+// @typedef {'rp'|'chat'|'book'} PreKind
+// @typedef {{kind: PreKind, id: string, name: string, builtin: boolean}} PreSourceInfo
+// @typedef {{temperature?: number, top_p?: number, top_k?: number, min_p?: number, repetition_penalty?: number, frequency_penalty?: number, presence_penalty?: number,
+//     max_tokens?: number, max_context?: number}} PreParams   三种用同一套键名；max_context 只有 RP 有，max_tokens 读书没有
+// @typedef {{id: string, name: string, content: string, enabled: boolean, marker: boolean, role: 'system'|'user'|'assistant', depth: number|null, raw: Object}} PreSourceEntry
+//     marker 真 = 占位，不出勾选框；depth = 聊天内 @深度，null = 相对位置；raw 界面不用
+// @typedef {PreSourceInfo & {entries: PreSourceEntry[], params: PreParams}} PreSource
+// @typedef {{key: string, name: string, content: string, enabled: boolean, marker: boolean, role: string, depth: number|null,
+//     from: {kind: PreKind, id: string, entry: string}|null, fixed?: string, block?: Object, prompt?: Object}} PreEntry
+//     key 草稿里的唯一 id（界面拿它找行）；from 来自哪套的哪条（占位 = null）；fixed / block / prompt 界面不用
+// @typedef {{kind: PreKind, name: string, entries: PreEntry[], params: PreParams, paramsFrom: {kind: PreKind, id: string}, baseParams: PreParams, rest: Object, seq: number}} PreDraft
+//     name 界面直接改；其余的改动一律走下面的函数
+//
+// ── src/prepreset.js（纯逻辑，同步；草稿原地改，来源不改）──
+//   PRE_KINDS、BUILTIN_ID、PRE_PARAMS（[键, 显示名][]）、PREDRAFT_KEY
+//   createPreDraft(kind, {rpDefault?: Object}) → PreDraft                     界面用 store 的 newPreDraft
+//   makePreSource(kind, {id, name, builtin?, body}) → PreSource               界面用 store 的 loadSource
+//   listPreParams(params) → {key, label, value}[]                             来源和草稿的 params 都能传；空数组 = 什么都没设
+//   checkedPreEntries(draft, kind, id) → Set<string>                          这套里勾着的条目 id
+//   isPreParamsFrom(draft, kind, id) → boolean                                采样参数现在是不是这套的
+//   checkPreEntry(draft, source, entryId) → {ok: true, key} | {ok: false, error}
+//   uncheckPreEntry(draft, kind, id, entryId) → boolean
+//   checkPreParams(draft, source) → void；resetPreParams(draft) → void        取消勾 = 回到底子的那组
+//   removePreEntry(draft, key) → boolean                                      占位 = false
+//   movePreEntry(draft, from, to) → boolean                                   下标
+//   editPreEntry(draft, key, {name?, content?, enabled?}) → {ok: true} | {ok: false, error}
+//   preDraftName(draft) → string；preDraftBody(draft) → Object（可能抛 Error）；preDraftFile(draft) → {file, fileName}（可能抛 Error）
+//   packPreDraft(draft) → Object；unpackPreDraft(any) → PreDraft|null
+//
+// ── src/ui/phone/prepreset/prepreset-store.js（失败一律抛 Error，message 给人看）──
+//   newPreDraft(kind) → PreDraft（同步）
+//   listSources() → Promise<{rp: PreSourceInfo[], chat: PreSourceInfo[], book: PreSourceInfo[]}>   出厂的在第一个
+//   loadSource(kind, id) → Promise<PreSource>
+//   savePreDraft(draft) → Promise<{id: string, name: string}>
+//   exportPreDraft(draft) → Promise<{file: Object, fileName: string}>         界面自己 download(fileName, JSON.stringify(file, null, 2))
+//   stashPreDraft(draft) → Promise<void>
+//   loadStashedPreDraft() → Promise<PreDraft|null>                            不抛
+//   clearStashedPreDraft() → Promise<void>
+//
+// ── 别处 ──
+//   state.js addPresetQuietly(body, name) → Promise<{id, name}>：往 RP 预设库加一套，不切过去、不提示、不重画。
+//   mirror.js assembleEntries 多返回 preDraft；ui/backup.js importBackupFile 多一个可选参数 preDraft（只有从镜像恢复时传）。
