@@ -8,7 +8,7 @@
 //   · 电脑没有触屏：鼠标右键这一行出菜单「改 / 删除」（import-menu.js）。mem-edit / mem-del 两个 data-fk 留在滑开后露出的按钮上（平时不显示，脚本能 .click()）。
 //   · 添加 / 修改：一个小表单（日期 + 一行字）。日期只到天（<input type="date">，日历应用里也是这个），存进条目的 at（那天本地中午，避开时区边界把日期显示错一天）；
 //     添加默认今天，修改默认原来的日期。模型整理出来的条目日期仍由程序定。
-//   · 模型写的条目文字灰一点（--dim），用户手写 / 改过的（by: 'me'）是正常字色，不另外写标记（数据上的 by: 'me' 照旧：模型整理时不动、修剪时最后去）。
+//   · 所有条目都是正常字色：手写的和模型记的一视同仁（用户 2026-12-28 定的，合并和修剪也不分），界面上就不再分两种颜色。
 // 私聊群聊一样。总开关关着时照样能看能改（也不再写提示）。
 // 页内弹框，外壳 openDialog；写入一律走 phone-store.js（updateSession 写前 guard：只读 / 停止保存 / 正在恢复时抛带原因的 Error，run() toast 出来）。
 //
@@ -88,7 +88,7 @@ export async function openMemPanel(id) {
         };
         const head = h('div', { class: 'ph-mem-row' },
             h('span', { class: 'ph-mem-date' }, dateOf(it.at)),
-            h('span', { class: `ph-mem-text${it.by === 'me' ? '' : ' ph-mem-model'}` }, it.text),
+            h('span', { class: 'ph-mem-text' }, it.text),
             // 右滑露出（左边）= 改；左滑露出（右边）= 删除
             h('button', { class: 'btn arch-swipe-act arch-swipe-start', type: 'button', 'data-fk': 'mem-edit', title: '改这条', onclick: goEdit }, '改'),
             h('button', { class: 'btn danger arch-swipe-act arch-swipe-end', type: 'button', 'data-fk': 'mem-del', title: '删掉这条', onclick: goDel }, '删除'));

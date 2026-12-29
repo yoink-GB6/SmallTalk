@@ -4247,9 +4247,9 @@ export {};
 // ═══ 补记：手机聊天记忆（2026-12-20；纯逻辑 src/phone-memory.js，整理请求 src/ui/phone/phone-memory-run.js，读写 ui/phone/phone-store.js「聊天记忆」一节，
 //     界面 chat/mem-panel.js（会话菜单「记忆」）、chat/me-background.js（Me →「聊天设置」→「聊天记忆」）；私聊群聊一样）═══
 //   形状（用户定的）：只记条目——「xxx 干了 xxx」一行一条；不要表格、不要整段摘要。
-//   PhoneSession.mem? = {items: Array<{id, at, text, by?: 'me'}>, upto?: 消息 id, uptoAt?: 毫秒}（没有条目、也没整理过 = 不写字段；存储形状对不用的人不变）
+//   PhoneSession.mem? = {items: Array<{id, at, text}>, upto?: 消息 id, uptoAt?: 毫秒}（没有条目、也没整理过 = 不写字段；存储形状对不用的人不变）
 //     items：text 一行（换行压成空格，≤ MEM_TEXT_MAX = 100 字，按码点）；at = 记的是哪天的事（模型记的 = 那批消息最后一条的时间；手写的 = 写的那一刻；0 = 不知道，不显示日期）；
-//       by: 'me' = 用户手写 / 手改过的（模型整理时不动、修剪时最后去）。顺序 = 记下的先后。读入最多认 MEM_ITEMS_HARD = 1000 条（留最新的）。
+//       老数据里还可能有 by: 'me'（以前标用户手写 / 手改过的）：2026-12-28 起已废弃，不再写、读时忽略（末尾「手写条目一视同仁」）。顺序 = 记下的先后。读入最多认 MEM_ITEMS_HARD = 1000 条（留最新的）。
 //     upto = 已经整理到哪条消息；uptoAt = 那条的时间。那条后来被删了（删气泡、清空聊天、重说换掉）就按 uptoAt 认：只有比它新的消息才算「还没整理」
 //       ——绝不因为找不到 upto 就把整段聊天当新的重发一大批。连 uptoAt 都没有（只可能是手改坏的）= 当作都整理过了。
 //     读入清洗 phone-memory.js normalizeSessionMemory（phone-data.js normalizeSession 调）：坏形状丢掉、不抛错；id 缺 / 重复补确定的 'mi-<下标>'。
@@ -4262,7 +4262,7 @@ export {};
 //     从关变开时（setMemorySettings）：【先】把每个已有会话的 upto 定在它现在最后一条用户 / 对方消息上（只写标记、不发请求），再存 on 和 since（= 打开那一刻的 Date.now()；
 //       只在 on 时写，关掉一起删）。= 刚打开不回填，关了再开也不补关着那段；since 是第二道保险（比它早的消息永远不算「还没整理」）。
 //       since 不和各会话最后一条的时间取大：回复的时间常超前几分钟，拿它当全局起点会让别的会话接下来几分钟的消息都不算。
-//     max 填了：写入时超出的【真删】（先去最旧的模型记的，再去最旧的手写的；trimMemoryItems）；改成一个数时已经超出的会话当场修剪（setMemorySettings）。
+//     max 填了：写入时超出的【真删】（日期最旧的先去；trimMemoryItems）；改成一个数时已经超出的会话当场修剪（setMemorySettings）。
 //     类别同「自动消息」那组（Me →「聊天设置」同一页、同样是会花额度的行为开关）：当前选择，存本机、不进备份、恢复不动（phoneForBackup 只挑预设 / 表情 / 壁纸 / 资料 / 规则 / 会话），
 //       不另加恢复时的问话；镜像同样不写（mirror.js PHONE_DROP 加了 'memory'，和 auto 一样）。data-inventory 'phoneMemorySettings'。
 //   整理（花额度；phone-memory-run.js tidyMemory，规矩逐条写在那个函数上面）：
@@ -4287,7 +4287,7 @@ export {};
 //     开关关着 / 没有条目 = 不放这个参数，请求逐字节不变。开关关掉 = 不再整理也不再带，条目留着。历史条数（预设的 history）不动。
 //   界面：Me →「聊天设置」一组「聊天记忆」：开关 mem-toggle、数字框 mem-every / mem-pick / mem-max（占位「不限」，清空 = 不限）、一行说明会多发一次请求。
 //     会话菜单「记忆」room-mem（关联存档 / 群聊记忆后面）→ 页内弹框 mem-panel（2026-12-20 改版：只有标题行最右一个按钮 mem-add，没有清空 / 关闭 / 提示字 / 「手写」标记）：
-//     mem-add 弹出日期（mem-date，只到天，存那天本地中午的 at）+ 文字的表单；mem-list 里一行一个 mem-item（日期 + 文字，模型写的字灰一点），行左滑露出 mem-del、右滑露出 mem-edit（改成空 = 删掉），电脑右键「改 / 删除」。
+//     mem-add 弹出日期（mem-date，只到天，存那天本地中午的 at）+ 文字的表单；mem-list 里一行一个 mem-item（日期 + 文字），行左滑露出 mem-del、右滑露出 mem-edit（改成空 = 删掉），电脑右键「改 / 删除」。
 //     写入一律 phone-store.js（addMyMemory(id, text, at) / editMyMemory(id, itemId, text, at) / deleteMemory / addModelMemoryItems / advanceMemoryUpto / setMemorySettings），写前 guard，只读时拒绝。
 //
 //   Reading 分享带前文（同一天；纯逻辑 src/phone-bookctx.js，界面 reading-reader.js / reading-send.js、chat-room.js「附带前文」）：
@@ -4886,24 +4886,24 @@ export {};
 //     max：0–1000；【0 = 不限】，必须明写（不写 = 默认 100）；memorySettings() 里不限给 null。界面上空着 / 填 0 都存成 0。
 //     merge：满了怎么办，默认开，只在关掉时写 false。Me →「聊天设置」→「聊天记忆」的 mem-merge。
 //       开 = 任何地方都不因为超过 max 删条目（整理并入、手写添加、改小上限；memoryTrimMax 给 null），只剩 MEM_ITEMS_HARD = 1000 兜底；
-//       关 = 原来的行为：写条目时、把 max 改成更小的数时，真删最旧的（手写的最后去）。单是把 merge 关掉不当场删。
+//       关 = 原来的行为：写条目时、把 max 改成更小的数时，真删最旧的。单是把 merge 关掉不当场删。
 //   合并（花额度）的时机只有一个：一次整理请求成功、条目写完（tidyMemory 的 'done'）之后，条目总数（手写的也算）≥ max（不限 = 永不）→ 发【一次】合并请求。
 //     没整理 / 整理失败 / 回 [无] / 手写添加 / 打开记忆页 / 启动都不触发，没有定时器。整理本身先推 upto 落盘再发，所以合并次数 ≤ 成功整理的次数；中途刷新 = 这次不合并。
 //     整理占的手机先放开，再用 phoneAutoBlocked() 重新查、claimPhone 重新占（各有各的 3 分钟超时）：整理期间用户排着的消息先发，那次就不合并。
-//   合并哪些（memoryMergePlan）：按日期最早的 MEM_MERGE_TAKE = 30 条【模型记的】；by: 'me' 的不参与、原样留着；模型记的不足 MEM_MERGE_MIN = 10 条 = 不合并。
+//   合并哪些（memoryMergePlan）：按日期最早的 MEM_MERGE_TAKE = 30 条；不足 MEM_MERGE_MIN = 10 条 = 不合并。（by: 'me' 的不参与这条已废弃，见「手写条目一视同仁」。）
 //   请求（memoryMergeMessages）：system 说明 + user（谁和谁 + 那批条目，带日期，会话不跟随现实时间就不写日期）；不带固定规则 / 预设条目 / 角色卡正文；
 //     手机用的模型，max_tokens = memoryMaxTokens(10) = 4800，usageLog: false。要求最多 min(MEM_MERGE_INTO = 10, 那批条数 − 1) 条。
 //   成功条件（parseMergeReply）：解析出 1–10 条而且比那批少。写多了不截断、整个作废。空 / 不合格 / 报错 / 超时 = 什么都不改、不重试、界面不提示。
-//   写回（phone-store.js applyMemoryMerge → mergeMemoryItems）：现读核对——聊天记忆和 merge 还开着、那批每一条都还在且文字 / 日期没变 / 没变成手写的，有一条不对就整个作废。
-//     新条目替换那批：id 新的、at = 那批里最晚的一条、不带 by，放在原位置后整体按日期稳定排一次（比它们早的手写条目仍在前面）。upto / uptoAt 不动。
+//   写回（phone-store.js applyMemoryMerge → mergeMemoryItems）：现读核对——聊天记忆和 merge 还开着、那批每一条都还在且文字 / 日期没变，有一条不对就整个作废。
+//     新条目替换那批：id 新的、at = 那批里最晚的一条，放在原位置后整体按日期稳定排一次。upto / uptoAt 不动。
 
 // ── 补记：记忆合并条数可设 + 合并结果的验收（2026-12-22，用户定的；上一节里写死的 30 / 10、「模型记的不足 10 条不合并」「1–10 条就算成功」作废，其余不变）──
 //   PhoneRecord.memory.mergeTake?：满了一次合并最早的几条，默认 50（不写），10–500；读入和保存时都夹到 max − 1。
 //     没写时生效的值也夹（max 40 → 39；存储里仍不写）。max 不限（0）或 < 11（canMergeAt 为假）= 永不合并，值照留；
 //     「满了合并」勾着时上限太小也【不删】（勾着 = 任何地方都不删这条没变），想按上限删就把勾去掉。界面 mem-merge-take，在 mem-max 下面；用不上时灰掉。
-//   合并哪些（memoryMergePlan）：条目总数（手写的也算）≥ max，而且【模型记的】≥ mergeTake → 按日期最早的 mergeTake 条模型记的。不够一批就不合并、不凑合：
-//     手写条目占满上限时合完还是满的，凑合着合会变成每次整理都白跟一次请求；攒够一批才合，合完要再记下大半批新的才有下一次。
-//     条目都是模型记的时候，满了 = 至少 max 条 > mergeTake，一定会合并。
+//   合并哪些（memoryMergePlan）：条目总数 ≥ max，而且 ≥ mergeTake → 按日期最早的 mergeTake 条（不分谁写的）。不够一批就不合并、不凑合：
+//     凑合着合会变成每次整理都白跟一次请求；攒够一批才合，合完要再记下大半批新的才有下一次。
+//     mergeTake 总夹到比 max 小，所以满了 = 至少 max 条 > mergeTake，一定会合并。
 //   请求：n = 实际拿去的条数，要求最多 ceil(n/3)、最少 ceil(n/6) 条（mergeBounds；50 → 9–17）；max_tokens = mergeMaxTokens(n) = 最多条数 × 80 + 4000，封顶 8000。
 //   成功条件（parseMergeReply）：结果会替换掉原条目，所以下面有一条不满足就整个作废——什么都不改、不重试、界面不提示：
 //     ① 条数在上面的范围里（写多了不截断）；② 每条清洗后 ≤ MEM_TEXT_MAX 字（不截断）；③ 没有一行以拒答开头（抱歉，/ 我无法协助 / I'm sorry…）；
@@ -4915,3 +4915,12 @@ export {};
 //     zip 散图解码时就缩到长边 ≤ zipWorkSide（512），整包位图留着等用户答完「去掉背景色」；Shimeji 一次只开一张。
 //   直接选的格子图：单张照旧自动缩小；一次选好几张时，开着的位图加起来 > openPixels（6 × 4096²）= 整批不要，提示少选几张。
 //   啃：格子总数 ≤ PET_MS.gnawCellsMax（2000），很长的气泡把格子放大；一般大小的图标 / 气泡不变。
+
+// ── 补记：手机聊天记忆：手写条目一视同仁（2026-12-28，用户定的；和前面几节「手机聊天记忆」冲突的以这里为准）──
+//   PhoneSession.mem.items 的条目只有 {id, at, text}：用户手写 / 手改的和模型记的没有区别，也不再记是谁写的（addMyMemoryItem / editMemoryItem 不写 by）。
+//   by: 'me' 已废弃：老数据、旧备份、镜像里带着的，normalizeSessionMemory 读入时忽略。没有专门的迁移，这个会话下次因为别的事写回时自然就没了。
+//   合并（memoryMergePlan）：所有条目都参与，按日期最早的 mergeTake 条；「攒够整整一批才合并」不变。
+//   修剪（trimMemoryItems，「满了合并」关着时）：删日期最旧的（按 at 认，不按数组顺序），不分谁写的。
+//   合并写回时的核对（mergeMemoryItems）：只看那批还在不在、文字和日期变没变。点开一条又原样保存 = 没改，不作废。
+//   整理（tidyMemory）没变：它只往后加条目，从来不改已有的（手写的、模型记的都一样），已有条目全部放进请求的「已经记得的事」。
+//   界面：记忆页所有条目同一种字色（.ph-mem-model 已删）。

@@ -2,14 +2,16 @@
 // 纯逻辑，Node 里可测（test/phone-memory.test.mjs）。不碰 DOM / 存储；读写在 ui/phone/phone-store.js，整理请求在 ui/phone/phone-memory-run.js。
 //
 // ── 数据 ──
-//   会话上可选的 PhoneSession.mem = {items: [{id, at, text, by?: 'me'}], upto?, uptoAt?}（没有条目、也没整理过 = 不写字段）
-//     items：条目（text 一行、≤ MEM_TEXT_MAX 字；at = 记的是哪天的事（那批消息最后一条的时间，毫秒；手写的 = 写的那一刻）；by: 'me' = 用户手写 / 手改过的，模型整理时不动、修剪时最后去）
+//   会话上可选的 PhoneSession.mem = {items: [{id, at, text}], upto?, uptoAt?}（没有条目、也没整理过 = 不写字段）
+//     items：条目（text 一行、≤ MEM_TEXT_MAX 字；at = 记的是哪天的事（那批消息最后一条的时间，毫秒；手写的 = 用户选的那天））。
+//       用户手写 / 手改的和模型记的【一视同仁】（用户 2026-12-28 定的）：一样会被合并、一样会被修剪，条目上不记是谁写的。
+//       以前手写的带 by: 'me'，已废弃：老数据、旧备份里还可能有，读入时忽略（normalizeSessionMemory 不收它），没有专门的迁移
 //     upto：已经整理到哪条消息（消息 id）；uptoAt：那条消息的时间。那条消息后来被删了（删气泡、重说换掉）就按 uptoAt 认：
 //       只有比它新的消息才算「还没整理」——绝不因为找不到 upto 就把整段聊天当成新的重发一大批。（清空聊天记录时整个 mem 连条目一起去掉，见 phone-store.js clearSessionMessages）
 //   手机的全局设置 PhoneRecord.memory = {on?: true, every?, pick?, max?, merge?: false, mergeTake?, since?}（默认值不写；全默认 = 不写字段）
 //     on 总开关（默认关）；every 每攒多少条新消息整理一次（默认 100，20–300）；pick 每次最多记几条（默认 3，1–20）；
 //     max 每个会话最多留几条（默认 100；0 = 不限，要明写，因为「不写」= 默认 100）；
-//     merge 满了怎么办（默认开，只在关掉时写 false）：开 = 不删，整理完再发一次请求把最早的几条合并（下面「满了合并最早的」）；关 = 超出时去掉最旧的，用户手写的最后去——真删；
+//     merge 满了怎么办（默认开，只在关掉时写 false）：开 = 不删，整理完再发一次请求把最早的几条合并（下面「满了合并最早的」）；关 = 超出时去掉日期最旧的——真删；
 //     mergeTake 一次合并最早的几条（默认 50，10–500，而且要比 max 小）；
 //     since = 打开开关的那一刻（毫秒，只在开着时写）：比它早的消息永远不算「还没整理」。打开时还会先把每个已有会话的 upto 定在它现在的末尾（phone-store.js setMemorySettings），
 //       两道一起保证刚打开开关不回填历史、关了再开也不补关着那段。
@@ -28,7 +30,7 @@ export const MEM_EVERY_DEFAULT = 100, MEM_EVERY_MIN = 20, MEM_EVERY_MAX = 300;
 export const MEM_PICK_DEFAULT = 3, MEM_PICK_MIN = 1, MEM_PICK_MAX = 20;
 /** 「每个会话最多保留」：默认、能填的最大值；0 = 不限（存成 max: 0；界面上空着 = 0） */
 export const MEM_MAX_DEFAULT = 100, MEM_MAX_MAX = 1000;
-/** 满了合并最早的：一次拿几条模型记的去合并（用户 2026-12-22 定的默认：满 100 合并前 50）。下限 10：再少省不出几条，白花一次请求 */
+/** 满了合并最早的：一次拿几条去合并（用户 2026-12-22 定的默认：满 100 合并前 50）。下限 10：再少省不出几条，白花一次请求 */
 export const MEM_MERGE_TAKE_DEFAULT = 50, MEM_MERGE_TAKE_MIN = 10, MEM_MERGE_TAKE_MAX = 500;
 /**
  * n 条要合并成几条：最多三分之一（50 → 17），最少六分之一（50 → 9）。
@@ -114,7 +116,7 @@ export function cleanMemText(v) {
 /**
  * PhoneSession.mem 的规范化（phone-data.js normalizeSession 调）：坏形状丢掉、不抛错。
  *   items：不是对象 / 文字清洗后为空的丢掉；id 缺或重复补确定的 'mi-<下标>'（同样的输入永远同样的输出）；at 不是有限非负数 = 0（= 不知道哪天，显示时不写日期）；
- *     by 只认 'me'；超过 MEM_ITEMS_HARD 条留最新的。
+ *     只收 id / at / text：老数据里的 by: 'me'（已废弃）在这里就丢下了，后面的代码都看不到它；超过 MEM_ITEMS_HARD 条留最新的。
  *   upto：非空字符串（≤ 200）；uptoAt：有限数。没有 upto 时 uptoAt 也不留。
  *   一条条目都没有、也没有 upto = null（不写字段）。
  * @returns {{items: Object[], upto?: string, uptoAt?: number}|null}
@@ -129,9 +131,7 @@ export function normalizeSessionMemory(v) {
         let id = isNonEmptyStr(it.id) && it.id.length <= 64 && !ids.has(it.id) ? it.id : '';
         if (!id) { id = `mi-${k}`; let n = 2; while (ids.has(id)) id = `mi-${k}-${n++}`; }
         ids.add(id);
-        const e = { id, at: typeof it.at === 'number' && Number.isFinite(it.at) && it.at >= 0 ? it.at : 0, text };
-        if (it.by === 'me') e.by = 'me';
-        items.push(e);
+        items.push({ id, at: typeof it.at === 'number' && Number.isFinite(it.at) && it.at >= 0 ? it.at : 0, text });
     });
     const out = { items: items.length > MEM_ITEMS_HARD ? items.slice(-MEM_ITEMS_HARD) : items };
     if (isNonEmptyStr(v.upto) && v.upto.length <= 200) {
@@ -142,17 +142,19 @@ export function normalizeSessionMemory(v) {
 }
 
 /**
- * 超过 max 时修剪（真删）：先去最旧的模型记的，还不够再去最旧的手写的；留下的保持原顺序。max 空 = 原样。
+ * 按日期从早到晚排（稳定：同一天的保持原来的先后；没有日期的 at = 0 排在最前）。「最旧的」都用它认（修剪、合并挑哪些）：
+ * 不能直接拿数组顺序当先后——整理的结果是接在末尾的，而用户可以给条目选一个更晚的日期。
+ */
+const byDate = items => items.map((it, i) => [it, i]).sort((a, b) => (a[0].at - b[0].at) || (a[1] - b[1])).map(x => x[0]);
+
+/**
+ * 超过 max 时修剪（真删）：去掉日期最旧的，不管是谁写的；留下的保持原顺序。max 空 = 原样。
  * @param {Object[]} items
  * @param {number|null} max
  */
 export function trimMemoryItems(items, max) {
     if (!max || items.length <= max) return items;
-    let drop = items.length - max;
-    const gone = new Set();
-    for (const pass of [it => it.by !== 'me', it => it.by === 'me']) {
-        for (const it of items) { if (!drop) break; if (pass(it) && !gone.has(it.id)) { gone.add(it.id); drop--; } }
-    }
+    const gone = new Set(byDate(items).slice(0, items.length - max).map(it => it.id));
     return items.filter(it => !gone.has(it.id));
 }
 
@@ -181,19 +183,16 @@ export function addMemoryItems(mem, texts, { at, newId, max = null }) {
     return { ...(mem ?? {}), items: trimMemoryItems([...items, ...add], max) };
 }
 
-/** 按日期从早到晚排（稳定：同一天的保持原来的先后；没有日期的 at = 0 排在最前）。修剪按数组顺序认「最旧」，所以用户改了日期后要重排 */
-const byDate = items => items.map((it, i) => [it, i]).sort((a, b) => (a[0].at - b[0].at) || (a[1] - b[1])).map(x => x[0]);
-
-/** 用户手写一条（by: 'me'；at = 用户指定的那天，毫秒）。文字清洗后为空 = 原对象 */
+/** 用户手写一条（at = 用户指定的那天，毫秒）：样子和模型记的一样，只是按日期插到该在的位置。文字清洗后为空 = 原对象 */
 export function addMyMemoryItem(mem, text, { at, newId, max = null }) {
     const t = cleanMemText(text);
     if (!t) return mem;
-    return { ...(mem ?? {}), items: trimMemoryItems(byDate([...(mem?.items ?? []), { id: newId(), at, text: t, by: 'me' }]), max) };
+    return { ...(mem ?? {}), items: trimMemoryItems(byDate([...(mem?.items ?? []), { id: newId(), at, text: t }]), max) };
 }
 
 /**
- * 用户改一条：文字换掉、标 by: 'me'；at 给了（毫秒）就连日期一起改，不给 = 日期不动。
- * 找不到 / 清洗后为空 / 文字日期都没变 = 原对象（删一条走 deleteMemoryItem）
+ * 用户改一条：文字换掉；at 给了（毫秒）就连日期一起改，不给 = 日期不动。
+ * 找不到 / 清洗后为空 / 文字日期都没变 = 原对象（点开又原样保存不算改，不写存储，也不会让在途的合并作废）。删一条走 deleteMemoryItem
  */
 export function editMemoryItem(mem, id, text, at) {
     const t = cleanMemText(text);
@@ -201,9 +200,9 @@ export function editMemoryItem(mem, id, text, at) {
     if (k < 0 || !t) return mem;
     const old = mem.items[k];
     const newAt = Number.isFinite(at) && at >= 0 ? at : old.at;
-    if (old.text === t && old.by === 'me' && old.at === newAt) return mem;
+    if (old.text === t && old.at === newAt) return mem;
     const items = mem.items.slice();
-    items[k] = { ...old, at: newAt, text: t, by: 'me' };
+    items[k] = { id: old.id, at: newAt, text: t };
     return { ...mem, items: newAt === old.at ? items : byDate(items) };
 }
 
@@ -331,18 +330,17 @@ const mdOf = at => { if (!(at > 0)) return ''; const d = new Date(at); return `$
 // ───────────────────────────── 满了合并最早的（2026-12-22，types.js「补记：手机聊天记忆满了合并」） ─────────────────────────────
 
 /**
- * 要不要合并、合并哪些（纯判断，不花钱）：开着 + 「满了合并」开着 + 上限能合并（canMergeAt）+ 条目总数（手写的也算）≥ 上限
- *   + 【模型记的】攒够整整一批（mergeTake 条）→ 按日期最早的那一批。用户手写 / 改过的（by: 'me'）不拿去合并。
- * 为什么要攒够一批、不够时不凑合着合：手写的条目自己就快占满上限时，合并完总数还是满的——有几条合几条的话，每次整理都会白跟一次请求。
- *   要攒够一批，合完就只剩三分之一，得再记下大半批新的才会有下一次。条目基本都是模型记的时候不受影响：满了 = 至少 max 条 > mergeTake，一定够。
+ * 要不要合并、合并哪些（纯判断，不花钱）：开着 + 「满了合并」开着 + 上限能合并（canMergeAt）+ 条目总数 ≥ 上限
+ *   + 攒够整整一批（mergeTake 条）→ 按日期最早的那一批，不管是用户手写的还是模型记的。
+ * 不够一批就不合、不凑合：合完只剩三分之一，得再记下大半批新的才会有下一次；有几条合几条的话，容易变成每次整理都白跟一次请求。
+ *   memorySettings 给的 mergeTake 总比 max 小，所以满了就一定够一批；这里仍然查一遍，不依赖调用方夹没夹过。
  * @returns {Object[]|null} 要合并的条目（从早到晚）；不合并 = null
  */
 export function memoryMergePlan(mem, settings) {
     if (!settings?.on || !settings.merge || !canMergeAt(settings.max)) return null;
     const items = mem?.items ?? [];
-    if (items.length < settings.max) return null;
-    const mine = items.filter(it => it.by !== 'me');
-    return mine.length < settings.mergeTake ? null : byDate(mine).slice(0, settings.mergeTake);
+    if (items.length < settings.max || items.length < settings.mergeTake) return null;
+    return byDate(items).slice(0, settings.mergeTake);
 }
 
 /** 合并请求的 max_tokens：同 memoryMaxTokens 的算法，按最多合成几条算，封顶 MEM_MERGE_TOKENS_MAX */
@@ -406,8 +404,8 @@ export function parseMergeReply(text, picked) {
 }
 
 /**
- * 用合并结果替换那一批。请求在途时用户可能删改过条目、清空过聊天：picked 里只要有一条不在了 / 文字日期变了 / 成了手写的，就整个作废（返回原对象 = 不写）。
- * 新条目放在那批第一条的位置，at = 那批里最晚的一条（不带 by），再按日期稳定排一次：比它们早的手写条目仍在前面，剩下的都在后面。
+ * 用合并结果替换那一批。请求在途时用户可能删改过条目、清空过聊天：picked 里只要有一条不在了 / 文字日期变了，就整个作废（返回原对象 = 不写）。
+ * 新条目放在那批第一条的位置，at = 那批里最晚的一条，再按日期稳定排一次：期间新加的、日期更早的条目在前面，剩下的都在后面。
  * @param {Object|null} mem
  * @param {Object[]} picked   memoryMergePlan 的结果
  * @param {string[]} texts    parseMergeReply 的结果
@@ -416,7 +414,7 @@ export function parseMergeReply(text, picked) {
 export function mergeMemoryItems(mem, picked, texts, { newId }) {
     const items = mem?.items ?? [];
     const byId = new Map(items.map(it => [it.id, it]));
-    const same = p => { const it = byId.get(p.id); return it && it.by !== 'me' && it.text === p.text && it.at === p.at; };
+    const same = p => { const it = byId.get(p.id); return it && it.text === p.text && it.at === p.at; };
     if (!picked.length || !texts.length || texts.length >= picked.length || !picked.every(same)) return mem;
     const gone = new Set(picked.map(p => p.id));
     const at = Math.max(...picked.map(p => p.at));

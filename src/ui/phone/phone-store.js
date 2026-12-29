@@ -1386,12 +1386,12 @@ export async function applyMemoryMerge(id, picked, texts) {
     return done;
 }
 
-/** 记忆页「添加」：手写一条（by: 'me'）。at = 用户选的那天（毫秒；不给 = 现在） */
+/** 记忆页「添加」：手写一条（和模型记的一视同仁，不打标记）。at = 用户选的那天（毫秒；不给 = 现在） */
 export function addMyMemory(id, text, at = Date.now()) {
     const max = memoryTrimMax(memorySettings(phoneMem.record));
     return updateMemory(id, cur => addMyMemoryItem(cur, text, { at, newId: uid, max }));
 }
-/** 记忆页「改」：换文字（at 给了就连日期一起换）、标 by: 'me' */
+/** 记忆页「改」：换文字（at 给了就连日期一起换） */
 export const editMyMemory = (id, itemId, text, at) => updateMemory(id, cur => editMemoryItem(cur, itemId, text, at));
 /** 记忆页「删」（划掉一行，不确认）。没有「清空」入口：整体清空 = 清空聊天记录（clearSessionMessages 连记忆一起去） */
 export const deleteMemory = (id, itemId) => updateMemory(id, cur => deleteMemoryItem(cur, itemId));
@@ -1400,7 +1400,7 @@ export const deleteMemory = (id, itemId) => updateMemory(id, cur => deleteMemory
  * 改聊天记忆的设置（Me →「聊天设置」→「聊天记忆」）。patch：{on?, every?, pick?, max?: number|null, merge?: boolean, mergeTake?: number|null}（max：null / '' / 0 = 不限，存成 0；mergeTake：null = 回到默认 50）。默认值不写；没变 = 不写。
  * 打开（on 从关变开）时记 since = 现在——比它早的消息永远不算「还没整理」，
  * 所以刚打开不会把以前的聊天一口气补整理（不回填）；关掉时 since 一起去掉，下次打开重新从那一刻算。
- * 「满了合并」关着时，max 改成一个数之后，已经超出的会话【当场】按它修剪（真删：先去最旧的模型记的，手写的最后去）；开着时改 max 不删任何东西，等下一次整理完再合并。
+ * 「满了合并」关着时，max 改成一个数之后，已经超出的会话【当场】按它修剪（真删：去掉日期最旧的，不分谁写的）；开着时改 max 不删任何东西，等下一次整理完再合并。
  * 只是把「满了合并」关掉不当场删（万一是误点）：之后有条目写进来时才按上限修剪。
  */
 export async function setMemorySettings(patch) {

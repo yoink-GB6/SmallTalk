@@ -1691,7 +1691,6 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .ph-mem-item:first-child { border-top: 0; }
 .ph-mem-row { display: flex; align-items: baseline; gap: 8px; padding: 7px 0; min-width: 0; }
 .ph-mem-add { margin-left: auto; }
-.ph-mem-model { color: var(--dim); }   /* 模型写的条目灰一点；手写 / 改过的是正常字色 */
 /* 触屏滑动（card-swipe.js，同收藏行）：左滑露出右边的「删除」（.arch-swipe-end）、右滑露出左边的「改」（.arch-swipe-start）；
    按钮平时（任何设备）不显示，留在 DOM 里给脚本点；没有鼠标的设备上绝对定位到行盒子两侧外面，.ph-mem-item 藏住，行平移多少露出多少 */
 @media not all and (hover: hover) and (pointer: fine) {
