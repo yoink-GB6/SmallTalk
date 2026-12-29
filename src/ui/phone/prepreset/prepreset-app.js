@@ -42,8 +42,8 @@ function setDrawer(on) {
     phoneNavChanged();
 }
 
-/** 读一遍三个库的预设名（条目上标来源用）；变了才重画 */
-async function refreshNames() {
+/** 读一遍三个库的预设名（条目上标来源用）；变了才重画。抽屉导入了新的一套之后也要调 */
+export async function refreshNames() {
     let lists;
     try { lists = await listSources(); } catch (e) { console.warn('预设名没读出来', message(e)); return; }
     const next = new Map(Object.values(lists).flat().map(s => [`${s.kind}:${s.id}`, s.name]));

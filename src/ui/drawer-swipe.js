@@ -91,9 +91,10 @@ function selectingInField() {
  *   本模块不导入兄弟 ui 模块）。方向锁定成横向的那一刻用它把相邻页先画好，免得滑进来的是空白 / 旧内容。
  *   下面几项是给别处的抽屉用的（手机 Prepreset，2026-12-30），不给 = 右侧面板：
  *   root 抽屉、tabs 页签栏（按钮带 data-tab，对应的页 id 是 tab-<data-tab>）、panelClass 页的 class、
- *   media 只在这个断点下生效（null = 不看宽窄）、isOpen 抽屉现在开着没有。
+ *   media 只在这个断点下生效（null = 不看宽窄）、isOpen 抽屉现在开着没有、
+ *   yields(起手元素, dx) 方向锁定那一刻问一次：这一划要不要让给它自己的横滑（行上滑出按钮）。
  */
-export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBar, panelClass = 'tab', media = NARROW,
+export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBar, panelClass = 'tab', media = NARROW, yields,
     isOpen = () => document.body.classList.contains('drawer-open') } = {}) {
     const inspector = root ?? document.querySelector('#inspector');
     const tabs = tabBar ?? document.querySelector('#tabs');
@@ -259,7 +260,7 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBa
         if (!cur || i < 0) return;
         const t = e.touches[0];
         // 宽度和相邻页要对齐的 top 在按下时读一次缓存；touchmove 里不再读布局
-        s = { phase: 'pending', x: t.clientX, y: t.clientY, cur, btns, i, W: cur.clientWidth || inspector.clientWidth, top: cur.offsetTop,
+        s = { phase: 'pending', target: e.target, x: t.clientX, y: t.clientY, cur, btns, i, W: cur.clientWidth || inspector.clientWidth, top: cur.offsetTop,
               peer: null, btn: null, dir: 0, lockDir: 0, lockDx: 0, lockT: 0, lag: 0, rawDx: 0, disp: 0, raf: 0, samples: [],
               scrollers: scrollersFrom(e.target, inspector) };   // 起手位置往上"真在横向滚动"的元素，方向锁定时再看让不让
         // 触摸事件永远发给起手的那个元素：这一划中途它所在的页被重画（定时重画、切页补画……）而脱离文档后，
@@ -296,6 +297,7 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBa
             if (String(getSelection?.() ?? '').trim() || selectingInField()) { s.phase = 'ignore'; return; }  // 正在选字：这一划是调选区
             // 起手位置往上有真在横向滚动的元素、而且它在手指这个方向上还没滚到头：这一划让给它；滚到头了继续拖就是翻页
             if (s.scrollers.some(el => canScrollToward(el, dx))) { s.phase = 'ignore'; return; }
+            if (yields?.(s.target, dx)) { s.phase = 'ignore'; return; }
             s.phase = 'drag';
             s.lockDx = dx; s.lockDir = Math.sign(dx);           // 锁定时页面位移为 0（落后量 = dx），之后落后量按时间衰减到 0，不会一下子跳到 dx
             s.lag = dx; s.lockT = performance.now();

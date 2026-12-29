@@ -243,6 +243,36 @@ export function makePresetEditor(id) {
 /** 有几个会话实际在用这套（按会话目录同步算，列表上显示用） */
 const usingCount = id => sessionsUsing(phoneMem.index.sessions, id, (p, group) => effectivePresetId(phoneMem.record, p, group)).length;
 
+/** 读一个聊天预设文件进库（这一页和 Prepreset 的「导入预设」共用）。大文件先拦下，不读进内存（parsePresetFile 里也按文字再查一遍） */
+export async function importChatPresetFile(file) {
+    if (file.size > PRESET_FILE_MAX_BYTES) throw new Error('文件太大了（手机聊天预设文件不会超过 1 MB），没有导入');
+    return importChatPresetText(await file.text());
+}
+
+/** 导入之后的提示：「导入了 N 条（开着 M 条）」+ 补充（回复长度沿用默认、正则没导入……）；新的一套只是加进库里，不切换任何会话 */
+export function chatPresetImportedText(r) {
+    if (r.dup) return `已经有一样的「${r.name}」了，没有重复导入`;
+    const head = r.renamed ? `已导入，名字撞了，叫「${r.preset.name}」` : `已导入「${r.preset.name}」`;
+    return [`${head}：${r.count} 条（开着 ${r.enabled} 条）`, ...(r.notes ?? [])].join('；');
+}
+
+/**
+ * 删一套聊天预设（这一页的「删除」和 Prepreset 的抽屉共用）：先问，再推「已处理到」，再删。
+ * @param {{id: string, name: string}} p
+ * @returns {Promise<boolean|null>}  true = 删了；false = 没删成（已提示原因）；null = 用户取消
+ */
+export async function removeChatPreset(p) {
+    const used = await sessionsUsingPreset(p.id);
+    const text = (used ? `现在有 ${used} 个会话在用它，删掉后它们改用默认的那套。` : '现在没有会话在用它。')
+        + (p.id === globalPresetId(phoneMem.record) ? '它是私聊默认：删掉后私聊默认会改回「默认聊天预设」。' : '')
+        + (p.id === phoneMem.record?.groupDefaultPresetId ? '它是群聊默认：删掉后群聊跟着私聊默认走。' : '') + '删掉就找不回来了（可以先导出留一份）。';
+    if (!await askConfirm({ title: `删除聊天预设「${p.name}」？`, text, ok: '删除' })) return null;
+    // 用它的会话回落到各自的默认，可能因此变回「跟随现实时间」：先推「已处理到」（理由见 timeHint 那个开关）。
+    // 会话上还写着它的 presetId 也没关系：改完的记录里没有这一套，解析时就当没写
+    await catchUpBeforeFollow(deletePresetPlan(phoneMem.record, [], p.id)?.record ?? phoneMem.record);
+    return await attempt(async () => { await deleteChatPreset(p.id); return true; }) === true;
+}
+
 /** Me →「聊天预设」整页 */
 export function makePreset() {
     const note = blockNote();
@@ -256,17 +286,10 @@ export function makePreset() {
         const file = fileInput.files?.[0];
         fileInput.value = '';
         if (!file) return;
-        // 大文件先拦下，不读进内存（parsePresetFile 里也按文字再查一遍）
-        if (file.size > PRESET_FILE_MAX_BYTES) { toast('文件太大了（手机聊天预设文件不会超过 1 MB），没有导入', 'error'); return; }
-        const r = await attempt(async () => importChatPresetText(await file.text()));
+        const r = await attempt(() => importChatPresetFile(file));
         if (!r) return;
-        if (r.dup) toast(`已经有一样的「${r.name}」了，没有重复导入`);
-        else {
-            open.add(r.preset.id);
-            // 「导入了 N 条（开着 M 条）」+ 补充（回复长度沿用默认、正则没导入……）；新的一套只是加进库里，不切换任何会话
-            const head = r.renamed ? `已导入，名字撞了，叫「${r.preset.name}」` : `已导入「${r.preset.name}」`;
-            toast([`${head}：${r.count} 条（开着 ${r.enabled} 条）`, ...(r.notes ?? [])].join('；'));
-        }
+        if (!r.dup) open.add(r.preset.id);
+        toast(chatPresetImportedText(r));
         sync();
     });
 
@@ -336,15 +359,8 @@ export function makePreset() {
                     sync();
                 }, { danger: true, disabled: !chatPresets().some(x => x.id === DEFAULT_PRESET_ID) })
                 : btn('me-preset-delete', '删除', async () => {
-                    const used = await sessionsUsingPreset(p.id);
-                    const text = (used ? `现在有 ${used} 个会话在用它，删掉后它们改用默认的那套。` : '现在没有会话在用它。')
-                        + (p.id === gid ? '它是私聊默认：删掉后私聊默认会改回「默认聊天预设」。' : '')
-                        + (p.id === phoneMem.record?.groupDefaultPresetId ? '它是群聊默认：删掉后群聊跟着私聊默认走。' : '') + '删掉就找不回来了（可以先导出留一份）。';
-                    if (!await askConfirm({ title: `删除聊天预设「${p.name}」？`, text, ok: '删除' })) return;
-                    // 用它的会话回落到各自的默认，可能因此变回「跟随现实时间」：先推「已处理到」（同上）。
-                    // 会话上还写着它的 presetId 也没关系：改完的记录里没有这一套，解析时就当没写
-                    await catchUpBeforeFollow(deletePresetPlan(phoneMem.record, [], p.id)?.record ?? phoneMem.record);
-                    const ok = await attempt(async () => { await deleteChatPreset(p.id); return true; });
+                    const ok = await removeChatPreset(p);
+                    if (ok === null) return;
                     if (ok) { open.delete(p.id); editors.delete(p.id); }
                     sync();
                 }, { danger: true }));

@@ -1,10 +1,15 @@
 // Prepreset 的抽屉 = 来源（types.js「补记：Prepreset」）：从右侧滑出、盖在主页上，三个页签列三个预设库，展开一套可以勾它的条目和采样参数。
-// 和 RP 页右侧那个抽屉同一套机制（左右滑切页签 = drawer-swipe.js），只是长在手机应用里面。这里只改内存里的草稿，不写任何存储。
+// 和 RP 页右侧那个抽屉同一套机制（左右滑切页签 = drawer-swipe.js），只是长在手机应用里面。勾选只改内存里的草稿；
+// 会写存储的只有「导入预设」和右滑「删除」，两样都走那个库自己现成的函数（prepreset-store.js）。
 
 import { h, toast } from '../../dom.js';
 import { keepView } from '../../keep-view.js';
 import { initDrawerSwipe } from '../../drawer-swipe.js';
-import { listSources, loadSource } from './prepreset-store.js';
+import { attachCardSwipe, resetCardSwipe, recentTouch } from '../../card-swipe.js';   // 叶子模块
+import { openImportMenu, closeImportMenu } from '../../import-menu.js';
+import { listSources, loadSource, importPresetFiles, canDeleteSource, deleteSourcePreset } from './prepreset-store.js';
+import { phoneWriteBlocked } from '../phone-store.js';
+import { refreshNames } from './prepreset-app.js';   // 循环依赖：只在函数体里调用
 import { listPreParams, checkPreEntry, uncheckPreEntry, checkPreParams, resetPreParams, checkedPreEntries, isPreParamsFrom, BUILTIN_ID } from '../../../prepreset.js';
 
 export const KIND_TAB = { rp: 'RP', chat: '聊天', book: '读书' };
@@ -43,10 +48,12 @@ export function buildDrawer(ctx) {
     }
 
     function paint(kind) {
+        resetCardSwipe();   // 旧行马上被换掉，滑开着的状态作废
         keepView(panes[kind], () => {
             const draft = ctx.draft();
             if (!draft || !lists) { panes[kind].replaceChildren(h('div', { class: 'dim' }, '正在读取……')); return; }
-            panes[kind].replaceChildren(h('div', { class: 'plist' }, lists[kind].map(src => sourceRow(draft, src))));
+            panes[kind].replaceChildren(h('div', { class: 'plist' }, lists[kind].map(src => sourceRow(draft, src))),
+                h('button', { type: 'button', class: 'btn pre-import', 'data-fk': 'pre-import', onclick: () => pickFiles(kind) }, '导入预设'));
         });
     }
     const paintAll = () => KINDS.forEach(paint);
@@ -67,12 +74,38 @@ export function buildDrawer(ctx) {
             paint(info.kind);
             if (!open && !loaded.has(key)) load(info.kind, info.id);
         };
-        const row = h('div', { class: 'pitem pre-src', 'data-source': key },
-            h('header', { onclick: toggle, role: 'button', tabIndex: 0, 'aria-expanded': String(open), onkeydown: e => { if (e.key === 'Enter') toggle(); } },
-                h('span', { class: 'name' }, info.name),
-                info.builtin ? h('span', { class: 'badge' }, '默认') : null));
+        const head = h('header', { role: 'button', tabIndex: 0, 'aria-expanded': String(open), onkeydown: e => { if (e.key === 'Enter' && e.target === head) toggle(); } },
+            h('span', { class: 'name' }, info.name),
+            info.builtin ? h('span', { class: 'badge' }, '默认') : null);
+        if (canDeleteSource(info)) {   // 触屏右滑露出左边的「删除」，鼠标右键出菜单（同主页条目行）；默认那套两样都没有
+            head.append(h('button', { type: 'button', class: 'btn danger arch-swipe-act arch-swipe-start', 'data-fk': 'pre-src-del', onclick: e => { e.stopPropagation(); remove(info); } }, '删除'));
+            attachCardSwipe(head);   // 要在别的点击监听之前挂
+            head.addEventListener('contextmenu', e => {
+                if (e.pointerType === 'touch' || recentTouch()) return;
+                e.preventDefault();
+                openImportMenu(head, [{ label: '删除', fk: `ctx-src-del:${key}`, danger: true, onSelect: () => remove(info) }], { at: { x: e.clientX, y: e.clientY } });
+            });
+        }
+        head.addEventListener('click', toggle);
+        const row = h('div', { class: 'pitem pre-src', 'data-source': key }, head);
         if (open) row.append(sourceBody(draft, loaded.get(key)));
         return row;
+    }
+
+    let removing = false;
+
+    /** 从库里删掉这一套（问和删都是那个库自己的）；草稿里从它勾来的条目留着，来源那行字变成「已经删掉的预设」 */
+    async function remove({ kind, id }) {
+        resetCardSwipe();
+        closeImportMenu();
+        if (removing) return;
+        removing = true;
+        try {
+            if (!await deleteSourcePreset(kind, id)) return;
+            openSources.delete(`${kind}:${id}`);
+            await refresh();
+            refreshNames();
+        } catch (e) { toast(e?.message ?? String(e), 'error'); } finally { removing = false; }
     }
 
     function sourceBody(draft, source) {
@@ -122,6 +155,37 @@ export function buildDrawer(ctx) {
         }
     }
 
+    let importing = false;
+
+    /** 「导入预设」：选文件（可多选）→ 进这个页签对应的库 */
+    function pickFiles(kind) {
+        const why = phoneWriteBlocked();
+        if (why) { toast(why, 'error'); return; }
+        const input = h('input', { type: 'file', accept: '.json,application/json', multiple: true, 'data-fk': 'pre-import-file' });
+        input.addEventListener('change', () => { if (input.files.length) importInto(kind, [...input.files]); });
+        input.click();
+    }
+
+    /** 导完：列表重读，导入的那几套展开，滚到最后一套 */
+    async function importInto(kind, files) {
+        if (importing) return;
+        importing = true;
+        try {
+            const results = await importPresetFiles(kind, files);
+            const keys = results.filter(r => r.id).map(r => `${kind}:${r.id}`);
+            if (keys.length) {
+                for (const key of keys) openSources.add(key);
+                await refresh();
+                await Promise.all(keys.map(key => load(kind, key.slice(kind.length + 1))));
+                const pane = panes[kind], row = pane.querySelector(`[data-source="${CSS.escape(keys.at(-1))}"]`);
+                // 只动这一页的滚动（scrollIntoView 会连着外面几层一起挪）
+                if (row) pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top - 8;
+                refreshNames();
+            }
+            for (const r of results) toast(r.text, r.ok ? 'ok' : 'error');
+        } catch (e) { toast(e?.message ?? String(e), 'error'); } finally { importing = false; }
+    }
+
     /** 换了一份草稿：展开状态清掉，默认停在和草稿同一种的页签上 */
     function reset(kind) {
         openSources.clear();
@@ -132,6 +196,13 @@ export function buildDrawer(ctx) {
     }
 
     select(tab);
-    initDrawerSwipe({ root, tabs: nav, panelClass: 'pre-pane', media: null, isOpen: ctx.isOpen });
+    // 在能删的那行上：往右划、或者它正滑开着，归这一行（露出 / 收起「删除」）；往左划它没东西可露，照旧切页签
+    const yields = (target, dx) => {
+        const head = target.closest?.('.pre-src > header');
+        return !!head?.querySelector('.arch-swipe-act') && (dx > 0 || !!head.parentElement.dataset.swipe);
+    };
+    initDrawerSwipe({ root, tabs: nav, panelClass: 'pre-pane', media: null, isOpen: ctx.isOpen, yields });
+    // 已经在切页签了：手指再往回划也不许把行滑开（行的手势走 pointer 事件，在这里拦住）
+    root.addEventListener('pointermove', e => { if (root.classList.contains('swipe-dragging')) e.stopPropagation(); }, true);
     return { el: root, refresh, reset };
 }

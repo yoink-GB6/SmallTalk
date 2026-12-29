@@ -1305,6 +1305,28 @@ export const deleteCurrentPreset = () => presetOp(async () => {
     return next ? metaOf(next).name : '';
 });
 
+/**
+ * 删一套【不是当前】的预设（手机 Prepreset 的抽屉用，调用方先确认）：只删这一条记录和列表里的它；当前预设、global 都不碰，不切换、不重画。
+ * 拒绝条件和 deleteCurrentPreset 一样（presetBlocked），期间占着同一把锁：删到一半不会有人切到它。返回 true；拒绝 / 失败（已提示）返回 false。
+ */
+export async function deleteOtherPreset(id) {
+    const why = presetBlocked();
+    if (why) { toast(why, 'error'); return false; }
+    presetWorking = true;
+    try {
+        if (id === presets.activeId) throw new Error('这套是当前预设');
+        await patchPhone([], () => [{ del: presetKey(id) }]);
+        presets.catalog.delete(id);
+        return true;
+    } catch (e) {
+        console.error(e);
+        toast(`操作失败：${e.message}`, 'error');
+        return false;
+    } finally {
+        presetWorking = false;
+    }
+}
+
 /** 给当前预设改名（走普通的保存：只重写这一条预设记录）。重名时加序号。返回实际用的名字，没改返回 null */
 export function renameCurrentPreset(name) {
     const n = String(name ?? '').trim();

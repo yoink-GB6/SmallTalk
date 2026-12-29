@@ -9,9 +9,11 @@
 
 import { $, h, download, uid, toast } from './dom.js';
 import { confirmBox, promptBox } from './dialog.js';   // 页内确认框 / 输入框（叶子模块，代替原生 confirm / prompt）
-import { state, ui, preset, save, DEFAULT_PRESET, presets, listPresets, switchPreset, deleteCurrentPreset, renameCurrentPreset, presetBlocked } from './state.js';
+import { state, ui, preset, save, DEFAULT_PRESET, presets, listPresets, switchPreset, deleteCurrentPreset, deleteOtherPreset, renameCurrentPreset, presetBlocked } from './state.js';
+import { store } from '../store.js';
+import { presetKey, isPresetRecord, cleanPresetBody } from '../migrate.js';
 import { refreshPreview } from './pipeline.js';
-import { renderTopbar, renderAll } from './shell.js';
+import { renderTopbar, renderAll, renderInspector } from './shell.js';
 import { keepView } from './keep-view.js';
 import { attachDragSort, dragHandle } from './drag-sort.js';   // 叶子模块：条目的拖动排序
 import { pickJson } from './importer.js';
@@ -208,35 +210,51 @@ const RP = {
     importFiles: () => pickAndImportFiles(),
     // 随页面带的一份给自己跑的开源模型用的预设（presets/local-model.json），点一下就当作「导入了一个叫「本地模型」的预设文件」
     buttons: () => [h('button', { class: 'ghost', title: '添加一份给自己跑的开源模型（llama.cpp 等）用的预设，叫「本地模型」；之后和别的预设一样可改可删', onclick: addLocalModelPreset }, '添加本地模型预设')],
-    // 删除当前预设。预设自带的正则里有启用的：弹三选一框（移动至全局 / 丢弃 / 取消），见 regex-delete.js。
-    // 顺序：先过一遍 presetBlocked（拒绝就不弹框）→ 问 → 选「移动」就先加进全局并落盘 → deleteCurrentPreset。
-    // 删除失败就撤回——但 deleteCurrentPreset 在「已经离开这个预设、只是最后一次存盘失败」时也返回 false，
-    // 那种情况下删除会在下次保存时重试（预设已不在列表里），这时不能撤回，不然正则就没了。所以只在预设还在列表里时撤回。
-    remove: async () => {
-        const blocked = presetBlocked();
-        if (blocked) { toast(blocked, 'error'); return; }
-        const name = state.presetName, id = presets.activeId;
-        const enabled = enabledScripts(preset().extensions?.regex_scripts);
-        const what = `删除预设「${name}」？删掉就找不回来了（可以先点「导出」留一份）。`;
-        let moved = null;
-        // 弹框开着的时候当前预设可能已经换了（比如往页面里拖进了一个新预设）：deleteCurrentPreset 删的是「那一刻的当前预设」，
-        // 不核对就会删错。换了就放弃，让用户重新点一次。
-        const stillSame = () => presets.activeId === id || (toast('当前预设已经换了，这次没有删除', 'error'), false);
-        if (enabled.length) {
-            const fate = await askRegexFate({ kind: 'preset', title: what, scripts: enabled });
-            if (!fate || !stillSame()) return;
-            if (fate === 'move') { moved = await moveAndFlush(enabled); if (!moved) return; }
-        } else if (!await confirmBox(what, { title: '删除预设', ok: '删除', danger: true }) || !stillSame()) return;
-        // 确认框开着的时候可能开始生成 / 变只读：deleteCurrentPreset 走 presetOp 会再拦一次（presetBlocked），这里不重复
-        const next = await deleteCurrentPreset();
-        if (next === false) {
-            if (moved && presets.catalog.has(id)) await undoMove(moved);
-            return;
-        }
-        if (moved) refreshRegexViews();
-        toast((next ? `已删除「${name}」，切到「${next}」` : `已删除「${name}」；没有别的预设了，回到内置默认预设`) + moveSummary(moved), 'ok');
-    },
+    remove: () => removeRpPreset(presets.activeId),
 };
+
+/**
+ * 删一套 RP 预设（这一页的「删除」= 当前那套；手机 Prepreset 的抽屉可以删任何一套）：确认、删、提示都在这里。返回删没删成。
+ * 是当前那套 = deleteCurrentPreset（切到别的）；不是 = deleteOtherPreset（只删那条记录，当前预设不动）。问的话两种一样。
+ * 预设自带的正则里有启用的：弹三选一框（移动至全局 / 丢弃 / 取消），见 regex-delete.js。
+ * 顺序：先过一遍 presetBlocked（拒绝就不弹框）→ 问 → 选「移动」就先加进全局并落盘 → 删。
+ * 删除失败就撤回——但 deleteCurrentPreset 在「已经离开这个预设、只是最后一次存盘失败」时也返回 false，
+ * 那种情况下删除会在下次保存时重试（预设已不在列表里），这时不能撤回，不然正则就没了。所以只在预设还在列表里时撤回。
+ */
+export async function removeRpPreset(id) {
+    const blocked = presetBlocked();
+    if (blocked) { toast(blocked, 'error'); return false; }
+    const current = id === presets.activeId;
+    const name = current ? state.presetName : listPresets().find(m => m.id === id)?.name;
+    if (name === undefined) { toast('这个预设已经不在了', 'error'); return false; }
+    let body = null;
+    if (current) body = preset();
+    else {
+        const rec = await store.get(presetKey(id));
+        if (isPresetRecord(rec)) body = cleanPresetBody(rec.preset).preset;   // 和切过去时装进 state 的是同一份样子（正则字段校正过）
+    }
+    const enabled = enabledScripts(body?.extensions?.regex_scripts);
+    const what = `删除预设「${name}」？删掉就找不回来了（可以先点「导出」留一份）。`;
+    let moved = null;
+    // 弹框开着的时候当前预设可能已经换了（比如往页面里拖进了一个新预设）：deleteCurrentPreset 删的是「那一刻的当前预设」，
+    // 不核对就会删错。换了就放弃，让用户重新点一次。（删的不是当前那套时反过来：它这会儿变成了当前的，也放弃）
+    const stillSame = () => (presets.activeId === id) === current || (toast('当前预设已经换了，这次没有删除', 'error'), false);
+    if (enabled.length) {
+        const fate = await askRegexFate({ kind: 'preset', title: what, scripts: enabled });
+        if (!fate || !stillSame()) return false;
+        if (fate === 'move') { moved = await moveAndFlush(enabled); if (!moved) return false; }
+    } else if (!await confirmBox(what, { title: '删除预设', ok: '删除', danger: true }) || !stillSame()) return false;
+    // 确认框开着的时候可能开始生成 / 变只读：两个删除函数都会再拦一次（presetBlocked），这里不重复
+    const next = current ? await deleteCurrentPreset() : await deleteOtherPreset(id);
+    if (next === false) {
+        if (moved && presets.catalog.has(id)) await undoMove(moved);
+        return false;
+    }
+    if (moved) refreshRegexViews();
+    else if (!current) renderInspector();   // 这一页可能正开着：选择器里要少掉它（删当前那套时 presets.onChange 已经整页重画过）
+    toast((!current ? `已删除「${name}」` : next ? `已删除「${name}」，切到「${next}」` : `已删除「${name}」；没有别的预设了，回到内置默认预设`) + moveSummary(moved), 'ok');
+    return true;
+}
 
 export function renderPresetTab() { renderPresetPage(RP); }
 

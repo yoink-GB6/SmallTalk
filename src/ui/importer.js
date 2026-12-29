@@ -21,6 +21,27 @@ import { offerTrustAfterImport } from './tab-scripts.js';   // 同上：只在�
 // ───────────────────────────── 导入 ─────────────────────────────
 
 /**
+ * 预设文件进预设库之前要过的两关（手机 Prepreset 的「导入预设」也用这一个）。返回 cleanPresetBody 的结果，嵌套太深 = 抛错。
+ * 嵌套极深的收下以后，整份备份恢复时会因为它被拒（同 reading-presets.js parseBookPresetFile）。
+ * cleanPresetBody（migrate.js）：去掉酒馆写进预设的连接信息（反代地址 / 密码、附加请求头……，SmallTalk 不用），
+ * 校正预设自带正则的字段类型。去掉了有内容的连接信息时提示一句——只说类别，不出现值
+ */
+export function cleanImportedPreset(json) {
+    if (tooDeep(json, MAX_DEPTH - 50)) throw new Error('里面的数据嵌套得太深，文件可能损坏了');
+    return cleanPresetBody(json);
+}
+
+/** 导入成功后的提示。used = 实际用的名字，c = cleanImportedPreset 的结果 */
+export function presetImportedText(used, c) {
+    const n = c.preset.extensions?.regex_scripts?.length ?? 0;
+    const bits = [`已导入预设「${used}」：${c.preset.prompts.length} 个条目${n ? `，自带 ${n} 条正则` : ''}`];
+    if (c.badRegex) bits.push(`${c.badRegex} 条自带正则格式不对，没有导入`);
+    const note = sanitizeNotice(c.filled);
+    if (note) bits.push(note);
+    return bits.join('；');
+}
+
+/**
  * 现在能不能导入文件；能返回 null，不能返回给人看的原因。拖放（app.js）、#file-input、「预设」页的导入都走 importFiles，统一在这里挡：
  *   - 正在从备份恢复 / 写入（遮罩盖着、保存暂停）：这期间改的 state 会在恢复结束时被存储里的值盖掉，导入的东西悄悄丢了；
  *   - 停止保存之后：什么都不会写，不能再提示「已导入」；
@@ -69,21 +90,12 @@ export async function importFiles(files, { single = files.length === 1 } = {}) {
             if (kind === 'card') {
                 if (await setCard(parseCard(json), '') && single) trustTarget = { card: state.card, cardId: persist.cardId };
             } else if (kind === 'preset') {
-                // 嵌套极深的收下以后，整份备份恢复时会因为它被拒（同 reading-presets.js parseBookPresetFile）
-                if (tooDeep(json, MAX_DEPTH - 50)) throw new Error('里面的数据嵌套得太深，文件可能损坏了');
-                // 先清洗（migrate.js cleanPresetBody）：去掉酒馆写进预设的连接信息（反代地址 / 密码、附加请求头……，SmallTalk 不用），
-                // 校正预设自带正则的字段类型。去掉了有内容的连接信息时提示一句——只说类别，不出现值
-                const c = cleanPresetBody(json);
+                const c = cleanImportedPreset(json);
                 // 新增一个预设并切过去，不替换已有的（同名时 addPreset 会在名字后加序号）。
                 // 生成中 / 只读 / 预设存储没升级时会被拒绝（已经弹了提示）
                 const used = await addPreset(c.preset, name);
                 if (used === false) continue;
-                const n = c.preset.extensions?.regex_scripts?.length ?? 0;
-                const bits = [`已导入预设「${used}」：${c.preset.prompts.length} 个条目${n ? `，自带 ${n} 条正则` : ''}`];
-                if (c.badRegex) bits.push(`${c.badRegex} 条自带正则格式不对，没有导入`);
-                const note = sanitizeNotice(c.filled);
-                if (note) bits.push(note);
-                toast(bits.join('；'), 'ok');
+                toast(presetImportedText(used, c), 'ok');
             } else if (kind === 'worldbook') {
                 // 和当前卡自带的那本世界书同名：额外世界书不能叫这个名字（「世界书」页按「书名 + uid」对触发结果，重名时两本的条目会串；
                 // 改名时同样拒绝，见 tab-world.js renameBook）。导入时不拒绝，自动加「 (2)」之类，提示一句

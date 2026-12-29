@@ -15,6 +15,12 @@ const SAVE_MS = 400;
 const NO_SAMPLERS = ['openai_max_tokens', 'openai_max_context'];
 const message = e => e?.message ?? String(e);
 
+/** importBookPresetText 成功之后的提示（Prepreset 的「导入预设」也用这一句） */
+export const bookPresetImportedText = r => [r.dup ? `已经有一样的「${r.preset.name}」了` : `已导入预设「${r.preset.name}」：${r.preset.preset.prompts.length} 个条目`, r.note].filter(Boolean).join('；');
+
+/** 删一套书评预设之前问的那句（Prepreset 的抽屉也用）；删 = phone-store.js deleteBookPreset（删的是选中那套就回到默认） */
+export const confirmDeleteBookPreset = name => confirmBox(`删除预设「${name}」？删掉就找不回来了（可以先点「导出」留一份）。`, { title: '删除预设', ok: '删除', danger: true });
+
 /** 弹框开着时怎么收拖进来的文件；没开 = null */
 let onDrop = null;
 /** 拖进页面的文件（app.js 的 drop）：弹框开着 = 归书评预设库，返回 true（不管导没导成，都不能再往 RP 那边走）；没开 = false */
@@ -78,7 +84,7 @@ export async function openBookPresets() {
             try {
                 const r = await importBookPresetText(await file.text(), file.name);
                 last = r.preset.id;
-                toast([r.dup ? `已经有一样的「${r.preset.name}」了` : `已导入预设「${r.preset.name}」：${r.preset.preset.prompts.length} 个条目`, r.note].filter(Boolean).join('；'), 'ok');
+                toast(bookPresetImportedText(r), 'ok');
             } catch (e) { toast(`导入「${file.name}」失败：${message(e)}`, 'error'); }
         }
         if (last) await setBookPreset(last);
@@ -121,7 +127,7 @@ export async function openBookPresets() {
         canDelete: () => cur.id !== DEFAULT_PRESET_ID,
         remove: async () => {
             const was = cur;
-            if (!await confirmBox(`删除预设「${was.name}」？删掉就找不回来了（可以先点「导出」留一份）。`, { title: '删除预设', ok: '删除', danger: true }) || cur !== was) return;
+            if (!await confirmDeleteBookPreset(was.name) || cur !== was) return;
             await op(() => deleteBookPreset(was.id));
         },
         importFiles: pickFiles,

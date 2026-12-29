@@ -6,7 +6,7 @@ import { store } from '../../../store.js';
 import { presetKey, isPresetRecord } from '../../../migrate.js';
 import { presetLibrary, bookPresetLibrary, builtinPreset, builtinBookPreset, DEFAULT_PRESET_ID } from '../../../phone-data.js';
 import { state, presets, listPresets, addPresetQuietly, patchPhone, DEFAULT_PRESET } from '../../state.js';
-import { phoneMem, ensurePhoneLoaded, phoneWriteGuard, chatPresets, bookPresets, saveChatPreset, saveBookPreset } from '../phone-store.js';
+import { phoneMem, ensurePhoneLoaded, phoneWriteGuard, chatPresets, bookPresets, saveChatPreset, saveBookPreset, deleteBookPreset, importBookPresetText } from '../phone-store.js';
 import { BUILTIN_ID, PREDRAFT_KEY, createPreDraft, makePreSource, preDraftBody, preDraftFile, preDraftName, packPreDraft, unpackPreDraft } from '../../../prepreset.js';
 
 /** 新草稿，底子是这一种的出厂默认 */
@@ -64,6 +64,85 @@ export async function savePreDraft(draft) {
     // 右侧面板的「预设」页可能正开着：选择器里要多出这一套。用到时才取，手机模块不在顶层导入右侧面板
     if (draft.kind === 'rp') import('../../shell.js').then(m => m.renderInspector()).catch(e => console.warn(e));
     return { id: p.id, name: p.name };
+}
+
+/**
+ * 抽屉的「导入预设」：给对应库现成的导入多开一个入口，认格式、清洗、重名、上限都是那个库自己的函数，提示也是那个库的原话。
+ * 只往库里加，不改任何「当前选中 / 默认」（所以 RP 不走 importFiles：它会切过去），草稿不动。一个文件失败不影响别的。
+ * 写不了（只读、正在恢复……）= 抛带原因的 Error。
+ * @param {'rp'|'chat'|'book'} kind
+ * @param {File[]} files
+ * @returns {Promise<{ok: boolean, id: string|null, text: string}[]>}   id = 来源列表里的那一套（跳过的重复 = 已有的那套）
+ */
+export async function importPresetFiles(kind, files) {
+    phoneWriteGuard();
+    await ensurePhoneLoaded();
+    const one = await importer(kind);
+    const out = [];
+    for (const file of files) {
+        try {
+            const { id, text } = await one(file);
+            out.push({ ok: true, id, text });
+        } catch (e) {
+            console.warn('预设没导入', e?.message ?? e);
+            out.push({ ok: false, id: null, text: `导入「${file.name}」失败：${e?.message ?? e}` });
+        }
+    }
+    // 来源列表里「没改过的默认」不单列，只有出厂那一行
+    if (kind !== 'rp') {
+        const listed = (await listSources())[kind];
+        for (const r of out) if (r.id === DEFAULT_PRESET_ID && !listed.some(s => s.id === r.id)) r.id = BUILTIN_ID;
+    }
+    // 同 savePreDraft：右侧面板的「预设」页选择器里要多出新的那套
+    else if (out.some(r => r.ok)) import('../../shell.js').then(m => m.renderInspector()).catch(e => console.warn(e));
+    return out;
+}
+
+/** 一种库的「读一个文件进库」：file → {id, text}。用到时才取，这几个模块不在顶层导入 */
+async function importer(kind) {
+    if (kind === 'rp') {
+        const [{ cleanImportedPreset, presetImportedText }, { detectJsonKind }] = await Promise.all([import('../../importer.js'), import('../../../card.js')]);
+        return async file => {
+            const json = JSON.parse(await file.text());
+            if (detectJsonKind(json) !== 'preset') throw new Error('这不是酒馆预设文件');
+            const c = cleanImportedPreset(json);
+            const p = await addPresetQuietly(c.preset, file.name.replace(/\.json$/i, ''));
+            return { id: p.id, text: presetImportedText(p.name, c) };
+        };
+    }
+    if (kind === 'chat') {
+        const { importChatPresetFile, chatPresetImportedText } = await import('../chat/me-preset.js');
+        return async file => {
+            const r = await importChatPresetFile(file);
+            const id = r.dup ? presetLibrary(phoneMem.record).find(p => p.name === r.name)?.id ?? null : r.preset.id;
+            return { id, text: chatPresetImportedText(r) };
+        };
+    }
+    const { bookPresetImportedText } = await import('../reading/reading-preset-page.js');
+    return async file => {
+        const r = await importBookPresetText(await file.text(), file.name);
+        return { id: r.preset.id, text: bookPresetImportedText(r) };
+    };
+}
+
+/** 这套能不能从库里删：出厂的不行，Chat / 读书的默认（改过的那份）在自己库里也只能恢复出厂 */
+export const canDeleteSource = info => !info.builtin && (info.kind === 'rp' || info.id !== DEFAULT_PRESET_ID);
+
+/**
+ * 从对应的库里真的删掉一套：确认框、连带处理、提示全是那个库自己的删除（RP 是当前那套才会切到别的，不是就只删那条记录）。
+ * 草稿不动（勾来的条目是复制件）。写不了（只读、正在恢复……）= 抛带原因的 Error，不弹确认框。
+ * @returns {Promise<boolean>}  false = 用户取消，或者那个库拒绝了（原因它自己提示过）
+ */
+export async function deleteSourcePreset(kind, id) {
+    phoneWriteGuard();
+    const info = (await listSources())[kind]?.find(s => s.id === id);
+    if (!info) throw new Error('这套预设已经不在了');
+    if (!canDeleteSource(info)) throw new Error('默认预设不能删');
+    if (kind === 'rp') return (await import('../../tab-preset.js')).removeRpPreset(id);
+    if (kind === 'chat') return await (await import('../chat/me-preset.js')).removeChatPreset(info) === true;
+    if (!await (await import('../reading/reading-preset-page.js')).confirmDeleteBookPreset(info.name)) return false;
+    await deleteBookPreset(id);
+    return true;
 }
 
 /** 暂存：整份草稿存进唯一的一格，覆盖上次的。写不了（只读、正在恢复……）= 抛带原因的 Error */

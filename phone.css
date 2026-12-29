@@ -2046,10 +2046,21 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .pre-tabs { flex: none; display: flex; justify-content: center; gap: 6px; padding: 8px; border-bottom: var(--border-width) solid var(--line); }
 .pre-tabs .btn { flex: 1; }
 .pre-pane { display: none; flex: 1; min-height: 0; overflow-y: auto; box-sizing: border-box; padding: 8px; }
-.pre-pane.active { display: block; }
+.pre-pane.active { display: flex; flex-direction: column; }
+.pre-pane > .plist { flex: 1 0 auto; }   /* 列表短的时候也把「导入预设」顶到抽屉底部 */
 .pre-src > header { min-height: 40px; cursor: pointer; }
 .pre-src > header .name { white-space: normal; overflow-wrap: anywhere; }
 .pre-src > .body { gap: 2px; }
+/* 右滑露出左边的「删除」（从库里删掉这套）：同上面主页条目行，只是停在行头左边 */
+@media not all and (hover: hover) and (pointer: fine) {
+  .pre-drawer .pre-src { overflow: hidden; overflow: clip; }
+  .pre-src > header { position: relative; touch-action: pan-y; transition: transform .2s ease; }
+  .pre-src > header:is(.arch-swiping, .arch-swipe-instant) { transition: none; }
+  .pre-src > header > .arch-swipe-act { display: flex; align-items: center; justify-content: center; position: absolute; top: 0; bottom: 0; right: 100%; width: 72px; min-width: 0; min-height: 0; margin: 0; padding: 0; box-sizing: border-box; border-radius: 0; visibility: hidden; transition: visibility 0s linear .2s; }
+  .pre-src[data-swipe] > header > .arch-swipe-act { visibility: visible; transition-delay: 0s; }
+}
+/* 「导入预设」固定在抽屉底部（用户定的：不是跟在最后一套预设后面）：列表在它上面滚，四周用底色垫一圈，免得条目从按钮边上露出来 */
+.pre-pane > .pre-import.btn { flex: none; display: block; width: 100%; margin-top: 10px; position: sticky; bottom: 0; z-index: 1; box-shadow: 0 0 0 8px var(--bg); }
 /* 左边只读的开关用原生尺寸（同 RP 预设页条目行）；右边「加进主页」的勾选框外面包一块大一点的可点区，不和点名字展开挨在一起 */
 .pre-pick { display: flex; align-items: center; gap: 6px; min-height: 34px; }
 .pre-pick > .pre-src-on, .pre-nocheck { flex: none; }

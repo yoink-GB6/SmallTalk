@@ -5170,7 +5170,18 @@ export {};
 //   stashPreDraft(draft) → Promise<void>
 //   loadStashedPreDraft() → Promise<PreDraft|null>                            不抛
 //   clearStashedPreDraft() → Promise<void>
+//   importPresetFiles(kind, File[]) → Promise<{ok: boolean, id: string|null, text: string}[]>
+//       抽屉三个页签底部「导入预设」（data-fk pre-import）：走该库现成的导入（认格式、清洗、重名、上限、提示文字），不改当前选中 / 默认，不动草稿；
+//       id = 来源列表里的那一套（重复跳过 = 已有的那套），界面展开并滚到它。一个文件失败只在它那项里报；只读 / 恢复中整个抛错。
+//   canDeleteSource(info) → boolean                                           出厂的、Chat / 读书的 'default' = false（这一行滑不动、右键没有菜单）
+//   deleteSourcePreset(kind, id) → Promise<boolean>
+//       抽屉预设行右滑露出的「删除」（data-fk pre-src-del；鼠标右键菜单）：从对应的库里真的删掉，确认框、提示、连带处理都是那个库自己的——
+//       RP = tab-preset.js removeRpPreset（问正则去向；是当前那套 = deleteCurrentPreset 切到别的，不是 = deleteOtherPreset 只删那条记录）；
+//       聊天 = me-preset.js removeChatPreset（推「已处理到」、两种默认回退、会话上的清掉）；读书 = confirmDeleteBookPreset + deleteBookPreset（是选中那套就回到默认）。
+//       草稿不动：勾来的条目和采样参数留着，来源显示成「（已经删掉的预设）」。false = 取消或那个库拒绝了（它已提示）；只读 / 恢复中抛错。
+//       手势：能删的行上往右划（或它正滑开着）归这一行，往左划照旧切页签（drawer-swipe.js 的 yields 参数）。
 //
 // ── 别处 ──
 //   state.js addPresetQuietly(body, name) → Promise<{id, name}>：往 RP 预设库加一套，不切过去、不提示、不重画。
+//   state.js deleteOtherPreset(id) → Promise<boolean>：删一套不是当前的 RP 预设，当前预设和 global 不碰；拒绝条件同 deleteCurrentPreset。
 //   mirror.js assembleEntries 多返回 preDraft；ui/backup.js importBackupFile 多一个可选参数 preDraft（只有从镜像恢复时传）。
