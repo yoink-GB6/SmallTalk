@@ -5068,3 +5068,19 @@ export {};
 // ── 备份 ──
 //   PhoneBackup.groupDefaultPresetId，和 defaultPresetId 同一类（data-inventory.js phoneChat）：空浏览器直接用；已有数据时按内容比、并进同一句问话，答「是」指到换算后的那一套。
 //   备份里没写 = 本机的不动。备份里是没存过的出厂默认：对到本机内容是出厂的那一套，本机没有这样一套 = 不问也不动。
+
+// ═════════ 补记：书内搜索（2026-12-30） ═════════
+//
+// 全部只在内存：没有新的存储字段、不进备份、不发请求。坐标同划线：段号 + 段内第几个字。
+//
+// ── 纯逻辑（reading.js）──
+//   foldCase(s) → 小写但长度不变；findInText(hay, needle, max) → 起点数组（不重叠）。
+//   findInBook(segs, needle, {from, max = BOOK_FIND_MAX, fold, slice, now, pause, cancelled})
+//     → Promise<{hits: [{seg, off}], more, at} | null>。needle 要先过 foldCase；从 from 往后扫、绕回开头，超过 max 时 more = true；
+//     列全了：hits 按书里顺序、at = from 之后第一处（没有 = 0）；more：hits 按扫的顺序（from 起绕回）、at = 0。取消 = null。
+//
+// ── 界面（ui/phone/reading/reading-find.js）──
+//   buildFind(host) → 搜索栏节点；openFind / closeFind / findOpen / paintFind。
+//   host（reading-reader.js 给）：segs() / rendered() / textNode(i) / top() / visibleAt(seg, off, len) / reveal(seg, off, len) → Range / changed()。
+//   后退键层（reading-app.js readingLayers）：模式层 → 'find' → 'toc'（目录或浮层）。
+//   CSS highlight 名：rd-find、rd-find-cur、rd-find-flash。

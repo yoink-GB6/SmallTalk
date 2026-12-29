@@ -25,6 +25,7 @@
 // 只读标签页 / 停止保存 / 恢复中：能读、能发给好友，不能划线、不能改备注 / 删划线、进度不保存（静默）。
 // 角色写的评论（2026-12-29）同一套办法画双线（名字 rd-cmt，位置形状和划线一样）；点线的浮层里先列评论（只读）、下面才是自己那条划线的备注。进度条 / 评论列表在 reading-comments-ui.js；生成只从书架点，这里没有入口。
 // 浮层开着时正文不能滚（用户定的）：阅读画面上盖一层看不见的 .rd-veil（滚轮 / 手指滑动落在它上面，点一下 = 关浮层），键盘翻页键在 keydown 里拦掉。
+// 书内搜索（2026-12-30）：搜索栏和高亮在 reading-find.js，这里只给它位置运算（topPos / visibleAt / revealAt）；窗口一变（jumpTo / paint）叫它重画。
 // 书末的总书评列表 .rd-end 在正文后面（.rd-bot 之后），有总书评才显示。算「读到哪」时正文的尽头是它的上沿，不是容器的最底下（见 currentPos / jumpTo / farJump）。
 //
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，兄弟 ui 模块的函数只在函数体里调用。
@@ -42,6 +43,7 @@ import { onCommentRun } from './reading-comments-run.js';
 import { buildRunBar, fillComments, fillReviewList } from './reading-comments-ui.js';
 import { textBefore } from '../../../phone-bookctx.js';   // 「发给…」带的前文（2026-12-20）
 import { phoneNavChanged } from '../phone.js';   // 后退键：目录开 / 关时让手机重算层（循环依赖：只在函数体里调用）
+import { buildFind, closeFind, findOpen, openFind, paintFind } from './reading-find.js';   // 书内搜索（2026-12-30）
 
 const BUF_SCREENS = 1.5;      // 视口上下各留几个屏高的缓冲（缓冲里没渲染的段补上）
 const KEEP_SCREENS = 4.5;     // 离视口超过几个屏高的段摘掉
@@ -93,7 +95,16 @@ export function buildReader(c) {
     el.bar.addEventListener('touchend', e => { e.preventDefault(); e.target.closest?.('button')?.click(); });
     el.pop = null;
     el.run = buildRunBar();
-    el.pane = h('div', { class: 'rd-reader', 'data-fk': 'rd-reader', hidden: true }, el.box, el.run.bar, el.pct, el.toc, el.bar);
+    const find = buildFind({
+        segs: () => cur?.segs,
+        rendered: () => [...els.keys()],
+        textNode: i => els.get(i)?.firstChild,
+        top: topPos,
+        visibleAt,
+        reveal: revealAt,
+        changed: () => phoneNavChanged(),
+    });
+    el.pane = h('div', { class: 'rd-reader', 'data-fk': 'rd-reader', hidden: true }, find, el.box, el.run.bar, el.pct, el.toc, el.bar);
     onCommentRun(() => el.run.render(cur?.id));
     onCommentsChange(id => { if (cur?.id === id) refreshComments(); });
 
@@ -116,6 +127,7 @@ export function buildReader(c) {
         if (e.key !== 'Escape' || !visible()) return;
         if (el.pop) { e.preventDefault(); e.stopPropagation(); closePop(); }
         else if (!el.toc.hidden) { e.preventDefault(); e.stopPropagation(); setTocHidden(true); }
+        else if (findOpen()) { e.preventDefault(); e.stopPropagation(); closeFind(); }
     }, true);
     // 宽度变了（宽屏 / 窄屏切换、手机从收起变成显示）：一行放几个字变了，估算和量过的高度都作废，按记着的进度重新定位
     new ResizeObserver(() => {
@@ -171,6 +183,7 @@ export function closeReader() {
     flushProgress();
     clearTimeout(saveTimer);
     closePop();
+    closeFind();
     hideBar();
     setTocHidden(true);
     cur = null;
@@ -291,6 +304,7 @@ function jumpTo(seg, off = 0) {
     cur.pos = { seg, off: Math.min(Math.max(0, off | 0), len) };
     fill();
     updatePct();
+    paintFind();   // 节点全换过了；fill 没有补段时不会走到 paint()
 }
 
 /**
@@ -408,6 +422,70 @@ export function flushProgress() {
     saveProgress(cur.id, seg, off, pct).then(ok => { if (!ok && cur) cur.saved = null; });
 }
 
+// ───────────────────────────── 书内搜索要用的位置运算（界面在 reading-find.js） ─────────────────────────────
+
+/** 第 seg 段第 off 个字起 len 个字的 Range；那一段没渲染 = null */
+function rangeAt(seg, off, len) {
+    const t = els.get(seg)?.firstChild;
+    if (!t || off + len > t.length) return null;
+    const r = document.createRange();
+    r.setStart(t, off);
+    r.setEnd(t, off + len);
+    return r;
+}
+
+/** 屏幕顶边的第一个字（二分找；currentPos 的 off 是按高度比例估的，挑「往后第一处」不够准） */
+function topPos() {
+    const top = el.box.getBoundingClientRect().top;
+    for (let i = first; i <= last; i++) {
+        const d = els.get(i);
+        if (!d || d.getBoundingClientRect().bottom <= top + 1) continue;
+        let lo = 0, hi = cur.segs[i].length;
+        while (lo < hi) {
+            const m = (lo + hi) >> 1;
+            const r = rangeAt(i, m, 1)?.getBoundingClientRect();
+            if (r && r.bottom <= top + 1) lo = m + 1; else hi = m;
+        }
+        return { seg: i, off: lo };
+    }
+    return { ...cur.pos };
+}
+
+function visibleAt(seg, off, len) {
+    const r = rangeAt(seg, off, len)?.getBoundingClientRect();
+    const b = el.box.getBoundingClientRect();
+    return !!r && r.bottom > b.top && r.top < b.bottom;
+}
+
+/** 滚到这一处，让它落在屏幕偏上（约三成高的地方）；那一段没画就照点目录的做法 jumpTo 过去。返回它的 Range */
+function revealAt(seg, off, len) {
+    if (!cur?.segs || !visible()) return null;
+    if (!els.has(seg)) jumpTo(seg, off);
+    const place = () => {
+        const rect = rangeAt(seg, off, len)?.getClientRects()[0];
+        if (!rect) return;
+        const b = el.box.getBoundingClientRect();
+        el.box.scrollTop += (rect.top - b.top) / (b.height / el.box.offsetHeight || 1) - el.box.clientHeight * 0.3;
+    };
+    place();
+    fill();
+    place();   // 补段 / 量到真高度之后再对一次
+    cur.pos = currentPos();
+    updatePct();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushProgress, SAVE_DELAY);
+    return rangeAt(seg, off, len);
+}
+
+/** 标题栏的「搜索」：开 / 关。开之前先收掉浮层和目录（它们盖着正文） */
+export function toggleFind() {
+    if (!cur?.segs) return;
+    if (findOpen() && el.toc.hidden) { closeFind(); return; }
+    closePop(); hideBar();
+    setTocHidden(true);
+    openFind();
+}
+
 // ───────────────────────────── 目录 ─────────────────────────────
 
 function buildToc() {
@@ -482,6 +560,7 @@ function paint() {
     CSS.highlights.set(NAME_ALL, all);
     CSS.highlights.set(NAME_NOTE, noted);
     CSS.highlights.set(NAME_CMT, commented);
+    paintFind();
     if (el.pop?.id && !cur.hl.some(x => x.id === el.pop.id)) closePop();
 }
 

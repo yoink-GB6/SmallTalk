@@ -21,7 +21,8 @@ import { icon } from '../icons.js';
 import { openPhoneApp, onPhoneShown, onAppHome, onAppLayers, phoneNavChanged } from '../phone.js';
 import { loadIndex, bookEntry } from './reading-store.js';
 import { buildShelf, renderShelf, leaveSelect } from './reading-shelf.js';
-import { buildReader, openReader, closeReader, readerShown, readerHidden, readerOpen, toggleToc, tocOpen, closeToc } from './reading-reader.js';
+import { buildReader, openReader, closeReader, readerShown, readerHidden, readerOpen, toggleToc, tocOpen, closeToc, toggleFind } from './reading-reader.js';
+import { findOpen, closeFind } from './reading-find.js';
 import { buildExcerpts, renderExcerpts, leaveExcerptSelect } from './reading-excerpts.js';
 
 let section = null;
@@ -37,7 +38,7 @@ function paintChrome() {
     el.title.textContent = title;
     el.title.title = reading ? titleText : '';
     el.right.replaceChildren();
-    if (reading) el.right.append(h('button', { type: 'button', class: 'rd-headbtn', 'data-fk': 'rd-toc-btn', 'aria-label': '目录', title: '目录', onclick: toggleToc }, '目录'));
+    if (reading) el.right.append(h('button', { type: 'button', class: 'rd-headbtn', 'data-fk': 'rd-find-btn', 'aria-label': '搜索', title: '在这本书里搜索', onclick: toggleFind }, '搜索'), h('button', { type: 'button', class: 'rd-headbtn', 'data-fk': 'rd-toc-btn', 'aria-label': '目录', title: '目录', onclick: toggleToc }, '目录'));
     const back = mode === 'shelf' ? '返回桌面' : '返回书架';
     el.back.title = back;
     el.back.setAttribute('aria-label', back);
@@ -48,10 +49,11 @@ function paintChrome() {
     phoneNavChanged();   // 后退键：见 readingLayers
 }
 
-/** 后退键（phone.js onAppLayers）：阅读 / 摘抄页 = 一层（后退 = 标题栏返回 = 回书架）；目录开着再一层（后退 = 关目录） */
+/** 后退键（phone.js onAppLayers）：阅读 / 摘抄页 = 一层（后退 = 标题栏返回 = 回书架）；搜索栏开着再一层（后退 = 关搜索）；目录 / 浮层盖在最上面又一层 */
 function readingLayers() {
     if (mode === 'shelf') return [];
     const out = [{ id: mode, close: onBack }];
+    if (mode === 'reader' && findOpen()) out.push({ id: 'find', close: closeFind });
     if (mode === 'reader' && tocOpen()) out.push({ id: 'toc', close: closeToc });
     return out;
 }

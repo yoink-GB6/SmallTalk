@@ -437,6 +437,75 @@ export function normalizeBookIndex(raw) {
     return { v: 1, books };
 }
 
+// ═══════════════════════════ 书内搜索（2026-12-30，界面在 ui/phone/reading/reading-find.js） ═══════════════════════════
+// 按原文字面匹配、不分大小写（不做正则、不做分词）。坐标和划线一样是「第几段 + 段内第几个字」；跨段的不匹配（段是按换行 / 句末切的）。
+
+/** 一次搜索最多列多少处（超过显示「2000+」） */
+export const BOOK_FIND_MAX = 2000;
+
+/** 转小写但不改长度（个别字符 toLowerCase 会变长，下标就和原文对不上了：那几个字原样留着） */
+export function foldCase(s) {
+    const lower = s.toLowerCase();
+    if (lower.length === s.length) return lower;
+    let out = '';
+    for (const c of s) { const l = c.toLowerCase(); out += l.length === c.length ? l : c; }
+    return out;
+}
+
+/** 一段里所有命中的起点（不重叠）。hay / needle 都要先过 foldCase；needle 空 = 没有 */
+export function findInText(hay, needle, max = Infinity) {
+    const out = [];
+    if (!needle) return out;
+    for (let at = hay.indexOf(needle); at >= 0 && out.length < max; at = hay.indexOf(needle, at + needle.length)) out.push(at);
+    return out;
+}
+
+/**
+ * 在整本书里搜。从 from（现在读到的位置）往后扫、到书尾再绕回开头，最多收 max 处——命中太多时留下的是眼前往后的那些；
+ * 全列下了 = 按在书里的先后排；超过 max = 按扫的顺序（from 起绕一圈）。每扫一阵（超过 slice 毫秒）await pause() 让出主线程，cancelled() 为真就放弃。
+ * @param {string[]} segs
+ * @param {string} needle   已经过 foldCase 的关键词
+ * @param {{from?: {seg: number, off: number}, max?: number, fold?: (i: number) => string, slice?: number, now?: () => number, pause?: () => Promise<void>, cancelled?: () => boolean}} [o]
+ *   fold(i) = 第 i 段的 foldCase 结果（调用方可以缓存）
+ * @returns {Promise<{hits: {seg: number, off: number}[], more: boolean, at: number} | null>}  at = from 之后第一处的下标（没有就 0；more 时恒为 0）；取消了 = null
+ */
+export async function findInBook(segs, needle, {
+    from = { seg: 0, off: 0 }, max = BOOK_FIND_MAX, fold = i => foldCase(segs[i]),
+    slice = 12, now = Date.now, pause = () => new Promise(r => setTimeout(r, 0)), cancelled = () => false,
+} = {}) {
+    const hits = [];
+    let more = false;
+    const n = needle ? segs.length : 0;
+    const start = Math.min(Math.max(0, from.seg | 0), Math.max(0, segs.length - 1));
+    let head = [];      // 起点那一段里排在 from 前面的命中：绕一圈回来才轮到它们
+    let t = now();
+    for (let k = 0; k <= n && n && !more; k++) {
+        const seg = (start + k) % n;
+        let found;
+        if (k === n) found = head;            // 绕回起点段（此时 seg === start）
+        else if (k > 0) found = findInText(fold(seg), needle, max + 1);
+        else {                                // 起点段整段找，再按 from 分成前后两半
+            const all = findInText(fold(seg), needle);
+            head = all.filter(off => off < from.off);
+            found = all.filter(off => off >= from.off);
+        }
+        for (const off of found) {
+            if (hits.length >= max) { more = true; break; }
+            hits.push({ seg, off });
+        }
+        if (now() - t >= slice) {
+            await pause();
+            if (cancelled()) return null;
+            t = now();
+        }
+    }
+    // 列全了：按在书里的先后编号（3 / 27）。没列全：就保持扫的顺序（从 from 起、绕回开头），第一处是 1，不然会冒出「1997 / 2000+」
+    if (more) return { hits, more, at: 0 };
+    hits.sort((a, b) => a.seg - b.seg || a.off - b.off);
+    const at = hits.findIndex(x => x.seg > start || (x.seg === start && x.off >= from.off));
+    return { hits, more, at: Math.max(0, at) };
+}
+
 // ═══════════════════════════ 六、显示用的小格式 ═══════════════════════════
 
 /** 字数：不到一万显示「N 字」，否则「N.N 万字」 */

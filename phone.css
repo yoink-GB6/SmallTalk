@@ -1944,6 +1944,21 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 }
 /* ── 读书评论：阅读器 结束 ── */
 
+/* ── Reading 书内搜索（reading-find.js）开始 ── */
+@layer juttu-base {
+/* 搜索栏：通用的 .ph-find-bar（find-bar.js），在阅读画面最上面占自己的一行；计数和上一个 / 下一个夹在输入框和「取消」中间 */
+.rd-findbar { flex: none; gap: 6px; padding: 6px 8px; border-bottom: var(--border-width) solid var(--line); }
+.rd-findbar[hidden] { display: none; }
+.rd-findbar > .btn { flex: none; padding: 4px 8px; font-size: var(--font-size-sm); white-space: nowrap; }
+.rd-findcount { flex: none; font-size: var(--font-size-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rd-findcount:empty { display: none; }
+/* 命中只改底色：划线 / 评论的下划线照样透出来。当前这一处深一点；刚跳到时反色闪一下（优先级在 reading-find.js 里设） */
+::highlight(rd-find) { background-color: var(--hl-bg); }
+::highlight(rd-find-cur) { background-color: var(--hl-flash-bg); }
+::highlight(rd-find-flash) { background-color: var(--accent); color: var(--bg); }
+}
+/* ── Reading 书内搜索 结束 ── */
+
 /* ── 读书评论：书架（勾角色、书评模型、一键全书）开始 ── */
 @layer juttu-base {
 .rdc-body { display: flex; flex-direction: column; gap: 6px; }
