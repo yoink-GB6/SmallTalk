@@ -39,13 +39,25 @@ async function rpBody(id) {
 
 /** 取一套来源（条目 + 采样参数）。不在了 = 抛 Error。返回 PreSource */
 export async function loadSource(kind, id) {
+    const { src, body } = await readSource(kind, id);
+    return makePreSource(kind, { ...src, body });
+}
+
+/** 新草稿，底子是库里已有的一套（出厂那套也算）：复制一份，原来那套不动。不在了 = 抛 Error */
+export async function copyPreDraft(kind, id) {
+    const { src, body } = await readSource(kind, id);
+    return createPreDraft(kind, { base: { id: src.id, name: src.name, body } });
+}
+
+/** 一套来源的列表项和本体（不拷贝，用的人自己拷） */
+async function readSource(kind, id) {
     const src = (await listSources())[kind]?.find(s => s.id === id);
     let body = null;
     if (src?.builtin) body = kind === 'rp' ? DEFAULT_PRESET : kind === 'chat' ? builtinPreset() : builtinBookPreset().preset;
     else if (src && kind === 'rp') body = await rpBody(id);
     else if (src) body = kind === 'chat' ? presetLibrary(phoneMem.record).find(p => p.id === id) : bookPresetLibrary(phoneMem.record).find(p => p.id === id)?.preset;
     if (!body) throw new Error('这套预设已经不在了');
-    return makePreSource(kind, { ...src, body });
+    return { src, body };
 }
 
 /**

@@ -2011,6 +2011,9 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .pre-kinds { display: flex; flex-direction: column; gap: 14px; padding: 8px; }
 .pre-kinds p { margin: 0; text-align: center; }
 .pre-kind.btn { min-height: 64px; font-size: var(--font-size-base); }
+/* 选择页下半：库里已有的预设，行的样子同抽屉里收起的预设行（.pre-src） */
+.pre-bases h3 { margin: 4px 0 6px; font-size: var(--font-size-sm); color: var(--dim); }
+.pre-body .pre-bases .pitem > header { min-height: 40px; }
 .pre-top { display: flex; align-items: center; gap: 6px; }
 .pre-top .btn { flex: none; white-space: nowrap; }
 .pre-top .pre-name { flex: 1; min-width: 0; width: 0; text-align: center; }

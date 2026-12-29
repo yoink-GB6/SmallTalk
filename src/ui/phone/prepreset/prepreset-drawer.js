@@ -10,7 +10,7 @@ import { openImportMenu, closeImportMenu } from '../../import-menu.js';
 import { listSources, loadSource, importPresetFiles, canDeleteSource, deleteSourcePreset } from './prepreset-store.js';
 import { phoneWriteBlocked } from '../phone-store.js';
 import { refreshNames } from './prepreset-app.js';   // 循环依赖：只在函数体里调用
-import { listPreParams, checkPreEntry, uncheckPreEntry, checkPreParams, resetPreParams, checkedPreEntries, isPreParamsFrom, BUILTIN_ID } from '../../../prepreset.js';
+import { listPreParams, checkPreEntry, uncheckPreEntry, checkPreParams, resetPreParams, checkedPreEntries, isPreParamsFrom } from '../../../prepreset.js';
 
 export const KIND_TAB = { rp: 'RP', chat: '聊天', book: '读书' };
 const KINDS = Object.keys(KIND_TAB);
@@ -113,7 +113,7 @@ export function buildDrawer(ctx) {
         if (!source || source.error) { body.append(h('div', { class: 'dim' }, source ? source.error : '正在读取……')); return body; }
         const { kind, id } = source, key = `${kind}:${id}`;
         const from = isPreParamsFrom(draft, kind, id);
-        const base = kind === draft.kind && id === BUILTIN_ID;   // 底子那套：取消勾 = 回到底子 = 还是它，勾着时就不给点
+        const base = kind === draft.kind && id === draft.baseId;   // 底子那套：取消勾 = 回到底子 = 还是它，勾着时就不给点
         // 一行三段：左 = 这条在它那套预设里开没开（只读），中间名字，右 = 加不加进主页。采样参数没有开关，左边留同宽的空位
         body.append(h('label', { class: 'pre-pick pre-pick-params' },
             h('span', { class: 'pre-nocheck', 'aria-hidden': 'true' }),

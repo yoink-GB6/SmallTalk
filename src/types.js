@@ -5092,11 +5092,14 @@ export {};
 // RP 和读书是酒馆预设原格式，Chat 是条目式 blocks；草稿统一成一个有序列表，保存 / 导出时才变回目标那种。
 //
 // ── 规矩 ──
-//   · 先选要编哪一种；底子 = 那一种的【出厂】默认（不是用户改过的默认）：占位、文字条目、顺序、采样参数、别的设置都带上。
+//   · 底子：点「新建 ××」= 那一种的【出厂】默认（不是用户改过的默认）；点库里已有的一套（出厂那套也列）= 复制它当底子。都是：占位、文字条目、顺序、开关、
+//     采样参数、别的设置整份复制进草稿，原来那套一个字不动，保存仍是库里新增一套。复制已有的：名字是「原名 副本」；同格式整条复制，identifier 不换
+//     （之后勾进来的新条目发 pre-N 时跳过草稿里已经用着的）；挂在 extensions 上的东西（正则、酒馆助手脚本等插件数据）整个不带，只留空的 regex_scripts；
+//     顺序表里没有的定义同样不带。下面说的「底子那套」= baseId 那一套：它的条目显示为勾着、不标「来自」，采样参数没换过时那个勾灰着；出厂那套这时只是普通来源。
 //   · 来源 = 三个库的所有预设 + 各自的出厂默认。出厂那套的 id 一律是 BUILTIN_ID（'@builtin'）；Chat / 读书里用户改过的默认另列一行，id 是 'default'。
 //     只列在顺序表里的条目（RP「预设」页看得见的那些）；顺序表里没有的定义不列。
 //   · 勾一条 = 复制进草稿，开关照来源里的（用户 12-30 改的：开关是预设的一部分；跨格式也带过去，酒馆顺序表的 enabled ↔ Chat 条目的 enabled）；同一来源的同一条只能勾一次。取消勾 = 按来源拿掉，改过文字的也拿掉。占位条目不能勾。
-//     底子自己的文字条目在出厂那套上显示为勾着；去掉后再勾回来用原来的 identifier。
+//     底子自己的文字条目在底子那套上显示为勾着；去掉后再勾回来用原来的 identifier（这个 identifier 已被别的条目占着时发新的）。
 //   · 新条目插在哪（占位当路标，让条目相对占位的位置和在来源里一致；只决定勾上那一刻放哪，已有条目的顺序一概不动）：
 //     同一种格式（酒馆格式 = RP / 读书，或都是 Chat）：往前找来源里最近的、草稿里也有的占位（酒馆 = identifier，Chat = 固定条目 id）→ 放在它后面那一段（到下一个占位为止）；
 //       来源里它前面根本没有占位 → 放在来源里它后面最近那个占位的前面那一段；草稿里对不上任何一个 → 草稿第一个占位之前那一段。
@@ -5115,7 +5118,12 @@ export {};
 //
 // ── 界面的规矩（ui/phone/prepreset/prepreset-app.js、prepreset-drawer.js）──
 //   · 桌面第 8 个应用 'prepreset'（apps.js APPS 最后一个；老布局由 phone-desk.js 放进第一个空格）。
-//   · 画面：选种类（「选择编辑：」+ 三个按钮）→ 主页。草稿只在内存，离开应用留着、刷新才丢。进应用时内存里的草稿优先，其次暂存的，都没有才选种类。
+//   · 画面：选择页 → 主页。选择页从上到下：「选择编辑：」、「新建 RP 预设 / 新建聊天预设 / 新建书评预设」（data-fk pre-kind-<kind>）、
+//     RP → 聊天 → 书评三段库里已有的预设（pre-bases-<kind>，行 pre-base，样子同抽屉里收起的预设行，不能滑、不能展开）；每次回到这一页都重读。
+//     草稿在内存，离开应用留着。进应用时内存里的草稿优先，其次暂存的，都没有才到选择页。
+//   · 自动暂存：草稿改过（勾 / 取消勾条目或参数、拖动、删、开关、改字、改预设名、恢复底子的参数）停手约 1 秒写进暂存那一格；刚建 / 刚复制、一处没改的不写；
+//     内容和格子里的一样不写。回桌面 / 后退出去、打开保存弹框前、页面切到后台时立刻补存。丢弃和保存进库时取消还没触发的那次，期间不写。
+//     成功不提示；写不了（只读、恢复中……）静默，只 console.info。「暂存」按钮照旧：立刻存、提示「已暂存」、失败说原因。
 //   · 删条目：主页行左滑露出删除（card-swipe.js；起手在拖动把手上不算滑），鼠标右键菜单；不确认。占位条目不能滑。
 //     抽屉条目行：左边只读勾选框 = 它在来源那套里开没开（关着的整条变淡）；行最右的勾选框 = 加不加进主页（占位条目没有；采样参数行只有右边的）。
 //   · 主页标题栏右边「☰」开合抽屉（在应用内部、标题栏下面，右侧滑出）；页签 RP / 聊天 / 读书，左右滑切（drawer-swipe.js 带 root / tabs / panelClass / media / isOpen 参数）。
@@ -5123,12 +5131,12 @@ export {};
 //   · 后退键只多一层：抽屉开着（'prepreset:drawer'）；主页后退 = 回桌面，不弹确认。
 //   · 「丢弃」清不掉暂存（只读、正在恢复）时说原因，内存里的草稿照样扔掉。
 //   · 主页显示的就是结果。主页顶栏从左到右：丢弃、名字、保存、暂存。「丢弃」「保存」先弹确认框。
-//   · 暂存 = 整份草稿存到本机，只有一格，新的覆盖旧的。打开应用时有暂存的 → 直接进那一份（用户 12-30 改的，不弹框；想新开就「丢弃」）。
+//   · 暂存 = 整份草稿存到本机（手动或自动），只有一格，新的覆盖旧的。打开应用时有暂存的 → 直接进那一份（用户 12-30 改的，不弹框；想新开就「丢弃」）。
 //   · 丢弃 = 这份草稿整个不要：没暂存的改动和已经暂存的那一格都清掉（clearStashedPreDraft），回到选种类那一页。
 //   · 保存 = 对应库里新的一套（撞名加「 (2)」），不动已有的、当前选中和默认；成功后自动清掉暂存那一格——不管那一格里是不是同一份草稿。
 //
 // ── 存储 ──
-//   'predraft' = {v: 1, draft: PreDraft}，没暂存过 = 没有这条键。不进整体备份、恢复备份不动它；进镜像文件夹（Prepreset/暂存.json），从镜像恢复时本机没有暂存才用镜像里的。
+//   'predraft' = {v: 1, draft: PreDraft}，没暂存过（手动、自动都没有）= 没有这条键。不进整体备份、恢复备份不动它；进镜像文件夹（Prepreset/暂存.json），从镜像恢复时本机没有暂存才用镜像里的。
 //   形状不对 = 当没有（unpackPreDraft 返回 null，不抛错）。写之前去掉连接信息。不发给模型，前端卡和脚本读不到。
 //   来源预设后来删了 / 改了：草稿里的条目是复制件，照常能用，只是来源那边显示不出「已勾」（从镜像恢复到新浏览器后预设换了 id，也一样）。
 //
@@ -5142,12 +5150,15 @@ export {};
 // @typedef {{key: string, name: string, content: string, enabled: boolean, marker: boolean, role: string, depth: number|null,
 //     from: {kind: PreKind, id: string, entry: string}|null, fixed?: string, block?: Object, prompt?: Object}} PreEntry
 //     key 草稿里的唯一 id（界面拿它找行）；from 来自哪套的哪条（占位 = null）；fixed / block / prompt 界面不用
-// @typedef {{kind: PreKind, name: string, entries: PreEntry[], params: PreParams, paramsFrom: {kind: PreKind, id: string}, baseParams: PreParams, rest: Object, seq: number}} PreDraft
+// @typedef {{kind: PreKind, name: string, entries: PreEntry[], params: PreParams, paramsFrom: {kind: PreKind, id: string}, baseParams: PreParams,
+//     baseId: string, baseName: string, rest: Object, seq: number}} PreDraft
 //     name 界面直接改；其余的改动一律走下面的函数
+//     baseId = 底子是哪套（出厂 = BUILTIN_ID）；baseName = 它复制时的名字（出厂 = ''）；baseParams = 它复制时的采样参数（「恢复底子的」回到这里，不回头读库）。
+//     以前存的暂存没有 baseId / baseName：读回来当出厂默认。
 //
 // ── src/prepreset.js（纯逻辑，同步；草稿原地改，来源不改）──
 //   PRE_KINDS、BUILTIN_ID、PRE_PARAMS（[键, 显示名][]）、PREDRAFT_KEY
-//   createPreDraft(kind, {rpDefault?: Object}) → PreDraft                     界面用 store 的 newPreDraft
+//   createPreDraft(kind, {rpDefault?: Object, base?: {id, name, body}}) → PreDraft   base = 拿哪套当底子；界面用 store 的 newPreDraft / copyPreDraft
 //   makePreSource(kind, {id, name, builtin?, body}) → PreSource               界面用 store 的 loadSource
 //   listPreParams(params) → {key, label, value}[]                             来源和草稿的 params 都能传；空数组 = 什么都没设
 //   checkedPreEntries(draft, kind, id) → Set<string>                          这套里勾着的条目 id
@@ -5162,7 +5173,8 @@ export {};
 //   packPreDraft(draft) → Object；unpackPreDraft(any) → PreDraft|null
 //
 // ── src/ui/phone/prepreset/prepreset-store.js（失败一律抛 Error，message 给人看）──
-//   newPreDraft(kind) → PreDraft（同步）
+//   newPreDraft(kind) → PreDraft（同步，出厂默认当底子）
+//   copyPreDraft(kind, id) → Promise<PreDraft>                                复制库里的一套当底子
 //   listSources() → Promise<{rp: PreSourceInfo[], chat: PreSourceInfo[], book: PreSourceInfo[]}>   出厂的在第一个
 //   loadSource(kind, id) → Promise<PreSource>
 //   savePreDraft(draft) → Promise<{id: string, name: string}>

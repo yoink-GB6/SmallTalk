@@ -85,11 +85,19 @@ export const listPreParams = params => PRE_PARAMS.filter(([k]) => k in params).m
 
 // ───────────────────────────── 草稿 ─────────────────────────────
 
+/** 新条目的 key（酒馆格式里它同时是新的 identifier）。跳过草稿里已经在用的：底子是一套以前拼出来的预设时，它自带的 identifier 就是 pre-N */
+function nextKey(draft) {
+    let key;
+    do key = `pre-${++draft.seq}`; while (draft.entries.some(e => e.prompt?.identifier === key));
+    return key;
+}
+
 /** 草稿里的一条（from 之外的字段从来源的条目来） */
 function makeEntry(draft, src, e) {
-    const out = { key: `pre-${++draft.seq}`, name: e.name, content: e.content, enabled: e.enabled, marker: e.marker, role: 'system', depth: null,
+    const out = { key: nextKey(draft), name: e.name, content: e.content, enabled: e.enabled, marker: e.marker, role: 'system', depth: null,
         from: e.marker ? null : { kind: src.kind, id: src.id, entry: e.id } };
-    const own = src.kind === draft.kind && src.id === BUILTIN_ID;   // 底子自己的条目：认得回来，用原来的 identifier
+    // 底子自己的条目：认得回来，用原来的 identifier（底子那套后来改过、这个 identifier 已经被别的条目占着时除外）
+    const own = src.kind === draft.kind && src.id === draft.baseId && !draft.entries.some(x => x.prompt?.identifier === e.id);
     if (draft.kind === 'chat') {
         if (e.marker) out.block = { ...e.raw };
         else {
@@ -111,20 +119,28 @@ function makeEntry(draft, src, e) {
 }
 
 /**
- * 新草稿：底子 = 这一种的出厂默认（占位、文字条目、顺序、采样参数、别的设置都带上）。
+ * 新草稿。底子 = 这一种的出厂默认，或者传进来的某一套已有预设（占位、文字条目、顺序、开关、采样参数、别的设置整份复制；来源对象不改）。
+ * 预设上挂的扩展（正则、酒馆助手脚本等插件数据）不带。
  * @param {'rp'|'chat'|'book'} kind
- * @param {{rpDefault?: Object}} [o]   RP 的出厂预设本体（state.js DEFAULT_PRESET；它在界面模块里，由调用方给）。kind 是 'rp' 时必须给
+ * @param {{rpDefault?: Object, base?: {id: string, name: string, body: Object}}} [o]
+ *   rpDefault：RP 的出厂预设本体（state.js DEFAULT_PRESET；它在界面模块里，由调用方给），kind 是 'rp' 且没给 base 时必须给；
+ *   base：拿哪一套当底子（body 和 makePreSource 的 body 一样；出厂那套的 id 是 BUILTIN_ID）。给了它，草稿名字是「原名 副本」
  * @returns {import('./types.js').PreDraft}
  */
-export function createPreDraft(kind, { rpDefault } = {}) {
+export function createPreDraft(kind, { rpDefault, base } = {}) {
     needKind(kind);
-    if (kind === 'rp' && !rpDefault) throw new Error('没有给 RP 的默认预设');
-    const body = structuredClone(kind === 'rp' ? rpDefault : kind === 'book' ? builtinBookPreset().preset : builtinPreset());
-    const src = makePreSource(kind, { id: BUILTIN_ID, name: '', builtin: true, body });
+    if (kind === 'rp' && !rpDefault && !base) throw new Error('没有给 RP 的默认预设');
+    const raw = structuredClone(base ? base.body : kind === 'rp' ? rpDefault : kind === 'book' ? builtinBookPreset().preset : builtinPreset());
+    const id = base?.id ?? BUILTIN_ID;
+    const body = isTavern(kind) ? cleanPresetBody(raw).preset : normalizeChatPreset({ ...raw, id });
+    const src = makePreSource(kind, { id, name: base?.name ?? '', builtin: id === BUILTIN_ID, body });
     const rest = { ...body };
-    const drop = isTavern(kind) ? ['prompts', 'prompt_order', ...PRE_PARAMS.map(([k]) => tavernKey(k))] : ['id', 'name', 'createdAt', 'updatedAt', 'blocks', 'params'];
+    // 这一种不认的参数（读书的回复长度、上下文上限）留在 rest 里原样带走
+    const drop = isTavern(kind) ? ['prompts', 'prompt_order', ...KIND_PARAMS[kind].map(tavernKey)] : ['id', 'name', 'createdAt', 'updatedAt', 'blocks', 'params'];
     for (const k of drop) delete rest[k];
-    const draft = { kind, name: NEW_NAME[kind], entries: [], params: { ...src.params }, paramsFrom: { kind, id: BUILTIN_ID }, baseParams: { ...src.params }, rest, seq: 0 };
+    if (isTavern(kind) && 'extensions' in rest) rest.extensions = { regex_scripts: [] };
+    const draft = { kind, name: base ? `${base.name} 副本` : NEW_NAME[kind], entries: [], params: { ...src.params }, paramsFrom: { kind, id }, baseParams: { ...src.params },
+        baseId: id, baseName: id === BUILTIN_ID ? '' : base.name, rest, seq: 0 };
     draft.entries = src.entries.map(e => makeEntry(draft, src, e));
     return draft;
 }
@@ -256,7 +272,7 @@ export function checkPreParams(draft, source) {
 /** 取消勾选采样参数：回到底子的那组 */
 export function resetPreParams(draft) {
     draft.params = { ...draft.baseParams };
-    draft.paramsFrom = { kind: draft.kind, id: BUILTIN_ID };
+    draft.paramsFrom = { kind: draft.kind, id: draft.baseId };
 }
 
 /** 主页上直接去掉一条。占位条目不能去掉（返回 false）：来源里勾不回来，而且酒馆会把缺的占位补到聊天记录后面 */
@@ -362,6 +378,9 @@ export function unpackPreDraft(raw) {
     const d = isObj(raw) && raw.v === 1 ? raw.draft : null;
     if (!isObj(d) || !PRE_KINDS.includes(d.kind) || !isStr(d.name) || !Array.isArray(d.entries) || !isObj(d.rest)
         || !okParams(d.params) || !okParams(d.baseParams) || !okFrom(d.paramsFrom) || !Number.isSafeInteger(d.seq)) return null;
+    // 没记底子的是以前存的：那时底子只有出厂默认
+    const baseId = d.baseId ?? BUILTIN_ID, baseName = d.baseName ?? '';
+    if (!isStr(baseId) || !isStr(baseName)) return null;
     const keys = new Set(), ids = new Set();
     for (const e of d.entries) {
         if (!isObj(e) || !isStr(e.key) || keys.has(e.key) || !isStr(e.name) || !isStr(e.content) || typeof e.enabled !== 'boolean' || typeof e.marker !== 'boolean'
@@ -376,5 +395,5 @@ export function unpackPreDraft(raw) {
             ids.add(e.prompt.identifier);
         }
     }
-    return { ...d, rest: sanitizePreset(d.rest).preset };
+    return { ...d, baseId, baseName, rest: sanitizePreset(d.rest).preset };
 }
