@@ -1,5 +1,5 @@
 // 「Me」→「聊天预设」：手机聊天预设库（2026-12-05，docs/NOTES.md「手机：聊天预设库」）。
-//   列出所有预设，每套可以展开 / 折叠看内容和编辑；新建、复制、改名、删除、导入、导出、设为全局默认。样子照 RP 的预设页（列表 + 展开编辑），但不和 RP 预设互通。
+//   列出所有预设，每套可以展开 / 折叠看内容和编辑；新建、复制、改名、删除、导入、导出、设为私聊默认 / 群聊默认（2026-12-30 起分两个，types.js「补记：聊天预设分私聊默认和群聊默认」）。样子照 RP 的预设页（列表 + 展开编辑），但不和 RP 预设互通。
 //   「默认聊天预设」（id 'default'）永远在第一个，不能删（只能「恢复出厂」）。每个会话用哪套在聊天右上角菜单「聊天预设」里选（chat-room.js 的面板），
 //   面板里展开编辑用的是这里导出的同一个编辑器（makePresetEditor）：改的是库里那一份，所有用它的会话一起变。
 //
@@ -7,11 +7,11 @@
 // 超范围的数字、非法的采样参数由数据层夹回去，保存完我们再读回来显示。文本框用 change 事件（改完离开输入框才触发）保存，不是每敲一个字写一次。
 //
 // 和别的页一样，不整页重画：数据层写完会通知「变了」，这时如果重画，用户正点向下一个框，新框会被弄没。
-// 所以列表只在「结构」变了（增删、改名、全局默认、展开、在用的会话数）时才重画，否则只让各编辑器把数据填回没有焦点的框。
+// 所以列表只在「结构」变了（增删、改名、两个默认、展开、在用的会话数）时才重画，否则只让各编辑器把数据填回没有焦点的框。
 
 import { h, toast, download, uid } from '../../dom.js';
 import { PRESET_NUMBERS, DEFAULT_PRESET_ID, presetLibrary, globalPresetId, effectivePresetId, MARKER_LABELS, BLOCK_NAME_MAX } from '../../../phone-data.js';
-import { sessionsUsing, PRESET_FILE_MAX_BYTES } from '../../../phone-presets.js';
+import { sessionsUsing, deletePresetPlan, globalPresetPlan, PRESET_FILE_MAX_BYTES } from '../../../phone-presets.js';
 import { phoneMem, saveChatPreset, deleteChatPreset, resetDefaultPreset, createChatPreset, setGlobalPreset, exportChatPreset, importChatPresetText, sessionsUsingPreset, chatPresets } from '../phone-store.js';
 import { applyBlocked, attempt, blockNote } from './me-common.js';
 import { askConfirm, askText } from './chat-ui.js';
@@ -241,7 +241,7 @@ export function makePresetEditor(id) {
 }
 
 /** 有几个会话实际在用这套（按会话目录同步算，列表上显示用） */
-const usingCount = id => sessionsUsing(phoneMem.index.sessions, id, p => effectivePresetId(phoneMem.record, p)).length;
+const usingCount = id => sessionsUsing(phoneMem.index.sessions, id, (p, group) => effectivePresetId(phoneMem.record, p, group)).length;
 
 /** Me →「聊天预设」整页 */
 export function makePreset() {
@@ -277,17 +277,35 @@ export function makePreset() {
     const importBtn = h('button', { class: 'btn ph-me-btn', type: 'button', 'data-w': '', 'data-fk': 'me-preset-import', title: '导入从 Juttu 手机里导出的聊天预设文件（.json），也认别的手机聊天应用导出的聊天预设；酒馆 / RP 预设不认', onclick: () => fileInput.click() }, '导入');
 
     const el = h('div', { class: 'ph-me-sub', 'data-sub': 'preset' }, note,
-        h('p', { class: 'ph-me-dim' }, '每个会话用哪套，在聊天右上角菜单的「聊天预设」里选；没单独选过的会话用标着「全局默认」的那套。改完离开输入框就保存，改的是那一套本身，所有用它的会话一起变。'),
+        h('p', { class: 'ph-me-dim' }, '标着「私聊」的那套是所有私聊默认用的，标着「群聊」的是所有群聊默认用的；想让某个会话单独用别的，在聊天右上角菜单的「聊天预设」里选。改完离开输入框就保存，改的是那一套本身，所有用它的会话一起变。'),
         h('div', { class: 'ph-me-btnrow' }, newBtn, importBtn, fileInput),
         list);
 
-    function row(p, gid) {
+    /**
+     * 「设为私聊默认」「设为群聊默认」：只改那一个默认 id，没单独选过预设的那种会话改用它，单独选过的不变（风险小，不弹确认）。
+     * 跟着默认走的会话可能因此从「不跟随现实时间」变回「跟随」：先推「已处理到」（catchUpBeforeFollow，理由见 timeHint 那个开关）
+     */
+    async function setDefault(id, group) {
+        const ok = await attempt(async () => {
+            const plan = globalPresetPlan(phoneMem.record, id, group);
+            if (plan) await catchUpBeforeFollow(plan.record);
+            await setGlobalPreset(id, { group });
+            return true;
+        });
+        if (ok) toast(group ? '群聊都会改用它；单独选过预设的群不变。'
+            : phoneMem.record?.groupDefaultPresetId ? '私聊都会改用它；单独选过预设的私聊不变。'
+                : '私聊都会改用它，群聊还没选过默认，也跟着用它；单独选过预设的会话不变。');
+        sync();
+    }
+
+    function row(p, gid, ggid) {
         const isOpen = open.has(p.id);
         const n = usingCount(p.id);
         const toggle = () => { if (open.has(p.id)) open.delete(p.id); else open.add(p.id); sync(); };
         const head = h('button', { class: 'ph-me-preset-head', type: 'button', 'data-fk': 'me-preset-toggle', 'aria-expanded': String(isOpen), onclick: toggle },
             h('span', { class: 'ph-me-preset-name', 'data-fk': 'me-preset-name' }, p.name),
-            p.id === gid ? h('span', { class: 'ph-me-badge', 'data-fk': 'me-preset-isglobal' }, '全局默认') : null,
+            p.id === gid ? h('span', { class: 'ph-me-badge', 'data-fk': 'me-preset-isglobal', title: '私聊默认用这套' }, '私聊') : null,
+            p.id === ggid ? h('span', { class: 'ph-me-badge', 'data-fk': 'me-preset-isgroup', title: '群聊默认用这套' }, '群聊') : null,
             h('span', { class: 'ph-me-preset-count' }, n ? `${n} 个会话在用` : '没有会话在用'),
             h('span', { class: 'ph-me-preset-caret', 'aria-hidden': 'true' }, isOpen ? '▾' : '▸'));
         const box = h('div', { class: 'ph-me-preset' + (isOpen ? ' open' : ''), 'data-fk': 'me-preset-item', 'data-id': p.id }, head);
@@ -305,14 +323,9 @@ export function makePreset() {
             }),
             btn('me-preset-copy', '复制', async () => { const c = await attempt(() => createChatPreset({ from: p.id })); if (c) { open.add(c.id); sync(); } }),
             btn('me-preset-export', '导出', () => { const x = exportChatPreset(p.id); if (x) download(x.fileName, JSON.stringify(x.file, null, 2)); }, { ro: true }),
-            // 只改全局默认 id：没单独选过预设的会话改用它，单独选过的不变（风险小，不弹确认）
-            btn('me-preset-global', '设为全局默认', async () => {
-                // 跟着全局默认走的会话可能因此从「不跟随现实时间」变回「跟随」：先推「已处理到」（catchUpBeforeFollow，理由见 timeHint 那个开关）
-                await catchUpBeforeFollow({ ...phoneMem.record, defaultPresetId: p.id });
-                await attempt(() => setGlobalPreset(p.id));
-                toast('没有单独选过预设的会话都会改用它；单独选过的不变。');
-                sync();
-            }, { disabled: p.id === gid }),
+            btn('me-preset-global', '设为私聊默认', () => setDefault(p.id, false), { disabled: p.id === gid }),
+            // 灰 = 已经明确选了它。群聊只是跟着私聊默认用到这套时仍能点（= 定下来，以后私聊默认换了群聊不跟着变）
+            btn('me-preset-group', '设为群聊默认', () => setDefault(p.id, true), { disabled: p.id === phoneMem.record?.groupDefaultPresetId }),
             isDefault
                 ? btn('me-preset-reset', '恢复出厂', async () => {
                     if (!await askConfirm({ title: '把默认聊天预设恢复成出厂的样子？', text: '你改过的内容会丢掉，用它的会话都会跟着回到出厂的文字。', ok: '恢复出厂' })) return;
@@ -324,12 +337,13 @@ export function makePreset() {
                 }, { danger: true, disabled: !chatPresets().some(x => x.id === DEFAULT_PRESET_ID) })
                 : btn('me-preset-delete', '删除', async () => {
                     const used = await sessionsUsingPreset(p.id);
-                    const text = (used ? `现在有 ${used} 个会话在用它，删掉后它们改用全局默认。` : '现在没有会话在用它。')
-                        + (p.id === gid ? '它是全局默认：删掉后全局默认会改回「默认聊天预设」。' : '') + '删掉就找不回来了（可以先导出留一份）。';
+                    const text = (used ? `现在有 ${used} 个会话在用它，删掉后它们改用默认的那套。` : '现在没有会话在用它。')
+                        + (p.id === gid ? '它是私聊默认：删掉后私聊默认会改回「默认聊天预设」。' : '')
+                        + (p.id === phoneMem.record?.groupDefaultPresetId ? '它是群聊默认：删掉后群聊跟着私聊默认走。' : '') + '删掉就找不回来了（可以先导出留一份）。';
                     if (!await askConfirm({ title: `删除聊天预设「${p.name}」？`, text, ok: '删除' })) return;
-                    // 用它的会话回落到全局默认（它是全局默认时回落到「默认聊天预设」），可能因此变回「跟随现实时间」：先推「已处理到」（同上）
-                    await catchUpBeforeFollow({ ...phoneMem.record, presets: (phoneMem.record?.presets ?? []).filter(x => x?.id !== p.id),
-                        defaultPresetId: phoneMem.record?.defaultPresetId === p.id ? undefined : phoneMem.record?.defaultPresetId });
+                    // 用它的会话回落到各自的默认，可能因此变回「跟随现实时间」：先推「已处理到」（同上）。
+                    // 会话上还写着它的 presetId 也没关系：改完的记录里没有这一套，解析时就当没写
+                    await catchUpBeforeFollow(deletePresetPlan(phoneMem.record, [], p.id)?.record ?? phoneMem.record);
                     const ok = await attempt(async () => { await deleteChatPreset(p.id); return true; });
                     if (ok) { open.delete(p.id); editors.delete(p.id); }
                     sync();
@@ -342,18 +356,18 @@ export function makePreset() {
 
     function sync() {
         const lib = presetLibrary(phoneMem.record);
-        const gid = globalPresetId(phoneMem.record);
+        const gid = globalPresetId(phoneMem.record), ggid = globalPresetId(phoneMem.record, true);
         for (const id of [...open]) if (!lib.some(p => p.id === id)) { open.delete(id); editors.delete(id); }
         // 列表的「结构」：没变就不重画（不打断正在输入的框），只把数据填回各编辑器
-        const next = JSON.stringify([gid, [...open], chatPresets().some(x => x.id === DEFAULT_PRESET_ID), Object.values(phoneMem.index.sessions ?? {}).some(e => e?.presetId),
+        const next = JSON.stringify([gid, ggid, phoneMem.record?.groupDefaultPresetId, [...open], chatPresets().some(x => x.id === DEFAULT_PRESET_ID), Object.values(phoneMem.index.sessions ?? {}).some(e => e?.presetId),
             lib.map(p => [p.id, p.name, usingCount(p.id)])]);
-        if (next !== shape) { shape = next; list.replaceChildren(...lib.map(p => row(p, gid))); }
+        if (next !== shape) { shape = next; list.replaceChildren(...lib.map(p => row(p, gid, ggid))); }
         for (const [id, ed] of editors) if (open.has(id)) ed.sync();
         applyBlocked(el);
         for (const b of el.querySelectorAll('[data-off]')) b.disabled = true;
     }
 
-    // 第一次进来：全局默认那套展开着（最常改的就是它）；之后展开 / 折叠由用户决定（只在内存里）
+    // 第一次进来：私聊默认那套展开着（最常改的就是它）；之后展开 / 折叠由用户决定（只在内存里）
     let first = true;
     return { el, render: async () => { if (first) { first = false; open.add(globalPresetId(phoneMem.record)); } shape = ''; sync(); }, sync: () => sync() };
 }

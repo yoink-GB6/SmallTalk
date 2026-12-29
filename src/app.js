@@ -30,6 +30,7 @@ import { bindGuideNav } from './ui/guide-nav.js';
 import { emitTavernEvent } from './ui/script-host.js';
 import { mvuMessageReceived } from './ui/mvu-sync.js';
 import { decideVaultBoot, runVaultBoot } from './ui/vault-boot.js';
+import { dropOnBookPresets } from './ui/phone/reading/reading-preset-page.js';
 
 // ───────────────────────────── 事件绑定 ─────────────────────────────
 
@@ -47,7 +48,9 @@ function bind() {
     addEventListener('drop', e => {
         e.preventDefault(); dragDepth = 0; $('#drop-hint').hidden = true;
         // 恢复中 / 停止保存 / 只读：importFiles 第一件事就是查这些（importBlockedReason），一个文件都不碰，只提示一句
-        if (e.dataTransfer?.files.length) importFiles([...e.dataTransfer.files]);
+        // 书评预设弹框开着：文件归它（进书评的库），不能进 RP 的预设库
+        const files = [...e.dataTransfer?.files ?? []];
+        if (files.length && !dropOnBookPresets(files)) importFiles(files);
     });
 
     $('#send_form').addEventListener('submit', e => { e.preventDefault(); send(); });

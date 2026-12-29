@@ -340,10 +340,11 @@ export const STORE_KEYS = {
     },
     phoneChat: {
         key: 'phone', what: 'PhoneRecord.rules：「规则」一节的十个开关（2026-12-15 加了 quote：引用消息） {sticker?, transfer?, takeout?, appoint?, avatar?, moment?, member?, quote?, webImage?, webPage?: false}（只写关掉的，全开 = 没有这个键）；'
-            + 'PhoneRecord.defaultPresetId：全局默认的聊天预设 id（不写 = \'default\'；指向的那套不在了读入时丢掉）（2026-12-05：规则开关从预设里搬出来成了全局设置，切预设不跟着变）',
+            + 'PhoneRecord.defaultPresetId：私聊默认的聊天预设 id（不写 = \'default\'；指向的那套不在了读入时丢掉）（2026-12-05：规则开关从预设里搬出来成了全局设置，切预设不跟着变）；'
+            + 'PhoneRecord.groupDefaultPresetId：群聊默认的聊天预设 id（2026-12-30；不写 = 跟私聊默认，明确选过就写、包括 \'default\'；指向的那套不在了读入时丢掉）',
         kind: 'setting', backup: 'yes', restore: 'ask', fresh: 'same', export: null,
-        how: '备份里是顶层 phone.rules / phone.defaultPresetId（默认时不写）。空浏览器：直接用备份的。已有数据：和本机的不同（开关逐个比；全局默认比两边那套的内容，phone-backup.js chatSettingsChanged）才算一样可以应用的设置，'
-            + '并进「是否应用备份中的……」那句问话（问话里叫「手机聊天规则和默认聊天预设」），答「是」开关整份换成备份的、全局默认指到换算后的那一套；和壁纸 / 个人资料跟着同一个回答。不在 global 里，所以不在 backup.js SETTING_KEYS 里。'
+        how: '备份里是顶层 phone.rules / phone.defaultPresetId / phone.groupDefaultPresetId（默认 / 没设过时不写）。空浏览器：直接用备份的。已有数据：和本机的不同（开关逐个比；两个默认各比两边那套的内容，phone-backup.js chatSettingsChanged）才算一样可以应用的设置，'
+            + '并进「是否应用备份中的……」那句问话（问话里叫「手机聊天规则和默认聊天预设」），答「是」开关整份换成备份的、两个默认各指到换算后的那一套（备份里没写群聊默认 = 本机的不动）；和壁纸 / 个人资料跟着同一个回答。不在 global 里，所以不在 backup.js SETTING_KEYS 里。'
             + '旧数据 / 旧备份（开关在 \'default\' 预设上）：本机的读入时搬过来（记录上还没有 rules 时，phone-data.js legacyRulesFrom），旧备份恢复时同样读出来当备份里的开关。'
             + '会发给模型：开着的规则对应的固定文字进第一条 system（关掉 = 不拼、对应的隐藏标记也不执行）；前端卡和脚本读不到',
     },
@@ -353,6 +354,26 @@ export const STORE_KEYS = {
         how: '导出时 phone 字段里不带（phoneForBackup 不写）；恢复时不从备份的 phone 拿、本机的不动；空浏览器 = 没有（跟着 RP 的模型、默认预设）。只有这两样的 phone 记录不算「有数据」（hasPhoneData）。'
             + 'modelRef 空着时从备份补（2026-12-03，backup-selection.js）：网页版、本机另选了手机模型、带了接口列表时，备份顶层 selection.phone 记「接口地址 + 模型名」（不记 id、不含 key）；'
             + '恢复时只有备份里手机那处确实有记录、且本机没有 modelRef（或指向不存在的接口）才按地址补上；本机另选了有效的不动。lastPresetId 不补',
+    },
+    phoneBookComments: {
+        key: 'phone', what: '读书评论的三个设置（2026-12-29，types.js「补记：读书评论」）：PhoneRecord.bookModelRef（书评模型 {endpoint, model}，没有 = 跟手机模型）、'
+            + 'bookBatch（每批发多少字原文 5000–200000，默认 50000 不写）、bookPresetId（2026-12-30：选中哪套书评预设，不写 = \'default\'；指着的那套不在了读入时丢掉）',
+        kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
+        how: '书评模型和 modelRef 同类（指向本机的接口 id，换了浏览器就对不上）；每批字数和 bookCtxLen 同类（决定一次请求花多少钱的行为开关）。存本机、导出时不带（phoneForBackup 不挑它们）、恢复时本机的不动、空浏览器 = 默认。'
+            + '书评模型不像 modelRef 那样从备份的 selection 里补：没有它就跟手机模型，不会什么都用不了',
+    },
+    phoneBookPresets: {
+        key: 'phone', what: 'PhoneRecord.bookPresets：书评预设库（2026-12-30，types.js「书评预设库」）BookPreset[]：{id, name, preset: 酒馆预设本体（形状同 RP 的 PresetRecord）, createdAt, updatedAt}；含改过的「默认书评预设」（id \'default\'，没改过就不在数组里）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same',
+        export: '一次导出一套，酒馆预设原格式的 JSON（ui/tab-preset.js 的「导出」，再过一遍 sanitizePreset）；导入只认酒馆预设（reading-presets.js），同名且内容相同不再加一份、不同自动加后缀',
+        how: '用户写的 / 导入的文字，算内容。没有就不写这个字段。进备份的 phone.bookPresets（一键备份也带）；恢复取并集，规矩和聊天预设库是同一份代码（phone-backup.js mergePresets）。'
+            + '读入（phone-data.js normalizeBookPreset）过 cleanPresetBody：酒馆预设里的反代地址 / 密码、附加请求头进不了存储，也就不会随备份、镜像、单独导出带走。会发给模型：写段评 / 总书评的请求里带启用的文字条目和采样参数；前端卡和脚本读不到',
+    },
+    sessionBookNotes: {
+        key: 'phonechat:<sessionId>', what: 'PhoneSession.bookNotes：这个私聊带哪几本书的书评（书 id 的数组，最多 20；2026-12-29，默认不写，群上不写）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '会话的一部分，跟着 phonechat 走：进备份 / 镜像，判重签名不看它（重复的会话本机的不动）。书恢复时换新 id，所以带书的备份并完书之后，把这次新加的会话上的书 id 按对照表换算（phone-store.js remapSessionBooks）；'
+            + '对不上书架的 id 留着、发请求时忽略。发给模型的不是它本身，是勾着的书里这个角色自己写的总书评和全部段评、用户在划线上写的备注（只在用户亲手发的请求里，放在最后一条 system）',
     },
     phoneAuto: {
         key: 'phone', what: 'PhoneRecord.auto：主动消息的总开关和每天的判断次数 {off?: true, daily?: 0–10（最多问几次）, dailyMin?: 0…daily（今天「发了」不到它时用不带 [不发] 的强制版说明；2026-12-03）}（2026-11-29；默认开、最多 5 最少 2，默认值不写；只存过 daily 的旧数据保留它、最少 = min(2, daily)；Me →「聊天设置」→「自动消息」）；'
@@ -502,7 +523,16 @@ export const STORE_KEYS = {
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '跟着书进整体备份的 zip（books/NNNN.json 的 highlights）。恢复：同一本书的划线取并集（highlight.js mergeHighlights：位置相同 = 同一条，本机那条不动，只给没备注的补上备注）。'
             + '没有划线时没有这条键。Reading 的摘抄页只读书架里 hl > 0 的书的这一条，用 q 显示原文，不读书的正文；删 / 改备注一个事务改完所有涉及的书。'
-            + '读入用 highlight.js normalizeHighlights 清洗（楼 = 段，候选永远是 0）；q 和按位置从书里切出来的文字对不上的划线不画、但不删。不发给模型',
+            + '读入用 highlight.js normalizeHighlights 清洗（楼 = 段，候选永远是 0）；q 和按位置从书里切出来的文字对不上的划线不画、但不删。'
+            + '划线本身不发给模型；带备注的（q 的开头 + 备注）2026-12-29 起会当「用户的评论」发：写段评的请求里带落在那一批原文里的，私聊勾了书评时带最近的',
+    },
+    bookcmt: {
+        key: 'bookcmt:<bookId>', what: '一本书上角色写的评论（2026-12-29，types.js「补记：读书评论」）{v:1, id, cards?: 勾了哪些角色, names?: 卡 id → 名字, prog?: 每个角色写到哪, items?: 段评（位置形状同划线 + card、text）, reviews?: 每个角色一篇总书评}',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '花了额度生成的、用户还能手改，算内容。跟着书进整体备份的 zip（books/NNNN.json 的 comments，没有就不写）；不带书的备份里没有它——离了书的正文，评论的位置没有意义。'
+            + '恢复（reading-comments.js mergeComments）：段评取并集（同 id 或「谁写的 + 位置 + 文字」一样 = 同一条，本机的不动），总书评每个角色本机有就留本机的；'
+            + '勾选跟「读到哪」同一条规矩：本机这本有就保留本机的，没有才用备份的；写到哪取两边更靠后的那个（评论并进来了进度却落后，一键全书会把已有的部分再付一遍钱）；恢复不触发任何请求。卡 id 按 maps.cards 换算，映射不到的评论留着（names 显示是谁）、不勾。'
+            + '什么都没有时没有这条键；删书时一个事务一起删。会发给模型：写段评、写总书评、勾了书评的私聊',
     },
     music: {
         key: 'music:<trackId>', what: '一首歌的音频本体（Blob；单曲 ≤ 40 MB；mp3 / m4a / aac / ogg / opus / wav / flac，以浏览器 <audio> 能播为准）',

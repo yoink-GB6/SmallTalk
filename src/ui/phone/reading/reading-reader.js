@@ -23,6 +23,9 @@
 // 划线的数据、位置运算全是 highlight.js 的（楼 = 段）；对不上文字的划线（reading.js anchorOk）不画、但不删。
 // 选中文字后在选区下方冒出小工具条「划线 / 发给…」（画在手机屏幕里面，不是 body 上，免得盖住手机或被手机裁掉）。
 // 只读标签页 / 停止保存 / 恢复中：能读、能发给好友，不能划线、不能改备注 / 删划线、进度不保存（静默）。
+// 角色写的评论（2026-12-29）同一套办法画双线（名字 rd-cmt，位置形状和划线一样）；点线的浮层里先列评论（只读）、下面才是自己那条划线的备注。进度条 / 评论列表在 reading-comments-ui.js；生成只从书架点，这里没有入口。
+// 浮层开着时正文不能滚（用户定的）：阅读画面上盖一层看不见的 .rd-veil（滚轮 / 手指滑动落在它上面，点一下 = 关浮层），键盘翻页键在 keydown 里拦掉。
+// 书末的总书评列表 .rd-end 在正文后面（.rd-bot 之后），有总书评才显示。算「读到哪」时正文的尽头是它的上沿，不是容器的最底下（见 currentPos / jumpTo / farJump）。
 //
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，兄弟 ui 模块的函数只在函数体里调用。
 
@@ -34,18 +37,22 @@ import {
 } from '../../../reading.js';
 import { getBook, getHighlights, updateHighlights, saveProgress, readingWriteBlocked } from './reading-store.js';
 import { sendToFriend } from './reading-send.js';
+import { getBookComments, onCommentsChange } from './reading-comments-store.js';
+import { onCommentRun } from './reading-comments-run.js';
+import { buildRunBar, fillComments, fillReviewList } from './reading-comments-ui.js';
 import { textBefore } from '../../../phone-bookctx.js';   // 「发给…」带的前文（2026-12-20）
 import { phoneNavChanged } from '../phone.js';   // 后退键：目录开 / 关时让手机重算层（循环依赖：只在函数体里调用）
 
 const BUF_SCREENS = 1.5;      // 视口上下各留几个屏高的缓冲（缓冲里没渲染的段补上）
 const KEEP_SCREENS = 4.5;     // 离视口超过几个屏高的段摘掉
 const SAVE_DELAY = 700;       // 停止滚动多久后落盘
-const NAME_ALL = 'rd-hl', NAME_NOTE = 'rd-hl-note', NAME_FLASH = 'rd-hl-flash';
+const NAME_ALL = 'rd-hl', NAME_NOTE = 'rd-hl-note', NAME_FLASH = 'rd-hl-flash', NAME_CMT = 'rd-cmt';
 const supported = () => typeof CSS !== 'undefined' && Boolean(CSS.highlights) && typeof Highlight !== 'undefined';
+const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' ']);
 
 const el = {};     // 节点
 let ctx = null;    // reading-app.js 给的 {toShelf, setHeader}
-/** 当前打开的书：{id, entry, title, segs, toc, prefix, nl, hl, okHl, pos} */
+/** 当前打开的书：{id, entry, title, segs, toc, prefix, nl, hl, okHl, cmt, okCmt, pos}（cmt = 这本书的评论记录） */
 let cur = null;
 // 窗口状态
 let first = 0, last = -1;
@@ -55,6 +62,8 @@ let raw = [];               // 估算的原始高度（还没乘校准系数）
 let calib = 1;              // 估算校准系数
 let metrics = { cpl: 20, lineH: 30, pad: 24 };
 let entries = [];           // 现在画着的划线：[{id, seg, range}]
+let cmtEntries = [];        // 现在画着的角色评论，同样的形状（id = 评论 id）
+let cmtSeq = 0;             // 评论连着变的时候只认最后一次读到的
 let raf = 0, saveTimer = 0, selTimer = 0;
 let dragging = false;
 let lastWidth = 0;
@@ -70,7 +79,8 @@ export function buildReader(c) {
     el.top = h('div', { class: 'rd-top', 'aria-hidden': 'true' });
     el.win = h('div', { class: 'rd-win', 'data-fk': 'rd-win' });
     el.bot = h('div', { class: 'rd-bot', 'aria-hidden': 'true' });
-    el.box = h('div', { class: 'rd-scroll', 'data-fk': 'rd-scroll', tabindex: 0, role: 'document', 'aria-label': '正文' }, el.top, el.win, el.bot);
+    el.end = h('div', { class: 'rd-end', 'data-fk': 'rd-end', hidden: true });
+    el.box = h('div', { class: 'rd-scroll', 'data-fk': 'rd-scroll', tabindex: 0, role: 'document', 'aria-label': '正文' }, el.top, el.win, el.bot, el.end);
     el.pct = h('div', { class: 'rd-pct', 'data-fk': 'rd-pct', 'aria-hidden': 'true' });
     el.toc = h('div', { class: 'rd-toc', 'data-fk': 'rd-toc', hidden: true, role: 'dialog', 'aria-label': '目录' });
     el.bar = h('div', { class: 'pop rd-selbar', 'data-fk': 'rd-selbar', hidden: true, role: 'toolbar', 'aria-label': '选中文字的操作' },
@@ -82,7 +92,10 @@ export function buildReader(c) {
     // 触屏：touchstart 被拦掉后浏览器不再补发 click（安卓 Chrome / Via），在 touchend 里替它点一下
     el.bar.addEventListener('touchend', e => { e.preventDefault(); e.target.closest?.('button')?.click(); });
     el.pop = null;
-    el.pane = h('div', { class: 'rd-reader', 'data-fk': 'rd-reader', hidden: true }, el.box, el.pct, el.toc, el.bar);
+    el.run = buildRunBar();
+    el.pane = h('div', { class: 'rd-reader', 'data-fk': 'rd-reader', hidden: true }, el.box, el.run.bar, el.pct, el.toc, el.bar);
+    onCommentRun(() => el.run.render(cur?.id));
+    onCommentsChange(id => { if (cur?.id === id) refreshComments(); });
 
     el.box.addEventListener('scroll', onScroll, { passive: true });
     el.win.addEventListener('mousedown', e => { if (e.button === 0) dragging = true; });
@@ -90,9 +103,16 @@ export function buildReader(c) {
     document.addEventListener('selectionchange', () => { clearTimeout(selTimer); selTimer = setTimeout(updateBar, 90); });
     document.addEventListener('touchend', () => { clearTimeout(selTimer); selTimer = setTimeout(updateBar, 150); }, true);
     el.win.addEventListener('click', onWinClick);
-    // 点浮层外面关掉（备注有改动会自动保存）；Esc 关浮层 / 目录 / 工具条
-    document.addEventListener('pointerdown', e => { if (el.pop && !el.pop.root.contains(e.target)) closePop(); }, true);
+    // 点浮层外面关掉（备注有改动会自动保存）；Esc 关浮层 / 目录 / 工具条。
+    // 盖在正文上的 .rd-veil 例外：它等 click 再关——按下就关的话，接着的这一划会落到正文上把书翻走
+    document.addEventListener('pointerdown', e => { if (el.pop && !el.pop.root.contains(e.target) && e.target !== el.pop.veil) closePop(); }, true);
     document.addEventListener('keydown', e => {
+        // 浮层开着：翻页键不许滚正文（在备注框里打字、在评论列表里滚、用空格按按钮照常）
+        if (el.pop && visible() && SCROLL_KEYS.has(e.key)) {
+            const t = e.target;
+            if (!(t.closest?.('textarea, input, select, [contenteditable="true"], .rd-cmt-list') || (e.key === ' ' && t.closest?.('button')))) e.preventDefault();
+            return;
+        }
         if (e.key !== 'Escape' || !visible()) return;
         if (el.pop) { e.preventDefault(); e.stopPropagation(); closePop(); }
         else if (!el.toc.hidden) { e.preventDefault(); e.stopPropagation(); setTocHidden(true); }
@@ -123,14 +143,16 @@ export async function openReader(entry, { seg, off, flash } = {}) {
     const book = await getBook(entry.id);
     if (cur?.loading !== token) return false;   // 等的时候用户退出 / 开了别的书
     if (!book) { cur = null; toast('这本书的内容读不出来（数据可能坏了）；可以在书架里删掉它', 'error'); ctx.toShelf(); return false; }
-    const hl = await getHighlights(entry.id);
+    const [hl, cmt] = await Promise.all([getHighlights(entry.id), getBookComments(entry.id)]);
     if (cur?.loading !== token) return false;
     const nl = book.segs.map(s => { let n = 0; for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) n++; return n; });
     const pos = Number.isInteger(seg)
         ? { seg: clamp(seg, 0, book.segs.length - 1), off: Math.max(0, off | 0) }
         : (entry.pos ? { seg: clamp(entry.pos.seg, 0, book.segs.length - 1), off: entry.pos.off } : { seg: 0, off: 0 });
-    cur = { id: entry.id, entry, title: entry.title, segs: book.segs, toc: book.toc, prefix: prefixLengths(book.segs), nl, hl, okHl: [], pos };
+    cur = { id: entry.id, entry, title: entry.title, segs: book.segs, toc: book.toc, prefix: prefixLengths(book.segs), nl, hl, okHl: [], cmt, okCmt: [], pos };
     cur.okHl = hl.filter(x => anchorOk(x, cur.segs));
+    cur.okCmt = cmt.items.filter(x => anchorOk(x, cur.segs));
+    el.run.render(cur.id);
     tocBuilt = null;
     setTocHidden(true);
     lastWidth = el.box.clientWidth;
@@ -140,6 +162,7 @@ export async function openReader(entry, { seg, off, flash } = {}) {
     calib = 1;
     jumpTo(pos.seg, pos.off);
     if (flash) flashHighlight(flash);
+    renderEnd();   // 不等它：要读角色卡；它出现在视口下面，不动现在的位置
     return true;
 }
 
@@ -153,9 +176,12 @@ export function closeReader() {
     cur = null;
     els.clear();
     el.win?.replaceChildren();
+    if (el.end) { el.end.hidden = true; el.end.replaceChildren(); }
+    el.run?.render(null);
     first = 0; last = -1;
-    if (supported()) { CSS.highlights.delete(NAME_ALL); CSS.highlights.delete(NAME_NOTE); CSS.highlights.delete(NAME_FLASH); }
+    if (supported()) { for (const n of [NAME_ALL, NAME_NOTE, NAME_FLASH, NAME_CMT]) CSS.highlights.delete(n); }
     entries = [];
+    cmtEntries = [];
 }
 
 /** 阅读画面重新显示出来（收起手机再打开、从别的画面回来）：容器被 display:none 过，滚动位置丢了——按记着的进度重新定位；划线可能在摘抄页里删了，重读 */
@@ -166,6 +192,7 @@ export async function readerShown() {
     const hl = await getHighlights(id);
     if (cur?.id !== id) return;
     setHighlights(hl);
+    refreshComments();
 }
 
 /** 手机切到别的画面：把读到哪补写一次 */
@@ -245,6 +272,8 @@ function jumpTo(seg, off = 0) {
     seg = clamp(seg | 0, 0, cur.segs.length - 1);
     els.clear();
     el.win.replaceChildren();
+    entries = [];       // 旧节点上的 Range 作废了：清掉，下面的 fill 才会重画
+    cmtEntries = [];
     first = last = seg;
     el.win.append(makeSeg(seg));
     syncSpacers();
@@ -253,7 +282,12 @@ function jumpTo(seg, off = 0) {
     const d = els.get(seg);
     const len = cur.segs[seg].length;
     const frac = len ? clamp(off / len, 0, 1) : 0;
-    if (visible()) el.box.scrollTop = Math.max(0, d.offsetTop + frac * (hs[seg] || d.offsetHeight));
+    if (visible()) {
+        // 记着的是「读完了」而书末有总书评那一块：停在正文最后一屏（和没有那一块时一样），别把正文顶出屏幕只剩列表
+        el.box.scrollTop = !el.end.hidden && seg === cur.segs.length - 1 && off >= len
+            ? Math.max(0, el.end.offsetTop - el.box.clientHeight)
+            : Math.max(0, d.offsetTop + frac * (hs[seg] || d.offsetHeight));
+    }
     cur.pos = { seg, off: Math.min(Math.max(0, off | 0), len) };
     fill();
     updatePct();
@@ -268,6 +302,8 @@ function farJump() {
     if (!fEl || !lEl) return false;
     const vTop = el.box.scrollTop, vBot = vTop + el.box.clientHeight;
     if (vTop <= lEl.offsetTop + lEl.offsetHeight && vBot >= fEl.offsetTop) return false;
+    // 滚进了书末的总书评那一块（它比屏幕高时视口会整个离开正文）：下面没有段可补，不是「跳远了」——当成跳远会把人拽回正文
+    if (last === cur.segs.length - 1 && !el.end.hidden && vBot >= fEl.offsetTop) return false;
     let y = vTop - el.top.offsetTop;   // 顶部垫高的上沿 = 内容的起点；垫高 = 前面各段（量过的用真高度、没量过的用估算）
     let i = 0;
     for (; i < cur.segs.length - 1; i++) {
@@ -309,7 +345,7 @@ function fill() {
         dirty = true;
     }
     if (dirty) paint();
-    else if (!entries.length && cur.okHl.length) paint();
+    else if (!entries.length && !cmtEntries.length && (cur.okHl.length || cur.okCmt.length)) paint();
 }
 
 /** 字号 / 宽度变了：量过的高度和估算全部作废，按 pos 重新定位 */
@@ -323,10 +359,11 @@ function relayoutAll(pos) {
 
 // ───────────────────────────── 滚动、进度 ─────────────────────────────
 
-/** 屏幕顶边现在读到哪：{seg, off}；滚到书尾 = 最后一段的末尾（所以读完是 100%） */
+/** 屏幕顶边现在读到哪：{seg, off}；滚到书尾 = 最后一段的末尾（所以读完是 100%；书末的总书评那一块不算正文） */
 function currentPos() {
     const b = el.box;
-    if (last === cur.segs.length - 1 && b.scrollTop + b.clientHeight >= b.scrollHeight - 2) return { seg: last, off: cur.segs[last].length };
+    const textEnd = el.end.hidden ? b.scrollHeight : el.end.offsetTop;
+    if (last === cur.segs.length - 1 && b.scrollTop + b.clientHeight >= textEnd - 2) return { seg: last, off: cur.segs[last].length };
     const top = b.scrollTop;
     for (let i = first; i <= last; i++) {
         const d = els.get(i);
@@ -389,9 +426,12 @@ function setTocHidden(v) {
     el.toc.hidden = v;
     phoneNavChanged();
 }
-/** 目录开着吗 / 关掉目录（后退键用） */
-export const tocOpen = () => !!el.toc && !el.toc.hidden;
-export function closeToc() { if (el.toc) setTocHidden(true); }
+/**
+ * 后退键用（reading-app.js readingLayers 的第二层）：阅读画面上盖着的那一层开着吗 / 关掉它。
+ * 这一层 = 目录或点线的浮层（两个不会同时开：开目录先关浮层，目录盖着时点不到正文）。
+ */
+export const tocOpen = () => (!!el.toc && !el.toc.hidden) || !!el.pop;
+export function closeToc() { if (el.pop) closePop(); else if (el.toc) setTocHidden(true); }
 
 /** 标题栏的「目录」：开 / 关；开时把当前章标出来、滚到中间 */
 export function toggleToc() {
@@ -419,24 +459,58 @@ function setHighlights(list) {
 /** 按现在窗口里的段重画高亮（DOM 一个字不动；Range 绑在文字节点上，窗口一变就要重建） */
 function paint() {
     entries = [];
+    cmtEntries = [];
     if (!supported() || !cur?.segs) return;
-    const all = new Highlight(), noted = new Highlight();
-    if (cur.okHl.length) {
-        for (const p of visibleHighlights(cur.okHl, bookDoc(cur.segs))) {
-            const d = els.get(p.floor);
-            const t = d?.firstChild;
+    const all = new Highlight(), noted = new Highlight(), commented = new Highlight();
+    const each = (list, fn) => {
+        if (!list.length) return;
+        for (const p of visibleHighlights(list, bookDoc(cur.segs))) {
+            const t = els.get(p.floor)?.firstChild;
             if (!t) continue;
             const r = document.createRange();
             r.setStart(t, p.start);
             r.setEnd(t, p.end);
-            entries.push({ id: p.id, seg: p.floor, range: r });
-            all.add(r);
-            if (p.note !== undefined && p.last) noted.add(r);   // 带备注的加下划线（跨段的只在最后一段标）
+            fn(p, r);
         }
-    }
+    };
+    each(cur.okHl, (p, r) => {
+        entries.push({ id: p.id, seg: p.floor, range: r });
+        all.add(r);
+        if (p.note !== undefined && p.last) noted.add(r);   // 带备注的加下划线（跨段的只在最后一段标）
+    });
+    each(cur.okCmt, (p, r) => { cmtEntries.push({ id: p.id, seg: p.floor, range: r }); commented.add(r); });
     CSS.highlights.set(NAME_ALL, all);
     CSS.highlights.set(NAME_NOTE, noted);
-    if (el.pop && !cur.hl.some(x => x.id === el.pop.id)) closePop();
+    CSS.highlights.set(NAME_CMT, commented);
+    if (el.pop?.id && !cur.hl.some(x => x.id === el.pop.id)) closePop();
+}
+
+/** 评论记录变了（跑着时又写下一批、改了、删了）：重读、重画线（不动滚动位置）；开着的浮层里的列表跟着换 */
+async function refreshComments() {
+    const id = cur?.id, seq = ++cmtSeq;
+    if (!id) return;
+    const cmt = await getBookComments(id);
+    if (cur?.id !== id || seq !== cmtSeq) return;
+    cur.cmt = cmt;
+    cur.okCmt = cmt.items.filter(x => anchorOk(x, cur.segs));
+    paint();
+    renderEnd();
+    const p = el.pop;
+    if (!p?.list) return;
+    const n = fillComments(p.list, { data: cmt, ids: p.cmtIds });
+    if (!n) {
+        if (!p.id) return closePop();
+        p.list.remove();
+        p.list = null;
+    }
+    placePop();
+}
+
+/** 书末的总书评列表（没有总书评 = 这一块不出现） */
+function renderEnd() {
+    const id = cur?.id, data = cur?.cmt;
+    if (!data) return;
+    fillReviewList(el.end, data, () => cur?.id === id && cur.cmt === data);
 }
 
 /** 跳转后让这条划线闪一下（1.6 秒） */
@@ -537,47 +611,53 @@ async function commit(what) {
 // ───────────────────────────── 点已划的字 → 备注 / 删除 ─────────────────────────────
 
 function onWinClick(e) {
-    if (!entries.length || getSelection()?.isCollapsed === false) return;
+    if ((!entries.length && !cmtEntries.length) || getSelection()?.isCollapsed === false) return;
+    const hit = en => en.range.startContainer.isConnected
+        && [...en.range.getClientRects()].some(r => e.clientX >= r.left - 1 && e.clientX <= r.right + 1 && e.clientY >= r.top - 1 && e.clientY <= r.bottom + 1);
     let best = null;
-    for (const en of entries) {
-        if (!en.range.startContainer.isConnected) continue;
-        const rects = [...en.range.getClientRects()];
-        if (!rects.some(r => e.clientX >= r.left - 1 && e.clientX <= r.right + 1 && e.clientY >= r.top - 1 && e.clientY <= r.bottom + 1)) continue;
+    for (const en of entries.filter(hit)) {
         const len = en.range.toString().length;
         if (!best || len < best.len) best = { id: en.id, len };   // 几条重叠时取最短的（最里面那条）
     }
-    if (best) openPop(best.id, e.clientX, e.clientY);
+    const cmtIds = [...new Set(cmtEntries.filter(hit).map(en => en.id))];   // 评论：点到的这个位置上的全列出来
+    if (best || cmtIds.length) openPop(best?.id ?? null, cmtIds, e.clientX, e.clientY);
 }
 
 export function closePop(saveNote = true) {
     if (!el.pop) return;
     const p = el.pop;
     el.pop = null;   // 先置空：下面的保存会重画，重画里会检查它
-    if (saveNote && !p.ta.disabled && p.ta.value.trim() !== p.saved && cur?.id === p.bookId && readingWriteBlocked() === null) {
+    if (saveNote && p.ta && !p.ta.disabled &&p.ta.value.trim() !== p.saved && cur?.id === p.bookId && readingWriteBlocked() === null) {
         updateHighlights(p.bookId, l => setHighlightNote(l, p.id, p.ta.value)).then(list => { if (list && cur?.id === p.bookId) setHighlights(list); }).catch(() => {});
     }
     p.root.remove();
+    p.veil.remove();
+    phoneNavChanged();   // 后退键的层少了一层
 }
 
-function openPop(id, x, y) {
+/** 点线弹出的浮层：这个位置的角色评论（有的话，只读）+ 自己那条划线的备注 / 删除（id = null 表示这里没有自己的划线）。没有关闭按钮：点外面 / 后退 / Esc */
+function openPop(id, cmtIds, x, y) {
     closePop();
     hideBar();
-    const hl = cur.hl.find(k => k.id === id);
-    if (!hl) return;
+    const hl = id ? cur.hl.find(k => k.id === id) : null;
+    if (!hl && !cmtIds.length) return;
     const bookId = cur.id;
     const why = readingWriteBlocked();
-    const savedNote = hl.note ?? '';
-    const ta = h('textarea', { class: 'rd-note', 'data-fk': 'rd-note', rows: 3, maxLength: 5000, placeholder: '备注（可以留空）', disabled: why !== null });
-    ta.value = savedNote;
+    const savedNote = hl?.note ?? '';
+    const ta = hl ? h('textarea', { class: 'rd-note', 'data-fk': 'rd-note', rows: 3, maxLength: 5000, placeholder: '备注（可以留空）', disabled: why !== null }) : null;
+    if (ta) ta.value = savedNote;
+    let list = cmtIds.length ? h('div', { class: 'rd-cmt-list', 'data-fk': 'rd-cmt-list' }) : null;
+    if (list && !fillComments(list, { data: cur.cmt, ids: cmtIds })) list = null;
     const act = fn => async () => {
         const w = readingWriteBlocked();
         if (w) return toast(w, 'error');
         try { const list = await fn(); if (list && cur?.id === bookId) setHighlights(list); } catch (e) { toast(e?.message ?? String(e), 'error'); }
     };
-    const root = h('div', { class: 'pop rd-pop', 'data-fk': 'rd-pop', role: 'dialog', 'aria-label': '划线' },
+    const root = h('div', { class: `pop rd-pop${list ? ' rd-pop-cmt' : ''}`, 'data-fk': 'rd-pop', role: 'dialog', 'aria-label': list ? '评论' : '划线' },
+        list,
         ta,
-        why ? h('div', { class: 'dim rd-pop-why' }, why) : null,
-        h('div', { class: 'rd-pop-row' },
+        why && hl ? h('div', { class: 'dim rd-pop-why' }, why) : null,
+        hl && h('div', { class: 'rd-pop-row' },
             h('button', { type: 'button', class: 'btn rd-popbtn primary', 'data-fk': 'rd-note-save', disabled: why !== null,
                 onclick: act(async () => { const list = await updateHighlights(bookId, l => setHighlightNote(l, id, ta.value)); if (el.pop) el.pop.saved = ta.value.trim(); closePop(false); return list; }) }, '保存备注'),
             h('button', { type: 'button', class: 'btn rd-popbtn', 'data-fk': 'rd-hl-del', disabled: why !== null,
@@ -592,14 +672,22 @@ function openPop(id, x, y) {
                     const list = await updateHighlights(bookId, l => removeHighlight(l, id));
                     if (el.pop?.id === id) closePop(false);   // 浮层多半已经因为点确认框关了；只关还是这条的浮层
                     return list;
-                }) }, '删除划线'),
-            h('button', { type: 'button', class: 'btn rd-popbtn ghost', 'data-fk': 'rd-pop-close', title: '关闭（Esc；改了的备注会自动保存）', onclick: () => closePop() }, '✕')));
-    el.pop = { id, root, ta, saved: savedNote.trim(), bookId };
-    el.pane.append(root);
+                }) }, '删除划线')));
+    const veil = h('div', { class: 'rd-veil', 'data-fk': 'rd-veil', 'aria-hidden': 'true', onclick: () => closePop() });
+    for (const type of ['wheel', 'touchmove']) veil.addEventListener(type, e => e.preventDefault(), { passive: false });
+    el.pop = { id: hl ? id : null, root, veil, ta, saved: savedNote.trim(), bookId, list, cmtIds, x, y };
+    el.pane.append(veil, root);
+    placePop();
+    phoneNavChanged();   // 后退键：浮层算一层
+    if (ta && !why && !list) ta.focus({ preventScroll: true });   // 有评论时是来看评论的，别一点就弹键盘
+}
+
+/** 浮层放在点的那一下下面；放不下放上面 */
+function placePop() {
+    const { root, x, y } = el.pop;
     const pane = el.pane.getBoundingClientRect();
     const w = root.offsetWidth, hh = root.offsetHeight;
     const px = x - pane.left, py = y - pane.top;
     root.style.left = `${Math.round(clamp(px - w / 2, 6, Math.max(6, pane.width - w - 6)))}px`;
     root.style.top = `${Math.round(py + 14 + hh > pane.height - 6 ? Math.max(6, py - hh - 14) : py + 14)}px`;
-    if (!why) ta.focus({ preventScroll: true });
 }

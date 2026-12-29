@@ -60,6 +60,7 @@ import { guessOf, guessNote, GUESS_PEEK_NOTE } from '../../phone-guess.js';   //
 import { memorySettings, chatMemoryNote } from '../../phone-memory.js';   // 聊天记忆（2026-12-20）
 import { matchBook, bookLookNote } from '../../phone-booklook.js';   // 查书（2026-12-20）
 import { loadIndex as loadBookIndex, getBook } from './reading/reading-store.js';   // 查书读书架 / 全文（循环依赖规矩：只在函数体里调用）
+import { chatNotesFor } from './reading/reading-comments-store.js';   // 私聊带书评（同上）
 import { uid } from '../dom.js';
 
 /**
@@ -279,8 +280,8 @@ export function claimPhone({ sessionId = null, timeout = true } = {}) {
  * @returns {Promise<{args: import('../../types.js').PhonePromptArgs, modelRef: {endpoint: string, model: string}, notes: string[], photos: number, urls: string[], appoint: boolean}>}
  *          notes：给人看的提醒（原来选的聊天预设已删除，改用了默认；这个接口不能看图）
  */
-/** 读一张卡：是当前 RP 卡就用内存里的（可能有还没保存的改动），否则读存储；不在 = null */
-async function readCard(id) {
+/** 读一张卡：是当前 RP 卡就用内存里的（可能有还没保存的改动），否则读存储；不在 = null。读书评论（reading-comments-run.js）也用 */
+export async function readCard(id) {
     if (id === persist.cardId && state.card) return state.card;
     return (await store.get(cardKey(id)).catch(() => null))?.card ?? null;
 }
@@ -391,9 +392,9 @@ export async function phonePromptFor(session, { auto = null, bookNote = null } =
     // 「我」：手机里的个人资料（网名、个性签名）+ 这个会话的好友验证消息（intro）；没填网名 = 「对方」。
     // 2026-11-29 用户定的：手机和 RP 的人设分开，RP 人设的名字和描述都不读（phone-data.js phonePersona）
     const persona = phonePersona(phoneMem.record?.profile, session.intro, { myName: session.myName });
-    // 预设（2026-12-05 预设库）：这个会话的 presetId → 全局默认 → 'default'（phone-data.js resolvePreset）。平时 / 自动请求都走这里，拿到的是同一套。
-    // 指向的预设不在了 = 当作没写（跟全局默认），不提示
-    const pr = resolvePreset(phoneMem.record, session.presetId);
+    // 预设（2026-12-05 预设库）：这个会话的 presetId → 私聊默认 / 群聊默认（2026-12-30 起分开）→ 'default'（phone-data.js resolvePreset）。平时 / 自动请求都走这里，拿到的是同一套。
+    // 指向的预设不在了 = 当作没写（跟默认），不提示
+    const pr = resolvePreset(phoneMem.record, session.presetId, isGroupChat(session));
     // 「规则」一节的九个开关（2026-12-05 起是 PhoneRecord.rules，全局，不跟着预设变）：这一刻的一份，执行隐藏标记时也按它（runPhoneReply）
     const rules = phoneMem.record?.rules ?? null;
     const on = id => presetRuleOn({ rules }, id);
@@ -475,6 +476,11 @@ export async function phonePromptFor(session, { auto = null, bookNote = null } =
     // （UI 模块顶层不能调兄弟模块；音乐模块本身没有加载副作用）；取不到就当没在听
     if (!auto) {
         try { const np = (await import('./music/player.js')).nowPlaying(); if (np) args.nowPlaying = np; } catch { /* 当没在听 */ }
+    }
+    // 读书评论（2026-12-29，types.js「补记：读书评论」）：这个私聊勾了哪几本书 → 带上这个角色自己在那几本书里写的总书评和全部段评，加上用户在划线上写的备注。
+    // 规矩同听歌那句：只给用户亲手触发的请求，放在最后一条 system 里；没勾 / 没东西可带 / 读不出来 = 不放，请求逐字节不变
+    if (!auto && !isGroup && session.bookNotes?.length) {
+        try { const t = await chatNotesFor(session); if (t) args.bookReviews = t; } catch (e) { console.warn('[书评] 没读出来，这次不带', e?.message ?? e); }
     }
     // 亲属卡（2026-12-09，phone-transfer.js）：
     //   （payBy 2026-12-12 起不进任何提示：收款方不知道是谁的卡，见 phone-transfer.js「亲属卡支付对两头都是遮住的」）
@@ -820,8 +826,8 @@ export function memberPingBlocked(session) {
     });
 }
 
-/** 手机用的模型能不能用：能 = null。phoneModelProblem / phoneAutoBlocked / 头像描述都用这一份（phone-auto.js 以前另有一份，2026-12-07 收掉了） */
-function modelProblem(ref) {
+/** 手机用的模型能不能用：能 = null。phoneModelProblem / phoneAutoBlocked / 头像描述 / 读书评论都用这一份（phone-auto.js 以前另有一份，2026-12-07 收掉了） */
+export function modelProblem(ref) {
     // 保险箱模式、这次在锁屏上点了跳过（2026-12-11）：要 key 的请求都发不了。放在最前面——phoneAutoBlocked 在落盘计数之前问这里，
     // 所以没解锁时主动消息 / 日历 / 朋友圈 / 头像描述 / 接话一律不发、不计数、不记失败
     if (vaultLocked()) return '保险箱没解锁';

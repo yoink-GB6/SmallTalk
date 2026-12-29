@@ -1972,7 +1972,8 @@ export {};
  * @typedef {Object} PhoneRecord
  * @property {1} v                              形状版本（以后要整体换形状时用；现在只认 1，读到别的数字照「不认识的字段」处理、整条按 1 读，不报错）
  * @property {ChatPreset[]} [presets]           聊天预设库（【内容】）：用户新建 / 复制 / 导入的，加上改过的 'default'。没有 = 只有内置默认那一份。顺序 = 预设库列表的显示顺序（2026-12-05 起是库，见文件末尾「补记」B）
- * @property {string} [defaultPresetId]         全局默认用哪一套聊天预设（【设置】，进备份）。默认 'default' 时不写；指向的那套不在库里 = 丢掉（补记 B）
+ * @property {string} [defaultPresetId]         私聊默认用哪一套聊天预设（【设置】，进备份；2026-12-30 以前是私聊群聊共用的「全局默认」）。默认 'default' 时不写；指向的那套不在库里 = 丢掉（补记 B）
+ * @property {string} [groupDefaultPresetId]    群聊默认用哪一套（2026-12-30，【设置】，进备份）。没有 = 跟私聊默认；见末尾「补记：聊天预设分私聊默认和群聊默认」
  * @property {{sticker?: false, transfer?: false, takeout?: false, appoint?: false, avatar?: false, moment?: false, member?: false, webImage?: false, webPage?: false}} [rules]
  *                                              「规则」九个开关（【设置】，进备份）。只写关掉的，全开 = 不写这个键（补记 A）
  * @property {PhoneStickerMeta[]} [stickers]    表情库目录（【内容】）：名字、可选的文件夹 folder 和链接 url、对应哪张图。图片字节在 'phoneimg:<id>'（有 url 的没有本机图）。顺序 = 表情面板的顺序
@@ -2916,6 +2917,7 @@ export {};
 //   'bookindex'      BookIndex   {v:1, books: BookEntry[]}                          很小（每本书几十字节）。滚动读书时只重写它（旧版本存过的 font 字号档读入时忽略，下次写时去掉）
 //   'book:<id>'      BookRecord  {v:1, id, segs: string[], toc: BookTocItem[]}    正文，导入时写一次；最大 20 MB
 //   'bookmeta:<id>'  BookMeta    {v:1, id, highlights: BookHighlight[]}            这本书的划线；没有划线时没有这条键
+//   'bookcmt:<id>'   BookComments 角色写的段评和总书评（2026-12-29），见末尾「补记：读书评论」
 // 没用过 Reading 的人存储里一个键都不多。删书 = 三处一个事务删光。写入全走 state.js patchPhone（和手机共用写入链、同样的只读 / 停止保存 / 恢复中拒绝条件）。
 //
 // ── 书的切法 ──
@@ -4924,3 +4926,145 @@ export {};
 //   合并写回时的核对（mergeMemoryItems）：只看那批还在不在、文字和日期变没变。点开一条又原样保存 = 没改，不作废。
 //   整理（tidyMemory）没变：它只往后加条目，从来不改已有的（手写的、模型记的都一样），已有条目全部放进请求的「已经记得的事」。
 //   界面：记忆页所有条目同一种字色（.ph-mem-model 已删）。
+
+// ═══ 补记：读书评论（2026-12-29，用户定的；数据层。纯逻辑 src/reading-comments.js，存取 ui/phone/reading/reading-comments-store.js，发请求 ui/phone/reading/reading-comments-run.js）═══
+// Reading 里每本书勾几张角色卡（默认一张不勾），勾了的角色按自己的设定和文化程度给书写【段评】和一篇【总书评】。
+// 全是用户亲手点才发的请求，没有任何自动触发、没有自动重试。（前面「读书」一节的「这个应用不发任何模型请求」从此只指读书本身。）
+//
+// ── 存储 ──
+//   'bookcmt:<书 id>'  BookComments：一本书一条，和划线（bookmeta）分开放——划线那条没有划线时整条删掉、每次整条重写，混在一起会互相盖。
+//   什么都没有（没勾、没评论、没进度）= 没有这条键。删书时和正文、划线同一个事务删。
+// @typedef {{v: 1, id: string, cards?: string[], names?: Record<string, string>, prog?: Record<string, BookProg>, items?: BookComment[], reviews?: Record<string, {text: string, at: number}>}} BookComments
+//   cards 勾了的卡 id（按勾选顺序 = 发请求的顺序，最多 20）；names 卡 id → 名字（写评论 / 勾选时记下，卡删了还能显示是谁写的）；
+//   reviews 卡 id → 总书评（每角色每本一篇，重新生成 = 覆盖；最长 10000 字）。
+// @typedef {{seg: number, off: number, done?: true}} BookProg   这个角色已经写到哪：下一批从第 seg 块第 off 个字开始；{seg: 块数, off: 0} = 全书写完；done = 总书评也写了。没写过 = 没有
+// @typedef {BookHighlight & {card: string, text: string, para?: true}} BookComment
+//   位置和划线同一个形状（from / to = {floor: 段号, swipe: 0, offset}，q = 原文片段），所以 reading.js paintableHighlights(comments.items, segs) 直接能画（返回的 id 就是评论 id）。
+//   card 谁写的；text 评论（模型写的最长 500 字，用户改的最长 2000 字）；para: true = 评的是整个自然段（没有 = 钉在某一句上）；at 写的时间。没有 note / whole。一本书最多 5000 条。
+//   用户自己的评论【不存在这里】：就是现有划线上的备注（bookmeta 的 highlights[].note），用到时现读。
+// PhoneRecord 上两个可选字段（默认不写；当前选择：不进备份 / 镜像，恢复不动本机的）：
+//   bookModelRef?: {endpoint, model}   书评模型；没设 = 手机模型（没另选手机模型 = 跟 RP 的）
+//   bookBatch?: number                 每批多少字，5000–200000，默认 50000
+// PhoneRecord 上书评预设库的两个可选字段（见下面「书评预设库」）：bookPresets?: BookPreset[]（内容：进备份 / 镜像，恢复取并集）、bookPresetId?: string（当前选择）
+//   （2026-12-30 删了 bookNotesLen「私聊里带书评的字数」：勾了就全带。旧记录里有这个字段 = 读入时丢掉）
+// PhoneSession.bookNotes?: string[]    （只私聊）这个会话带哪几本书的书评（书 id，最多 20 本）；一本不带 = 不写。书删了留下的 id 发请求时忽略。
+//
+// ── 请求 ──
+//   2026-12-30 用户定的：书评和手机私聊、RP 预设都无关，用自己的【书评预设】（下一节）。写段评的一次请求（reading-comments.js commentMessages）从上到下：
+//     ① system：预设里和角色无关的条目
+//     ② system：这一批原文，按自然段编号
+//     ③ user：这个角色是谁（卡的描述 / 性格 / 场景 / 示例对话）+ 世界书【常驻】条目 → 预设里带角色宏的条目 → ④ 它在这本书里以前写的（最近 12000 字）、别的角色和用户
+//        （称呼「读者」）落在这一批里的评论（最近 12000 字）→ ⑤ 固定的输出格式（程序写死，不属于预设，用户怎么改预设都改不坏解析）
+//     ①② 对同一批里的每个角色【逐字节相同】：几万字原文只有第一个人付全价，后面的人吃上游的提示缓存。
+//     哪些条目算「带角色宏」：拿真角色和一张假卡各算一遍，结果不一样的（{{char}}、{{description}}、读了前面条目里按角色 setvar 的变量……）排到 ③ 后面，互相之间顺序不变；
+//       {{random}} / {{roll}} 在书评里按条目固定、{{time}} 一批里用同一个时刻，所以它们不影响 ①。<% %> 模板整块去掉不算；变量用一次性的，不读 RP 的、不落盘。
+//     {{user}} = 「读者」，{{persona}} 是空的（不读 RP 人设、手机资料、好友验证消息、「我的姓名」）。卡自己的系统提示 / 历史后指令 / 深度提示不带（那是写给 RP 的）。
+//     显式缓存标记（经 OpenRouter 用 Claude 才有这回事）：这一批这次有 ≥ 2 个人读才请上游写（末尾两条 system 各一个断点，见 openai-shared.js）；只有一个人读、总书评 = 不请。
+//   采样参数 = 书评预设里的，max_tokens 由程序定（段评 8000 / 总书评 6000）。模型 = bookModelRef。
+//     模型一行一条：「[编号] 评论」或「[编号]「原句片段」评论」。
+//     编号不在这一批里的行丢掉；片段在那一段里找不到唯一位置 = 退回整段。一次最多认 60 条。一条能用的都没有 = 这一批算他没话说：
+//     不写评论、进度照推、接着往下（不然每点一次「继续」都重付同一批）；同一个人连着两批都这样 = 停下报错（多半是拒答），那两批的进度已经推过去了。只在一次运行里按人算，中间写出东西就清零。
+//     总书评的回复要以单独的标记 [总书评] 开头（固定输出要求里写的，不在预设里）；parseReview 取第一个行首标记之后的全部当正文（也认【】［］、后面带冒号），正文不含标记。
+//     没有标记 / 后面是空的（拒答、跑题、空回复）= 失败：不存、不盖原来那篇、不标 done、不重试，停下报错。
+//   总书评的一次请求（reviewMessages）：① system 预设里和角色无关的条目 → user：角色设定、带角色宏的条目、书名和目录（按字数分段的书不带；最多 300 条、每条 40 字，多了略中间）、它自己这本书的全部段评、全书最后 10000 字以内的原文（从段落开头起，短书整本）、固定的输出要求。不发整本原文、不发别人的。
+//   顺序：【同一批原文，几个角色按勾选顺序紧挨着发】（批 1：A、B；批 2：A、B……），全部段评写完再各写总书评（A、B）。后面的人看得到前面的人刚写的。
+//     进度各记各的：某人这一批失败 / 被停，下次只补没写到的人和批（落后的人先单独追上来，再一起往下）。每次的结果和「写到哪」一个事务写成功了，才发下一次。
+//   停止 / 失败 / 刷新：当场停，正在写的那一次的半截不要，前面写好的都在，进度停在最后写成功的那一批。
+//   跑着时勾选框灰着（这一轮发给谁开跑时就排好了）；跑的过程中卡被删了 = 他剩下的请求都跳过、总次数减少，不算失败。
+//   只能写全书（2026-12-30：「这一章 / 读到这里 / 整本」三个范围、用户读到哪都删了），每批多少字由 bookBatch 定。
+//   【不占手机】（不调 claimPhone）：一键全书可能要跑几十分钟，占着的话这段时间聊天全得排队；它写的是自己那条键（事务里现读现改），和聊天回复互不相干，
+//     同 RP 和手机可以同时生成一个道理。自己有一个「同一时间只跑一个」的标记；跑着时不能恢复备份（ui/backup.js importBlocked）；写入权被顶走时当场停。
+//
+// ── 书评预设库（2026-12-30）──   存的是【酒馆预设原格式】，展示 / 修改用 RP「预设」页那一套界面（用户定的）；和 RP、手机聊天的预设各存各的、互不影响。全局选中一套，所有书、所有角色共用。
+// @typedef {{id: string, name: string, preset: Object, createdAt: string, updatedAt: string}} BookPreset   和 PresetRecord 同一个形状，preset = 酒馆预设本体
+//   读入 / 保存 / 导入 / 恢复都过 phone-data.js normalizeBookPreset：cleanPresetBody 去掉连接信息、校正正则；prompts 是有 identifier 的对象，prompt_order 至少有一份列表。
+//   所以存储、导出、备份、镜像里不会有反代地址 / 密码。别的字段（占位、正则、预填充、上下文上限……）书评不用，但照原样留着，导出去还是一份完整的酒馆预设。
+//   发请求时才挑（reading-presets.js bookPresetForRequest(rec) → {texts: string[], params}）：启用的文字条目按 100001 那份顺序表排，占位 / 空的不要，角色和「聊天内 @深度」不看，
+//     一律当普通文字；采样参数同 RP（llm.js samplerParamsFromPreset），去掉 max_tokens；正则、预填充、上下文上限不用。原文、角色设定、旧评论、输出格式放哪由程序定（上面 ①–⑤）。
+//   'default' = 「默认书评预设」：永远在库里第一个，不能删、可以改、能恢复出厂；没改过就不存（用内置的 reading-comments.js DEFAULT_BOOK_BLOCKS / DEFAULT_BOOK_PARAMS）。
+//   PhoneRecord.bookPresetId：选中哪套；不写 = 'default'，指着的那套不在了 = 'default'。
+// phone-data.js（纯函数，record = phoneMem.record）：
+//   bookPresetLibrary(record) → BookPreset[]      全部（'default' 第一个）     ↔ presetLibrary
+//   bookPresetId(record) → string                 选中的 id                     ↔ globalPresetId
+//   resolveBookPreset(record) → BookPreset        选中的那套
+//   builtinBookPreset() → BookPreset              出厂的一份拷贝                ↔ builtinPreset
+//   normalizeBookPreset(p)、DEFAULT_PRESET_ID（'default'，两个库共用）
+// phone-store.js（写的会被只读 / 恢复中拒绝，抛带原因的 Error）：
+//   bookPresets() → BookPreset[]                  存下来的（没改过的内置不在里面）                            ↔ chatPresets
+//   saveBookPreset({id?, name?, preset?}) → Promise<BookPreset>   没 id = 新建；只改给了的字段（preset 整个换）；改名 = 只给 {id, name}，撞名自动加「 (2)」   ↔ saveChatPreset
+//   createBookPreset() → Promise<BookPreset>      新建一套，内容 = 出厂的                                     ↔ createChatPreset
+//   deleteBookPreset(id) → Promise                'default' 抛错；删的是选中的那套 = 选中改回 'default'     ↔ deleteChatPreset
+//   resetDefaultBookPreset() → Promise            恢复出厂                                                    ↔ resetDefaultPreset
+//   setBookPreset(id) → Promise                   选中这一套（不在库里 = 抛错）                               ↔ setGlobalPreset
+//   importBookPresetText(text, fileName?) → Promise<{dup: boolean, preset: BookPreset, note: string}>   只认酒馆预设（≤ 5 MB、嵌套不能极深：不然整份备份以后恢复不了），认不出 = 抛错；名字 = 文件名；
+//     dup = 已有同名同内容的，没再加，preset 是已有的那套；note = 「去掉了连接信息」那句；不改选中
+//   弹框开着时拖进页面的文件归它（app.js 的 drop 先问 dropOnBookPresets(files) → boolean），和点「导入」同一条路，不进 RP；没开 = 照旧 importFiles。
+// 界面（ui/phone/reading/reading-preset-page.js openBookPresets()）：书架「设置」→「管理」。画法和编辑都是 ui/tab-preset.js renderPresetPage(src)，src = 预设来源（那边的 PresetSource）：
+//   RP 一个、书评一个，共用的函数必须传 src、没有默认值。书评这边没有：模型选择、跟预设的正则去向、上下文上限、回复长度、「添加本地模型预设」、「合并连续 system」；
+//   多出：「新建」、默认那套的「恢复出厂」。导入 / 新建后切过去（同 RP）。导出 = 酒馆格式 JSON。改动停手 0.4 秒后存回库里，下一次书评请求就用新的；不碰 RP 的预览。
+//
+// ── reading-comments-store.js 导出 ──（写的都会被只读 / 停止保存 / 恢复中拒绝：抛带原因的 Error；书不在书架上 = 什么都不写、返回 null）
+//   getBookComments(bookId) → Promise<完整形状 {v, id, cards: [], names: {}, prog: {}, items: [], reviews: {}}>   没有 / 坏了 = 全空，不抛
+//   setBookCards(bookId, cardIds) → Promise<完整形状|null>        整份换掉勾选（传进来的顺序 = 发请求的顺序）；取消勾选不删它写过的
+//   editComment(bookId, commentId, text) → Promise<boolean>       空文字不改，返回 false
+//   deleteComments(bookId, commentIds) → Promise<number>          真删了几条
+//   clearCardComments(bookId, cardId) → Promise<number>           清掉这个角色在这本书的全部段评 + 它写到哪（再点生成 = 从头重新写它的，别人不动）；总书评当场不动，但下次全书生成会连总书评一起重写覆盖（确认框写明了）。返回删了几条
+//       正在写书评时拒绝（抛错）：跑着的那一轮按旧进度排好了，清掉再写会接不上
+//   setReview(bookId, cardId, text, was?) → Promise<boolean>      改总书评；'' = 删掉。was = 打开编辑框时的原文，和存储里现在的对不上（刚被重新生成过）= 抛错、不写
+//   listCommentedBooks(cardId) → Promise<{id, title, mine: number, review: boolean, user: number}[]>
+//       书架上【全部】的书（用户定的，没东西的也列）：mine 这个角色的段评数、review 有没有总书评、user 用户在这本书划线上写了几条备注。「+」面板的勾选列表用
+//   chatNotesFor(session) → Promise<string>                       私聊里带的那段文字（phone-gen.js 用；没有 = ''）
+//   onCommentsChange(fn) → 取消函数                                fn(bookId)：这本书的评论记录变了（包括跑的过程中每写下一批）
+// ── reading-comments-run.js 导出 ──
+//   （runBatch 和它的 scope / at / cards、结果里的 reached 2026-12-30 删了）
+//   runBook({bookId, onProgress?}) → Promise<BookRunResult>       写全书：勾着的人段评写到末尾 + 各一篇总书评，顺序见上；从各自记到的地方接（停了 / 失败了再调一次就是「继续」）。
+//       全都写完了 = 什么都不发，返回 {ok: true, requests: 0, done: true}（没有「全书重新生成」；想重写某个人的先 clearCardComments）。一条段评都没有的（用户删光了）跳过总书评，不算失败、不算进次数
+//   runReview({bookId, cardId, onProgress?}) → Promise<BookRunResult>             只（重新）写一篇总书评（覆盖）
+//   estimateRun({kind: 'book', bookId}) → Promise<{requests, batches, chars, cards: string[], skipped: number, reviews, resuming: boolean, error?: string}>
+//       runBook 现在点下去会发几次，同一套算法，不发请求、不必先调（开跑前没有次数确认）；界面显示状态用：requests 0 且没有 error = 全写完了，resuming = 有人是接着上次写的
+//       batches 段评请求几次、chars 一共要读多少字原文（都是各人加起来）；skipped = cards 里这次一次请求都不发的人数
+//   stopComments()；commentRun() → BookRunState|null（没在跑 = null）；onCommentRun(fn) → 取消函数，fn(BookRunState|null)：开始 / 每发一次 / 结束都叫
+//   bookRunBlocked() → string|null    现在能不能开始（只读、恢复中、已经在跑、书评模型没配好……的原因）
+// @typedef {{bookId: string, kind: 'book'|'review', done: number, total: number, cardId: string, name: string, phase: 'comments'|'review', stopping: boolean}} BookRunState
+//   done 已经完成几次请求、total 一共几次；cardId / name 正在写的是谁；onProgress 收到的也是它
+// @typedef {{ok: boolean, requests: number, added: number, reviews: number, done?: true, stopped?: true, error?: string, cardId?: string}} BookRunResult
+//   永不抛错。ok = 全做完了；done = 一次都没发，因为全书都写完了；stopped = 用户停的（不用提示失败）；error = 给人看的原因、cardId = 停在谁那；added 这次新写下几条段评
+// ── phone-store.js ── setBookModelRef(ref|null)、setBookBatch(n)、setSessionOptions(id, {bookNotes: string[]})
+//   读：reading-comments.js batchSizeOf(record)；record.bookModelRef
+//
+// ── 手机私聊带书评 ──
+//   phone-gen.js：私聊、会话勾了书、用户亲手发的请求（同「听歌那句」：自动请求不带）→ args.bookReviews = 那段文字，phone-prompt.js 放在最后一条 system 里、「听歌」那句后面。
+//   内容：每本勾了的书里【这个角色自己写的全部】= 总书评 + 所有段评，再加【用户在这本书划线上写的全部备注】（各带一小截原文；2026-12-30 用户要求加回来），不带别的角色的。
+//     没有字数设置，只有一个保险上限（reading-comments.js NOTES_MAX 6 万字，超了先丢最旧的段评 / 备注，总书评优先留）。有什么带什么：哪样没有就没有那一段（只有用户备注 = 只带备注），三样都没有的书什么都不加。没勾 / 没有东西 = 不放，请求逐字节不变；第一条 system 和历史永远不动。群聊不带。
+//
+// ── 备份 ──
+//   跟着书走：zip 的 books/NNNN.json 多 id（备份里的书 id，只用来换算）和 comments（BookComments 去掉 v / id）；镜像 '书/书评/<书 id>.json'。不带书的一键备份里没有评论。
+//   恢复：段评和总书评取并集（mergeComments：同 id 或「谁写的 + 位置 + 文字」一样 = 同一条，本机的不动），勾选本机有就用本机的；卡 id 按 planBackupImport 的 maps.cards 换算。
+//     进度每个角色取更靠后的那份（评论并进来了、进度不跟上的话「继续」会重付一遍）；位置取了备份的或两边一样、备份带 done、并完真有他的总书评 → 记 done。
+//   书恢复后换了新 id：这次新加进来的会话上的 bookNotes 在并完书之后换算（phone-store.js remapSessionBooks），所以带书的备份换了浏览器也对得上。
+//   书评预设库：不跟着书，在备份的 phone.bookPresets（一键备份也有）、镜像的 '手机/手机设置.json' 里。恢复取并集，规矩和聊天预设一样（phone-backup.js mergePresets）：
+//     内容相同的跳过；备份里改过的默认、本机的没改过 → 直接当本机的默认，否则另存成「默认书评预设（来自备份）」；撞名加「 (2)」。选中哪套（bookPresetId）不进备份、恢复不动。
+
+// ═══ 补记：聊天预设分私聊默认和群聊默认（2026-12-30，用户定的；上面各节里的「全局默认」以这里为准）═══
+//
+// 起因：只有一个「全局默认」时，想让群聊用另一套只能一个会话一个会话去选。
+//
+// ── 存储（'phone' 记录，【设置】）──
+//   defaultPresetId?: string        字段名不变，含义改成【私聊默认】。'default' 时不写；指向的那套不在库里 = 丢掉。
+//   groupDefaultPresetId?: string   【群聊默认】。没有 = 跟私聊默认（老用户升级后行为和存储形状都不变，不用迁移）。
+//     明确选过就照写，包括 'default' 和正好等于私聊默认的——以后私聊默认换了，群聊不跟着变。指向的那套不在库里 / 不是字符串 = 丢掉。
+//
+// ── 哪套生效（phone-data.js）──
+//   会话的 presetId（在库里，或是 'default'）→ 群聊：groupDefaultPresetId → defaultPresetId；私聊：defaultPresetId → 'default'。
+//   globalPresetId(record, group = false)、effectivePresetId(record, presetId, group = false)、resolvePreset(record, presetId, group = false)：
+//     group = phone-kind.js isGroupChat(会话或目录条目)，【有会话的地方都要传】；没有会话语境 = 私聊默认。
+//   followsRealTime(record, session) 自己从 session 上看是不是群（会话和目录条目都行）。sessionsUsing 的 effective 回调多收一个 group。
+//
+// ── 改（phone-presets.js 的计划，phone-store.js 写）──
+//   setGlobalPreset(id, {group?: boolean}) → globalPresetPlan(record, id, group)：只改那一个字段，不碰另一个、不碰任何会话的 presetId。
+//   删预设（deletePresetPlan）：是私聊默认 → 删 defaultPresetId（回 'default'）；是群聊默认 → 删 groupDefaultPresetId（跟私聊默认）；会话上指着它的照旧清掉。
+//   两种改法之前都先 catchUpBeforeFollow(改完的记录)（见「补记：跟随现实时间」）。
+//
+// ── 备份 ──
+//   PhoneBackup.groupDefaultPresetId，和 defaultPresetId 同一类（data-inventory.js phoneChat）：空浏览器直接用；已有数据时按内容比、并进同一句问话，答「是」指到换算后的那一套。
+//   备份里没写 = 本机的不动。备份里是没存过的出厂默认：对到本机内容是出厂的那一套，本机没有这样一套 = 不问也不动。

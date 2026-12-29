@@ -61,7 +61,7 @@ export function mirrorKind(key) {
     if (key === 'musicindex') return 'musicindex';
     if (key === 'bookindex') return 'bookindex';
     if (key === 'petfood') return 'petfood';   // 桌宠「吃什么」的候选菜（2026-12-21 第四步）
-    for (const p of ['card', 'cardvars', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'theme', 'pet', 'pettalk']) {
+    for (const p of ['card', 'cardvars', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'bookcmt', 'theme', 'pet', 'pettalk']) {
         if (key.startsWith(p + ':') && key.length > p.length + 1) return p;
     }
     return null;
@@ -94,7 +94,8 @@ export const MIRROR_PLACES = Object.freeze({
     phone: '手机/手机设置.json + 手机/聊天预设/<名字>.json',
     phoneWallpaper: '手机/手机设置.json（wallpaper 里的图 id）+ 图片/',
     phoneProfile: '手机/手机设置.json（profile）+ 图片/',
-    phoneChat: '手机/手机设置.json（rules / defaultPresetId）',
+    phoneChat: '手机/手机设置.json（rules / defaultPresetId / groupDefaultPresetId）',
+    phoneBookPresets: '手机/手机设置.json（bookPresets；不另拆文件：旧版本读镜像时把不认识的「手机」部分当成整份手机设置，拆了会读坏）',
     phonechat: '手机/会话/<会话名>.json',
     phoneGroup: '手机/会话/<群名>.json',
     phoneMemory: '手机/会话/<会话名>.json（会话上的 mem、消息上的 bookCtx，跟着会话整份写）',
@@ -104,6 +105,8 @@ export const MIRROR_PLACES = Object.freeze({
     bookindex: '书/书架.json',
     book: '书/正文/<书 id>.json',
     bookmeta: '书/划线/<书 id>.json',
+    bookcmt: '书/书评/<书 id>.json（角色写的段评和总书评）',
+    sessionBookNotes: '手机/会话/<会话名>.json（会话上的 bookNotes，跟着会话整份写）',
     music: '音乐/<歌 id>.<扩展名>',
     musicindex: '音乐/曲库.json',
     musicart: '音乐/封面/<歌 id>.<扩展名>',
@@ -239,7 +242,7 @@ export function chatCardId(key, value) {
 }
 
 /** 'phone' 记录里不进镜像的部分（当前选择 / 本机状态，data-inventory.js phoneSelection / phoneAuto / phoneAutoUsage / phoneMemorySettings（2026-12-20，含 bookCtxLen）） */
-const PHONE_DROP = ['presets', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'memory', 'bookCtxLen'];
+const PHONE_DROP = ['presets', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'memory', 'bookCtxLen', 'bookModelRef', 'bookBatch', 'bookPresetId'];
 
 /**
  * 一个存储键的值 → 它在镜像里的文件（值是 undefined / 不认识 = 没有文件：原来有的会被挪进「已删除」）。
@@ -358,6 +361,8 @@ export function itemsForKey(key, value, ctx) {
             return [jsonItem(key, key, `书/正文/${safeId(key.slice(5))}.json`, value)];
         case 'bookmeta':
             return [jsonItem(key, key, `书/划线/${safeId(key.slice(9))}.json`, value)];
+        case 'bookcmt':
+            return [jsonItem(key, key, `书/书评/${safeId(key.slice(8))}.json`, value)];
         case 'theme':
             // 导入的主题（2026-12-17）：整条记录一个文件（图是 data URL，在记录里）；恢复时 assembleEntries 原样放回键，再按 id 取并集
             return isObj(value) && `theme:${value.id}` === key ? [jsonItem(key, key, `主题/${safeStem(value.name, '未命名主题')}.json`, value)] : [];
@@ -592,6 +597,7 @@ export function assembleEntries(jsons, bins) {
             case 'bookindex': media.bookindex = data; break;
             case 'book': book(key.slice(5)).rec = data; break;
             case 'bookmeta': book(key.slice(9)).meta = data; break;
+            case 'bookcmt': book(key.slice(8)).comments = data; break;
             default:
                 // card vars / chat / preset / phonechat / phonemoments / phonecal：原样
                 entries[key] = data;

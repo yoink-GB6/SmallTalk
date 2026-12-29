@@ -3,8 +3,9 @@
 //
 // 存储形状（都在 'phone' 记录上，phone-data.js 规范化）：
 //   presets:          聊天预设的数组（'default' 是内置那套改过之后存下来的样子；没改过就不在数组里，用内置常量）
-//   defaultPresetId:  全局默认用哪一套（不写 = 'default'）
-//   会话上的 presetId: 这个会话单独选的那套（不写 = 跟全局默认）
+//   defaultPresetId:  私聊默认用哪一套（不写 = 'default'；2026-12-30 以前是私聊群聊共用的「全局默认」）
+//   groupDefaultPresetId: 群聊默认用哪一套（不写 = 跟私聊默认；明确选过就写，哪怕是 'default' 或正好等于私聊默认）
+//   会话上的 presetId: 这个会话单独选的那套（不写 = 跟这一种会话的默认）
 //
 // 文件格式（一次一套）：{type: 'smalltalk-phone-preset', version: 2, name, preset: {blocks, maxBubbles, history, contextTokens, timeHint, params}}
 //   （version 1 = 2026-12-08 以前：preset 里是 system / traits / format 三格文字；仍能导入，规范化时迁移成条目）
@@ -13,6 +14,7 @@
 
 import { normalizeChatPreset, PRESET_BODY_KEYS, PRESET_LEGACY_TEXT_KEYS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME } from './phone-data.js';
 import { chatPresetSig } from './phone-backup.js';
+import { isGroupChat } from './phone-kind.js';
 import { makeUniqueNamer } from './migrate.js';
 import { isNuojijiPreset, parseNuojijiPreset } from './phone-preset-import.js';
 
@@ -92,11 +94,12 @@ export function parsePresetFile(text) {
  * 导入时怎么并进库（纯函数）：同名的——内容完全相同就跳过（dup），不同就自动换一个不撞的名字（加「 (2)」）；不同名的直接加。
  * @param {Object[]} library   现在的库（presetLibrary 的结果，含 'default'）
  * @param {{name: string, preset: Object}} incoming   parsePresetFile 的结果
+ * @param {(p: Object) => string|null} [sigOf]   怎么算「内容」（书评预设传 phone-backup.js bookPresetSig）
  * @returns {{dup: true, existing: Object} | {dup: false, name: string, renamed: boolean}}
  */
-export function planPresetImport(library, incoming) {
+export function planPresetImport(library, incoming, sigOf = chatPresetSig) {
     const same = library.find(p => p.name === incoming.name);
-    if (same && chatPresetSig({ ...incoming.preset, id: 'x' }) === chatPresetSig(same)) return { dup: true, existing: same };
+    if (same && sigOf({ ...incoming.preset, id: 'x' }) === sigOf(same)) return { dup: true, existing: same };
     const name = makeUniqueNamer(library.map(p => p.name))(incoming.name);
     return { dup: false, name, renamed: name !== incoming.name };
 }
@@ -107,16 +110,16 @@ export const uniquePresetName = (library, want, exceptId = null) =>
 
 /**
  * 哪些会话「在用」某一套（删除前的确认框说「有 N 个会话在用」）：会话目录里每一项按解析链算出实际用的那套。
- * @param {Record<string, {presetId?: string}>} indexSessions   会话目录 sessions
- * @param {(presetId: string|undefined) => string} effective   phone-data.js effectivePresetId 绑好记录
+ * @param {Record<string, {presetId?: string, group?: true}>} indexSessions   会话目录 sessions
+ * @param {(presetId: string|undefined, group: boolean) => string} effective   phone-data.js effectivePresetId 绑好记录
  */
 export function sessionsUsing(indexSessions, id, effective) {
-    return Object.entries(indexSessions ?? {}).filter(([, e]) => effective(e?.presetId) === id).map(([sid]) => sid);
+    return Object.entries(indexSessions ?? {}).filter(([, e]) => effective(e?.presetId, isGroupChat(e)) === id).map(([sid]) => sid);
 }
 
 /**
  * 删一套预设要写什么（纯函数；phone-store.js deleteChatPreset 在一个事务里照它写，全成或全不成）：
- * 从库里去掉；它是全局默认 → 全局默认改回 'default'（删掉字段）；会话上 presetId 指着它的 → 清掉（跟全局默认）。'default' 不能删（抛错）。
+ * 从库里去掉；它是私聊默认 → 改回 'default'（删掉字段）；它是群聊默认 → 删掉字段（跟私聊默认）；会话上 presetId 指着它的 → 清掉（跟默认）。'default' 不能删（抛错）。
  * @param {Object} record     规范化过的 PhoneRecord
  * @param {(Object|null)[]} sessions   要看的会话（规范化过；不在了 = null）
  * @returns {{record: Object, sessions: Object[]}|null}   null = 库里本来就没有这一套，什么都不写
@@ -128,19 +131,23 @@ export function deletePresetPlan(record, sessions, id) {
     const next = { ...record };
     if (list.length) next.presets = list; else delete next.presets;
     if (next.defaultPresetId === id) delete next.defaultPresetId;
+    if (next.groupDefaultPresetId === id) delete next.groupDefaultPresetId;
     if (next.lastPresetId === id) delete next.lastPresetId;
     const changed = (sessions ?? []).filter(s => s && s.presetId === id).map(s => { const n = { ...s }; delete n.presetId; return n; });
     return { record: next, sessions: changed };
 }
 
 /**
- * 「设为全局默认」要写什么（纯函数；phone-store.js setGlobalPreset 照它写；2026-12-05 起只改全局默认 id）：id 设成全局默认（'default' = 删掉字段）。
+ * 「设为私聊默认」「设为群聊默认」要写什么（纯函数；phone-store.js setGlobalPreset 照它写）：只改那一个默认 id。
+ *   私聊（group 假）：写 defaultPresetId（'default' = 删掉字段）；群聊默认的字段不碰——设过的不变，没设过的群聊继续跟着私聊默认走。
+ *   群聊（group 真）：写 groupDefaultPresetId，【一律照写】，包括 'default' 和正好等于私聊默认的（用户明确选过，私聊默认以后换了群聊不跟着变）。
  * 单独选过预设的会话（presetId）一概不动——没单独选过的会话自然跟着新默认走；某会话的 presetId 恰好等于新默认也保持原样。
  * 这一套不在库里（又不是 'default'）= 抛错。什么都不用改 = null。
  * @returns {{record: Object, sessions: Object[]}|null}   sessions 永远是空数组（保留形状，updateRecordAndSessions 用）
  */
-export function globalPresetPlan(record, id) {
+export function globalPresetPlan(record, id, group = false) {
     if (id !== DEFAULT_PRESET_ID && !(record?.presets ?? []).some(p => p.id === id)) throw new Error('这套预设已经不在了');
+    if (group) return record?.groupDefaultPresetId === id ? null : { record: { ...record, groupDefaultPresetId: id }, sessions: [] };
     const next = { ...record };
     if (id === DEFAULT_PRESET_ID) delete next.defaultPresetId; else next.defaultPresetId = id;
     if ((record?.defaultPresetId ?? null) === (next.defaultPresetId ?? null)) return null;

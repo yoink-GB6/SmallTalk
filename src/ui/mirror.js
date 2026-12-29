@@ -1065,7 +1065,7 @@ export async function readMirror(sub, onProgress) {
         for (const e of idx.books) {
             const f = bookFiles.get(e.id);
             if (!f) { skipped.push(`《${e.title}》：正文文件不在镜像里`); continue; }
-            const meta = a.media.books.get(e.id)?.meta;
+            const { meta, comments } = a.media.books.get(e.id) ?? {};
             const k = list.length + 1;
             const path = `books/${seqName(k)}.json`;
             list.push({ n: k, file: path });
@@ -1073,7 +1073,7 @@ export async function readMirror(sub, onProgress) {
                 const env = await readEnvelope(f);
                 const rec = normalizeBookRecord(env?.data);
                 if (!rec) throw new Error('正文文件读不出来');
-                return JSON.stringify(bookFileObject(e, rec, normalizeBookHighlights(meta?.highlights, rec.segs)));
+                return JSON.stringify(bookFileObject(e, rec, normalizeBookHighlights(meta?.highlights, rec.segs), comments));
             }));
         }
         zipEntries.push(lazyEntry(BOOKS_MANIFEST, () => JSON.stringify({ v: 1, books: list })));

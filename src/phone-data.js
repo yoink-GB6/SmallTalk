@@ -10,7 +10,7 @@
 
 import { textsDoc, storedHighlights, newHighlight, addHighlight, removeHighlight, afterDeleteFloors, afterTruncate, editHighlights, countHighlights } from './highlight.js';
 import { pickParams } from './openai-shared.js';
-import { makeUniqueNamer } from './migrate.js';
+import { makeUniqueNamer, cleanPresetBody } from './migrate.js';
 import { isSensitivePresetField } from './preset-sanitize.js';
 import { cleanWebImg } from './phone-web.js';
 import { normalizeAutoSettings, normalizeAutoUsage } from './phone-auto.js';
@@ -28,6 +28,7 @@ import { cleanAnonCode, normalizeAnonNames, cleanAnonEvent, normalizeAnonReveal 
 import { normalizeSessionGuess, normalizeMessageGuess, GUESS_TOKEN } from './phone-guess.js';   // 私聊「猜猜看」（2026-12-17）
 import { normalizeSessionMemory, normalizeMemorySettings } from './phone-memory.js';   // 手机聊天记忆（2026-12-20）
 import { normalizeBookCtx, normalizeBookCtxLen } from './phone-bookctx.js';   // Reading 分享时带的前文（2026-12-20）
+import { cleanBookNotes, normalizeBatchSize, DEFAULT_BOOK_BLOCKS, DEFAULT_BOOK_PARAMS } from './reading-comments.js';   // 读书评论（2026-12-29）
 export { isGroupChat, isPrivateChat };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -402,13 +403,13 @@ export function normalizeChatPreset(p) {
 /**
  * 预设列表的规范化：不是数组 = []；坏的丢掉；id 重复的后一个换新 id（newId 由调用方给）。
  * @param {any} list
- * @param {{newId: () => string}} deps
+ * @param {{newId: () => string, normalize?: (p: any) => Object|null}} deps   normalize：一套怎么规范化（书评预设库传 normalizeBookPreset）
  */
-export function normalizeChatPresets(list, { newId }) {
+export function normalizeChatPresets(list, { newId, normalize = normalizeChatPreset }) {
     if (!Array.isArray(list)) return [];
     const out = [], ids = new Set();
     for (const raw of list) {
-        const p = normalizeChatPreset(raw);
+        const p = normalize(raw);
         if (!p) continue;
         if (ids.has(p.id)) { let id = newId(); while (ids.has(id)) id = newId(); p.id = id; }
         ids.add(p.id);
@@ -417,37 +418,44 @@ export function normalizeChatPresets(list, { newId }) {
     return out;
 }
 
+/** 这个 id 指得到一套预设吗：'default' 永远「在」（没存过就是内置那份），别的要库里真有 */
+const presetExists = (record, id) => id === DEFAULT_PRESET_ID
+    || (isNonEmptyStr(id) && (Array.isArray(record?.presets) ? record.presets : []).some(p => p?.id === id));
+
 /**
- * 全局默认的聊天预设 id（2026-12-05，PhoneRecord.defaultPresetId；不写 = 'default'）。指向的预设不在了 = 'default'。
- * 没选过预设的会话都用它。
+ * 默认的聊天预设 id（没单独选过预设的会话用它）。2026-12-30 起分两个（types.js「补记：聊天预设分私聊默认和群聊默认」）：
+ *   私聊默认 = PhoneRecord.defaultPresetId（字段名没改，以前叫「全局默认」；不写 = 'default'）；
+ *   群聊默认 = PhoneRecord.groupDefaultPresetId，不写 = 跟私聊默认（所以从没设过的人和以前完全一样）。
+ * 指向的预设不在了 = 当作没写。
+ * @param {Object|null} record
+ * @param {boolean} [group]   要群聊的默认吗（phone-kind.js isGroupChat(会话或目录条目)）；没有会话语境 = 私聊默认
  */
-export function globalPresetId(record) {
-    const want = record?.defaultPresetId;
-    if (!isNonEmptyStr(want) || want === DEFAULT_PRESET_ID) return DEFAULT_PRESET_ID;
-    return (Array.isArray(record?.presets) ? record.presets : []).some(p => p?.id === want) ? want : DEFAULT_PRESET_ID;
+export function globalPresetId(record, group = false) {
+    if (group && presetExists(record, record?.groupDefaultPresetId)) return record.groupDefaultPresetId;
+    return presetExists(record, record?.defaultPresetId) ? record.defaultPresetId : DEFAULT_PRESET_ID;
 }
 
 /**
- * 一个会话实际用哪套预设的 id：会话的 presetId（在库里 / 是 'default'）→ 全局默认 → 'default'。
- * 'default' 永远「在」（没存过就是内置那份）。指向的预设不在了 = 当作没写（跟全局默认）。
+ * 一个会话实际用哪套预设的 id：会话的 presetId（在库里 / 是 'default'）→ 这一种会话的默认（globalPresetId）→ 'default'。
+ * 指向的预设不在了 = 当作没写（跟默认）。
+ * @param {boolean} [group]   这个会话是群聊吗。【有会话的地方都要传】，漏了群聊就会拿到私聊的默认
  */
-export function effectivePresetId(record, presetId) {
-    if (presetId === DEFAULT_PRESET_ID) return DEFAULT_PRESET_ID;
-    if (isNonEmptyStr(presetId) && (Array.isArray(record?.presets) ? record.presets : []).some(p => p?.id === presetId)) return presetId;
-    return globalPresetId(record);
+export function effectivePresetId(record, presetId, group = false) {
+    return presetExists(record, presetId) ? presetId : globalPresetId(record, group);
 }
 
 /**
- * 一个会话实际用哪份预设（presetId = 会话上的 presetId；不写 = 全局默认）。解析链见 effectivePresetId。
+ * 一个会话实际用哪份预设（presetId = 会话上的 presetId；不写 = 这一种会话的默认）。解析链见 effectivePresetId。
  * 同一个会话的平时请求和各种自动请求都经 phone-gen.js phonePromptFor 走这里，拿到的是同一套（第一条 system 逐字节一致，提示缓存才中）。
  * missing：会话上写了 presetId 但那套已经不在了（当作没写，只是告诉调用方一声）。'default'：存下来的那份，没有就是内置常量的一份拷贝。
  * @param {{presets?: any[], defaultPresetId?: string}|null} record   PhoneRecord（规范化过的）
  * @param {string|undefined} presetId
+ * @param {boolean} [group]   这个会话是群聊吗
  * @returns {{preset: import('./types.js').ChatPreset, id: string, missing: boolean}}
  */
-export function resolvePreset(record, presetId) {
+export function resolvePreset(record, presetId, group = false) {
     const list = Array.isArray(record?.presets) ? record.presets : [];
-    const id = effectivePresetId(record, presetId);
+    const id = effectivePresetId(record, presetId, group);
     const hit = list.find(p => p?.id === id);
     const preset = (hit && normalizeChatPreset(hit)) || builtinPreset();
     return { preset, id, missing: isNonEmptyStr(presetId) && presetId !== id };
@@ -455,16 +463,16 @@ export function resolvePreset(record, presetId) {
 
 /**
  * 这个会话「跟随现实时间」吗（2026-12-15，聊天预设 timeHint 的新含义，契约见 types.js「补记：跟随现实时间」）。
- * = 它实际用的那套预设（解析链同 resolvePreset：会话的 presetId → 全局默认 → 'default'）的 timeHint 不是 false。
+ * = 它实际用的那套预设（解析链同 resolvePreset：会话的 presetId → 私聊 / 群聊各自的默认 → 'default'）的 timeHint 不是 false。
  * 关着时：发给模型的不带任何现实时间、不教约定规则；主动消息和日历到点对这个会话不自己发（phone-gen.js sessionAutoBlocked）；聊天室和列表上不显示时间。
- * session 可以是会话本身，也可以是会话目录里的条目（两者都带 presetId）——列表画每一行时不用把会话整条读出来。
+ * session 可以是会话本身，也可以是会话目录里的条目（两者都带 presetId 和 group）——列表画每一行时不用把会话整条读出来。
  * 为什么不直接 resolvePreset(...).preset.timeHint：那个会把整套预设规范化一遍（条目可能有几十条），画列表时每行都做一遍太浪费；
  * 这里只看一个字段，结果和它一样（normalizeChatPreset 里 timeHint「不是布尔 = 默认 true」，所以只有存着 false 才算关；'default' 没存过 = 内置那份 = 开）。
  * @param {Object|null} record   PhoneRecord（规范化过的）
  * @param {{presetId?: string}|null} session
  */
 export function followsRealTime(record, session) {
-    const id = effectivePresetId(record, session?.presetId);
+    const id = effectivePresetId(record, session?.presetId, isGroupChat(session));
     const hit = (Array.isArray(record?.presets) ? record.presets : []).find(p => p?.id === id);
     return hit?.timeHint !== false;
 }
@@ -481,6 +489,56 @@ export function presetLibrary(record) {
 
 /** 内置默认的一份可以改的拷贝（params 也拷一份） */
 export const builtinPreset = () => ({ ...DEFAULT_CHAT_PRESET, blocks: DEFAULT_CHAT_PRESET.blocks.map(b => ({ ...b })), params: { ...DEFAULT_CHAT_PRESET.params } });
+
+// ─────────── 书评预设库（2026-12-30，types.js「补记：读书评论」的「书评预设库」） ───────────
+// 每套的本体是【酒馆预设的原格式】，形状和 RP 预设库里的一条记录一样（PresetRecord：{id, name, preset, createdAt, updatedAt}），
+// 所以展示和修改直接用 RP「预设」页那套界面（ui/tab-preset.js renderPresetPage）；和 RP、聊天预设各存各的（PhoneRecord.bookPresets / bookPresetId）。
+// 书评用不到的（占位、正则、预填充、上下文上限……）照原样留着，发请求时才挑要用的（reading-presets.js bookPresetForRequest）。
+
+export const DEFAULT_BOOK_PRESET_NAME = '默认书评预设';
+
+/** 内置的「默认书评预设」（文字在 reading-comments.js）：每次新造一份，可以改 */
+export const builtinBookPreset = () => ({ id: DEFAULT_PRESET_ID, name: DEFAULT_BOOK_PRESET_NAME, createdAt: '', updatedAt: '', preset: {
+    ...DEFAULT_BOOK_PARAMS,
+    prompts: DEFAULT_BOOK_BLOCKS.map(b => ({ identifier: b.id, name: b.name, system_prompt: false, role: 'system', content: b.content, marker: false, injection_position: 0, injection_depth: 4, injection_order: 100, forbid_overrides: false })),
+    prompt_order: [{ character_id: 100001, order: DEFAULT_BOOK_BLOCKS.map(b => ({ identifier: b.id, enabled: true })) }],
+} });
+
+/**
+ * 酒馆预设本体的清洗：cleanPresetBody（去掉反代地址 / 密码等连接信息、校正正则）+ 保证界面和发请求能放心读的形状——
+ * prompts 是有 identifier 的对象，prompt_order 至少有一份列表；没有列表（只有条目的文件）= 按条目自己的顺序全放进去。不改输入。
+ */
+function cleanBookPresetBody(body) {
+    const b = cleanPresetBody(body).preset;
+    const prompts = (Array.isArray(b.prompts) ? b.prompts : []).filter(x => isObj(x) && isNonEmptyStr(x.identifier));
+    const lists = (Array.isArray(b.prompt_order) ? b.prompt_order : []).filter(o => isObj(o) && Array.isArray(o.order))
+        .map(o => ({ ...o, order: o.order.filter(e => isObj(e) && isNonEmptyStr(e.identifier)) }));
+    return { ...b, prompts, prompt_order: lists.length ? lists : [{ character_id: 100001, order: prompts.map(x => ({ identifier: x.identifier, enabled: x.enabled !== false })) }] };
+}
+
+/**
+ * 一套书评预设的规范化（读档、保存、恢复、导入都走，所以连接信息存不下来、也就不会随导出 / 备份 / 镜像带走）。
+ * 不是对象 / 没有 id / 没有本体 → null。记录上只留这五个字段。
+ */
+export function normalizeBookPreset(p) {
+    if (!isObj(p) || !isNonEmptyStr(p.id) || !isObj(p.preset)) return null;
+    return {
+        id: p.id,
+        name: isStr(p.name) && p.name.trim() ? p.name.trim() : (p.id === DEFAULT_PRESET_ID ? DEFAULT_BOOK_PRESET_NAME : '未命名书评预设'),
+        createdAt: isStr(p.createdAt) ? p.createdAt : '',
+        updatedAt: isStr(p.updatedAt) ? p.updatedAt : '',
+        preset: cleanBookPresetBody(p.preset),
+    };
+}
+
+/** 书评预设库（界面列表用）：'default' 永远在第一个（没存过就是内置那份的拷贝），其余按存的顺序 */
+export function bookPresetLibrary(record) {
+    const list = (Array.isArray(record?.bookPresets) ? record.bookPresets : []).map(normalizeBookPreset).filter(Boolean);
+    return [list.find(p => p.id === DEFAULT_PRESET_ID) ?? builtinBookPreset(), ...list.filter(p => p.id !== DEFAULT_PRESET_ID)];
+}
+/** 选中的那套书评预设（所有书、所有角色共用）；没选过 / 指着的不在了 = 默认那套 */
+export const resolveBookPreset = record => { const lib = bookPresetLibrary(record); return lib.find(p => p.id === record?.bookPresetId) ?? lib[0]; };
+export const bookPresetId = record => resolveBookPreset(record).id;
 
 // ═══════════════════════════ 表情库、图片 ═══════════════════════════
 
@@ -764,7 +822,8 @@ export function dataUrlBytes(dataUrl) {
 
 // ═══════════════════════════ 'phone' 记录 ═══════════════════════════
 
-const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'rules', 'defaultPresetId', 'memory', 'bookCtxLen']);
+// bookNotesLen（私聊带书评的字数，2026-12-30 删了）留在这个名单里：认识但不抄 = 旧记录里有的话读入时丢掉
+const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'rules', 'defaultPresetId', 'groupDefaultPresetId', 'memory', 'bookCtxLen', 'bookModelRef', 'bookBatch', 'bookNotesLen', 'bookPresets', 'bookPresetId']);
 
 /**
  * 'phone' 记录的规范化。不是对象 = null（还没有这条记录）。可选字段规范化后是空的就不写（没用过某个功能的人记录上没有那个键）。
@@ -784,6 +843,8 @@ export function normalizePhoneRecord(v, { newId }) {
     if (rules) out.rules = rules;
     // 全局默认预设（2026-12-05）：不是 'default'、而且库里真有这一套才写（指向不在了 = 当作没写）
     if (isNonEmptyStr(v.defaultPresetId) && v.defaultPresetId !== DEFAULT_PRESET_ID && presets.some(p => p.id === v.defaultPresetId)) out.defaultPresetId = v.defaultPresetId;
+    // 群聊默认（2026-12-30）：没有 = 跟私聊默认。'default' 和「正好等于私聊默认」都照留——那是用户明确选的，私聊默认以后换了群聊不跟着变
+    if (presetExists(out, v.groupDefaultPresetId)) out.groupDefaultPresetId = v.groupDefaultPresetId;
     const stickers = normalizeStickers(v.stickers);
     if (stickers.length) out.stickers = stickers;
     const wp = normalizeWallpaper(v.wallpaper);
@@ -803,6 +864,14 @@ export function normalizePhoneRecord(v, { newId }) {
     // Reading 分享划线时附带前文的字数（2026-12-20，phone-bookctx.js）：默认 10000 不写；0 = 不带
     const bl = normalizeBookCtxLen(v.bookCtxLen);
     if (bl !== undefined) out.bookCtxLen = bl;
+    // 读书评论（2026-12-29，types.js「补记：读书评论」）：书评模型（没设 = 手机模型）、每批多少字；默认都不写
+    if (isObj(v.bookModelRef) && isStr(v.bookModelRef.endpoint) && isStr(v.bookModelRef.model)) out.bookModelRef = { endpoint: v.bookModelRef.endpoint, model: v.bookModelRef.model };
+    const bb = normalizeBatchSize(v.bookBatch);
+    if (bb !== undefined) out.bookBatch = bb;
+    // 书评预设库（2026-12-30）：没存过 = 不写；选中的那套不是 'default'、而且库里真有才写
+    const bps = normalizeChatPresets(v.bookPresets, { newId, normalize: normalizeBookPreset });
+    if (bps.length) out.bookPresets = bps;
+    if (v.bookPresetId !== DEFAULT_PRESET_ID && bps.some(p => p.id === v.bookPresetId)) out.bookPresetId = v.bookPresetId;
     return keepUnknown(out, v, RECORD_KNOWN);
 }
 
@@ -871,7 +940,7 @@ export function normalizeProfile(p) {
  * 只有当前选择（modelRef、lastPresetId）的记录不算有数据（和 global 里「选了哪个模型不算用户内容」一个道理）。
  */
 export const phoneRecordHasContent = rec => isObj(rec)
-    && ((Array.isArray(rec.presets) && rec.presets.length > 0) || (Array.isArray(rec.stickers) && rec.stickers.length > 0)
+    && ((Array.isArray(rec.presets) && rec.presets.length > 0) || (Array.isArray(rec.bookPresets) && rec.bookPresets.length > 0) || (Array.isArray(rec.stickers) && rec.stickers.length > 0)
         || !!normalizeWallpaper(rec.wallpaper) || !!normalizeProfile(rec.profile) || !!normalizeChatRules(rec.rules));
 
 /** 被表情目录、壁纸或个人头像指着的图片 id（换图 / 删表情时「旧图还有没有人用」就看它） */
@@ -987,7 +1056,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix', 'chatBg', 'guess', 'mem']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix', 'chatBg', 'guess', 'mem', 'bookNotes']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /**
@@ -1087,6 +1156,9 @@ export function normalizeSession(s) {
     // 聊天记忆（2026-12-20，phone-memory.js normalizeSessionMemory）：私聊群聊一样；坏形状丢掉、不让会话打不开。没有条目也没整理过 = 不写
     const mem = normalizeSessionMemory(s.mem);
     if (mem) out.mem = mem;
+    // 带哪几本书的书评（2026-12-29，reading-comments.js）：书 id 的数组，只在私聊上；一本不带 = 不写。书在不在书架上读档时不知道，发请求时再看
+    const books = !group ? cleanBookNotes(s.bookNotes) : undefined;
+    if (books) out.bookNotes = books;
     return keepUnknown(out, s, SESSION_KNOWN);
 }
 

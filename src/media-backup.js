@@ -17,12 +17,14 @@
 //   music/art/0001.jpg …       封面（有才有）
 //   music/lrc/0001.lrc …       歌词原文 UTF-8（有才有）
 //   books/books.json           书的清单 {v: 1, books: [{n, file}]}
-//   books/0001.json …          一本书一个 JSON：{v: 1, title, segs, toc, added, readAt, pct, pos?, highlights?}
+//   books/0001.json …          一本书一个 JSON：{v: 1, title, segs, toc, added, readAt, pct, pos?, highlights?, id?, comments?}
+//                              id = 导出那台浏览器里的书 id（只用来换算会话上勾的书，不当存储键用）；comments = 角色写的评论（2026-12-29，types.js「补记：读书评论」）
 //                              存「切好的段」而不是原文再重新切：划线和进度的坐标是「第几段 + 段内第几个字」，切法以后要是改了，原文重切会让坐标全错；
 //                              原样存段，往返一个字都不会变。
 
 import { DEFAULT_LIST_ID, MUSIC_MAX_BYTES, LYRIC_MAX_CHARS } from './music.js';
 import { normalizeBookRecord, bookRecordProblem, normalizeBookHighlights, MAX_BOOK_BYTES, cleanTitle } from './reading.js';
+import { normalizeComments, storedComments } from './reading-comments.js';
 import { crc32 } from './zip.js';
 import { toHex } from './bytes.js';
 
@@ -177,11 +179,13 @@ export function musicManifest(index, has) {
     return { manifest: { v: 1, tracks, lists }, files };
 }
 
-/** 一本书 → 放进 zip 的 JSON 对象（书架条目 + 正文记录 + 划线） */
-export function bookFileObject(entry, record, highlights) {
+/** 一本书 → 放进 zip 的 JSON 对象（书架条目 + 正文记录 + 划线 + 角色写的评论（存储里 'bookcmt:<id>' 的值，这里清洗；没有就不写）） */
+export function bookFileObject(entry, record, highlights, comments = null) {
+    const { v: _v, id: _id, ...cmt } = (comments && storedComments(normalizeComments(comments, entry.id, record.segs))) || {};
     return {
         v: 1, title: entry.title, segs: record.segs, toc: record.toc, added: entry.added, readAt: entry.readAt, pct: entry.pct,
         ...(entry.pos ? { pos: entry.pos } : {}), ...(Array.isArray(highlights) && highlights.length ? { highlights } : {}),
+        ...(entry.id ? { id: entry.id } : {}), ...(Object.keys(cmt).length ? { comments: cmt } : {}),
     };
 }
 
@@ -267,6 +271,9 @@ export function cleanBookFile(raw) {
     const book = { title: cleanTitle(raw.title) || '未命名', segs: rec.segs, toc: rec.toc, chars, added: num(raw.added), readAt: num(raw.readAt),
         pct: Math.min(100, num(raw.pct)), highlights: normalizeBookHighlights(raw.highlights, rec.segs) };
     if (isObj(raw.pos) && isInt(raw.pos.seg) && isInt(raw.pos.off) && raw.pos.seg >= 0 && raw.pos.seg < rec.segs.length && raw.pos.off >= 0) book.pos = { seg: raw.pos.seg, off: raw.pos.off };
+    // 备份里的书 id：只当对照表的键用（会话上勾的书换算），写进存储的 id 永远是新生成的；评论这里不清洗，并进去时 mergeComments 会过一遍
+    if (typeof raw.id === 'string' && raw.id && raw.id.length <= 200) book.oldId = raw.id;
+    if (isObj(raw.comments)) book.comments = raw.comments;
     return { book };
 }
 
@@ -391,7 +398,8 @@ export function mediaSummaryText(m) {
     if (m.books) {
         const s = m.books;
         const parts = [`并入 ${s.added} 本`];
-        if (s.dup) parts.push(`跳过 ${s.dup} 本重复的${s.hlAdded ? `（并进 ${s.hlAdded} 条划线）` : ''}`);
+        const into = [s.hlAdded ? `${s.hlAdded} 条划线` : '', s.cmtAdded ? `${s.cmtAdded} 条书评` : ''].filter(Boolean).join('、');
+        if (s.dup) parts.push(`跳过 ${s.dup} 本重复的${into ? `（并进 ${into}）` : ''}`);
         if (s.failed.length) parts.push(`失败 ${s.failed.length} 本（${s.failed.slice(0, 3).join('；')}${s.failed.length > 3 ? '……' : ''}）`);
         bits.push('书：' + parts.join('、'));
     }

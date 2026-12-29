@@ -73,8 +73,9 @@ import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planP
 import { MOMENTS_KEY } from '../phone-moments.js';
 import { CAL_KEY } from '../phone-calendar.js';
 import { usedImageIds } from '../phone-data.js';
-import { reloadPhoneFromStore } from './phone/phone-store.js';   // 循环依赖：只在函数体里调用
+import { reloadPhoneFromStore, remapSessionBooks } from './phone/phone-store.js';   // 循环依赖：只在函数体里调用
 import { isPhoneBusy } from './phone/phone-gen.js';            // 同上
+import { commentRun } from './phone/reading/reading-comments-run.js';   // 同上
 import { exportImgSearchForBackup, importImgSearchFromBackup, imgSearchCount } from './phone/imgsearch-store.js';   // 同上
 import { imgSearchSummaryText } from '../phone-imgsearch.js';
 // 带音乐 / 书时的 zip 形态（2026-11-30，types.js「整体备份的 zip 形态」）：打包、打开、并入都在 ui/media-backup.js，纯逻辑在 src/media-backup.js
@@ -658,6 +659,8 @@ function importBlocked() {
     if (ui.busy) return '正在生成回复，等它结束（或点「停止」）再恢复';
     // 手机里正在回复：它结束时要写回会话，不能和恢复的写入事务交错（RP 和手机的生成是分开的两个标记）
     if (isPhoneBusy()) return '手机里正在回复，等它结束再恢复';
+    // 角色正在给书写评论（2026-12-29，不占手机的那个标记，所以单独问）：同上，写到一半不能和恢复交错
+    if (commentRun()) return 'Reading 里正在写书评，等它结束（或先停下）再恢复';
     if (ui.switching) return '正在切换存档，稍等一下';
     return presetBlocked();   // 预设存储正在升级 / 读取、上一个预设操作没做完……
 }
@@ -945,7 +948,9 @@ export async function importBackupFile(file, { media: givenMedia = null, notes: 
         if (media) {
             let mr = null;
             await withRestoreOverlay('正在并入音乐和书…（请稍等，期间页面不能操作）', async setText => {
-                mr = await importMedia(media.zip, media.marker, { onProgress: setText });
+                mr = await importMedia(media.zip, media.marker, { onProgress: setText, cardMap: plan.maps.cards });
+                // 书换了新 id：刚恢复进来的会话上「带哪几本书的书评」跟着换算（2026-12-29）。失败只影响这一项，不算恢复失败
+                try { await remapSessionBooks(result.sessionIds, mr.bookMap); } catch (e) { console.warn('会话上勾的书没能换算', e?.message ?? e); }
             });
             mediaText = mediaSummaryText(mr);
             mediaBad = !!(mr.stopped || mr.music?.failed.length || mr.books?.failed.length);
@@ -1187,7 +1192,7 @@ async function doImport(backup, { applySettings, fresh }) {
         const taken = new Set(keys);
         const clash = sets.find(s => taken.has(s.set));
         if (clash) throw new Error(`新记录的键已经存在（${clash.set}），为了不覆盖已有数据，没有导入`);
-        if (!sets.length && !plan.global && !plan.cardvarsMerges.length && !plan.highlightMerges.length && !phoneTouched && !talkKeys.length && !foodKeys.length) return { plan, switchTo: null };
+        if (!sets.length && !plan.global && !plan.cardvarsMerges.length && !plan.highlightMerges.length && !phoneTouched && !talkKeys.length && !foodKeys.length) return { plan, switchTo: null, sessionIds: [] };
 
         // 写：一个事务。并进已有卡的目录、并进已有卡的 cardvars、要并进划线的本机已有存档、旧 global 都在同一个事务里现读。
         // 目录：并进了新存档的卡、并进了划线的存档所在的卡，每张卡一个键（两种都有的卡只读写一次）
@@ -1361,7 +1366,7 @@ async function doImport(backup, { applySettings, fresh }) {
         // 并进了语录：页面上的桌宠（选着的正好是那只时）重读它会说的话（2026-12-21 第四步）
         if (talkMerged.size) import('./phone/pet/pet-prefs.js').then(m => { for (const k of talkMerged.keys()) m.notifyPetTalkChange(k.slice(PET_TALK_PREFIX.length)); }).catch(() => {});
         const target = plan.target;
-        return { plan, switchTo: !hadCards && target ? target : null };
+        return { plan, switchTo: !hadCards && target ? target : null, sessionIds: pp.sessions.map(s => s.id) };   // sessionIds：这次新加的手机会话
     } catch (e) {
         console.error('从备份导入失败', e?.message ?? e);
         // RangeError（爆栈）：数据嵌套太深。parseBackup / tavern-convert.js 已经先挡过，这里是兜底，提示说人话

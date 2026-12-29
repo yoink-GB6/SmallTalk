@@ -20,7 +20,7 @@
 import {
     normalizePhoneRecord, normalizeSession, normalizeChatPreset, normalizeImage, normalizeStickers, normalizeWallpaper, normalizeProfile, cleanStickerName, cleanFolderName, cleanStickerUrl,
     stickerNamer, buildPhoneIndex, phoneDoc, phoneRecordHasContent, usedImageIds, builtinPreset, WALLPAPER_SLOTS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, MAX_STICKERS,
-    normalizeChatRules, legacyRulesFrom, globalPresetId, FIXED_BLOCKS,
+    normalizeChatRules, legacyRulesFrom, globalPresetId, presetLibrary, FIXED_BLOCKS, normalizeBookPreset, builtinBookPreset, DEFAULT_BOOK_PRESET_NAME,
 } from './phone-data.js';
 import { isGroupChat, isGroupTarget, targetSessionId, groupTarget } from './phone-kind.js';
 import { guessImageIds } from './phone-guess.js';   // 猜猜看的图（2026-12-17）：进 phone.photos，恢复时换新 id
@@ -87,7 +87,7 @@ export const hasPhoneData = (keys, phoneRecord) =>
  *   stickers：带图（opts.stickers 为 false 时不带，另写 stickersOmitted: true——库是空的就不写这个标记）。图丢了的表情不带。
  *   photos（2026-11-29，types.js「发图片」）：会话里图片气泡引用的图 [{id, dataUrl, w?, h?}]（id 是本机的，和 sessions 里的 messages[].image 对得上）；
  *     和表情包跟着同一个勾：opts.stickers 为 false 时不带，另写 photosOmitted: true（本来就没有聊天图片就不写）。图丢了的不带。
- *   rules / defaultPresetId（2026-12-05）：「规则」九个开关（只写关掉的）和全局默认预设的 id（设置；默认时不写）。
+ *   rules / defaultPresetId / groupDefaultPresetId（2026-12-05、12-30）：「规则」的开关（只写关掉的）和私聊默认、群聊默认预设的 id（设置；默认 / 没设过时不写）。
  *   不导出：modelRef、lastPresetId（当前选择）、'phoneindex'（能重建）、孤儿图。
  * @param {Record<string, any>} entries   键 → 存储里的值（只看手机的键，别的忽略）
  * @param {{stickers?: boolean}} [opts]
@@ -96,9 +96,11 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
     const { record, sessions, images, moments, calendar } = phoneEntriesFrom(entries);
     const out = {};
     if (record?.presets?.length) out.presets = structuredClone(record.presets);
+    if (record?.bookPresets?.length) out.bookPresets = structuredClone(record.bookPresets);   // 书评预设库（2026-12-30）：同上；选中哪套是当前选择，不带
     // 聊天规则开关和全局默认预设（2026-12-05，设置）：默认（全开 / 'default'）时不写，没用过的人备份逐字不变
     if (record?.rules) out.rules = structuredClone(record.rules);
     if (record?.defaultPresetId) out.defaultPresetId = record.defaultPresetId;
+    if (record?.groupDefaultPresetId) out.groupDefaultPresetId = record.groupDefaultPresetId;   // 群聊默认（2026-12-30）：没单独设过 = 不写
     // 会话上不带 handledUntil（日历的「已处理到」，这台设备的状态）和旧的 appointments（2026-11-30：还没迁走的旧约定转成日历事项一起带，见下面 calendar）
     if (sessions.length) out.sessions = structuredClone(sessions).map(({ handledUntil: _h, appointments: _a, ...s }) => s);
     const wp = normalizeWallpaper(record?.wallpaper);
@@ -204,6 +206,12 @@ export function chatPresetSig(p) {
     return canonical({ ...rest, blocks: sigBlocks });
 }
 
+/** 书评预设的「内容」（2026-12-30）：酒馆预设的本体，不看 id、名字、时间 */
+export function bookPresetSig(p) {
+    const n = normalizeBookPreset(p);
+    return n && canonical(n.preset);
+}
+
 /**
  * 会话的「内容」：参与的卡（换算后）+ 每条消息的 {role, content, at, from（换算后）}。
  * 不看：id、标题、intro、预设的选择、readAt、置顶、收藏、消息 id、sticker（契约：备份里可能没带表情，sticker 可能对不上）。
@@ -307,7 +315,10 @@ export function incomingChatSettings(backupPhone) {
     const rules = isObj(bp.rules) ? normalizeChatRules(bp.rules) : legacyRulesFrom(bp.presets);
     const list = Array.isArray(bp.presets) ? bp.presets.map(normalizeChatPreset).filter(Boolean) : [];
     const want = isNonEmptyStr(bp.defaultPresetId) && list.some(p => p.id === bp.defaultPresetId) ? bp.defaultPresetId : DEFAULT_PRESET_ID;
-    return { rules, defaultId: want, defaultPreset: list.find(p => p.id === want) ?? null };
+    // 群聊默认（2026-12-30）：备份里没写 / 指着的那套不在 = null（这一项不算，本机的不动）。'default' 而备份里没存那一套 = 出厂默认（groupPreset null）
+    const gw = bp.groupDefaultPresetId;
+    const groupDefaultId = gw === DEFAULT_PRESET_ID || (isNonEmptyStr(gw) && list.some(p => p.id === gw)) ? gw : null;
+    return { rules, defaultId: want, defaultPreset: list.find(p => p.id === want) ?? null, groupDefaultId, groupPreset: list.find(p => p.id === groupDefaultId) ?? null };
 }
 
 /**
@@ -321,10 +332,13 @@ export function chatSettingsChanged(backupPhone, local) {
     const theirs = incomingChatSettings(backupPhone);
     const mine = local?.record ?? null;
     if (canonical(theirs.rules ?? {}) !== canonical(normalizeChatRules(mine?.rules) ?? {})) return true;
-    if (!theirs.defaultPreset) return false;
-    const gid = globalPresetId(mine);
-    const minePreset = (mine?.presets ?? []).find(p => p.id === gid) ?? builtinPreset();
-    return chatPresetSig(theirs.defaultPreset) !== chatPresetSig(minePreset);
+    const mineSig = group => { const gid = globalPresetId(mine, group); return chatPresetSig((mine?.presets ?? []).find(p => p.id === gid) ?? builtinPreset()); };
+    if (theirs.defaultPreset && chatPresetSig(theirs.defaultPreset) !== mineSig(false)) return true;
+    // 群聊默认（2026-12-30）：备份里单独设过才比。它是出厂默认、而本机已经没有出厂内容的一套（默认那套改过了）= 应用不了，不算
+    if (!theirs.groupDefaultId) return false;
+    const theirSig = chatPresetSig(theirs.groupPreset ?? builtinPreset());
+    if (!theirs.groupPreset && !presetLibrary(mine).some(p => chatPresetSig(p) === theirSig)) return false;
+    return theirSig !== mineSig(true);
 }
 
 // ───────────────────────────── 表情并集（恢复和「导入表情包」共用） ─────────────────────────────
@@ -373,6 +387,69 @@ export function unionStickers(mine, images, theirs, { newId, now }) {
     return { list, newImages, idMap, added, dup, renamed, skipped };
 }
 
+// ───────────────────────────── 预设库并集（聊天预设、书评预设共用） ─────────────────────────────
+
+const CHAT_PRESETS = { label: '聊天预设', normalize: normalizeChatPreset, sigOf: chatPresetSig, builtin: builtinPreset, defaultName: DEFAULT_PRESET_NAME };
+const BOOK_PRESETS = { label: '书评预设', normalize: normalizeBookPreset, sigOf: bookPresetSig, builtin: builtinBookPreset, defaultName: DEFAULT_BOOK_PRESET_NAME };
+
+/**
+ * 备份里的一个预设库并进本机的。判重只比内容（sigOf：去掉 id / 名字 / 时间）：
+ *   内容和本机某一套相同 → 就是那一套（跳过，map 换算到它）；
+ *   备份里的 'default'：本机的 'default' 没改过（没存过 / 等于出厂）→ 直接用进来的当本机的默认（空浏览器也是这一条）；改过 → 另存为一套新的「默认…预设（来自备份）」，不动本机的默认；
+ *   别的：id 本机没用过就照用（下次再恢复同一份按 id + 内容一眼认出），用过了（id 相同、内容不同）→ 换新 id；名字撞了加「 (2)」。
+ * @param {Object[]|undefined} mine   本机的（规范化过）
+ * @param {any} theirs                备份里的（没清洗过）
+ * @param {typeof CHAT_PRESETS} kind
+ * @param {{newId: () => string, summary: {renamed: string[], skipped: string[]}}} deps   改名 / 跳过的说明直接加进 summary
+ * @returns {{presets: Object[], map: Map<string, string>, sigToId: Map<string, string>, builtinSig: string, added: number, dup: number}}   map：备份 id → 本机 id
+ */
+function mergePresets(mine, theirs, { label, normalize, sigOf, builtin, defaultName }, { newId, summary }) {
+    const presets = [...(mine ?? [])];
+    const map = new Map(), sigToId = new Map();
+    let added = 0, dup = 0;
+    for (const p of presets) { const s = sigOf(p); if (s && !sigToId.has(s)) sigToId.set(s, p.id); }
+    const builtinSig = sigOf(builtin());
+    const storedDefault = presets.find(p => p.id === DEFAULT_PRESET_ID);
+    const defaultSig = sigOf(storedDefault ?? builtin());
+    if (!sigToId.has(defaultSig)) sigToId.set(defaultSig, DEFAULT_PRESET_ID);
+    // 本机的默认「没改过」：根本没存过，或存着但内容等于出厂【而且名字也是出厂名】（只改过名字也算改过，不能被备份冲掉名字；
+    // LEGACY_* 换成新默认的那份、只因搬走规则开关而变化的那份，规范化后内容就等于出厂，照样算没改过）
+    const localDefaultPristine = !storedDefault || (defaultSig === builtinSig && storedDefault.name === defaultName);
+    const takenIds = new Set([DEFAULT_PRESET_ID, ...presets.map(p => p.id)]);
+    const presetName = makeUniqueNamer(presets.map(p => p.name));
+    // 先处理备份里的 'default'，再处理其余各套（复核 2026-12-05 查出的丢数据：本机默认被换掉之后，「出厂内容 → 'default'」那条判重映射
+    // 已经不对了；若先处理了别的套，出厂内容的那套会被当成重复吞掉、用它的会话被换算到改过的默认上。所以替换要先发生、映射跟着撤）
+    const incoming = Array.isArray(theirs) ? theirs : [];
+    const ordered = [...incoming.filter(x => isObj(x) && x.id === DEFAULT_PRESET_ID), ...incoming.filter(x => !(isObj(x) && x.id === DEFAULT_PRESET_ID))];
+    for (const raw of ordered) {
+        const p = normalize(raw);
+        if (!p) { summary.skipped.push(`1 个${label}（格式不对）`); continue; }
+        const sig = sigOf(p);
+        if (p.id === DEFAULT_PRESET_ID) {
+            if (sig === defaultSig) { map.set(p.id, DEFAULT_PRESET_ID); dup++; continue; }
+            if (localDefaultPristine) {
+                // 本机的默认是出厂的样子（用户没改过）：备份里改过的默认直接当本机的默认（名字也用备份的）
+                const i = presets.findIndex(x => x.id === DEFAULT_PRESET_ID);
+                if (i >= 0) presets[i] = p; else presets.unshift(p);
+                // 本机的 'default' 不再是出厂内容了：撤掉「出厂内容 → 'default'」那条，之后遇到出厂内容的预设按新的一套加进来
+                if (sigToId.get(defaultSig) === DEFAULT_PRESET_ID) sigToId.delete(defaultSig);
+                sigToId.set(sig, DEFAULT_PRESET_ID); map.set(p.id, DEFAULT_PRESET_ID); added++;
+                continue;
+            }
+        }
+        if (sigToId.has(sig)) { map.set(p.id, sigToId.get(sig)); dup++; continue; }
+        let id = p.id;
+        if (takenIds.has(id)) { id = newId(); while (takenIds.has(id)) id = newId(); }
+        const want = p.id === DEFAULT_PRESET_ID ? `${defaultName}（来自备份）` : p.name;
+        const name = presetName(want);
+        if (name !== want) summary.renamed.push(`${label}「${want}」→「${name}」`);
+        presets.push({ ...p, id, name });
+        takenIds.add(id); sigToId.set(sig, id); map.set(p.id, id);
+        added++;
+    }
+    return { presets, map, sigToId, builtinSig, added, dup };
+}
+
 // ───────────────────────────── 恢复计划 ─────────────────────────────
 
 /**
@@ -407,56 +484,15 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
     const images = local?.images ?? new Map();
     let recordChanged = false;
 
-    // ── 聊天预设库（内容，2026-12-05 起是多套、每个会话各选各的）──
-    // 判重只比内容（chatPresetSig：去掉 id / 名字 / 时间）：
-    //   内容和本机某一套相同 → 就是那一套（跳过，会话的 presetId 换算到它）；
-    //   备份里的 'default'：本机的 'default' 没改过（没存过 / 等于出厂）→ 直接用进来的当本机的默认（空浏览器也是这一条）；改过 → 另存为一套新的「默认聊天预设（来自备份）」，不动本机的默认；
-    //   别的：id 本机没用过就照用（下次再恢复同一份按 id + 内容一眼认出），用过了（id 相同、内容不同）→ 换新 id；名字撞了加「 (2)」。
+    // ── 聊天预设库（内容，2026-12-05 起是多套、每个会话各选各的）和书评预设库（2026-12-30）：规矩一样，见 mergePresets ──
     // 旧备份（2026-12-05 以前）预设上带着规则开关：normalizeChatPreset 把它们丢掉（不算内容），开关另外按「设置」处理（见下面「聊天规则和全局默认」）
-    const presets = [...(record.presets ?? [])];
-    const presetMap = new Map();   // 备份 id → 本机 id
-    const sigToId = new Map();
-    for (const p of presets) { const s = chatPresetSig(p); if (s && !sigToId.has(s)) sigToId.set(s, p.id); }
-    const builtinSig = chatPresetSig(builtinPreset());
-    const storedDefault = presets.find(p => p.id === DEFAULT_PRESET_ID);
-    const defaultSig = chatPresetSig(storedDefault ?? builtinPreset());
-    if (!sigToId.has(defaultSig)) sigToId.set(defaultSig, DEFAULT_PRESET_ID);
-    // 本机的默认「没改过」：根本没存过，或存着但内容等于出厂【而且名字也是出厂名】（只改过名字也算改过，不能被备份冲掉名字；
-    // LEGACY_* 换成新默认的那份、只因搬走规则开关而变化的那份，规范化后内容就等于出厂，照样算没改过）
-    const localDefaultPristine = !storedDefault || (defaultSig === builtinSig && storedDefault.name === DEFAULT_PRESET_NAME);
-    const takenIds = new Set([DEFAULT_PRESET_ID, ...presets.map(p => p.id)]);
-    const presetName = makeUniqueNamer(presets.map(p => p.name));
-    // 先处理备份里的 'default'，再处理其余各套（复核 2026-12-05 查出的丢数据：本机默认被换掉之后，「出厂内容 → 'default'」那条判重映射
-    // 已经不对了；若先处理了别的套，出厂内容的那套会被当成重复吞掉、用它的会话被换算到改过的默认上。所以替换要先发生、映射跟着撤）
-    const incoming = Array.isArray(backupPhone.presets) ? backupPhone.presets : [];
-    const ordered = [...incoming.filter(x => isObj(x) && x.id === DEFAULT_PRESET_ID), ...incoming.filter(x => !(isObj(x) && x.id === DEFAULT_PRESET_ID))];
-    for (const raw of ordered) {
-        const p = normalizeChatPreset(raw);
-        if (!p) { summary.skipped.push('1 个聊天预设（格式不对）'); continue; }
-        const sig = chatPresetSig(p);
-        if (p.id === DEFAULT_PRESET_ID) {
-            if (sig === defaultSig) { presetMap.set(p.id, DEFAULT_PRESET_ID); summary.presetsDup++; continue; }
-            if (localDefaultPristine) {
-                // 本机的默认是出厂的样子（用户没改过）：备份里改过的默认直接当本机的默认（名字也用备份的）
-                const i = presets.findIndex(x => x.id === DEFAULT_PRESET_ID);
-                if (i >= 0) presets[i] = p; else presets.unshift(p);
-                // 本机的 'default' 不再是出厂内容了：撤掉「出厂内容 → 'default'」那条，之后遇到出厂内容的预设按新的一套加进来
-                if (sigToId.get(defaultSig) === DEFAULT_PRESET_ID) sigToId.delete(defaultSig);
-                sigToId.set(sig, DEFAULT_PRESET_ID); presetMap.set(p.id, DEFAULT_PRESET_ID); summary.presetsAdded++; recordChanged = true;
-                continue;
-            }
-        }
-        if (sigToId.has(sig)) { presetMap.set(p.id, sigToId.get(sig)); summary.presetsDup++; continue; }
-        let id = p.id;
-        if (takenIds.has(id)) { id = newId(); while (takenIds.has(id)) id = newId(); }
-        const want = p.id === DEFAULT_PRESET_ID ? `${DEFAULT_PRESET_NAME}（来自备份）` : p.name;
-        const name = presetName(want);
-        if (name !== want) summary.renamed.push(`聊天预设「${want}」→「${name}」`);
-        presets.push({ ...p, id, name });
-        takenIds.add(id); sigToId.set(sig, id); presetMap.set(p.id, id);
-        summary.presetsAdded++; recordChanged = true;
-    }
+    const { presets, map: presetMap, sigToId, builtinSig, added: presetsAdded, dup: presetsDup } = mergePresets(record.presets, backupPhone.presets, CHAT_PRESETS, { newId, summary });
+    Object.assign(summary, { presetsAdded, presetsDup });
     if (presets.length) record.presets = presets;
+    const bp = mergePresets(record.bookPresets, backupPhone.bookPresets, BOOK_PRESETS, { newId, summary });
+    summary.bookPresetsAdded = bp.added;
+    if (bp.added) record.bookPresets = bp.presets;   // 选中哪套（bookPresetId）是当前选择，不动
+    if (presetsAdded || bp.added) recordChanged = true;
 
     // ── 聊天规则和全局默认（设置，2026-12-05）：空浏览器直接用备份的；已有数据时并进「是否应用备份中的……」那句问话（applyChatSettings）──
     if (fresh || applyChatSettings) {
@@ -470,6 +506,12 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         const to = theirs.defaultPreset ? presetMap.get(theirs.defaultId) : undefined;
         if (to && to !== globalPresetId(record)) {
             if (to === DEFAULT_PRESET_ID) delete record.defaultPresetId; else record.defaultPresetId = to;
+            summary.chatSettingsApplied = true; recordChanged = true;
+        }
+        // 群聊默认（2026-12-30）：备份里单独设过才换；指着出厂默认时，对到本机内容是出厂的那一套（没有就不动，同上）
+        const gto = !theirs.groupDefaultId ? undefined : theirs.groupPreset ? presetMap.get(theirs.groupDefaultId) : sigToId.get(builtinSig);
+        if (gto && gto !== record.groupDefaultPresetId) {
+            record.groupDefaultPresetId = gto;
             summary.chatSettingsApplied = true; recordChanged = true;
         }
     }
@@ -683,6 +725,7 @@ export function phoneSummaryBits(s) {
     if (s.sessionsDup) bits.push(`${s.sessionsDup} 个手机会话和这里已有的相同，跳过`);
     if (s.favMerged) bits.push(`${s.favMerged} 条收藏并进了这里已有的手机会话`);
     if (s.presetsAdded) bits.push(`新增 ${s.presetsAdded} 个聊天预设`);
+    if (s.bookPresetsAdded) bits.push(`新增 ${s.bookPresetsAdded} 个书评预设`);
     if (s.stickersAdded) bits.push(`新增 ${s.stickersAdded} 个表情`);
     if (s.stickersDup) bits.push(`${s.stickersDup} 个表情这里已经有了，跳过`);
     if (s.stickersOmitted) bits.push('这份备份没带表情包（导出时取消了勾选），聊天里的表情会显示成文字');
@@ -699,7 +742,7 @@ export function phoneSummaryBits(s) {
     return bits;
 }
 /** 摘要里算不算「带进来了东西」 */
-export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + (s.photosFilled ?? 0) + s.presetsAdded + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0) + (s.chatSettingsApplied ? 1 : 0)
+export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + (s.photosFilled ?? 0) + s.presetsAdded + (s.bookPresetsAdded ?? 0) + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0) + (s.chatSettingsApplied ? 1 : 0)
     + (s.moments ? s.moments.postsAdded + s.moments.commentsAdded + s.moments.likesAdded : 0) + (s.calendarAdded ?? 0)) > 0;
 
 // ───────────────────────────── 选中的表情导出成「带分类的列表」 ─────────────────────────────

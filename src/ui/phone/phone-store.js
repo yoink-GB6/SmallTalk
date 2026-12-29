@@ -50,6 +50,10 @@ import { parseTakeout, takeoutDelivered, markEarliestTakeoutReceived } from '../
 import { normalizeQuote } from '../../phone-quote.js';
 import { normalizeForward } from '../../phone-forward.js';   // 转发聊天记录（2026-12-15）
 import { normalizeBookCtx, normalizeBookCtxLen } from '../../phone-bookctx.js';   // Reading 分享时带的前文（2026-12-20）
+import { cleanBookNotes, normalizeBatchSize } from '../../reading-comments.js';   // 读书评论（2026-12-29）
+import { bookPresetLibrary, builtinBookPreset, normalizeBookPreset } from '../../phone-data.js';   // 书评预设库（2026-12-30）
+import { parseBookPresetFile } from '../../reading-presets.js';
+import { bookPresetSig } from '../../phone-backup.js';
 import { stampAnon, anonRound, newAnonRound, anonStartMessage, anonEndMessage, anonRevealList, ANON_ME } from '../../phone-anon.js';   // 群聊匿名（2026-12-17）
 import { guessGate, guessOf, cleanGuessAnswer, guessStartMessage, guessEndMessage, planGuessMarks } from '../../phone-guess.js';   // 私聊猜猜看（2026-12-17）
 import { cleanStickerUrl } from '../../phone-data.js';
@@ -808,6 +812,8 @@ export function setSessionOptions(id, patch) {
         if ('groupMem' in patch) { if (patch.groupMem === false && isPrivateChat(s)) next.groupMem = false; else delete next.groupMem; }
         // 关联的 RP 存档（2026-12-09，phone-link.js）：存档 id = 关联；null / '' = 不关联（删字段）。只有私聊有，群聊上一律不写
         if ('rpChat' in patch) { const v = cleanRpChat(patch.rpChat); if (v && isPrivateChat(s)) next.rpChat = v; else delete next.rpChat; }
+        // 带哪几本书的书评（2026-12-29）：书 id 的数组；空 = 不带（删字段）。只有私聊有，群聊上一律不写
+        if ('bookNotes' in patch) { const v = cleanBookNotes(patch.bookNotes); if (v && isPrivateChat(s)) next.bookNotes = v; else delete next.bookNotes; }
         return JSON.stringify(next) === JSON.stringify(s) ? s : next;
     });
 }
@@ -1365,6 +1371,99 @@ export function setBookCtxLen(n) {
     });
 }
 
+/** 改 'phone' 记录上一个可选字段：value 是 undefined = 去掉（回到默认）。没变 = 不写 */
+const setRecordField = (key, value) => updateRecord(r => {
+    const next = { ...r };
+    if (value === undefined) delete next[key]; else next[key] = value;
+    return JSON.stringify(next) === JSON.stringify(r) ? null : { record: next };
+});
+
+// 读书评论的两个设置（2026-12-29，types.js「补记：读书评论」）：当前选择，存本机、不进备份 / 镜像
+/** 书评模型（null = 跟手机模型） */
+export const setBookModelRef = ref => setRecordField('bookModelRef', ref && typeof ref.endpoint === 'string' ? { endpoint: ref.endpoint, model: String(ref.model ?? '') } : undefined);
+/** 每批发多少字原文（夹到上下限；默认不写） */
+export const setBookBatch = n => setRecordField('bookBatch', normalizeBatchSize(n));
+
+// ── 书评预设库（2026-12-30，types.js「书评预设库」；形状在 phone-data.js，文件在 reading-presets.js）──
+// 和下面的聊天预设库同形：改的是库里那一份，下一次书评请求就用新的。没有「会话各选各的」，所以删一套不用动会话。
+
+/** 存下来的书评预设（不含没改过的内置默认）。完整的库用 phone-data.js bookPresetLibrary(phoneMem.record) */
+export const bookPresets = () => phoneMem.record?.bookPresets ?? [];
+
+/** 存一套（没有 id = 新建）：只改给了的字段（name / preset = 酒馆预设本体，整个换），清洗后存。撞名自动加「 (2)」。返回存下来的那份 */
+export function saveBookPreset(preset) {
+    const iso = new Date().toISOString();
+    const id = preset?.id || uid();
+    return updateRecord(r => {
+        const lib = bookPresetLibrary(r), old = lib.find(p => p.id === id);
+        const want = cleanPresetName(preset?.name);
+        const name = old && (!want || want === old.name) ? old.name : uniquePresetName(lib, want || '新的书评预设', id);
+        const body = structuredClone(preset?.preset ?? (old ?? builtinBookPreset()).preset);   // 拷一份：调用方手里的那份还在接着改
+        const p = normalizeBookPreset({ id, name, preset: body, createdAt: old?.createdAt || iso, updatedAt: iso });
+        const stored = r.bookPresets ?? [];
+        const list = stored.some(x => x.id === id) ? stored.map(x => (x.id === id ? p : x)) : [...stored, p];
+        return { record: { ...r, bookPresets: list }, result: p };
+    });
+}
+
+/** 新建一套：内容 = 出厂的那份 */
+export const createBookPreset = () => saveBookPreset({ name: '新的书评预设' });
+
+/** 从库里去掉一套；选中的正好是它 = 选中改回默认那套（删掉字段） */
+const dropBookPreset = id => updateRecord(r => {
+    const list = (r.bookPresets ?? []).filter(p => p.id !== id);
+    if (list.length === (r.bookPresets ?? []).length) return null;
+    const next = { ...r, bookPresets: list };
+    if (!list.length) delete next.bookPresets;
+    if (next.bookPresetId === id) delete next.bookPresetId;
+    return { record: next };
+});
+/** 删一套（'default' 不能删） */
+export const deleteBookPreset = async id => { if (id === DEFAULT_PRESET_ID) throw new Error('默认书评预设不能删（可以恢复出厂）'); return dropBookPreset(id); };
+/** 默认那套恢复出厂 */
+export const resetDefaultBookPreset = () => dropBookPreset(DEFAULT_PRESET_ID);
+
+/** 选中一套（所有书、所有角色共用）。不在库里 = 抛错 */
+export async function setBookPreset(id) {
+    await ensurePhoneLoaded();
+    if (!bookPresetLibrary(phoneMem.record).some(p => p.id === id)) throw new Error('这套预设已经不在了');
+    return setRecordField('bookPresetId', id === DEFAULT_PRESET_ID ? undefined : id);
+}
+
+/**
+ * 导入一个酒馆预设文件：加成新的一套，不改选中（要用它再调 setBookPreset）。认不出 = 抛错。
+ * dup = 已经有同名且内容一样的，没有再加一份，preset 是已有的那套；note = 给人看的一句（去掉了连接信息），没有 = ''
+ */
+export async function importBookPresetText(text, fileName = '') {
+    await ensurePhoneLoaded();
+    const parsed = parseBookPresetFile(text, fileName);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const { name, preset, note } = parsed;
+    // planPresetImport 把 preset 的字段摊开、补个 id 再算内容签名：书评的一套是 {id, preset: 本体}，所以多包一层
+    const plan = planPresetImport(bookPresetLibrary(phoneMem.record), { name, preset: { preset } }, bookPresetSig);
+    if (plan.dup) return { dup: true, preset: plan.existing, note };
+    return { dup: false, preset: await saveBookPreset({ name: plan.name, preset }), note };
+}
+
+/**
+ * 恢复备份时，书并进来都换了新 id（media-backup.js importBooks）：把【这次刚恢复进来的】会话上的 bookNotes 换成本机的书 id。
+ * 只动给的这些会话（本机原有的会话指的本来就是本机的书）；对照表里没有的 id 原样留着（发请求时书架上没有就忽略）。
+ * 不走 updateSession：这时恢复还没结束，它的闸（phoneWriteGuard「正在恢复备份」）会拒绝；直接用 patchPhone（书和音乐并进来也是这样写的）。目录条目上没有这个字段，不用动。
+ * @param {string[]} ids   这次恢复新加的会话 id
+ * @param {Map<string, string>} bookMap   备份里的书 id → 本机的
+ */
+export async function remapSessionBooks(ids, bookMap) {
+    if (!bookMap.size || !ids.length) return;
+    let changed = [];
+    await patchPhone(ids.map(sessionKey), raws => {
+        changed = raws.map((raw, i) => (raw && raw.id === ids[i] ? normalizeSession(raw) : null))
+            .filter(s => s?.bookNotes?.some(b => bookMap.has(b)))
+            .map(s => ({ ...s, bookNotes: cleanBookNotes(s.bookNotes.map(b => bookMap.get(b) ?? b)) }));
+        return changed.map(s => ({ set: sessionKey(s.id), value: s }));
+    });
+    for (const s of changed) { if (phoneMem.sessions.has(s.id)) phoneMem.sessions.set(s.id, s); emit('session', s.id); }
+}
+
 /** 整理请求成功后加条目（重复的跳过；「满了合并」关着才按「每个会话最多保留」修剪，开着不删——memoryTrimMax）。at = 这批最后一条消息的时间 */
 export function addModelMemoryItems(id, texts, at) {
     const max = memoryTrimMax(memorySettings(phoneMem.record));
@@ -1647,8 +1746,8 @@ async function updateRecordAndSessions(ids, mutate) {
 const sessionsWithPresetId = (filter = () => true) => Object.entries(phoneMem.index.sessions ?? {}).filter(([, e]) => e?.presetId && filter(e.presetId)).map(([id]) => id);
 
 /**
- * 删一套聊天预设（'default' 不能删，见 resetDefaultPreset）。一个事务里：从库里去掉；它是全局默认 → 全局默认改回 'default'；
- * 会话上 presetId 指着它的 → 清掉（跟全局默认）。全成或全不成。确认框里的「有 N 个会话在用」见 sessionsUsingPreset。
+ * 删一套聊天预设（'default' 不能删，见 resetDefaultPreset）。一个事务里：从库里去掉；它是私聊默认 → 改回 'default'；它是群聊默认 → 改成跟私聊默认；
+ * 会话上 presetId 指着它的 → 清掉（跟默认）。全成或全不成。确认框里的「有 N 个会话在用」见 sessionsUsingPreset。
  */
 export async function deleteChatPreset(id) {
     if (id === DEFAULT_PRESET_ID) throw new Error('默认聊天预设不能删（可以恢复出厂）');
@@ -1658,11 +1757,11 @@ export async function deleteChatPreset(id) {
 }
 
 /**
- * Me →「聊天预设」的「设为全局默认」：只改全局默认 id，不动任何会话的 presetId（单独选过的保持原样，没选过的跟着新默认走）。
+ * Me →「聊天预设」的「设为私聊默认」「设为群聊默认」（group 真 = 群聊）：只改那一个默认 id，不动任何会话的 presetId（单独选过的保持原样，没选过的跟着新默认走）。
  */
-export async function setGlobalPreset(id) {
+export async function setGlobalPreset(id, { group = false } = {}) {
     await ensurePhoneLoaded();
-    return updateRecordAndSessions([], (r) => globalPresetPlan(r, id));
+    return updateRecordAndSessions([], (r) => globalPresetPlan(r, id, group));
 }
 
 /**
@@ -1673,10 +1772,10 @@ export function setSessionPreset(sessionId, id) {
     return setSessionOptions(sessionId, { presetId: id });
 }
 
-/** 有几个会话在用这套（按解析链算实际用的：会话的 presetId → 全局默认 → 'default'） */
+/** 有几个会话在用这套（按解析链算实际用的：会话的 presetId → 私聊 / 群聊各自的默认 → 'default'） */
 export async function sessionsUsingPreset(presetId) {
     await ensurePhoneLoaded();
-    return sessionsUsing(phoneMem.index.sessions, presetId, p => effectivePresetId(phoneMem.record, p)).length;
+    return sessionsUsing(phoneMem.index.sessions, presetId, (p, group) => effectivePresetId(phoneMem.record, p, group)).length;
 }
 
 /** 导出一套：文件对象（phone-presets.js presetFile）和文件名。不在了 = null */

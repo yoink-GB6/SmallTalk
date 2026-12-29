@@ -20,7 +20,7 @@ const PREFIX = [
     ['phonechat:', 'phone'],
     ['phoneimg:', 'images'],
     ['music:', 'music'], ['musicart:', 'music'], ['musiclrc:', 'music'],
-    ['book:', 'books'], ['bookmeta:', 'books'],
+    ['book:', 'books'], ['bookmeta:', 'books'], ['bookcmt:', 'books'],
 ];
 const EXACT = {
     phone: 'phone', phonemoments: 'phone', phonecal: 'phone', phoneindex: 'phone',

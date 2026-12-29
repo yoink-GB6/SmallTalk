@@ -991,9 +991,22 @@ button.ph-chat-preset-item.on { border-color: var(--accent); }
 .rd-book-meta { font-size: var(--font-size-sm); }
 .rd-bar { display: block; height: 3px; margin-top: 3px; border-radius: 2px; background: color-mix(in srgb, var(--text) 12%, transparent); overflow: hidden; }
 .rd-bar-fill { display: block; height: 100%; background: var(--accent); }
+/* 摘抄页每条上的「备注」小按钮（reading-excerpts.js） */
 #phone button.rd-rename { flex: none; padding: 3px 8px; font-size: var(--font-size-sm); color: var(--dim); border: var(--border-width) solid var(--line); border-radius: var(--radius-control, 6px); }
 #phone button.rd-rename:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 #phone button.rd-rename:disabled { opacity: .5; cursor: not-allowed; }
+/* 书架行的触屏滑动（card-swipe.js，同 Meetup 存档行）：左滑露出右边的「书评」（.arch-swipe-end）、右滑露出左边的「改名」（.arch-swipe-start）；
+   按钮平时（任何设备）不显示，留在 DOM 里给脚本点；没有鼠标的设备上绝对定位到行盒子两侧外面，.rd-item 藏住，行平移多少露出多少。
+   overflow-clip-margin 给主题的卡片阴影留一点边 */
+@media not all and (hover: hover) and (pointer: fine) {
+  .rd-item { overflow: hidden; overflow: clip; overflow-clip-margin: 4px; }
+  .rd-book { position: relative; touch-action: pan-y; transition: transform .2s ease; }
+  .rd-book:is(.arch-swiping, .arch-swipe-instant) { transition: none; }
+  .rd-book > .arch-swipe-act { display: flex; align-items: center; justify-content: center; position: absolute; top: 0; bottom: 0; width: 72px; margin: 0; padding: 0; box-sizing: border-box; border-radius: 0; visibility: hidden; transition: visibility 0s linear .2s; }
+  .rd-book > .arch-swipe-end { left: 100%; }
+  .rd-book > .arch-swipe-start { right: 100%; }
+  .rd-item[data-swipe] > .rd-book > .arch-swipe-act { visibility: visible; transition-delay: 0s; }
+}
 .rd-empty { height: auto; padding: 36px 8px; }
 .rd-foot { margin: 14px 0 0; font-size: var(--font-size-sm); text-align: center; }
 
@@ -1903,3 +1916,72 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .pet-card-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 /* ── 桌宠：图片包导入和语录段结束 ── */
+
+/* ── 读书评论：阅读器（双线、评论浮层、进度条）开始 ── */
+@layer juttu-base {
+/* 角色评论过的地方：双线（自己只划了线没评论的仍是单线 rd-hl） */
+::highlight(rd-cmt) { text-decoration: underline double var(--hl-line); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.rd-pop.rd-pop-cmt { width: min(300px, calc(100% - 12px)); }
+.rd-cmt-list { display: flex; flex-direction: column; gap: 8px; max-height: min(240px, 34vh); overflow-y: auto; overscroll-behavior: contain; }
+.rd-cmt-item { flex: none; display: flex; flex-direction: column; gap: 3px; padding-bottom: 8px; border-bottom: var(--border-width) solid var(--line); }
+.rd-cmt-name { font-size: var(--font-size-sm); }
+.rd-cmt-text { font-size: var(--font-size-md); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.rd-cmt-list:last-child > .rd-cmt-item:last-child { padding-bottom: 0; border-bottom: 0; }   /* 下面没有备注框时不留那条分隔线 */
+/* 浮层开着时盖在阅读画面上的一层（看不见）：滚轮 / 滑动不落到正文上，点一下关浮层。层级和浮层一样，浮层在它后面插入所以在上 */
+.rd-veil { position: absolute; inset: 0; z-index: 6; touch-action: none; }
+/* 书末的总书评列表：跟在正文后面一起滚 */
+.rd-end { display: flex; flex-direction: column; gap: 6px; padding-top: 14px; border-top: var(--border-width) solid var(--line); user-select: none; -webkit-user-select: none; }
+.rd-end[hidden] { display: none; }
+#phone button.rd-end-row { display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: 100%; box-sizing: border-box; padding: 7px 10px; text-align: left; }
+.rd-end-row .ph-chat-av { width: 32px; height: 32px; font-size: 14px; }
+.rd-end-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-end-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 写评论时阅读画面最下面那一条（占自己的位置，不盖正文）；百分比让到它上面 */
+.rd-runbar { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; box-sizing: border-box; padding: 0 8px 0 14px; border-top: var(--border-width) solid var(--line); background: var(--panel); font-size: var(--font-size-sm); }
+.rd-runbar[hidden] { display: none; }
+.rd-runbar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.rd-runbar:not([hidden]) + .rd-pct { bottom: 46px; }
+}
+/* ── 读书评论：阅读器 结束 ── */
+
+/* ── 读书评论：书架（勾角色、书评模型、一键全书）开始 ── */
+@layer juttu-base {
+.rdc-body { display: flex; flex-direction: column; gap: 6px; }
+.rdc-body p { margin: 0; }
+.rdc-body > * { flex: none; }
+.rdc-why { overflow-wrap: anywhere; }
+.rdc-why[hidden] { display: none; }
+.rdc-cards { display: flex; flex-direction: column; gap: 4px; max-height: 32vh; overflow-y: auto; }
+.rdc-card { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; }
+.rdc-card > input { flex: none; margin: 0; }
+.rdc-card .ph-chat-av { width: 32px; height: 32px; font-size: 14px; }
+.rdc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdc-order { flex: none; font-size: var(--font-size-sm); }
+.rdc-run { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 8px; border-top: var(--border-width) solid var(--line); }
+.rdc-reviews { display: flex; flex-direction: column; gap: 6px; }
+.rdc-reviews:empty { display: none; }
+.rdc-review { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.rdc-seg { display: flex; flex-wrap: wrap; gap: 8px; }
+}
+/* ── 读书评论：书架 结束 ── */
+
+/* ── 读书评论：书评预设的大弹框（reading-preset-page.js；里面是 RP「预设」页那套，样式在 style.css）开始 ── */
+@layer juttu-base {
+.rdc-preset-panel { width: min(640px, 100%); height: 100%; }
+.rdc-preset-body { flex: 1; padding: 12px 14px; }
+.rdc-preset-body [data-fk="rdc-preset-hint"] { margin: 0 0 8px; }
+.rdc-preset-body .pitem { overflow-x: hidden; }   /* 同 .ph-page：条目编辑器在窄手机上不撑宽整页 */
+.rdc-preset-row { display: flex; align-items: center; gap: 8px; }
+.rdc-preset-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+}
+/* ── 读书评论：书评预设 结束 ── */
+
+/* ── 读书评论：私聊「+」面板的书评格 开始 ── */
+@layer juttu-base {
+/* 私聊里现在有六格，窄手机一排放不下（64px × 6 + 间距）：放不下的换到第二排 */
+.ph-chat-more { flex-wrap: wrap; }
+.ph-notes-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; cursor: pointer; }
+.ph-notes-row input { flex: none; margin: 3px 0 0; }
+.ph-notes-txt { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+}
+/* ── 读书评论：私聊书评格 结束 ── */

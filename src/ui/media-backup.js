@@ -21,7 +21,7 @@
 //   写入走 state.js patchPhone（和手机、音乐、读书同一条写入链；只读标签页 / 停止保存时拒绝）。这期间 restoreActive() 为真（ui/backup.js 的 importing），
 //   所以音乐 / 读书自己的写入入口（musicWriteBlocked / readingWriteBlocked）都是拒绝的，不会和这里交错。
 //
-// zip 里除了那份普通备份之外的东西【不可能】带进 key、接口配置、设置：这里只写 musicindex / music:* / musicart:* / musiclrc:* / bookindex / book:* / bookmeta:* 这几种键，
+// zip 里除了那份普通备份之外的东西【不可能】带进 key、接口配置、设置：这里只写 musicindex / music:* / musicart:* / musiclrc:* / bookindex / book:* / bookmeta:* / bookcmt:* 这几种键，
 // 键名全由我们生成（新 id），清单里的任何字符串都只当成歌名、书名、正文这类内容。
 
 import { store } from '../store.js';
@@ -37,8 +37,9 @@ import {
     audioFingerprint, bookFingerprint, planMusicMerge, applyListPlan,
 } from '../media-backup.js';
 import { INDEX_KEY as MUSIC_INDEX, audioKey, artKey, lrcKey, reloadMusicFromStore } from './phone/music/music-store.js';   // 循环依赖：只在函数体里调用
-import { INDEX_KEY as BOOK_INDEX, bookKey, metaKey, loadIndex as loadBookIndex } from './phone/reading/reading-store.js';
+import { INDEX_KEY as BOOK_INDEX, bookKey, metaKey, commentsKey, loadIndex as loadBookIndex } from './phone/reading/reading-store.js';
 import { renderShelf } from './phone/reading/reading-shelf.js';
+import { normalizeComments, storedComments, mergeComments, emptyComments } from '../reading-comments.js';   // 角色写的书评（2026-12-29）
 
 const enc = new TextEncoder();
 const isQuota = e => e?.name === 'QuotaExceededError' || /quota/i.test(String(e?.message ?? ''));
@@ -116,7 +117,7 @@ export async function buildMediaZip({ innerName, innerText, withMusic, withBooks
             const meta = e.hl > 0 ? await store.get(metaKey(e.id)) : null;
             const n = list.length + 1;
             const file = `books/${seqName(n)}.json`;
-            const text = JSON.stringify(bookFileObject(e, rec, normalizeBookHighlights(meta?.highlights, rec.segs)));
+            const text = JSON.stringify(bookFileObject(e, rec, normalizeBookHighlights(meta?.highlights, rec.segs), await store.get(commentsKey(e.id))));
             plainTexts.push(text);
             entries.push({ name: file, data: enc.encode(text) });
             list.push({ n, file });
@@ -215,12 +216,13 @@ async function asBlob(zip, entry, { maxSize, type = '', verify = true }) {
  * 普通那份恢复成功之后，把 zip 里的音乐和书并进来。永不抛错：每一项的失败都记进结果。
  * @param {Object} zip  openMediaZip 的 zip
  * @param {{music: boolean, books: boolean}} marker
- * @param {{onProgress?: (text: string) => void}} [o]
- * @returns {Promise<{music: Object|null, books: Object|null, stopped: string}>}  stopped：存储满了停下时的说明（'' = 没停）
+ * @param {{onProgress?: (text: string) => void, cardMap?: Map<string, string>}} [o]   cardMap：备份里的卡 id → 本机的（planBackupImport 的 maps.cards），书评上的卡 id 按它换算
+ * @returns {Promise<{music: Object|null, books: Object|null, stopped: string, bookMap: Map<string, string>}>}
+ *          stopped：存储满了停下时的说明（'' = 没停）；bookMap：备份里的书 id → 本机的（调用方拿去换算会话上勾的书）
  */
-export async function importMedia(zip, marker, { onProgress } = {}) {
+export async function importMedia(zip, marker, { onProgress, cardMap = new Map() } = {}) {
     const byPath = pathMap(zip);
-    const out = { music: null, books: null, stopped: '' };
+    const out = { music: null, books: null, stopped: '', bookMap: new Map() };
     const hasMusic = marker.music || byPath.has(MUSIC_MANIFEST);
     const hasBooks = marker.books || byPath.has(BOOKS_MANIFEST);
     if (hasMusic) {
@@ -228,7 +230,7 @@ export async function importMedia(zip, marker, { onProgress } = {}) {
         try { await reloadMusicFromStore(); } catch (e) { console.warn('重读曲库失败', e?.message ?? e); }
     }
     if (hasBooks && !out.stopped) {
-        try { out.books = await importBooks(zip, byPath, out, onProgress); } catch (e) { out.books = { added: 0, dup: 0, hlAdded: 0, failed: [`出错了：${e?.message ?? e}`] }; }
+        try { out.books = await importBooks(zip, byPath, out, onProgress, id => cardMap.get(id) ?? null); } catch (e) { out.books = { added: 0, dup: 0, hlAdded: 0, failed: [`出错了：${e?.message ?? e}`] }; }
         try { await loadBookIndex({ fresh: true }); renderShelf(); } catch (e) { console.warn('重读书架失败', e?.message ?? e); }
     }
     return out;
@@ -358,8 +360,8 @@ async function importMusic(zip, byPath, out, onProgress) {
     return s;
 }
 
-async function importBooks(zip, byPath, out, onProgress) {
-    const s = { added: 0, dup: 0, hlAdded: 0, failed: [] };
+async function importBooks(zip, byPath, out, onProgress, mapCard) {
+    const s = { added: 0, dup: 0, hlAdded: 0, cmtAdded: 0, failed: [] };
     const me = byPath.get(BOOKS_MANIFEST);
     if (!me) { s.failed.push('zip 里没有书的清单'); return s; }
     let raw;
@@ -396,24 +398,29 @@ async function importBooks(zip, byPath, out, onProgress) {
             if (!dupId) for (const le of local.books) if (le.title === book.title && await fpOf(le) === fp) { dupId = le.id; break; }
             if (dupId) {
                 // 同一本：划线取并集，读到哪本机没读过才用备份的
-                let added = 0;
-                await patchPhone([BOOK_INDEX, metaKey(dupId)], ([rawIdx, rawMeta]) => {
+                let added = 0, cmtAdded = 0;
+                await patchPhone([BOOK_INDEX, metaKey(dupId), commentsKey(dupId)], ([rawIdx, rawMeta, rawCmt]) => {
                     const idx = normalizeBookIndex(rawIdx);
                     const le = idx.books.find(b => b.id === dupId);
-                    added = 0;
+                    added = 0; cmtAdded = 0;
                     if (!le) return [];   // 这期间被删了（不该发生）：不复活它
                     const mine = normalizeBookHighlights(rawMeta?.highlights, book.segs);
                     const m = mergeHighlights(mine, book.highlights, bookDoc(book.segs));
                     const list = normalizeBookHighlights(m.list, book.segs);
                     const takePos = !le.pos && !!book.pos;
-                    if (!m.changed && !takePos) return [];
+                    // 角色写的评论：另一条键，同一个事务里并（没带评论的旧备份 = 不碰它）
+                    const c = book.comments ? mergeComments(normalizeComments(rawCmt, dupId, book.segs), book.comments, { segs: book.segs, mapCard }) : null;
+                    const ops = [];
+                    if (c?.changed) { ops.push({ set: commentsKey(dupId), value: storedComments(c.value) }); cmtAdded = c.added; }
+                    if (!m.changed && !takePos) return ops;
                     added = m.added;
                     const next = { ...le, hl: list.length, ...(takePos ? { pos: book.pos, pct: book.pct, readAt: Math.max(le.readAt, book.readAt) } : {}) };
-                    const ops = [{ set: BOOK_INDEX, value: { ...idx, books: idx.books.map(b => (b.id === dupId ? next : b)) } }];
+                    ops.push({ set: BOOK_INDEX, value: { ...idx, books: idx.books.map(b => (b.id === dupId ? next : b)) } });
                     if (m.changed) ops.push(list.length ? { set: metaKey(dupId), value: { v: 1, id: dupId, highlights: list } } : { del: metaKey(dupId) });
                     return ops;
                 });
-                s.dup++; s.hlAdded += added;
+                s.dup++; s.hlAdded += added; s.cmtAdded += cmtAdded;
+                if (book.oldId) out.bookMap.set(book.oldId, dupId);
                 fpToId.set(fp, dupId);
                 continue;
             }
@@ -425,10 +432,13 @@ async function importBooks(zip, byPath, out, onProgress) {
                 if (idx.books.length >= MAX_BOOKS) throw new Error(`书架最多放 ${MAX_BOOKS} 本`);
                 const ops = [{ set: bookKey(id), value: { v: 1, id, segs: book.segs, toc: book.toc } }];
                 if (book.highlights.length) ops.push({ set: metaKey(id), value: { v: 1, id, highlights: book.highlights } });
+                const cmt = book.comments ? storedComments(mergeComments(emptyComments(id), book.comments, { segs: book.segs, mapCard }).value) : null;
+                if (cmt) ops.push({ set: commentsKey(id), value: cmt });
                 ops.push({ set: BOOK_INDEX, value: { ...idx, books: [...idx.books, entry] } });
                 return ops;
             });
             s.added++;
+            if (book.oldId) out.bookMap.set(book.oldId, id);
             fpToId.set(fp, id);
             streak = 0;
         } catch (err) {

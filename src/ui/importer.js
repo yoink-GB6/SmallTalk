@@ -7,6 +7,7 @@ import { h, toast, uid, readDataUrl } from './dom.js';
 import { state, ui, save, addPreset, persist, STOPPED_TEXT, readOnlyText } from './state.js';
 import { cleanPresetBody, cleanRegexList, uniquePresetName } from '../migrate.js';
 import { sanitizeNotice } from '../preset-sanitize.js';
+import { tooDeep, MAX_DEPTH } from '../backup.js';
 import { replaceBookEntries, cardBookNameOf } from '../books.js';
 import { parseCardScripts, flattenScripts } from '../scripts.js';
 import { addCard } from './archive.js';
@@ -68,6 +69,8 @@ export async function importFiles(files, { single = files.length === 1 } = {}) {
             if (kind === 'card') {
                 if (await setCard(parseCard(json), '') && single) trustTarget = { card: state.card, cardId: persist.cardId };
             } else if (kind === 'preset') {
+                // 嵌套极深的收下以后，整份备份恢复时会因为它被拒（同 reading-presets.js parseBookPresetFile）
+                if (tooDeep(json, MAX_DEPTH - 50)) throw new Error('里面的数据嵌套得太深，文件可能损坏了');
                 // 先清洗（migrate.js cleanPresetBody）：去掉酒馆写进预设的连接信息（反代地址 / 密码、附加请求头……，SmallTalk 不用），
                 // 校正预设自带正则的字段类型。去掉了有内容的连接信息时提示一句——只说类别，不出现值
                 const c = cleanPresetBody(json);

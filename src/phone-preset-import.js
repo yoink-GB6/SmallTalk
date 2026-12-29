@@ -32,10 +32,12 @@ export const isNuojijiPreset = d => isObj(d) && d.__nuojijiChatPreset === true &
 
 /**
  * 把那个应用的聊天预设变成我们的预设正文（还没规范化；调用方再过 normalizeChatPreset）。
+ * textsOnly（书评预设，reading-presets.js）：只要文字条目——占位和补的「怎么回」都不要（那是手机气泡的规矩）；params 只有文件里真写了的；不提回复长度（书评的由程序定）。
  * @param {Object} d   JSON.parse 的结果（isNuojijiPreset 为真）
+ * @param {{textsOnly?: boolean}} [o]
  * @returns {{ok: true, name: string, preset: {blocks: Object[], params: Object}, notes: string[]} | {ok: false, error: string}}
  */
-export function parseNuojijiPreset(d) {
+export function parseNuojijiPreset(d, { textsOnly = false } = {}) {
     if (!isNuojijiPreset(d)) return { ok: false, error: '这不是能认的聊天预设文件' };
     const src = d.blocks.filter(isObj);
     const customs = src.filter(b => b.type === 'custom');
@@ -47,31 +49,33 @@ export function parseNuojijiPreset(d) {
         if (b.type === 'custom') {
             if (typeof b.role === 'string' && b.role !== 'system') notSystem++;
             out.push({ id: `b${++n}`, name: cleanBlockName(b.name), content: typeof b.content === 'string' ? b.content : '', enabled: b.enabled !== false });
-        } else if (b.type === 'marker') {
+        } else if (b.type === 'marker' && !textsOnly) {
             if (b.key === 'context' && !hasHistory) { hasHistory = true; out.push({ id: MARKER_IDS.history, marker: 'history' }); }
             else if (profileAt < 0 && b.enabled !== false && PROFILE_KEYS.includes(b.key)) { profileAt = out.length; out.push(null); }   // 先占个位，最后换成三条
         }
         // 别的（thinking、innerState、discipline……、不认识的 type）丢掉
     }
     const trio = [{ id: MARKER_IDS.profile, marker: 'profile' }, { id: 'format', name: FIXED_BLOCKS.format, content: DEFAULT_FORMAT, enabled: true }, { id: MARKER_IDS.rules, marker: 'rules' }];
-    if (profileAt >= 0) out.splice(profileAt, 1, ...trio);
-    else {
-        const h = out.findIndex(b => b?.marker === 'history');
-        if (h >= 0) out.splice(h, 0, ...trio); else out.push(...trio);
+    if (!textsOnly) {
+        if (profileAt >= 0) out.splice(profileAt, 1, ...trio);
+        else {
+            const h = out.findIndex(b => b?.marker === 'history');
+            if (h >= 0) out.splice(h, 0, ...trio); else out.push(...trio);
+        }
+        if (!hasHistory) out.push({ id: MARKER_IDS.history, marker: 'history' });
     }
-    if (!hasHistory) out.push({ id: MARKER_IDS.history, marker: 'history' });
 
     // 采样参数：从我们的默认出发，认得的几项覆盖上去
     const notes = [];
     const pp = isObj(d.params) ? d.params : {};
-    const params = { ...DEFAULT_CHAT_PRESET.params };
+    const params = textsOnly ? {} : { ...DEFAULT_CHAT_PRESET.params };
     const map = [['temperature', 'temperature'], ['topP', 'top_p'], ['frequencyPenalty', 'frequency_penalty'], ['presencePenalty', 'presence_penalty']];
     for (const [from, to] of map) if (num(pp[from]) !== undefined) params[to] = pp[from];
-    const mt = num(pp.maxTokens);
+    const mt = textsOnly ? undefined : num(pp.maxTokens);
     if (mt !== undefined && mt > 0 && mt <= IMPORT_MAX_TOKENS) params.max_tokens = Math.round(mt);
     else if (mt !== undefined) notes.push(`回复长度沿用默认 ${params.max_tokens}（原文件写的 ${mt} 对聊天气泡太长），可在预设里改`);
     const regexCount = Array.isArray(d.regexRules) ? d.regexRules.length : 0;
-    if (regexCount) notes.push(`原文件里的 ${regexCount} 条正则没有导入（手机聊天不跑正则）`);
+    if (regexCount) notes.push(`原文件里的 ${regexCount} 条正则没有导入（${textsOnly ? '书评' : '手机聊天'}不跑正则）`);
     if (notSystem) notes.push(`${notSystem} 条不是 system 角色的条目也当成了 system 文字`);
     const name = typeof d.name === 'string' ? d.name : '';
     return { ok: true, name, preset: { blocks: out, params }, notes };

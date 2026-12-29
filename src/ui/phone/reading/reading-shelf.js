@@ -2,7 +2,9 @@
 //
 // 一行一本：封面（书名第一个字）、书名、「N.N 万字 · 读到 37%」、「上次读：今天 14:03」、一根细进度条。点一行 = 打开阅读；
 // 选择模式（和 Meetup / Clippings 一致，用户定的）：每行前出现勾选框，点整行 = 勾 / 取消勾；「全选」「删除」「取消」；删除前确认一次。
-// 每行没有删除按钮（用户定的）；有一个「改名」小按钮（书名默认是文件名，可以改）。
+// 每行没有看得见的按钮（用户定的，照 Meetup 卡行）：触屏左滑露出右边的「书评」、右滑露出左边的「改名」（card-swipe.js，整页同一时间只有一行滑开）；
+// 鼠标右键这一行出菜单「书评 / 改名」（import-menu.js）。两个按钮留在 DOM 里给脚本点。选择模式里没有按钮、不能滑。
+// 书名默认是文件名，可以改。
 // 排序：最近读过的在前（没读过的按导入时间）。
 //
 // 导入：选 .txt（可多选）→ 逐本解码（BOM → 严格 UTF-8 → GB18030，见 reading.js）、整理、分章分段、写进存储。
@@ -22,6 +24,9 @@ import {
     MAX_BOOK_BYTES, decodeBook, normalizeText, buildBook, titleFromFilename, fmtChars, fmtReadAt,
 } from '../../../reading.js';
 import { loadIndex, addBook, renameBook, deleteBooks, readingWriteBlocked } from './reading-store.js';
+import { openBookReviews, openReviewSettings } from './reading-comments-shelf.js';
+import { attachCardSwipe, resetCardSwipe, recentTouch } from '../../card-swipe.js';   // 叶子模块
+import { openImportMenu, closeImportMenu } from '../../import-menu.js';
 
 const el = {};
 let ctx = null;                 // {openBook(id)}
@@ -74,6 +79,7 @@ function drawTools() {
         el.tools.replaceChildren(...[
             h('button', { type: 'button', class: 'btn rd-tbtn primary', 'data-fk': 'rd-import', disabled: !!why || importing, title: why || '选 .txt 文件放进书架（可以一次选多本）', onclick: () => el.file.click() }, '导入'),
             h('button', { type: 'button', class: 'btn rd-tbtn', 'data-fk': 'rd-select', disabled: !books.length, title: '勾选几本书，一次删除', onclick: () => { selecting = true; picked.clear(); draw(); } }, '选择'),
+            h('button', { type: 'button', class: 'btn rd-tbtn', 'data-fk': 'rd-settings', title: '读书评论：书评模型、每批字数',onclick: openReviewSettings }, '设置'),
             why ? h('span', { class: 'dim rd-why', 'data-fk': 'rd-why' }, why) : null,
             h('button', { type: 'button', class: 'btn rd-tbtn rd-tbtn-end', 'data-fk': 'rd-excerpts', title: '所有书里划过的线', onclick: () => ctx.openExcerpts() }, '摘抄'),
         ].filter(Boolean));
@@ -88,6 +94,8 @@ function drawTools() {
 }
 
 function draw() {
+    resetCardSwipe();    // 旧行马上被换掉，滑开着的状态 / 开着的右键菜单作废
+    closeImportMenu();
     drawTools();
     if (!books.length) {
         leaveSelect();
@@ -100,10 +108,11 @@ function draw() {
     const why = readingWriteBlocked();
     el.list.replaceChildren(...books.map(b => {
         const on = picked.has(b.id);
+        const goReviews = () => { resetCardSwipe(); closeImportMenu(); openBookReviews(b); };
+        const goRename = () => { resetCardSwipe(); closeImportMenu(); doRename(b); };
         const row = h('div', { class: `rd-book${selecting ? ' selecting' : ''}${on ? ' picked' : ''}`, 'data-fk': 'rd-book', 'data-id': b.id, 'data-title': b.title,
             role: 'button', tabindex: 0, 'aria-label': `${b.title}，读到 ${b.pct}%`,
-            onclick: e => { if (e.target.closest('input, button')) return; activate(b); },
-            onkeydown: e => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('input, button')) { e.preventDefault(); activate(b); } } },
+            onkeydown:e => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('input, button')) { e.preventDefault(); activate(b); } } },
             selecting ? h('input', { type: 'checkbox', class: 'rd-pick', 'data-fk': 'rd-pick', checked: on, 'aria-label': `选中《${b.title}》`,
                 onchange: e => { if (e.target.checked) picked.add(b.id); else picked.delete(b.id); draw(); } }) : null,
             h('span', { class: 'rd-cover', 'aria-hidden': 'true' }, Array.from(b.title)[0] ?? '书'),
@@ -112,9 +121,24 @@ function draw() {
                 h('span', { class: 'rd-book-meta dim', 'data-fk': 'rd-book-meta' }, `${fmtChars(b.chars)} · 读到 ${b.pct}%`),
                 h('span', { class: 'rd-book-meta dim', 'data-fk': 'rd-book-last' }, `上次读：${fmtReadAt(b.readAt, now)}`),
                 h('span', { class: 'rd-bar', 'aria-hidden': 'true' }, h('span', { class: 'rd-bar-fill', style: `width:${b.pct}%` }))),
-            selecting ? null : h('button', { type: 'button', class: 'rd-rename', 'data-fk': 'rd-rename', title: why || '改书名', 'aria-label': `给《${b.title}》改名`, disabled: !!why,
-                onclick: () => doRename(b) }, '改名'));
-        return row;
+            // 右滑露出（左边）= 改名；左滑露出（右边）= 书评
+            selecting ? null : h('button', { type: 'button', class: 'btn arch-swipe-act arch-swipe-start', 'data-fk': 'rd-rename', title: why || '改书名', 'aria-label': `给《${b.title}》改名`, disabled: !!why,
+                onclick: goRename }, '改名'),
+            selecting ? null : h('button', { type: 'button', class: 'btn arch-swipe-act arch-swipe-end', 'data-fk': 'rd-reviews', title: '勾角色来写书评', 'aria-label': `《${b.title}》的书评`,
+                onclick: goReviews }, '书评'));
+        if (!selecting) {
+            attachCardSwipe(row);   // 要在点行的监听之前挂
+            row.addEventListener('contextmenu', e => {
+                if (e.pointerType === 'touch' || recentTouch()) return;   // 触屏长按不出菜单
+                e.preventDefault();
+                openImportMenu(row, [
+                    { label: '书评', fk: `ctx-rd-reviews:${b.id}`, onSelect: goReviews },
+                    { label: '改名', fk: `ctx-rd-rename:${b.id}`, title: why || '', disabled: !!why, onSelect: goRename }],
+                { at: { x: e.clientX, y: e.clientY } });
+            });
+        }
+        row.addEventListener('click', e => { if (e.target.closest('input, button')) return; activate(b); });
+        return h('div', { class: 'rd-item' }, row);
     }));
 }
 

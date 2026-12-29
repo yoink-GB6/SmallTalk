@@ -69,6 +69,8 @@ import { normalizeQuote, quoteOf } from '../../../phone-quote.js';   // 引用�
 import { buildForward, normalizeForward, forwardTitle, forwardPreviewLines, forwardCopyText } from '../../../phone-forward.js';   // 多选 → 转发（2026-12-15）
 import { tidyMemory } from '../phone-memory-run.js';   // 聊天记忆的整理（2026-12-20）：startReply 结束时看一眼；循环依赖：只在函数体里调用
 import { openMemPanel } from './mem-panel.js';          // 会话菜单「记忆」（2026-12-20）
+import { askBookNotes } from './booknotes-form.js';     // 「+」面板「书评」的勾选弹框（2026-12-29）
+import { listCommentedBooks } from '../reading/reading-comments-store.js';
 import { normalizeBookCtx, bookCtxNote } from '../../../phone-bookctx.js';   // Reading 分享时带的前文（2026-12-20）
 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
@@ -963,8 +965,9 @@ function paintCompose() {
     }
     paintQuote();
     paintSelbar();
-    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout, el.anon, el.guess]) b.disabled = !!blocked;
+    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout, el.anon, el.guess, el.notes]) b.disabled = !!blocked;
     paintAnonItem();
+    paintNotesItem();
     el.guess.hidden = groupOn || !!locked;   // 猜猜看只在私聊
     if (blocked || locked) closeMore();
     el.send.disabled = !!blocked || (!locked && !!modelBlock());
@@ -1344,7 +1347,35 @@ const MORE_ITEMS = [
     { key: 'anon', fk: 'chat-anon', label: ANON_NAME, icon: () => icon('chat-anon'), run: () => doAnon() },
     // 猜猜看（2026-12-17，phone-guess.js）：只在私聊出现（paintGuessItem 按 groupOn 藏）
     { key: 'guess', fk: 'more-guess', label: GUESS_NAME, icon: () => icon('chat-guess'), run: () => doGuess() },
+    // 书评（2026-12-29，booknotes-form.js）：勾哪几本书的书评跟着这个私聊发给 TA。只在私聊出现，勾了书时字后面带本数（paintNotesItem）
+    { key: 'notes', fk: 'more-notes', label: '书评', icon: () => icon('chat-booknotes'), run: () => doBookNotes() },
 ];
+
+/** 「书评」这一格：群聊里没有；会话上勾着书时写成「书评 · 本数」 */
+function paintNotesItem() {
+    if (!el.notes) return;
+    const s = sessionNow();
+    const n = s?.bookNotes?.length ?? 0;
+    el.notes.hidden = !isPrivateChat(s) || !!locked;
+    el.notes.dataset.on = n ? '1' : '0';
+    const label = n ? `书评 · ${n}` : '书评';
+    el.notes.setAttribute('aria-label', label);
+    el.notes.title = label;
+    el.notes.lastElementChild.textContent = label;
+}
+
+async function doBookNotes() {
+    const s = sessionNow();
+    if (!sid || locked || !isPrivateChat(s)) return;
+    const why = phoneWriteBlocked();
+    if (why) { toast(why); return; }
+    const id = sid, checked = s.bookNotes ?? [];
+    const books = await run(() => listCommentedBooks(s.cards[0]));
+    if (!books || sid !== id) return;
+    const ids = await askBookNotes(books, checked);
+    if (!ids || ids.join('\n') === checked.join('\n')) return;
+    await run(() => setSessionOptions(id, { bookNotes: ids }));
+}
 
 let moreOpen = false;
 /** 点面板外面收起（只在展开时挂着；点「+」自己由它的 onclick 处理）。不登记后退层：它只是个小面板 */
@@ -2371,7 +2402,7 @@ function roomMenu(btn) {
         // 聊天记忆（2026-12-20，chat/mem-panel.js；私聊群聊都有）：看 / 改 / 删 / 加这个会话记下的事（整体清空 = 清空聊天记录）。只读时也能点开看（面板里的按钮自己拒绝）
         { label: '记忆', fk: 'room-mem', onclick: () => openMemPanel(id) },
         // 聊天预设（2026-12-05，预设库）：这个会话用哪套；私聊群聊一样。面板里可以直接展开编辑选中的那套、「应用于全局」
-        { label: `聊天预设：${presetLibrary(phoneMem.record).find(p => p.id === effectivePresetId(phoneMem.record, s.presetId))?.name ?? ''}`, fk: 'chat-preset',
+        { label: `聊天预设：${presetLibrary(phoneMem.record).find(p => p.id === effectivePresetId(phoneMem.record, s.presetId, isGroupChat(s)))?.name ?? ''}`, fk: 'chat-preset',
             onclick: () => openPresetPanel(id) },
         // 这个好友的主动消息开关（types.js「主动消息、约定」；默认开）：关掉后 TA 不会再主动找你，约好的事到点了也不提醒
         { label: s.autoMsg === false ? '主动消息：关' : '主动消息：开', fk: 'room-auto', disabled: !!blocked, why: blocked,
@@ -2475,7 +2506,8 @@ export function linkPickList(cardId, choices, initial = '') {
  * 会话菜单「聊天预设」的小面板（2026-12-05，docs/NOTES.md「手机：聊天预设库」；私聊群聊完全一样）：先选、再应用——
  *   列出所有预设，现在用的那套带「当前」标记；点一行 = 只是选中（高亮 / 打勾），不生效；选中的那套可以展开编辑（和 Me →「聊天预设」同一个编辑器，
  *   改的是库里那一份，影响所有用它的会话）；底部「应用于 {会话显示名}」点了才把这个会话改用选中的那套并关面板（选中的是现在用的那套 = 灰）。
- *   选的写进 presetId，哪怕正好是全局默认（以后全局默认换了也不变，见 setSessionPreset）。「设为全局默认」只在 Me →「聊天预设」页里，这里没有。
+ *   选的写进 presetId，哪怕正好是默认（以后默认换了也不变，见 setSessionPreset）。设私聊默认 / 群聊默认只在 Me →「聊天预设」页里，这里没有；
+ *   这里只标出这一种会话的默认是哪套（私聊里标「私聊默认」，群里标「群聊默认」，2026-12-30）。
  * 是一张页内弹框（openDialog = .bk-overlay）：点卡片外面 = 关闭；后退键由 app.js 的 overlay 层组自动接管（= 在遮罩上按一下），这里不碰历史。
  * 数据变了（自己的写、别处的写）就重画列表；展开着的编辑器不重建（重建会把正在输入的框弄没）。
  */
@@ -2489,7 +2521,9 @@ function openPresetPanel(sessionId) {
     const applyBtn = h('button', { type: 'button', class: 'primary', 'data-fk': 'chat-preset-apply' }, '应用');
     const closeBtn = h('button', { type: 'button', 'data-fk': 'chat-preset-close', onclick: () => close(null) }, '关闭');
     const note = h('p', { class: 'ph-me-block', role: 'status', hidden: true });
-    const currentId = () => effectivePresetId(phoneMem.record, phoneMem.sessions.get(sessionId)?.presetId);
+    const group = isGroupChat(phoneMem.sessions.get(sessionId));   // 会话的种类不会变
+    const defaultLabel = group ? '群聊默认' : '私聊默认';
+    const currentId = () => effectivePresetId(phoneMem.record, phoneMem.sessions.get(sessionId)?.presetId, group);
     applyBtn.addEventListener('click', async () => {
         if (applyBtn.disabled || !sel) return;
         // 从「不跟随现实时间」的预设换到跟随的（2026-12-15）：先把这个会话的「已处理到」推到现在，关着期间到点的日程不补发（phone-auto.js catchUpBeforeFollow）
@@ -2503,7 +2537,7 @@ function openPresetPanel(sessionId) {
         if (!s) { close(null); return; }
         const lib = presetLibrary(phoneMem.record);
         const cur = currentId();
-        const gid = globalPresetId(phoneMem.record);
+        const gid = globalPresetId(phoneMem.record, group);
         const blocked = phoneWriteBlocked();
         if (!sel || !lib.some(p => p.id === sel)) sel = cur;   // 选中的那套被删了（别处）→ 回到现在用的
         listEl.replaceChildren(...lib.map(p => {
@@ -2513,7 +2547,7 @@ function openPresetPanel(sessionId) {
                 h('span', { class: 'ph-chat-preset-check', 'aria-hidden': 'true' }, on ? '✓' : ''),
                 h('span', { class: 'ph-chat-preset-name' }, p.name),
                 p.id === cur ? h('small', { class: 'ph-chat-preset-tag', 'data-fk': 'chat-preset-current' }, '当前') : null,
-                p.id === gid ? h('small', { class: 'ph-chat-preset-tag' }, '全局默认') : null);
+                p.id === gid ? h('small', { class: 'ph-chat-preset-tag' }, defaultLabel) : null);
             if (!on) return row;
             const edit = h('button', { type: 'button', class: 'ph-chat-preset-edit', 'data-fk': 'chat-preset-edit', 'aria-expanded': String(editing),
                 onclick: () => { editing = !editing; paint(); } }, editing ? '收起' : '展开编辑');
@@ -2528,7 +2562,7 @@ function openPresetPanel(sessionId) {
             editBox.hidden = false;
         } else { editBox.hidden = true; }
         applyBtn.textContent = `应用于 ${nameNow(s)}`;
-        // 灰：这个会话已经单独选了这一套。跟着全局默认的会话，选中当前这套也能点（= 把它钉住，以后全局默认怎么换都不变）
+        // 灰：这个会话已经单独选了这一套。跟着默认的会话，选中当前这套也能点（= 把它钉住，以后默认怎么换都不变）
         const pinned = sel === s.presetId;
         applyBtn.disabled = !!blocked || pinned;
         applyBtn.title = blocked || (pinned ? '这个会话已经单独选了这套' : '');
@@ -2536,7 +2570,7 @@ function openPresetPanel(sessionId) {
     }
     panel.classList.add('ph-chat-presetpanel');
     panel.append(h('div', { class: 'bk-body imp-body' }, note,
-        h('p', { class: 'dim' }, '先点选一套，再点下面的按钮应用到这个会话。没单独选的会话跟着「全局默认」。'), listEl, editBox),
+        h('p', { class: 'dim' }, `先点选一套，再点下面的按钮应用到这个会话。没单独选的会话跟着「${defaultLabel}」。`), listEl, editBox),
         h('div', { class: 'bk-foot' }, closeBtn, applyBtn));
     document.body.append(overlay);
     paint();

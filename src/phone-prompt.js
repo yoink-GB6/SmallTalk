@@ -480,6 +480,8 @@ export function buildPhonePrompt(args) {
         const song = `《${clip(np.title, NOW_PLAYING_TITLE_MAX)}》` + (artist ? ` - ${artist}` : '');
         tailLines.push(`（对方正在听歌：${song}` + (lyric ? `，现在唱到：「${lyric}」` : '') + '。）');
     }
+    // 读书评论（2026-12-29，args.bookReviews = reading-comments.js bookNotesText，phone-gen.js 只在私聊勾了书、用户亲手触发的请求里给，规矩同听歌那句）：前缀不动；没给 = 请求逐字节不变
+    if (typeof args.bookReviews === 'string' && args.bookReviews) tailLines.push(args.bookReviews);
     // 上一批回复没看到的用户消息（2026-12-03，lateMessagesNote）：有才放，放在末尾这条里，前缀不动；自动请求里出现这种情况同样带
     const late = lateMessagesNote(args.messages, freshMsgs);
     if (late) tailLines.push(late);

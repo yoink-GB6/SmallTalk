@@ -5,6 +5,7 @@
 //                    【翻页 / 滚动时只写这一条】——所以它必须小：不放正文、不放划线。
 //   'book:<id>'      一本书的正文：{v:1, id, segs: string[], toc: [{t, s}]}。导入时写一次，之后只读不写（几 MB，别重写）。
 //   'bookmeta:<id>'  这本书的划线：{v:1, id, highlights: Highlight[]}（形状同聊天划线，多一个 q，见 reading.js）。没有划线时没有这条键。
+//   'bookcmt:<id>'   角色给这本书写的段评和总书评（2026-12-29）。读写在 reading-comments-store.js；这里只管删书时一起删。
 // 没用过 Reading 的人存储里一个键都不多：书架是空的时候 bookindex 也不存在（删光最后一本书时连它一起删）。
 //
 // ── 写入 ──
@@ -33,6 +34,8 @@ import {
 export const INDEX_KEY = 'bookindex';
 export const bookKey = id => `book:${id}`;
 export const metaKey = id => `bookmeta:${id}`;
+/** 角色写的段评和总书评（2026-12-29，types.js「补记：读书评论」）；读写在 reading-comments-store.js，键名放这里是因为删书要一起删 */
+export const commentsKey = id => `bookcmt:${id}`;
 
 /** 现在能不能改（和手机同一套条件）：能 = null，否则是给人看的原因 */
 export const readingWriteBlocked = () => phoneWriteBlocked();
@@ -97,7 +100,7 @@ export async function renameBook(id, title) {
     return !!next;
 }
 
-/** 删书：正文、划线、进度（书架条目）一起删，一个事务。返回删掉几本（id 不在书架里的不算） */
+/** 删书：正文、划线、角色写的评论、进度（书架条目）一起删，一个事务。返回删掉几本（id 不在书架里的不算） */
 export async function deleteBooks(ids) {
     const gone = new Set(ids);
     let next = null, n = 0;
@@ -107,7 +110,7 @@ export async function deleteBooks(ids) {
         n = hit.length;
         if (!n) { next = null; return []; }
         next = { ...idx, books: idx.books.filter(b => !gone.has(b.id)) };
-        return [...hit.flatMap(b => [{ del: bookKey(b.id) }, { del: metaKey(b.id) }]), indexOp(next)];
+        return [...hit.flatMap(b => [{ del: bookKey(b.id) }, { del: metaKey(b.id) }, { del: commentsKey(b.id) }]), indexOp(next)];
     });
     if (next) mem = next;
     return n;
