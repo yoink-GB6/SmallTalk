@@ -9,7 +9,7 @@ import { sanitizePreset } from './preset-sanitize.js';
 import { pickParams } from './openai-shared.js';
 import { presetFile, presetFileName, cleanPresetName, PRESET_FILE_MAX_BYTES } from './phone-presets.js';
 import { BOOK_PRESET_FILE_MAX_BYTES } from './reading-presets.js';
-import { builtinPreset, builtinBookPreset, normalizeChatPreset, normalizeBookPreset, cleanBlockName, FIXED_BLOCKS, MARKER_LABELS, BLOCKS_MAX, BLOCK_TEXT_MAX } from './phone-data.js';
+import { builtinPreset, builtinBookPreset, normalizeChatPreset, normalizeBookPreset, cleanBlockName, FIXED_BLOCKS, MARKER_LABELS, MARKER_IDS, BLOCKS_MAX, BLOCK_TEXT_MAX } from './phone-data.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
@@ -139,10 +139,10 @@ export const isPreParamsFrom = (draft, kind, id) => draft.paramsFrom.kind === ki
 const textError = (draft, text) => (draft.kind === 'chat' && text.length > BLOCK_TEXT_MAX ? `这一条太长了（聊天预设一条最多 ${BLOCK_TEXT_MAX} 字）` : null);
 
 /**
- * 新条目插在哪。RP / 读书：「聊天记录」占位前面；没有这个占位 = 最后一个文字条目后面（一个都没有放最后）。
+ * 没有路标可用时插在哪。RP / 读书：「聊天记录」占位前面；没有这个占位 = 最后一个文字条目后面（一个都没有放最后）。
  * Chat：最后一个文字条目后面；一个文字条目都没有放「程序规则」前。
  */
-function insertAt(draft) {
+function defaultSpot(draft) {
     if (draft.kind !== 'chat') {
         const history = draft.entries.findIndex(e => e.prompt?.identifier === 'chatHistory');
         if (history >= 0) return history;
@@ -153,12 +153,66 @@ function insertAt(draft) {
     return at < 0 ? draft.entries.length : at;
 }
 
+/** 草稿里占位的身份，和来源里占位条目的 id 对得上：酒馆格式 = identifier，Chat = 固定条目的 id */
+const anchorId = (draft, e) => (draft.kind === 'chat' ? MARKER_IDS[e.block.marker] : e.prompt.identifier);
+const historyId = kind => (isTavern(kind) ? 'chatHistory' : MARKER_IDS.history);
+/** 第 i 条之后的第一个占位的下标；没有 = 末尾。i = -1 就是第一个占位 */
+function segmentEnd(entries, i) {
+    for (let k = i + 1; k < entries.length; k++) if (entries[k].marker) return k;
+    return entries.length;
+}
+
+/**
+ * 来源的第 at 条插进草稿的哪个下标。
+ * 一条提示词起什么作用，很大程度看它挨着什么发出去（角色设定之前还是之后、聊天记录之前还是之后）。条目的绝对序号换一套预设就没有意义了，
+ * 占位（世界书、角色描述、聊天记录……由程序固定发送的那些）却是两边都有的，所以拿它们当路标：让这条在草稿里落在和来源里一样的两个路标之间。
+ * 只算插入点，草稿里已有条目的顺序（用户拖过的也算）一概不动。
+ */
+function insertAt(draft, source, at) {
+    const list = draft.entries, src = source.entries;
+    const marks = new Map();
+    list.forEach((e, i) => { if (e.marker) marks.set(anchorId(draft, e), i); });
+    if (!marks.size || !src.some(e => e.marker)) return defaultSpot(draft);
+
+    // 酒馆格式和 Chat 的占位是两套，只有「聊天记录」两边都有：分之前、之后
+    if (isTavern(source.kind) !== isTavern(draft.kind)) {
+        const srcHistory = src.findIndex(e => e.marker && e.id === historyId(source.kind));
+        const history = marks.get(historyId(draft.kind));
+        if (srcHistory < 0 || history === undefined) return defaultSpot(draft);
+        return at < srcHistory ? history : segmentEnd(list, history);
+    }
+
+    // 先定是哪一段（草稿下标 start 和 end 之间，两头是占位或列表的头尾）：往前找最近的、草稿里也有的占位
+    let start, end, hasEarlierMark = false;
+    for (let i = at - 1; i >= 0 && start === undefined; i--) {
+        if (!src[i].marker) continue;
+        hasEarlierMark = true;
+        start = marks.get(src[i].id);
+    }
+    if (start !== undefined) end = segmentEnd(list, start);
+    else {
+        // 来源里它前面根本没有占位：看它后面最近的那个；草稿里对不上任何一个 = 草稿开头那段
+        const next = hasEarlierMark ? undefined : src.find((e, i) => i > at && e.marker);
+        end = marks.get(next?.id) ?? segmentEnd(list, -1);
+        start = end - 1;
+        while (start >= 0 && !list[start].marker) start--;
+    }
+
+    // 段里同一套来源的条目保持来源里的先后；一条都没有就放段尾
+    const earlier = new Set(src.slice(0, at).map(e => e.id)), later = new Set(src.slice(at + 1).map(e => e.id));
+    const fromSame = (i, ids) => list[i].from?.kind === source.kind && list[i].from.id === source.id && ids.has(list[i].from.entry);
+    for (let i = end - 1; i > start; i--) if (fromSame(i, earlier)) return i + 1;
+    for (let i = start + 1; i < end; i++) if (fromSame(i, later)) return i;
+    return end;
+}
+
 /**
  * 勾上一条：复制进草稿，开关照来源里的（关着的复制过来也关着，跨格式一样）。已经勾着 = 什么都不做，返回原来那条的 key。
  * @returns {{ok: true, key: string} | {ok: false, error: string}}
  */
 export function checkPreEntry(draft, source, entryId) {
-    const e = source.entries.find(x => x.id === entryId);
+    const at = source.entries.findIndex(x => x.id === entryId);
+    const e = source.entries[at];
     if (!e) return { ok: false, error: '这一条已经不在了' };
     if (e.marker) return { ok: false, error: '占位条目不能勾' };
     const had = draft.entries.find(x => sameFrom(x.from, source.kind, source.id, entryId));
@@ -167,7 +221,7 @@ export function checkPreEntry(draft, source, entryId) {
     const long = textError(draft, e.content);
     if (long) return { ok: false, error: long };
     const added = makeEntry(draft, source, e);
-    draft.entries.splice(insertAt(draft), 0, added);
+    draft.entries.splice(insertAt(draft, source, at), 0, added);
     return { ok: true, key: added.key };
 }
 
