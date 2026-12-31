@@ -1,5 +1,6 @@
 // RP 聊天页按角色卡的背景图（契约 types.js「补记：RP 页按角色卡的背景图」；样式在 style.css 最末尾「角色卡背景图」）。
-// 一张卡有三种状态（cardbg.js bgMode）：自动（没设过，或点了「用卡面图」：没开全局美化就用卡的头像，开着就让位）、用纯色、自选图片（压过全局美化）。
+// 一张卡有四种状态（cardbg.js bgMode）：自动（没设过，或没开全局美化时点了「用卡面图」：没开就用卡的头像，开着就让位）、用纯色、
+//   自选图片、明确用卡面图（开着全局美化时点的「用卡面图」）——后两种压过全局美化；最后一种在下次【打开】全局美化那一下清回自动。
 //   头像不存副本，直接画 state.avatar。
 // 三件事：
 //   1. 画：跟着当前卡（state.js onCardApplied：切卡、进存档、草稿、删卡都经过它；换头像、开关全局美化由 renderAll / setTrusted 来叫），有图就在 #sheld 里垫一层 #chat-bg、给 #sheld 打 class has-card-bg；
@@ -15,7 +16,7 @@
 import { h, toast } from './dom.js';
 import { state, persist, onCardApplied } from './state.js';
 import { AVATAR_LIGHT, BLUR_MAX, LIGHT_MAX, bgMode, defaultLight, shadeOf, averageColor } from '../cardbg.js';
-import { getCardBg, setCardBg, clearCardBg, cardBgBlocked } from './card-bg-store.js';
+import { getCardBg, setCardBg, clearCardBg, dropCardMark, cardBgBlocked } from './card-bg-store.js';
 import { trustedNow } from './script-host.js';
 import { setImageTint } from './topbar-tint.js';
 import { dataUrlToBlob } from '../bytes.js';
@@ -23,17 +24,17 @@ import { fileToPhoneImage } from './phone/pick-image.js';   // 规则是自己�
 import { redrawCardInfo } from './tab-cardinfo.js';
 
 /**
- * 现在画着的：cardId 是哪张卡的；mode 三种状态之一；src = 画的是哪张图（sourceOf 的结果）；url = '' 就是没图；strip = 图顶部那一条的像素（算平均色用）；
- * frost = 抽屉用的小图（data URL，几 KB）；rev 每换一次图 / 换一张卡加一
+ * 现在画着的：cardId 是哪张卡的；mode 四种状态之一；src = 画的是哪张图（sourceOf 的结果）；url = '' 就是没图；strip = 图顶部那一条的像素（算平均色用）；
+ * trusted = 上次看时这张卡开没开全局美化（认「刚打开」那一下）；frost = 抽屉用的小图（data URL，几 KB）；rev 每换一次图 / 换一张卡加一
  */
-const cur = { cardId: null, mode: 'auto', src: '', url: '', blur: 0, light: 0, strip: null, frost: '', rev: 0 };
+const cur = { cardId: null, mode: 'auto', src: '', url: '', blur: 0, light: 0, strip: null, frost: '', trusted: false, rev: 0 };
 let loading = false;   // 正在读记录 / 解图：这会儿 cur.src 还不作数，读完会自己再核对一遍
 let seq = 0;
 
 /** 这种状态下该画哪张图：自选图片 = 'image'（在记录里），头像 = 它的 data URL，不画 = '' */
 function sourceOf(mode) {
     if (mode === 'image') return 'image';
-    return mode === 'auto' && !trustedNow() ? state.avatar || '' : '';   // 开着全局美化的卡归卡自己画
+    return mode === 'card' || (mode === 'auto' && !trustedNow()) ? state.avatar || '' : '';   // 自动：开着全局美化的卡归卡自己画
 }
 let layer = null;   // #chat-bg（建一次，之后摘下 / 装回）
 
@@ -134,7 +135,14 @@ function dropUrl() {
  * 当前卡或它的图变了时调。同一张卡、该画的图没变就不重读（切存档、普通重画不用动）；记录变了（设 / 从备份恢复）传 {force: true}。
  */
 export async function refreshCardBg({ force = false } = {}) {
-    const id = persist.cardId ?? null;
+    const id = persist.cardId ?? null, trusted = trustedNow();
+    // 同一张卡的全局美化刚从关变开：「明确用卡面图」的标记清掉，露出美化。写入排在队里，下面重读记录时会等它
+    if (id && id === cur.cardId && trusted && !cur.trusted && (loading || cur.mode === 'card')) {
+        flushAdjust();
+        dropCardMark(id).catch(e => console.warn('打开全局美化时没能撤掉卡面图', e?.message ?? e));
+        force = true;
+    }
+    cur.trusted = trusted;
     if (!force && id === cur.cardId && (loading || !id || sourceOf(cur.mode) === cur.src)) return paint();   // 顺手补一次：层万一被美化脚本删了会装回来
     flushAdjust();
     const n = ++seq, sig = String(cardBgSig());
@@ -218,7 +226,8 @@ async function change(cardId, work, done) {
     if (cardId === persist.cardId) await refreshCardBg({ force: true });
     toast(done, 'ok');
 }
-const useCard = () => { const id = persist.cardId; if (id && !denied()) change(id, () => clearCardBg(id), trustedNow() ? '关掉全局美化后用卡面图当背景' : '聊天背景换成卡面图了'); };
+// 开着全局美化时点 = 明确要卡面图，写标记压过美化；没开 = 回到自动。两种都把拉条清回默认
+const useCard = () => { const id = persist.cardId; if (id && !denied()) change(id, () => (trustedNow() ? setCardBg(id, { mode: 'card', blur: 0, light: AVATAR_LIGHT }) : clearCardBg(id)), '聊天背景换成卡面图了'); };
 const usePlain = () => { const id = persist.cardId; if (id && !denied()) change(id, () => setCardBg(id, { mode: 'plain' }), '聊天背景换成纯色了'); };
 const useFile = (cardId, file) => change(cardId, async () => setCardBg(cardId, { img: (await fileToPhoneImage(file, 'cardbg')).dataUrl }), '聊天背景换好了');
 
@@ -240,7 +249,7 @@ function pickerEl() {
 /** 「聊天背景」一节的内容：第一行三个按钮平分一整行，第二行两个拉条 */
 export function cardBgSection() {
     const has = !!cur.url;
-    // 现在是哪一种：自动时正画着头像 = 「用卡面图」，没图（开着全局美化 / 没头像）= 三个都不算
+    // 现在是哪一种：正画着头像 = 「用卡面图」，没图（开着全局美化 / 没头像）= 三个都不算
     const on = cur.mode === 'image' ? 'cbg-pick' : cur.mode === 'plain' ? 'cbg-plain' : has ? 'cbg-card' : '';
     const btn = (fk, text, onclick, disabled = false, title = null) => h('button', { type: 'button', class: fk === on ? 'btn primary' : 'btn', 'aria-pressed': String(fk === on), 'data-fk': fk, disabled, title, onclick }, text);
     const slider = (field, fk, label, min, max, title) => {
@@ -254,7 +263,7 @@ export function cardBgSection() {
             btn('cbg-pick', '选择图片', () => { if (persist.cardId && !denied()) { pickFor = persist.cardId; pickerEl().click(); } }),
             btn('cbg-card', '用卡面图', useCard, !state.avatar, state.avatar ? null : '这张角色卡没有图片'),
             btn('cbg-plain', '用纯色', usePlain)),
-        cardYields() ? h('div', { class: 'dim', 'data-fk': 'cbg-hint' }, '开着全局美化时不用卡面图') : null,
+        cardYields() ? h('div', { class: 'dim', 'data-fk': 'cbg-hint' }, '开着全局美化时默认不用卡面图') : null,
         h('div', { class: 'cbg-sliders' },
             slider('blur', 'cbg-blur', '清晰度', 0, BLUR_MAX, '往左更模糊，最右是原图'),
             slider('light', 'cbg-light', '明暗', -LIGHT_MAX, LIGHT_MAX, '往左压暗，往右提亮，中间是原图')),

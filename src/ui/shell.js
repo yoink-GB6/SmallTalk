@@ -47,6 +47,7 @@ export function renderTopbar() {
 /** 顶栏里的「手动」徽标：手动模式开着才显示，免得用户忘了自己开过 */
 export function paintManualBadge() {
     $('#manual-badge').hidden = !state.manual;
+    $('#chat').classList.toggle('smalltalk-manual', !!state.manual);   // 前端卡的「查看源码」看它（style.css）。只有切换手动模式那一下才真的变
 }
 
 /** @param {boolean} [force]  只对手机 Settings 的「接口」页有意义：它平时不跟着后台重画走（见 tab-provider.js），force 才重建 */

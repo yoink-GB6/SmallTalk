@@ -66,7 +66,8 @@ import { snapshotPage, startPageWatch, restorePage, checkPage, takeReloadLanding
 import { THEME_STORAGE_KEY, themeOrDefault } from '../themes.js';
 import { applyTheme, pickThemeDecos } from './theme.js';            // 循环依赖：只在函数体里调用
 import { syncTopbarTint } from './topbar-tint.js';                 // 同上
-import { renderChat, scrollChatToEnd } from './chat.js';            // 同上
+import { renderChat, scrollChatToEnd, noteFloorHeights } from './chat.js';          // 同上
+import { paintManualBadge } from './shell.js';                     // 同上
 import { unmountMessage } from '../render.js';
 import { flushNow } from './state.js';
 import { newChat } from './archive.js';                             // 同上
@@ -290,11 +291,13 @@ function repairAfterTrusted() {
     repairing = true;
     try {
         try { applyTheme(themeOrDefault(localStorage.getItem(THEME_STORAGE_KEY))); pickThemeDecos(); } catch (e) { console.error(e); }
+        try { paintManualBadge(); } catch (e) { console.error(e); }   // #chat 上的 smalltalk-manual：运行期间切过手动模式的话，刚才按快照撤回去了
         const box = document.getElementById('chat');
         if (box && !restoreActive() && !ui.busy && !box.querySelector('.mes.editing')) {
             const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
             const top = box.scrollTop;
             try {
+                noteFloorHeights();   // 重画时长存档的旧楼先放空壳：按现在的高度占位，滚动位置不跑
                 for (const el of box.querySelectorAll('.mes_text')) unmountMessage(el);
                 box.replaceChildren();
                 ui.rendered.clear();

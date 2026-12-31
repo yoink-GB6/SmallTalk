@@ -668,10 +668,10 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .mes_peek .mes_peek_count { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 3ch; text-align: center; cursor: help; }
 .mes_peek.peeking .mes_peek_count { color: var(--accent); } .mes:not(.mes-folded) .mes_peek:not(.peeking) { display: none; }   /* 翻页器和操作图标同一个显示条件：展开时不显示，折叠后才出现；例外：正在看别的候选时展开也留着，免得翻不回去 */
 /* 折叠着、带查看器的楼占两行：第一行名字（和楼层号、「已隐藏」），第二行左边翻页器、右边那一排操作图标（::after 是个整行宽的换行占位，翻页器和图标 order:1 排在它后面）。窄屏上第一行放不下时楼层号 / 名字截断成「…」 */
-.mes.mes-folded .mes_head:has(> .mes_peek) { flex-wrap: wrap; row-gap: 2px; }
-.mes.mes-folded .mes_head:has(> .mes_peek) > :is(.mes_name, .mes_idx) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mes.mes-folded .mes_head:has(> .mes_peek) > .mes_idx { flex-shrink: 100; }   /* 先截楼层号，名字很长时才截名字 */
-.mes.mes-folded .mes_head:has(> .mes_peek) > :is(.mes_peek, .mes_hidden_tag, .mes_actions) { flex-shrink: 0; } .mes.mes-folded .mes_head:has(> .mes_peek)::after { content: ""; flex: 0 0 100%; height: 0; order: 0; } .mes.mes-folded .mes_head:has(> .mes_peek) > :is(.mes_peek, .mes_actions) { order: 1; } .mes.mes-folded .mes_head:has(> .mes_peek) > .mes_actions { margin-left: auto; }
+.mes.mes-folded .mes_head.smalltalk-has-peek { flex-wrap: wrap; row-gap: 2px; }   /* smalltalk-has-peek：名字行里有查看器（chat.js updatePeekControl 打上 / 摘掉）。不用 :has()：有它在，往聊天区放一次内容浏览器就要多算一大片样式 */
+.mes.mes-folded .mes_head.smalltalk-has-peek > :is(.mes_name, .mes_idx) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mes.mes-folded .mes_head.smalltalk-has-peek > .mes_idx { flex-shrink: 100; }   /* 先截楼层号，名字很长时才截名字 */
+.mes.mes-folded .mes_head.smalltalk-has-peek > :is(.mes_peek, .mes_hidden_tag, .mes_actions) { flex-shrink: 0; } .mes.mes-folded .mes_head.smalltalk-has-peek::after { content: ""; flex: 0 0 100%; height: 0; order: 0; } .mes.mes-folded .mes_head.smalltalk-has-peek > :is(.mes_peek, .mes_actions) { order: 1; } .mes.mes-folded .mes_head.smalltalk-has-peek > .mes_actions { margin-left: auto; }
 
 /* ── 多预设 ── */
 /* 预设页顶部的选择器那一行：名字长的预设下拉框可以缩，按钮不换行挤掉 */
@@ -738,9 +738,10 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .ep-use { padding: 0 6px; font-size: var(--font-size-sm); }
 
 /* ── 窄屏：检查器抽屉 ── */
-/* 断点沿用原来的 900px。宽屏下遮罩隐藏，抽屉的开合 class（body.drawer-open）完全被忽略。
+/* 断点沿用原来的 900px。宽屏下遮罩隐藏，抽屉的开合标记完全被忽略。
    （顶栏上的开合按钮就是标题 #drawer-toggle，它的窄屏样式在文件最后的「顶栏精简」块。）
-   窄屏下 #inspector 还是同一套 DOM，只是改成 position:fixed 从右侧滑出；开合由 body.drawer-open 控制（src/ui/drawer.js）。 */
+   窄屏下 #inspector 还是同一套 DOM，只是改成 position:fixed 从右侧滑出；开合由 #inspector 和 #drawer-mask 自己身上的属性 data-drawer="open" 控制
+   （src/ui/drawer.js）。不标在 <body> 上、也不用 class：聊天区祖先的 class 一变，带某些选择器的美化卡会让整页样式重算一遍（原因见 drawer.js 文件头）。 */
 #drawer-mask { display: none; }
 @media (max-width: 900px) {
   /* 聊天区占满；inspector 变成 fixed 后不再占格子 */
@@ -756,8 +757,10 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
   #inspector { position: fixed; top: var(--topbar-h, 48px); bottom: 0; right: 0; width: min(92vw, 520px); z-index: 16;
     border-left: var(--border-width) solid var(--line); box-shadow: var(--shadow-drawer);
     transform: translateX(100%); visibility: hidden; transition: transform var(--transition-slide), visibility var(--transition-slide); }
-  body.drawer-open #inspector { transform: none; visibility: visible; }
-  body.drawer-open #drawer-mask { opacity: 1; visibility: visible; }
+  /* 收着用 visibility 藏：Tab 走不到、读屏不读，收起时等滑出动画走完才藏。它会让抽屉里看得见的元素重算一遍（几百个，十几毫秒），
+     但 2027-01-01 量过，换成 inert 一样要重算；换成 content-visibility 省下重算、打开时却要把里面从头画一遍，最长那一段更慢。 */
+  #inspector[data-drawer="open"] { transform: none; visibility: visible; }
+  #drawer-mask[data-drawer="open"] { opacity: 1; visibility: visible; }
   /* 页签一行放不下就横向滚动，不换行 */
   #tabs { overflow-x: auto; flex: none; scrollbar-width: none; }
   #tabs button { flex: none; white-space: nowrap; min-height: 36px; padding: 6px 8px; }   /* 六个页签：收紧左右内边距，约 360px 宽的抽屉里正好一行放下 */
@@ -767,15 +770,15 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
   html, body { overscroll-behavior-x: none; }
   /* 抽屉里左右滑切页签的"跟手拖动"（src/ui/drawer-swipe.js）：拖动期间 #inspector 裁掉伸出去的部分（不出横向滚动条），
      相邻页临时显示成绝对定位（top 由脚本按当前页的位置设），和当前页并排、一起 translateX；不挪 DOM。 */
-  #inspector.swipe-dragging { overflow: hidden; }
-  #inspector.swipe-dragging .tab.active, #inspector.swipe-dragging .tab.swipe-peer { will-change: transform; }
-  /* 抽屉开着（窄屏 + 触屏，drawer-swipe.js 加 swipe-armed）就给当前页预先建好合成层，拖动第一帧不用现建；抽屉关了就撤掉，不常驻占内存 */
-  #inspector.swipe-armed .tab.active { will-change: transform; }
+  #inspector[data-swipe-dragging] { overflow: hidden; }
+  #inspector[data-swipe-dragging] .tab.active, #inspector[data-swipe-dragging] .tab[data-swipe-peer] { will-change: transform; }
+  /* 抽屉开着（窄屏 + 触屏，drawer-swipe.js 加 data-swipe-armed）就给当前页预先建好合成层，拖动第一帧不用现建；抽屉关了就撤掉，不常驻占内存 */
+  #inspector[data-swipe-armed] .tab.active { will-change: transform; }
   /* 横向的手势不归浏览器管（它只管纵向滚动），拖动时 touchmove 才不用 preventDefault、可以是 passive；
      真能横向滚动的东西各自保留横向手势：自己 overflow-x 的元素（touch-action 在它自己这一层就截止，不受这里影响）、输入框里很长的单行字 */
   #inspector, #inspector .tab { touch-action: pan-y; }
   #inspector input:not([type=range]):not([type=checkbox]):not([type=radio]) { touch-action: pan-x pan-y; }
-  #inspector.swipe-dragging .tab.swipe-peer { display: block; position: absolute; left: 0; bottom: 0; width: 100%; box-sizing: border-box; }
+  #inspector[data-swipe-dragging] .tab[data-swipe-peer] { display: block; position: absolute; left: 0; bottom: 0; width: 100%; box-sizing: border-box; }
 }
 
 /* ── 导入弹窗 ── */
@@ -795,6 +798,9 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .brand { flex: none; white-space: nowrap; user-select: none; display: flex; align-items: center; cursor: pointer; }
 /* 标题兼开合按钮（窄屏开合抽屉、宽屏收起 / 展开右侧面板）：前面带 ☰，整块可点；伪元素不进 textContent */
 .brand::before { content: '☰'; }
+/* 可点的范围比 ☰ 这个字大一圈（用户嫌太小点不中）：字的位置不动，透明伪元素把判定区往右、上、下扩到顶栏边缘，往左也扩一截 */
+#top-bar .brand { position: relative; }
+#top-bar .brand::after { content: ''; position: absolute; inset: -8px -10px -8px -24px; }
 .brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-control); }
 
 /* ── 宽屏：右侧面板与页面等高，页签栏和顶栏连成一条导航栏 ── */
@@ -989,10 +995,10 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 #tab-memory .badge[role="button"] { cursor: pointer; }   /* 每一轮的状态标识点一下切换「发原文 / 发摘要」（ui/memory.js rawToggle） */
 
 /* 界面精简：聊天区 */
-/* 楼层号 + 深度、前端卡的「查看源码」只在手动模式开着时显示。用 :has 直接看常驻的 #manual-mode 勾选框，
-   切换时立即生效，不用重画楼层（勾选框的值由 shell.js renderTopbar 和 app.js 的 change 事件和 state.manual 保持一致） */
+/* 楼层号 + 深度、前端卡的「查看源码」只在手动模式开着时显示：手动模式开着时 #chat 上有 class smalltalk-manual
+   （shell.js paintManualBadge，跟着 state.manual），切换时立即生效，不用重画楼层。不用 body:has(勾选框)：那样页面上放任何东西浏览器都要重新判断一遍 */
 :root[data-hide-floor] .mes_idx,
-body:not(:has(#manual-mode:checked)) .smalltalk-frontend-source { display: none; }   /* 楼层号：默认显示，设置里「显示楼层号」关掉才藏（tab-misc.js initShowFloor）；「查看源码」仍只在手动模式下显示 */
+#chat:not(.smalltalk-manual) .smalltalk-frontend-source { display: none; }   /* 楼层号：默认显示，设置里「显示楼层号」关掉才藏（tab-misc.js initShowFloor）；「查看源码」仍只在手动模式下显示 */
 /* 脚注行：左边重新生成 + 候选箭头，右边这一楼的操作按钮（编辑 / 隐藏 / 隐藏至此 / 删除，原来在名字那一行的右侧）。每一楼都有这一行 */
 .mes_foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mes_foot .mes_swipes { margin-left: 0; margin-top: 0; }

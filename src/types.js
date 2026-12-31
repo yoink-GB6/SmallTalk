@@ -5251,17 +5251,21 @@ export {};
 // 用户 2026-12-31 定的。优先级：用户给这张卡设的图 ＞ 卡 / 全局美化的样式 ＞ 主题 ＞ 默认。
 //
 // ── 2026-12-31 晚改（和下面不一样的以这里为准）：没设过的卡默认就用卡面图；窄屏抽屉的假亚克力 ──
-// 存储键 `cardbg:<卡id>` 的三种状态（src/cardbg.js bgMode 认）：
+// 存储键 `cardbg:<卡id>` 的四种状态（src/cardbg.js bgMode 认）：
 //   1. 自动 'auto' = 没有记录；或只有拉条值 {blur?, light?}（没有 img、没有 mode）。这张卡没开「应用全局美化」（script-host.js trustedNow）且有头像 → 用头像；否则没有图。
-//      卡面图一律让位给全局美化（用户定的），没有"明确要卡面图"的标记。头像【不存副本】：直接画 state.avatar，换头像跟着变；动图 / 大图原样画。
+//      头像【不存副本】：直接画 state.avatar，换头像跟着变；动图 / 大图原样画。
 //   2. 用纯色 'plain' = {mode: 'plain'}：不要图，用主题自己的底。拉条值一起清掉。
 //   3. 自选图片 'image' = {img, blur?, light?}：不管开没开全局美化都显示；旧版点「用卡面图」存下的副本也是这种，不迁移。
+//   4. 明确用卡面图 'card' = {mode: 'card', blur?, light?}（2027-01-01 加）：开着全局美化时点「用卡面图」写下的，头像压过美化显示（也不存副本）；头像没了 = 没有图。
+//      【打开全局美化那一下】（trustedNow 从否变是；card-bg.js 在 refreshCardBg 里自己比，setTrusted 每次都会叫它）记录是这种就删掉、回到自动，露出美化。
+//      只在变的那一下清，切卡 / 刷新 / 普通重画不清；自选图片、用纯色不受影响。
 //   light 的默认值：头像当背景 = −33（AVATAR_LIGHT），自选图片 = 0；blur 默认都是 0。等于自己那种的默认值就不写字段（所以自动状态里 light: 0 要写）。
 //   坏记录（img 不对、mode 不认识、什么有效字段都没有）= 当没有 = 自动。不做总开关（用户定的）。
-// 「卡设」页第一行三个按钮：选择图片 `cbg-pick` / 用卡面图 `cbg-card` / 用纯色 `cbg-plain`（「恢复默认」没了）。「用卡面图」= 回到自动：整条记录删掉（拉条值也回默认）。
-//   现在是哪一种 = .primary + aria-pressed：自动且正画着头像时「用卡面图」算选中；自动但没图（开着全局美化 / 没头像）三个都不选中。没头像时「用卡面图」禁用；
-//   自动、有头像、开着全局美化时按钮下面一句小字 `cbg-hint`「开着全局美化时不用卡面图」，按钮照样能点。拉条：有图画着才能用。
-// 存取：setCardBg(cardId, {img} | {mode: 'plain'} | {blur?, light?}) → 给 img 去掉 mode、给 mode 去掉 img；clearCardBg(cardId) → 删掉记录 = 回到自动。
+// 「卡设」页第一行三个按钮：选择图片 `cbg-pick` / 用卡面图 `cbg-card` / 用纯色 `cbg-plain`（「恢复默认」没了）。「用卡面图」：没开全局美化 = 回到自动，整条记录删掉；开着 = 写 'card' 标记（两种都把拉条值清回默认）。
+//   开着全局美化时「用纯色」= 露出美化的样子。现在是哪一种 = .primary + aria-pressed：正画着头像（自动 / 'card'）时「用卡面图」算选中；自动但没图（开着全局美化 / 没头像）三个都不选中。没头像时「用卡面图」禁用；
+//   自动、有头像、开着全局美化时按钮下面一句小字 `cbg-hint`「开着全局美化时默认不用卡面图」，按钮照样能点。拉条：有图画着才能用。
+// 存取：setCardBg(cardId, {img} | {mode: 'plain'|'card'} | {blur?, light?}) → 给 img 去掉 mode、给 mode 去掉 img；clearCardBg(cardId) → 删掉记录 = 回到自动；
+//   dropCardMark(cardId) → 记录是 'card' 才删，别的不动。
 // 什么时候重新判断：切卡；renderAll 末尾（换头像、更新卡都经过它）；setTrusted（开关全局美化）。同一张卡、要画的图没变就什么都不做。
 // 假亚克力：窄屏（≤ 900px）且有图画着时，#inspector 带 class has-card-bg、行内变量 --cbg-frost = 同一张图缩到 16 像素宽再放大的小图（约 25% 不透明，几 KB 的 data URL），
 //   style.css 末尾把它铺在抽屉自己的底色【上面】= 面板色约 75% + 图 25%。不用 backdrop-filter / filter；拖动、开合只动 transform。固定压暗三分之一，不跟「明暗」「清晰度」走。
@@ -5376,3 +5380,56 @@ export {};
 //   用户 @ 到的那次（momentsView：kind 'mention' / 'reply'、那条评论是用户写的、candidates 认出它 @ 了这个角色）：说明里不给 [不发]，换成
 //     「<用户名> @ 了你，这次必须回复这条：按你的人设和你们的关系写 [回复:编号:内容]（最多 1 条），想点赞可以另外加 [点赞:1]。」
 //     模型仍回 [不发] / 没写出可用的：照旧（什么都不写、不重试）。
+
+// ───────────────────────────── 补记：RP 楼层内容晚补（2027-01-01） ─────────────────────────────
+// 进长存档时每一楼的「空壳」照旧一次全建（所以 #chat.children[i]、mesid、.mes 的个数和以前一样），但内容只先画最后一屏，其余晚一步补。不动任何存储。
+// 实现在 src/ui/chat.js「楼层内容晚补」一节。
+//
+//   空壳（.mes.mes-pending）：.mes > .mes_block > .mes_head（名字、楼层号、「已隐藏」）+ 空的 .mes_text；酒馆那些属性（mesid / swipeid / ch_name / is_user / is_system）照写。
+//     行上有内联 min-height（按原文长度估的；删楼后重画时用这一楼原来的真实高度）。没有 .mes_foot（操作按钮）、没有候选查看器、没有思考块，ui.rendered 里没有它。
+//   补（一楼一次，不回收）：建 .mes_foot、按钮状态、候选查看器、paintBody（思考块 + 正则 + Markdown + 净化 + 前端卡占位），去掉 mes-pending 和 min-height。用补的那一刻最新的 state.chat。
+//   什么时候晚补：一次从空的 #chat 画出 > LAZY_MIN（40）楼。
+//     立刻画的 = 最后一楼 + 往上按估高凑够 1.2 屏；scrollChatToEnd 再把视野里的补齐。≤ 40 楼、逐楼追加的（发送、流式……）、已经画过的楼：和以前一样。
+//   谁来补：① 滚动时视野里的同步补（scroll 事件里，画出来之前）；② IntersectionObserver，上下各 1.5 屏，一次最多约 12ms；
+//     ③ 空闲时从下往上，一批最多约 12ms，用户刚滚动 / 打字（300ms 内）或正在生成时让路。最终所有楼都会补完。
+//   补的时候稳住视野：拿视野里第一个已经画好的楼当参照，画完它的位置变了多少就把 scrollTop 加多少（followChatToEnd 用的 lastTop / lastHeight 一起挪）。
+//
+//   统一入口（要读 / 要改某一楼显示内容的代码先调；没有要补的时候什么都不做）：
+//     ensureFloorDrawn(i) → 第 i 楼的行（没有 = null），返回时内容已经在；ensureAllDrawn()；drawFloorsInView() 视野里的都补上（跳转之后调）。
+//     noteFloorHeights()：要整个清空 #chat 再重画之前调，记下每一楼现在的高度，重画的空壳用它（滚动位置不跑）。
+//     floorShift()：到现在为止因为补楼自动加到 scrollTop 上的总量（滚完还要校正位置的代码用它分清「补楼挪的」和「用户滚的」）。
+//   新写的代码要读旧楼的 .mes_text / .mes_foot，一律先经过这几个。
+//
+//   事件时机：没有变。我们进存档时本来就不按楼发 rendered 类事件（只有 CHAT_CHANGED；聊天只有 1 楼时加 first_message 那两个），
+//     USER_ / CHARACTER_MESSAGE_RENDERED 只给新加的最后一楼发，那一楼从不晚补。所以补内容时不发任何事件。
+//     MVU 的变量计算只读 state.chat，和楼画没画过无关。
+//   直通脚本（「应用全局美化」）跑着时照样晚补，没有特例（用户定的）：它一上来直接翻旧楼的 .mes_text，会读到空的，那几楼就先没被它装饰；
+//     补的时候正文节点放进页面，用 MutationObserver 盯聊天区的美化会自己跟上。酒馆默认也只加载最近 100 条，给酒馆写的脚本本来就要应付更早的楼不在页面上。
+//     酒馆助手的 retrieveDisplayedMessage（按楼号取显示出来的 DOM）我们还没实现；以后实现要先 ensureFloorDrawn 那一楼。
+//   逃生开关：localStorage smalltalk.eagerFloors = '1' = 全部立刻画（某张美化卡的旧楼样子不对时可以开它）。没有 IntersectionObserver 的环境也是。
+//   测试开关：cookie smalltalk_test_eager_floors=1 = 全部立刻画（browser-tests/harness.mjs setNoBootPhone 默认放；lazyFloors(h, true) 去掉，环境变量 SMALLTALK_LAZY_FLOORS=1 = 整个脚本都不放）。
+
+// ───────────────────────────── 补记：抽屉开合不改 body（2027-01-01） ─────────────────────────────
+// 【规矩】别在聊天区的祖先（<html>、<body>、#layout、#sheld、#chat）上切 class。
+//   为什么：有的卡的全局美化带 #chat .mes_text :not([class*="xx-"] *) 这种选择器——"没有哪个祖先的 class 里含某段字"。
+//     祖先的 class 属性一变，浏览器就得把下面每个元素重新比一遍，等于整页样式全部重算，楼越多越慢（手机上一次要大半秒）。
+//     普通卡碰不到，所以平时看不出来；页面上装了这种卡，每切一次就卡一次。
+//   要标状态：标在【受影响的那个元素自己】身上；用属性（data-…）、不用 class。标在祖先上又用属性，比 class 好但仍不够（样式从 <body> 往下比一遍）。
+//   免不了要标在祖先上的（切主题、换卡这种一次性的）可以，别用在用户会反复点、跟着手指走的操作上。
+//   现在还有的（低频或不在聊天页的主要操作里，没改）：
+//     <body>：drag-sorting（拖动排序的开始 / 结束各一次）、panel-collapsed（宽屏收起右侧面板）；
+//     #sheld：has-card-bg（换卡、换背景；Clippings 取底色时摘下再装回）；#chat：smalltalk-manual（切手动模式）。
+//
+// 抽屉（窄屏的右侧面板）的状态，都是属性、不进存储：
+//   data-drawer="open"     #inspector 和 #drawer-mask 上；收起 = 没有这个属性。以前是 <body> 的 drawer-open class，已删。
+//   data-swipe-armed       #inspector：抽屉开着（窄屏 + 触屏），当前页预热图层
+//   data-swipe-dragging    #inspector：正横着拖页签
+//   data-swipe-peer        相邻那一页（.tab）：拖动中临时露出来。后两个 Prepreset 的抽屉（.pre-drawer / .pre-pane）也用
+//   #inspector 上的三个登记在 page-guard.js KEY_OWN：离开 / 关闭全局美化时不当成脚本的改动撤掉。
+// 查询和订阅只走 ui/drawer.js，别自己盯 DOM：
+//   isDrawerOpen() → 抽屉开着没有（宽屏总是 false）；isPanelOpen() → 右侧面板看不看得见（窄屏看抽屉、宽屏看收没收）；
+//   onDrawerChange(fn) → 抽屉开合、宽屏面板收起 / 展开之后在微任务里叫一声，返回取消订阅的函数；closeDrawer() 不变。
+//   drawer-swipe.js 不导入 drawer.js：initDrawerSwipe({ …, isOpen, onOpenChange }) 由调用方给。
+// 收起的抽屉仍用 visibility: hidden 藏（Tab 走不到、读屏不读）。量过 inert（一样让抽屉里的元素重算）和 content-visibility（打开时要从头画，最长一段更慢），都不如它。
+// 主题文件：窄屏抽屉收着 = #inspector:not([data-drawer="open"])。以前装好的主题里写的是 body:not(.drawer-open) #inspector（bubble gum），
+//   挂到页面上时换成新写法（theme-pack.js resolveThemeText），存储里的记录不改。

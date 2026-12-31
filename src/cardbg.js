@@ -1,4 +1,4 @@
-// RP 聊天页按角色卡的背景图：存储键 'cardbg:<cardId>' → CardBg {img?, mode?, blur?, light?}，三种状态（契约见 types.js「补记：RP 页按角色卡的背景图」）。
+// RP 聊天页按角色卡的背景图：存储键 'cardbg:<cardId>' → CardBg {img?, mode?, blur?, light?}，四种状态（契约见 types.js「补记：RP 页按角色卡的背景图」）。
 // 纯函数，浏览器和 Node 都能加载。存取在 ui/card-bg-store.js，画在 ui/card-bg.js。
 // 单独一个键、不放进卡记录：卡记录会被整条读（列表、判重、导出），图可能有好几 MB。
 
@@ -12,7 +12,7 @@ export const LIGHT_MAX = 100;
 /** 拿卡的头像当背景时「明暗」的默认值：压暗三分之一（用户定的，不然看不清字）。自选图片的默认值是 0 */
 export const AVATAR_LIGHT = -33;
 
-/** 一条（规范化过的）记录是三种状态里的哪一种：'image' 自选图片 | 'plain' 用纯色 | 'auto' 自动（没有记录，或只存了拉条值；没开全局美化就用头像） */
+/** 一条（规范化过的）记录是四种状态里的哪一种：'image' 自选图片 | 'card' 明确用卡面图（开着全局美化时点的，压过美化） | 'plain' 用纯色 | 'auto' 自动（没有记录，或只存了拉条值；没开全局美化就用头像） */
 export const bgMode = bg => (bg?.img ? 'image' : bg?.mode ?? 'auto');
 /** 这种状态下「明暗」没设过时是多少 */
 export const defaultLight = mode => (mode === 'image' ? 0 : AVATAR_LIGHT);
@@ -24,7 +24,7 @@ const clampInt = (v, lo, hi, def) => (typeof v === 'number' && Number.isFinite(v
  * （明暗的默认值看是哪一种状态）。自动状态下什么都没剩 = null。
  * 只认这四种位图：存储 / 备份文件里的东西可能被手改过，不让别的网址混进样式里。只看开头，不扫整张图（几 MB）。
  * @param {any} v
- * @returns {{img?: string, mode?: 'plain', blur?: number, light?: number}|null}
+ * @returns {{img?: string, mode?: 'plain'|'card', blur?: number, light?: number}|null}
  */
 export function normalizeCardBg(v) {
     if (v === null || typeof v !== 'object' || Array.isArray(v)) return null;
@@ -32,7 +32,11 @@ export function normalizeCardBg(v) {
     if (v.img !== undefined) {
         if (typeof v.img !== 'string' || !/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]/.test(v.img)) return null;
         out.img = v.img;
-    } else if (v.mode !== undefined) return v.mode === 'plain' ? { mode: 'plain' } : null;   // 用纯色：没有图，拉条值留着没用
+    } else if (v.mode !== undefined) {
+        if (v.mode === 'plain') return { mode: 'plain' };   // 用纯色：没有图，拉条值留着没用
+        if (v.mode !== 'card') return null;
+        out.mode = 'card';
+    }
     const def = defaultLight(bgMode(out));
     const blur = clampInt(v.blur, 0, BLUR_MAX, 0), light = clampInt(v.light, -LIGHT_MAX, LIGHT_MAX, def);
     if (blur) out.blur = blur;

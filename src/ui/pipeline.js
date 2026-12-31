@@ -22,6 +22,7 @@ import { varOps } from '../vars-ops.js';
 import { templatePass } from '../template-pass.js';
 import { cardCharacterVars } from '../scripts.js';
 import { renderInspector } from './shell.js';
+import { isPanelOpen, onDrawerChange } from './drawer.js';
 import { recordSent } from './sent-log.js';
 import { modelCtxOf } from './model-picker.js';   // 只在函数体里调用
 import { renderChatInfo } from './chat.js';   // 循环依赖（chat.js 也导入本文件）：只在函数体里调用，安全
@@ -341,14 +342,12 @@ let previewTimerKind = null;   // 'compute'：拼完再重画；'render'：只�
 let previewWatch = null;
 const PREVIEW_WAIT = 300;
 const RENDER_WAIT = 150;
-const NARROW_PANEL = '(max-width: 900px)';   // 同 drawer.js 的断点
 
-/** 右侧面板的某一页现在看得见吗（窄屏看抽屉开没开、宽屏看面板收没收） */
+/** 右侧面板的某一页现在看得见吗（窄屏看抽屉开没开、宽屏看面板收没收：drawer.js isPanelOpen） */
 export function panelTabVisible(tab) {
     if (typeof document === 'undefined') return false;
     if (document.querySelector('#tabs button.active')?.dataset.tab !== tab) return false;
-    const body = document.body;
-    return matchMedia(NARROW_PANEL).matches ? body.classList.contains('drawer-open') : !body.classList.contains('panel-collapsed');
+    return isPanelOpen();
 }
 
 /** 聊天区顶上的「超出上限没发」提示要不要预览：有生效的上下文上限才要 */
@@ -402,10 +401,11 @@ function scheduleRender(ms) {
 /** 盯着页签和面板的开合：预览过期时一打开「拼装」/「世界书」页就补拼一次（等着的只是「只重画」时也换成拼） */
 function watchPanels() {
     if (previewWatch || typeof MutationObserver === 'undefined' || !document.querySelector('#tabs')) return;
-    previewWatch = new MutationObserver(() => {
+    const check = () => {
         if (previewStale && previewTimerKind !== 'compute' && (panelTabVisible('prompt') || panelTabVisible('world'))) schedulePreview(0);
-    });
-    previewWatch.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    };
+    onDrawerChange(check);   // 抽屉开合、宽屏面板收起 / 展开（drawer.js）
+    previewWatch = new MutationObserver(check);
     previewWatch.observe(document.querySelector('#tabs'), { attributes: true, attributeFilter: ['class'], subtree: true });
 }
 

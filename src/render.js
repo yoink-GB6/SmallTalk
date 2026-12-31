@@ -249,11 +249,23 @@ export function escapeStyleText(css) {
     return css.replace(/<\//g, '<\\/');
 }
 
+// 同一段 <style> 的改写结果（2027-01-01）：美化正则常给每一楼塞一份一模一样的 CSS，两百楼就解析、改写两百遍。结果只取决于
+// css、前缀、是否允许外部媒体，三样都进键。上限：最多 SCOPED_MAX 份、单份超过 SCOPED_LEN 字的不记；满了丢最久没用的
+const scopedCss = new Map();
+const SCOPED_MAX = 32, SCOPED_LEN = 200000;
 function scopeCssWithBrowser(cssText, prefix) {
+    const key = cssText.length <= SCOPED_LEN ? `${options.allowExternalMedia ? 1 : 0}\n${prefix}\n${cssText}` : null;
+    const hit = key === null ? undefined : scopedCss.get(key);
+    if (hit !== undefined) { scopedCss.delete(key); scopedCss.set(key, hit); return hit; }
     const win = globalThis.window;
     const sheet = new win.CSSStyleSheet();
     sheet.replaceSync(cssText); // replaceSync 不处理 @import（直接忽略），正好等于酒馆的「丢弃 import」
-    return serializeRules(sheet.cssRules, false, prefix, win);
+    const out = serializeRules(sheet.cssRules, false, prefix, win);
+    if (key !== null) {
+        scopedCss.set(key, out);
+        if (scopedCss.size > SCOPED_MAX) scopedCss.delete(scopedCss.keys().next().value);
+    }
+    return out;
 }
 
 function filterExternal(style) {

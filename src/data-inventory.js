@@ -228,7 +228,7 @@ export const STORE_KEYS = {
             + '不发给模型；只有这张卡的前端卡和脚本读写得到（frame-host.js 的变量作用域）',
     },
     cardbg: {
-        key: 'cardbg:<cardId>', what: 'RP 聊天页这张卡的背景图（2026-12-31，types.js「补记：RP 页按角色卡的背景图」）：CardBg {img?: data URL（自选图片）, mode?: "plain" 用纯色（不存图）,blur?（清晰度：模糊像素 0–20）, light?（明暗 −100…100）}。没有这条 = 自动（没开全局美化就拿卡的头像当背景，不存副本）；默认值不写字段',
+        key: 'cardbg:<cardId>', what: 'RP 聊天页这张卡的背景图（2026-12-31，types.js「补记：RP 页按角色卡的背景图」）：CardBg {img?: data URL（自选图片）, mode?: "plain" 用纯色 | "card" 开着全局美化也用卡面图（都不存图）,blur?（清晰度：模糊像素 0–20）, light?（明暗 −100…100）}。没有这条 = 自动（没开全局美化就拿卡的头像当背景，不存副本）；默认值不写字段',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '单独一个键、不进卡记录（卡记录会被整条读）。进整体备份（一键 / 完整都带）：挂在备份文件里卡那一项的 bg 上（backup.js buildBackup；没设就没有这个字段）。'
             + '恢复时卡是新建的 → 整条带过来（卡 id 换算成新的，所以登记成 fresh = remap）；卡和本机已有的判成同一张 → 本机这张卡没设过才用备份的，设过的不动，'
@@ -785,6 +785,11 @@ export const LOCAL_STORAGE_PREFS = {
         what: '前端卡 iframe 晚建的逃生开关（2026-12-11 性能修复第二批）："1" = 恢复以前的「画楼层时所有前端卡 iframe 立刻全部建好」。'
             + '默认不存（= 只建最后一楼、眼前和上下各约一屏多的，滚到附近才建、建了不回收）。万一某张卡依赖旧行为时用；界面上没有入口。行为开关，不进备份，恢复备份时不动',
         where: 'src/render.js EAGER_FRAMES_KEY / eagerFramesOn', default: '晚建',
+    },
+    'smalltalk.eagerFloors': {
+        what: 'RP 聊天页楼层内容晚补的逃生开关（2027-01-01 性能修复）："1" = 恢复以前的「进存档时把所有楼的内容一口气画完」。'
+            + '默认不存（= 超过 40 楼的存档先画最后一屏，其余滚到附近或空闲时补）。某张美化卡的旧楼样子不对时可以开。界面上没有入口。行为开关，不进备份，恢复备份时不动',
+        where: 'src/ui/chat.js EAGER_FLOORS_KEY / eagerFloorsOn', default: '晚补',
     },
     'smalltalk.frameLibsAll': {
         what: '前端卡 iframe 的库按需加载的逃生开关（2026-12-12 性能修复）："1" = 恢复以前的「每个前端卡都带 Font Awesome、jQuery、Tailwind、Vue」。'

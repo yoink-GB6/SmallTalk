@@ -86,11 +86,16 @@ const ICONS = {
 /** 图标的 SVG 字符串（常量，见文件头）；不存在 = 空串 */
 export const iconSvg = name => ICONS[name] ?? '';
 
+const iconTemplates = new Map();   // 图标名 → 装好 SVG 的 span（个数以 ICONS 为限）：每次克隆它，不用每个图标都让浏览器解析一遍字符串
 export function icon(name) {
-    const span = document.createElement('span');
-    span.className = 'ph-ico';
-    span.innerHTML = ICONS[name] ?? '';   // 常量字符串，见文件头
-    return span;
+    let t = iconTemplates.get(name);
+    if (!t) {
+        t = document.createElement('span');
+        t.className = 'ph-ico';
+        t.innerHTML = ICONS[name] ?? '';   // 常量字符串，见文件头
+        if (name in ICONS) iconTemplates.set(name, t);
+    }
+    return t.cloneNode(true);
 }
 
 /** 状态栏的信号：四格，四格都亮 = 在线；没信号时 CSS 把格子压暗、显示斜线（由 .ph-sig 上的 data-online 控制） */

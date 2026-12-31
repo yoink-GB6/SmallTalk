@@ -15,6 +15,7 @@
 import { $, h } from './dom.js';
 import { closeDrawer } from './drawer.js';
 import { state, persist } from './state.js';
+import { ensureFloorDrawn, drawFloorsInView } from './chat.js';   // 循环依赖：只在函数体里调用
 import { searchMessages, makeMatcher, escapeRegExp } from '../chat-search-core.js';
 
 export { searchMessages, makeMatcher, escapeRegExp };
@@ -138,12 +139,12 @@ function paintResults() {
 function paintRow(scroll) {
     clearDom();
     if (st.cur < 0 || !st.query) return;
-    const row = $('#chat').children[st.cur];
+    const row = ensureFloorDrawn(st.cur);   // 长存档里这一楼的内容可能还没补：先补上才有字可标
     if (!row) return;
     row.classList.add(HIT_CLASS);
     // 编辑中 / 流式输出中的楼层里放的是输入框 / 会被整段覆盖的内容，不做楼内高亮，只留边框
     if (!row.classList.contains('editing') && !row.classList.contains('streaming')) markInRow(row, st.query);
-    if (scroll) row.scrollIntoView({ block: 'center' });
+    if (scroll) { row.scrollIntoView({ block: 'center' }); drawFloorsInView(); }   // 跳过去后旁边露出来的楼也补上
 }
 
 function goTo(i) {

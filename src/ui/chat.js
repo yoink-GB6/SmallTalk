@@ -19,7 +19,7 @@ import { readSwipes, swipeTarget, selectSwipe, appendSwipe, ensureSwipes, syncSw
 import { greetingList, setGreetings, slotOfFiltered } from '../card-writer.js';   // 纯函数：还没聊过时编辑开场白 = 改卡里那一条（同写卡页 / 卡设页的写法）
 import { renderAll } from './shell.js';
 import { chatChanged } from './chat-search.js';
-import { repaintHighlights } from './highlight-ui.js';   // 循环依赖：只在函数体里调用
+import { repaintHighlights, quietly, floorsFilled } from './highlight-ui.js';   // 循环依赖：只在函数体里调用
 import { emitTavernEvent, emitStreamToken, flushStreamToken } from './script-host.js';   // 循环依赖：只在函数体里调用
 import { haptic } from './haptics.js';   // 叶子模块：发送键的震动反馈
 import { mvuGreeting, mvuGenerationStarted, mvuMessageSent, mvuMessageReceived, mvuEdited, mvuSettling } from './mvu-sync.js';
@@ -48,6 +48,7 @@ export function startChat(greetingIndex = 0) {
 // 只是样式：给 .mes 加 / 去 class mes-folded，style.css 用它把正文和脚注行 display:none 掉。DOM 不拆（前端卡 iframe 不销毁、不重载），
 // 状态不存任何地方——行节点只活在页面里，刷新 / 切存档 / 删楼整体重画后都是展开的。流式生成、滚动跟随不受影响（正文照常往里写，只是看不见）。
 function toggleFold(row) {
+    if (pendingRows.has(row)) ensureFloorDrawn(pendingRows.get(row));   // 内容还没补的楼（晚补）：操作按钮也还没建，先补上
     const folded = row.classList.toggle('mes-folded');
     const head = $('.mes_head', row);
     if (head) head.setAttribute('aria-expanded', String(!folded));
@@ -78,9 +79,16 @@ export function renderChat() {
     // 楼层数变少（删除 / 新对话）时整体重画
     while (box.children.length > state.chat.length) {
         ui.rendered.delete(box.children.length - 1);
+        forgetPending(box.lastElementChild);
         box.lastElementChild.remove();
     }
-    let allHidUpTo = true;   // 第 0 楼到当前这一楼是不是全都隐藏着（「隐藏以上所有」按钮的状态，见下面）
+    const last = state.chat.length - 1;
+    // 从空的聊天区一次画出一整个长存档时：lazyBelow 之前的楼先只放空壳，内容晚一步补（见下面「楼层内容晚补」）。0 = 全部立刻画
+    let lazyBelow = 0;
+    if (!box.children.length) { pendingRows.clear(); lazyBelow = lazyFloorCount(); }
+    // 开头连着多少楼全都隐藏着：第 i 楼「隐藏以上所有」的状态 = i < hiddenLead（见 paintFloor）
+    hiddenLead = 0;
+    while (hiddenLead <= last && isHidden(state.chat[hiddenLead])) hiddenLead++;
     state.chat.forEach((msg, i) => {
         let row = box.children[i];
         if (!row) {
@@ -99,26 +107,8 @@ export function renderChat() {
                     h('span', { class: 'mes_hidden_tag', 'data-fk': 'mes-hidden-tag', hidden: true, title: '这一楼已隐藏：留在记录里、能看能改，但不会发给模型' }, '已隐藏'),
                 ),
                 h('div', { class: 'mes_text' }),
-                // 脚注行：左边「重新生成」（只在最后一楼显示）和候选箭头，右边是这一楼的操作按钮（编辑 / 隐藏 / 隐藏至此 / 删除；原来在名字那一行的右侧，2026-12 挪下来）
-                h('div', { class: 'mes_foot' },
-                    h('button', { class: 'ghost mes_regen', 'data-fk': 'mes-regen', type: 'button', title: '重新生成', 'aria-label': '重新生成', hidden: true, onclick: () => regenerate(i, epoch) }, '↻'),
-                    // 候选切换。第 0 楼在「只有开场白、还没动过」时它变成开场白翻页（updateSwipeControls 换 data-fk / 文字，swipe() 转给 flipGreeting）
-                    h('div', { class: 'mes_swipes', hidden: true },
-                        h('button', { class: 'ghost swipe_left', type: 'button', title: '上一个候选（第一个时绕回最后一个）', 'aria-label': '上一个候选', onclick: () => swipe(i, -1, epoch) }, '◀'),
-                        h('span', { class: 'swipes_counter swipes-counter', 'aria-live': 'polite' }),
-                        h('button', { class: 'ghost swipe_right', type: 'button', title: '下一个候选', 'aria-label': '下一个候选', onclick: () => swipe(i, 1, epoch) }, '▶'),
-                    ),
-                    h('span', { class: 'mes_actions mes_buttons' },
-                        h('button', { class: 'ghost mes_ico_btn', type: 'button', title: '编辑', 'aria-label': '编辑', onclick: () => editMessage(i, epoch) }, icon('mes-edit')),
-                        h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-branch', title: '分支：从这一楼分出一个新存档（这一楼及之前的内容复制过去）', 'aria-label': '分支', onclick: () => branchChat(i, epoch, { swipe: peekedSwipe(i), greeting: peekedGreeting(i) }) }, icon('mes-branch')),   // 正在用查看器看别的候选：新存档里这一楼选中那个（archive.js branchChat）
-                        // 文字和 title 在下面按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
-                        h('button', { class: 'ghost mes_ico_btn mes_hide_btn', type: 'button', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }, icon('mes-unhide')),
-                        // 「隐藏以上所有」是个开关：图标、title、aria-label 在下面按状态更新（这一楼及以上全都隐藏着 = 带划线，点了取消隐藏以上所有）
-                        h('button', { class: 'ghost mes_ico_btn mes_upto_btn', type: 'button', 'data-fk': 'mes-hide-upto', onclick: () => hideUpTo(i, epoch) }, icon('mes-hide-upto')),
-                        h('button', { class: 'ghost', type: 'button', 'data-fk': 'mes-del', title: '删除这一楼及之后（会先确认）', 'aria-label': '删除这一楼及之后', onclick: () => deleteFrom(i, epoch) }, '✕'),
-                    ),
-                ),
             ));
+            if (i < lazyBelow) markPending(row, i, msg); else addFoot(row, i, epoch);
             box.append(row);
             peeks.delete(i);   // 新建的行（整页重画 / 切存档后）一律从存档里选中的候选看起
         }
@@ -132,40 +122,288 @@ export function renderChat() {
         row.setAttribute('ch_name', String(msg.name ?? ''));
         row.setAttribute('is_user', String(msg.role === 'user'));
         row.setAttribute('is_system', String(hid));
-        row.classList.toggle('last_mes', i === state.chat.length - 1);
+        row.classList.toggle('last_mes', i === last);
         $('.mes_hidden_tag', row).hidden = !hid;
-        const hideBtn = $('.mes_hide_btn', row);
-        hideBtn.dataset.state = hid ? 'hidden' : 'shown';
-        hideBtn.setAttribute('aria-label', hid ? '取消隐藏' : '隐藏');
-        // 图标只在状态变了时换（每次重画楼层都会走到这里）
-        const hideIco = $('.ph-ico', hideBtn);
-        if (hideIco && hideIco.dataset.ico !== hideBtn.dataset.state) { hideIco.innerHTML = iconSvg(hid ? 'mes-hide' : 'mes-unhide'); hideIco.dataset.ico = hideBtn.dataset.state; }
-        hideBtn.title = hid ? '取消隐藏：这一楼重新发给模型' : '隐藏这一楼：留在记录里，但不发给模型';
-        // 「隐藏以上所有」也按状态画（和单楼的眼睛同一个规矩：图标表示现在的状态）：第 0..i 楼全都隐藏着 → 带划线的那个，点了 = 取消隐藏以上所有。
-        // allHidUpTo 是这次 forEach 里从第 0 楼一路累积下来的（楼层按顺序画），不用每楼再从头数一遍
-        allHidUpTo = allHidUpTo && hid;
-        const uptoBtn = $('.mes_upto_btn', row);
-        const uptoState = allHidUpTo ? 'hidden' : 'shown';
-        if (uptoBtn.dataset.state !== uptoState) {
-            uptoBtn.dataset.state = uptoState;
-            const uptoIco = $('.ph-ico', uptoBtn);
-            if (uptoIco) { uptoIco.innerHTML = iconSvg(allHidUpTo ? 'mes-unhide-upto' : 'mes-hide-upto'); uptoIco.dataset.ico = uptoState; }
-            uptoBtn.setAttribute('aria-label', allHidUpTo ? '取消隐藏以上所有' : '隐藏以上所有');
-            uptoBtn.title = allHidUpTo ? '取消隐藏以上所有：这一楼及之前的全部楼层重新发给模型'
-                : '隐藏以上所有：隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）';
-        }
         $('.mes_name', row).textContent = msg.name;
         // 深度只数可见的楼（隐藏的楼不算深度，同酒馆，见 pipeline.js displayDepth）；隐藏的楼自己没有深度
         $('.mes_idx', row).textContent = hid ? `#${i}` : `#${i} · 深度 ${displayDepth(state.chat, i)}`;
-        updateSwipeControls(row, i);
-        updatePeekControl(row, i, epoch);
-        if (row.classList.contains('editing')) return;
-        paintBody(row, i, host);
+        if (pendingRows.has(row)) {
+            if (i < last) return;       // 还没补内容的空壳：上面这些照更新，其余等补的时候按那一刻的状态画
+            unmarkPending(row, i, epoch);   // 后面的楼删光了、它成了最后一楼：最后一楼总是画着的
+        }
+        paintFloor(row, i, epoch, host);
     });
+    if (lazyBelow) startFilling(box);
     renderChatInfo();
     renderChatEmpty();
     chatChanged();   // 聊天里的内容可能变了：搜索栏开着的话防抖重算（见 chat-search.js）
     repaintHighlights();   // 划线的高亮是画在文字节点上的 Range，楼层重画后旧的就塌了：重建（见 highlight-ui.js 文件头）
+}
+
+let hiddenLead = 0;   // 开头连着多少楼全都隐藏着（renderChat 每次重数；补内容时也用它）
+
+/** 脚注行：左边「重新生成」（只在最后一楼显示）和候选箭头，右边是这一楼的操作按钮（编辑 / 隐藏 / 隐藏至此 / 删除；原来在名字那一行的右侧，2026-12 挪下来） */
+function addFoot(row, i, epoch) {
+    $('.mes_block', row).append(
+        h('div', { class: 'mes_foot' },
+            h('button', { class: 'ghost mes_regen', 'data-fk': 'mes-regen', type: 'button', title: '重新生成', 'aria-label': '重新生成', hidden: true, onclick: () => regenerate(i, epoch) }, '↻'),
+            // 候选切换。第 0 楼在「只有开场白、还没动过」时它变成开场白翻页（updateSwipeControls 换 data-fk / 文字，swipe() 转给 flipGreeting）
+            h('div', { class: 'mes_swipes', hidden: true },
+                h('button', { class: 'ghost swipe_left', type: 'button', title: '上一个候选（第一个时绕回最后一个）', 'aria-label': '上一个候选', onclick: () => swipe(i, -1, epoch) }, '◀'),
+                h('span', { class: 'swipes_counter swipes-counter', 'aria-live': 'polite' }),
+                h('button', { class: 'ghost swipe_right', type: 'button', title: '下一个候选', 'aria-label': '下一个候选', onclick: () => swipe(i, 1, epoch) }, '▶'),
+            ),
+            h('span', { class: 'mes_actions mes_buttons' },
+                h('button', { class: 'ghost mes_ico_btn', type: 'button', title: '编辑', 'aria-label': '编辑', onclick: () => editMessage(i, epoch) }, icon('mes-edit')),
+                h('button', { class: 'ghost mes_ico_btn', type: 'button', 'data-fk': 'mes-branch', title: '分支：从这一楼分出一个新存档（这一楼及之前的内容复制过去）', 'aria-label': '分支', onclick: () => branchChat(i, epoch, { swipe: peekedSwipe(i), greeting: peekedGreeting(i) }) }, icon('mes-branch')),   // 正在用查看器看别的候选：新存档里这一楼选中那个（archive.js branchChat）
+                // 文字和 title 在 paintFloor 按状态更新（酒馆是同一位置的两个按钮 .mes_hide / .mes_unhide，按 is_system 二选一显示）
+                h('button', { class: 'ghost mes_ico_btn mes_hide_btn', type: 'button', 'data-fk': 'mes-hide', onclick: () => toggleHidden(i, epoch) }, icon('mes-unhide')),
+                // 「隐藏以上所有」是个开关：图标、title、aria-label 在 paintFloor 按状态更新（这一楼及以上全都隐藏着 = 带划线，点了取消隐藏以上所有）
+                h('button', { class: 'ghost mes_ico_btn mes_upto_btn', type: 'button', 'data-fk': 'mes-hide-upto', onclick: () => hideUpTo(i, epoch) }, icon('mes-hide-upto')),
+                h('button', { class: 'ghost', type: 'button', 'data-fk': 'mes-del', title: '删除这一楼及之后（会先确认）', 'aria-label': '删除这一楼及之后', onclick: () => deleteFrom(i, epoch) }, '✕'),
+            ),
+        ));
+}
+
+/** 一楼里除了名字行和酒馆属性以外的全部：操作按钮的状态、候选箭头、候选查看器、正文。renderChat 和「晚补」（drawRows）共用 */
+function paintFloor(row, i, epoch, host) {
+    const hid = isHidden(state.chat[i]);
+    const hideBtn = $('.mes_hide_btn', row);
+    hideBtn.dataset.state = hid ? 'hidden' : 'shown';
+    hideBtn.setAttribute('aria-label', hid ? '取消隐藏' : '隐藏');
+    // 图标只在状态变了时换（每次重画楼层都会走到这里）
+    const hideIco = $('.ph-ico', hideBtn);
+    if (hideIco && hideIco.dataset.ico !== hideBtn.dataset.state) { hideIco.innerHTML = iconSvg(hid ? 'mes-hide' : 'mes-unhide'); hideIco.dataset.ico = hideBtn.dataset.state; }
+    hideBtn.title = hid ? '取消隐藏：这一楼重新发给模型' : '隐藏这一楼：留在记录里，但不发给模型';
+    // 「隐藏以上所有」也按状态画（和单楼的眼睛同一个规矩：图标表示现在的状态）：第 0..i 楼全都隐藏着 → 带划线的那个，点了 = 取消隐藏以上所有
+    const allHidUpTo = i < hiddenLead;
+    const uptoBtn = $('.mes_upto_btn', row);
+    const uptoState = allHidUpTo ? 'hidden' : 'shown';
+    if (uptoBtn.dataset.state !== uptoState) {
+        uptoBtn.dataset.state = uptoState;
+        const uptoIco = $('.ph-ico', uptoBtn);
+        if (uptoIco) { uptoIco.innerHTML = iconSvg(allHidUpTo ? 'mes-unhide-upto' : 'mes-hide-upto'); uptoIco.dataset.ico = uptoState; }
+        uptoBtn.setAttribute('aria-label', allHidUpTo ? '取消隐藏以上所有' : '隐藏以上所有');
+        uptoBtn.title = allHidUpTo ? '取消隐藏以上所有：这一楼及之前的全部楼层重新发给模型'
+            : '隐藏以上所有：隐藏这一楼及之前的全部楼层（不发给模型，省字数；随时可以取消隐藏）';
+    }
+    updateSwipeControls(row, i);
+    updatePeekControl(row, i, epoch);
+    if (row.classList.contains('editing')) return;
+    paintBody(row, i, host);
+}
+
+// ───────────────────────────── 楼层内容晚补（2027-01-01） ─────────────────────────────
+// 规矩全文在 types.js「补记：RP 楼层内容晚补」。为什么：进存档时把所有楼一口气画完，时间随楼数线性涨（净化、Markdown、正则、样式改写、排版），
+// 手机上两百多楼要卡好几秒；而用户进来只看最后一屏。所以长存档先放空壳（名字行 + 空正文 + 估的高度），内容滚到附近或主线程空闲时再补，
+// 补完就和以前一模一样（不回收）。凡是要用某一楼内容的代码，先调 ensureFloorDrawn / ensureAllDrawn。
+
+/** 逃生开关的键：'1' = 进存档时所有楼立刻画完（旧行为） */
+export const EAGER_FLOORS_KEY = 'smalltalk.eagerFloors';
+// 【给测试留的开关】浏览器测试（browser-tests/harness.mjs setNoBootPhone）默认放这个 cookie = 全部立刻画：很多脚本一进存档就直接读旧楼的 .mes_text
+const TEST_EAGER_COOKIE = 'smalltalk_test_eager_floors=1';
+/** 逃生开关 / 测试开关开着没有。每次整页画时现读 */
+export function eagerFloorsOn() {
+    try { if (localStorage.getItem(EAGER_FLOORS_KEY) === '1') return true; } catch { /* 读不了当没开 */ }
+    return document.cookie.split('; ').includes(TEST_EAGER_COOKIE);
+}
+const LAZY_MIN = 40;              // 不超过这么多楼的存档全部立刻画
+const EAGER_SCREENS = 1.2;        // 进存档时从最后一楼往上，按估的高度凑够这么多屏立刻画
+const NEAR_MARGIN = '150% 0px';   // 观察器的上下余量：各 1.5 屏（比前端卡 iframe 的 1.25 屏大：楼先补出来，里面的 iframe 才有得建）
+const BATCH_MS = 12;              // 观察器 / 空闲时一批最多画多久
+const PLACE_MS = 18;              // 空闲时把算好的 HTML 放进页面，一批最多放多久（放一次就要重排一遍，所以比上面略长、少放几次）
+const QUIET_MS = 300;             // 用户刚滚动 / 打字过，空闲补楼先让这么久
+
+const pendingRows = new Map();    // 还没补内容的行 → 楼层号（楼层号不会变：删楼要么从末尾摘、要么整个重画）
+const nearRows = new Set();       // 观察器说在余量里的行
+const knownHeights = new WeakMap();   // 消息对象 → 清空重画之前这一楼的真实高度（noteFloorHeights）
+const PREPARE_ROWS = 40;          // 空闲时一次先算好多少楼的 HTML 再往页面里放（fillSome）
+const prepared = new WeakMap();   // 还没补的行 → 空闲时算好的 {text, html}（算的时候出错 = null，画的时候再报）
+let placing = false;              // fillSome 正在把算好的那一组往页面里放
+let floorIO = null;
+let nearTimer = 0, filling = false;
+let lastUserAct = -1e9;           // 用户上一次滚动 / 触摸 / 打字的时刻
+let shiftTotal = 0;
+
+/** 到现在为止因为补楼自动加到 scrollTop 上的总量：滚完还要校正位置的代码（highlight-ui.js scrollToHighlight）用它分清是补楼挪的还是用户滚的 */
+export const floorShift = () => shiftTotal;
+
+/** 按原文长度估一楼的高度（只为了占位，滚动条少跳一点；估不准没关系，补的时候会稳住视野） */
+function estimateHeight(msg) {
+    const known = knownHeights.get(msg);
+    if (known) return known;
+    const text = String(msg?.content ?? '');
+    let breaks = 0;
+    for (let at = text.indexOf('\n'); at >= 0 && breaks < 100; at = text.indexOf('\n', at + 1)) breaks++;
+    return Math.round(Math.min(1600, 52 + 22 * (Math.ceil(text.length / charsPerLine) + breaks * 0.35)));   // 默认字号 14px、行高约 22px
+}
+let charsPerLine = 24;   // 一行大约多少个汉字（lazyFloorCount 每次按窗口宽度算一次）
+
+/** 从空的聊天区画起：前面多少楼先只放空壳（0 = 全部立刻画） */
+function lazyFloorCount() {
+    const n = state.chat.length;
+    if (n <= LAZY_MIN || typeof IntersectionObserver !== 'function' || eagerFloorsOn()) return 0;
+    // 窗口宽高只在这里读一次：读 innerWidth / innerHeight 会让浏览器当场把页面排版一遍，每楼读一次的话几百楼就是好几秒（实测）
+    const wide = innerWidth, screens = innerHeight * EAGER_SCREENS;
+    charsPerLine = Math.max(12, Math.floor((Math.min(wide, 900) - 50) / 14));
+    let i = n - 1, tall = 0;
+    while (i > 0 && tall < screens) tall += estimateHeight(state.chat[--i]);
+    return i;
+}
+
+function markPending(row, i, msg) {
+    row.classList.add('mes-pending');
+    row.style.boxSizing = 'border-box';   // 按边框盒算，和 noteFloorHeights 记的 offsetHeight 对得上
+    row.style.minHeight = `${estimateHeight(msg)}px`;
+    pendingRows.set(row, i);
+}
+function forgetPending(row) {
+    if (!pendingRows.delete(row)) return;
+    nearRows.delete(row);
+    floorIO?.unobserve(row);
+}
+/** 空壳 → 平常的一楼（还没画内容，调用方接着 paintFloor） */
+function unmarkPending(row, i, epoch) {
+    forgetPending(row);
+    row.classList.remove('mes-pending');
+    row.style.minHeight = row.style.boxSizing = '';
+    if (!row.getAttribute('style')) row.removeAttribute('style');
+    addFoot(row, i, epoch);
+}
+
+/** 视野里（不含余量）的行。行是从上到下排的，所以二分找第一个，不用逐个量 */
+function rowsInView(box) {
+    const b = box.getBoundingClientRect(), rows = box.children;
+    if (!b.height) return [];   // 聊天区没排版（藏着）
+    let lo = 0, hi = rows.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (rows[mid].getBoundingClientRect().bottom > b.top) hi = mid; else lo = mid + 1; }
+    const out = [];
+    for (; lo < rows.length && rows[lo].getBoundingClientRect().top < b.bottom; lo++) out.push(rows[lo]);
+    return out;
+}
+
+/**
+ * 做一次会改变楼层高度的 write()，并让眼前的内容不动：拿视野里第一个已经画好的楼（没有就第一个）当参照，前后量它的位置，差多少补多少。
+ * 浏览器自己的滚动锚定可能已经补了一部分（排版时就补上了，量后一次位置时已经算在内），我们只补剩下的，同 render.js flushFrameHeights。
+ */
+function keepView(box, write) {
+    const rows = rowsInView(box);
+    const anchor = rows.find(r => !pendingRows.has(r)) ?? rows[0];
+    if (!anchor) { write(); return; }
+    const top0 = box.scrollTop, height0 = box.scrollHeight, at0 = anchor.getBoundingClientRect().top;
+    write();
+    const rest = anchor.getBoundingClientRect().top - at0;
+    if (Math.abs(rest) >= 1) box.scrollTop += rest;
+    const moved = box.scrollTop - top0;
+    shiftTotal += moved;
+    // 「跟随」判断用的上一次位置一起挪：不然补楼让 scrollTop 变小会被当成用户往上滚
+    lastTop += moved;
+    lastHeight += box.scrollHeight - height0;
+}
+
+/** 把这些行的内容补上。budget（毫秒）：到点就停（至少补一楼）。返回补了几楼 */
+function drawRows(rows, budget = Infinity) {
+    const box = $('#chat');
+    const todo = rows.filter(r => pendingRows.has(r) && r.parentElement === box && state.chat[pendingRows.get(r)]);
+    if (!todo.length) return 0;
+    const epoch = persist.epoch, host = frameHostFor(epoch), t0 = performance.now(), done = [];
+    keepView(box, () => quietly(() => {
+        for (const row of todo) {
+            const i = pendingRows.get(row);
+            unmarkPending(row, i, epoch);
+            try { paintFloor(row, i, epoch, host); } catch (e) { console.error(e); }
+            done.push(i);
+            if (performance.now() - t0 > budget) break;
+        }
+    }));
+    floorsFilled(done, budget === Infinity);   // 这几楼上有划线的话重建高亮（highlight-ui.js）
+    return done.length;
+}
+
+/** 第 i 楼的行，内容保证已经在（还没补就现在补）。没有这一楼 = null */
+export function ensureFloorDrawn(i) {
+    const row = $('#chat')?.children[i] ?? null;
+    if (row && pendingRows.has(row)) drawRows([row]);
+    return row;
+}
+/** 所有楼的内容现在就补齐 */
+export function ensureAllDrawn() {
+    if (pendingRows.size) drawRows([...pendingRows.keys()]);
+}
+/** 视野里还没补的楼现在就补（补完高度变了、又露出新的就接着补）。返回有没有补过 */
+export function drawFloorsInView() {
+    const box = $('#chat');
+    let any = false;
+    for (let k = 0; k < 30 && pendingRows.size; k++) {
+        if (!drawRows(rowsInView(box).filter(r => pendingRows.has(r)))) break;
+        any = true;
+    }
+    return any;
+}
+/** 要整个清空聊天区再重画之前调：记下每一楼现在的高度，重画出来的空壳按它占位，滚动位置不跑 */
+export function noteFloorHeights() {
+    const rows = $('#chat')?.children ?? [];
+    if (rows.length <= LAZY_MIN || eagerFloorsOn()) return;
+    for (let i = 0; i < rows.length; i++) if (state.chat[i]) knownHeights.set(state.chat[i], rows[i].offsetHeight);
+}
+
+/** 整页重画放了一批新的空壳：挂观察器（滚到附近就补），并开始在空闲时从下往上补 */
+function startFilling(box) {
+    watchChatScroll(box);
+    floorIO?.disconnect();   // 上一批的行已经不在页面上了
+    nearRows.clear();
+    floorIO = new IntersectionObserver(es => {
+        for (const e of es) { if (e.isIntersecting && pendingRows.has(e.target)) nearRows.add(e.target); else nearRows.delete(e.target); }
+        drawNear();
+    }, { root: box, rootMargin: NEAR_MARGIN });
+    for (const row of pendingRows.keys()) floorIO.observe(row);
+    if (filling) return;     // 补楼的循环已经在转，它每一批都现看还剩哪些
+    filling = true;
+    scheduleFill(120);       // 让刚进来的这一屏先画出来
+}
+
+/** 还没补的行，从下往上（pendingRows 是按楼层号从小到大放进去的）；已经不在页面上的不算 */
+const pendingUp = (box, from = pendingRows.keys()) => [...from].filter(r => pendingRows.has(r) && r.parentElement === box).sort((a, b) => pendingRows.get(b) - pendingRows.get(a));
+
+/** 余量里的：先补眼前的，再从下往上一批批补 */
+function drawNear() {
+    if (nearTimer) return;
+    drawFloorsInView();
+    const rows = pendingUp($('#chat'), nearRows);
+    if (drawRows(rows, BATCH_MS) < rows.length) nearTimer = setTimeout(() => { nearTimer = 0; drawNear(); }, 0);
+}
+
+function scheduleFill(ms) {
+    setTimeout(() => {
+        if (typeof requestIdleCallback === 'function') requestIdleCallback(fillSome, { timeout: 1000 });
+        else fillSome();
+    }, ms);
+}
+/**
+ * 空闲时补一批（从下往上）。分两步轮着来：先把 PREPARE_ROWS 楼的 HTML 算好（正则、Markdown、净化；不碰页面，随时能停），再一批批放进页面。
+ * 为什么分开：往聊天区里放一次东西，浏览器就要把样式重算、排版一遍（250 楼、CPU 降速 4 倍时约 50ms），这笔钱和放几楼关系不大；
+ * 算 HTML 不用付它。两步混着做的话每次只来得及补两三楼，放的次数多得多
+ */
+function fillSome() {
+    if (pendingRows.size && (ui.busy || ui.switching || performance.now() - lastUserAct < QUIET_MS)) return scheduleFill(200);   // 用户在动 / 正在生成：让路
+    const todo = pendingUp($('#chat'));
+    if (!todo.length) { filling = false; pendingRows.clear(); return; }   // 补完了（表里还有剩的话，都是已经不在页面上的）
+    const raw = todo.slice(0, PREPARE_ROWS).filter(r => !prepared.has(r));
+    // 正在往页面里放的那一组放完之前不去算新的（不然每放几楼就停下来算几楼，又变回零碎地放）
+    if (raw.length && !(placing && prepared.has(todo[0]))) {
+        placing = false;
+        const t0 = performance.now();
+        for (const row of raw) {
+            const i = pendingRows.get(row);
+            // 和 paintBody 同样的两步；这时算的只是备着，真画的时候文字对不上（被改过、正则里有随机内容）就按新的重算
+            try { const text = displayText(state.chat[i], i); prepared.set(row, { text, html: formatMessage(text) }); } catch { prepared.set(row, null); }
+            if (performance.now() - t0 > BATCH_MS) break;
+        }
+    } else {
+        placing = true;
+        drawRows(todo.filter(r => prepared.has(r)), PLACE_MS);
+    }
+    scheduleFill(0);
 }
 
 /**
@@ -189,7 +427,9 @@ function paintBody(row, i, host = frameHostFor(persist.epoch)) {
     try {
         // 前端卡 iframe 晚建（render.js「前端卡 iframe 晚建」）：最后一楼立刻建（绝大多数卡只关心最新一楼；刚收到的回复 / 流式收尾都是最后一楼），
         // 别的楼先放占位、滚到附近才建
-        mountMessage(body, formatMessage(text), { messageId: i, host, eager: i === state.chat.length - 1 });
+        const ready = prepared.get(row);   // 晚补的楼：空闲时已经算好了 HTML（fillSome），文字没变就直接用
+        prepared.delete(row);
+        mountMessage(body, ready?.text === text ? ready.html : formatMessage(text), { messageId: i, host, eager: i === state.chat.length - 1 });
         decorateGuideButtons(body);   // 说明书卡的带路 / 翻页按钮：补上公共按钮样子、按名单重写字（ui/guide-nav.js）；别的卡什么都不做
     } catch (e) {
         console.error(e);
@@ -277,7 +517,7 @@ export function peekedGreeting(i) {
  * 做到了（或者本来就是它）= true；这一楼挂不了查看器 / index 对不上 = false
  */
 export function peekGreetingAt(index) {
-    const row = $('#chat').children[0];
+    const row = ensureFloorDrawn(0);
     if (!row || !canPeek(0) || row.classList.contains('editing') || row.classList.contains('streaming')) return false;
     const s = peekCands(0);
     const k = s?.cardIdx ? s.cardIdx.indexOf(index) : -1;
@@ -289,6 +529,7 @@ export function peekGreetingAt(index) {
     chatChanged();
     repaintHighlights();
     row.scrollIntoView({ block: 'start' });
+    drawFloorsInView();   // 长存档一下跳到顶上：露出来的别的楼也补上
     return true;
 }
 
@@ -301,6 +542,7 @@ function updatePeekControl(row, i, epoch) {
     if (!show) peeks.delete(i);
     if (!show && !box) return;
     row.classList.toggle('mes-peeking', Boolean(pk));
+    $('.mes_head', row).classList.toggle('smalltalk-has-peek', show);   // 折叠后名字行分两行的样式认它（style.css）
     if (!show) { box.remove(); peekBoxes.delete(row); return; }
     if (!box) {
         // 箭头画法和最后一楼的候选箭头一样（ghost 按钮 + ◀ ▶）
@@ -330,7 +572,7 @@ function updatePeekControl(row, i, epoch) {
  */
 export function peekSwipe(i, dir, epoch) {
     if (!stillCurrent(epoch) || !canPeek(i)) return;
-    const row = $('#chat').children[i];
+    const row = ensureFloorDrawn(i);
     if (!row || row.classList.contains('editing') || row.classList.contains('streaming')) return;
     const msg = state.chat[i];
     const s = peekCands(i);
@@ -506,9 +748,17 @@ function watchChatScroll(box) {
     box.addEventListener('scroll', () => {
         // 程序刚滚到底（scrollChatToEnd / followChatToEnd）时 scroll 事件要等下一帧才派发，那时新一楼的占位可能已经长出来了：位置没变（还是程序设的 lastTop）
         // 就说明不是用户动的，不能按"现在离底多远"改判成不跟随（否则刚发完消息、占位楼一出现就丢了跟随；每楼的脚注行常驻后占位楼更高，这个问题才露出来）
-        if (box.scrollTop === lastTop) return;
-        following = nearEnd(box); lastTop = box.scrollTop; lastHeight = box.scrollHeight;
+        if (box.scrollTop !== lastTop) {
+            following = nearEnd(box); lastTop = box.scrollTop; lastHeight = box.scrollHeight;
+            lastUserAct = performance.now();
+        }
+        // 长存档里滚到还没补内容的楼：当场补（scroll 事件在画这一帧之前派发，所以看不到空白；正常翻时观察器的余量已经提前补好了，这里是空操作）
+        if (pendingRows.size) drawFloorsInView();
     }, { passive: true });
+    // 用户在动：空闲补楼让路（fillSome）
+    const act = () => { lastUserAct = performance.now(); };
+    for (const t of ['touchstart', 'touchmove', 'wheel']) box.addEventListener(t, act, { passive: true });
+    for (const t of ['input', 'keydown', 'compositionupdate']) document.addEventListener(t, act, { passive: true, capture: true });
 }
 
 /** 明确的定位动作（发送、切存档、编辑 / 删楼之后、刚打开页面）：无条件滚到底，并恢复跟随 */
@@ -517,9 +767,11 @@ export function scrollChatToEnd() {
     watchChatScroll(box);
     following = true;
     // scrollHeight 只读一次（读它会强制排版；改 scrollTop 不改变内容高度，后面不必再读一遍）
-    const sh = box.scrollHeight;
+    let sh = box.scrollHeight;
     box.scrollTop = sh;
     lastTop = box.scrollTop; lastHeight = sh;
+    // 长存档：视野里还有没补内容的楼（估高估大了）就补上，再贴一次底
+    if (pendingRows.size && drawFloorsInView()) { sh = box.scrollHeight; box.scrollTop = sh; lastTop = box.scrollTop; lastHeight = sh; }
     // 进存档 / 刷新 / 发送后停在底部：视野里还没建的前端卡（最后一楼之外的那几楼）同步建出来，不等观察器下一帧的回调晚一拍
     buildFramesInView(box);
 }
@@ -567,6 +819,7 @@ function applyMessageEdit(i, text) {
 export function editMessageText(i, text) {
     if (!state.chat[i]) return false;
     applyMessageEdit(i, text);
+    ensureFloorDrawn(i);   // 「拼装」页改的可能是还没补内容的旧楼：发 MESSAGE_UPDATED 时这一楼要已经画着
     ui.rendered.delete(i);
     save();
     // 酒馆 messageEditDone（~8405 / ~8431）：保存编辑先发 MESSAGE_EDITED(楼层号)，重画完再发 MESSAGE_UPDATED(楼层号)；内容没变也发。
@@ -635,8 +888,9 @@ function saveGreetingEdit(target, text, epoch) {
 }
 
 export function editMessage(i, epoch = persist.epoch) {
-    const row = $('#chat').children[i];
-    if (!row || ui.busy || !stillCurrent(epoch)) return;
+    if (ui.busy || !stillCurrent(epoch)) return;
+    const row = ensureFloorDrawn(i);
+    if (!row) return;
     if (row.classList.contains('mes-folded')) toggleFold(row);   // 折叠着点的编辑：先展开，否则编辑框画在被藏起来的正文里，看不见
     // 正在用查看器看别的候选：先回到存档里选中的那个（编辑框里本来就是 state.chat[i].content = 选中的候选；保存 / 取消后整楼按选中的重画）
     const peeked = peeks.delete(i);
@@ -700,11 +954,13 @@ export async function deleteFrom(i, epoch) {
     // 外置记忆的合并段被切进了覆盖范围（锚在被删的楼里）：这一段作废，留下的那几轮回到待压缩（memory-fold.js 文件头「合并段」）
     if (invalidateBeforeTruncate(state.chat, i)) setTimeout(ensureMemories, 0);
     highlightsAfterTruncate(i);   // 任一端落在被删的楼里的划线整条删掉（跨楼只删掉一半的也删）
+    noteFloorHeights();           // 剩下的还是长存档的话，重画出来的旧楼先是空壳：按现在的高度占位，滚动位置不跑
     state.chat.length = i;
     ui.rendered.clear();
     $('#chat').replaceChildren();
     save();
     renderAll();
+    drawFloorsInView();
     // 酒馆删楼（删这一楼及之后，~11734）：MESSAGE_DELETED 的参数是删完之后的楼数（chat.length），不是楼层号
     emitTavernEvent('message_deleted', state.chat.length);
 }

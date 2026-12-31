@@ -785,14 +785,18 @@ export function normalizeThemeRecord(rec) {
 /**
  * 记录 → 挂到页面上的整段样式文字：@layer juttu-theme { css } + cssOuter，img:<名字> 换成 data URL。
  * 和自带主题文件的结构一样（层里一段、层外一段），所以 Clippings 原貌按同样的办法把它抄进 shadow。
+ *
+ * 顺手换一处旧写法：2027-01-01 以前窄屏抽屉「开着」标在 <body> 的 drawer-open class 上，现在标在 #inspector 自己的 data-drawer 属性上（ui/drawer.js）。
+ * 用户存储里已经装好的 bubble gum（和从它改出来的主题）还是旧写法，不换的话抽屉打开后流光一直停着。只在挂上去时换，存储里的记录不动。
  */
+const OLD_DRAWER_SEL = /body:not\(\.drawer-open\) #inspector/g;
 export function resolveThemeText(rec) {
     const images = rec.images ?? {};
     const map = v => (v.startsWith('img:') ? (Object.hasOwn(images, v.slice(4)) ? images[v.slice(4)] : null) : v);
     const a = scanCss(rec.css ?? '', map);
     const b = scanCss(rec.cssOuter ?? '', map);
     if (!a.ok || !b.ok) return '';
-    return `@layer juttu-theme {\n${a.text}\n}\n${b.text}`;
+    return `@layer juttu-theme {\n${a.text}\n}\n${b.text}`.replace(OLD_DRAWER_SEL, '#inspector:not([data-drawer="open"])');
 }
 
 /** 1×1 透明 GIF：精简版缓存里代替图（当 mask 用 = 什么都不露，当背景 = 透明；比 none 好：mask: none 会让整块露出来） */

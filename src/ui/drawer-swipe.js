@@ -4,9 +4,11 @@
 //
 // 为什么「最终切换」仍然是点页签按钮：和用手点页签走完全同一条路（app.js 的 #tabs 处理器 + drawer.js 的兜底），
 // 这里不另写一套切换逻辑，也不 pushState、不碰后退层栈。拖动期间只是视觉：
-//   · 不挪任何面板的 DOM 位置（面板里可能有 iframe，挪 DOM 会重载），只加临时 class + 内联 transform / transition；
-//   · 相邻面板临时显示出来（.swipe-peer，绝对定位叠在当前页旁边，见 style.css），两个面板一起 translateX；
-//   · 松手后 transition 滑到位，transitionend（外加超时兜底）之后清掉所有临时 class / 内联样式，再 click()。
+//   · 不挪任何面板的 DOM 位置（面板里可能有 iframe，挪 DOM 会重载），只加临时标记（属性）+ 内联 transform / transition；
+//   · 相邻面板临时显示出来（data-swipe-peer，绝对定位叠在当前页旁边，见 style.css），两个面板一起 translateX；
+//   · 松手后 transition 滑到位，transitionend（外加超时兜底）之后清掉所有临时标记 / 内联样式，再 click()。
+//   · 标记一律用属性（data-swipe-armed / -dragging / -peer）、不用 class：有的卡的美化带 :not([class*=…] *) 这种看祖先 class 的选择器，
+//     #inspector 的 class 一变，抽屉里每个元素的样式都要重算（drawer.js 文件头、types.js「补记：抽屉开合不改 body」）。
 // 相邻页的内容：右侧面板平时只画当前页（shell.js renderInspector），所以方向锁定成横向的那一刻用 renderTab 回调把相邻页现画一遍，
 //   滑进来的就是最新内容（「拼装」页只拿现成的结果重画，不重拼）；松手切过去后照常再画一次。
 //
@@ -20,7 +22,7 @@
 //   · 位移写入放进 requestAnimationFrame（一帧最多写一次 transform）；宽度、相邻页的 top 在按下时读一次缓存，touchmove 里不读布局。
 // 相邻页提前画好：切页签后 / 当前页被 renderInspector 重画后，趁空闲（requestIdleCallback，没有就 setTimeout）把左右相邻页画好（shell.js 的 inspectorTabFresh 记着每页是不是
 //   已经是这一代的内容）；锁定那一刻只有相邻页还没画过才同步补画。只在窄屏 + 触屏 + 抽屉开着时才预画。
-// 图层预热：窄屏触屏抽屉开着时 #inspector 带 swipe-armed（当前页 will-change: transform），关了就撤掉。
+// 图层预热：窄屏触屏抽屉开着时 #inspector 带 data-swipe-armed（当前页 will-change: transform），关了就撤掉。
 // 这些情况不触发（起点在滑块上、起点在拖动排序的把手上 / 正在拖动排序、起点在页签栏、锁定时有文字选区 / 文字框里正选着字、页内弹框开着、多指、非窄屏、抽屉没开）：
 //   各自都是「用户这一划本来是干别的的」。
 // 起点在"用户真能看出来在横向滚动"的元素里（可滚距离 ≥ 8px 的宽表格 / 代码块 / 内容溢出的单行输入框）：
@@ -91,11 +93,11 @@ function selectingInField() {
  *   本模块不导入兄弟 ui 模块）。方向锁定成横向的那一刻用它把相邻页先画好，免得滑进来的是空白 / 旧内容。
  *   下面几项是给别处的抽屉用的（手机 Prepreset，2026-12-30），不给 = 右侧面板：
  *   root 抽屉、tabs 页签栏（按钮带 data-tab，对应的页 id 是 tab-<data-tab>）、panelClass 页的 class、
- *   media 只在这个断点下生效（null = 不看宽窄）、isOpen 抽屉现在开着没有、
+ *   media 只在这个断点下生效（null = 不看宽窄）、
  *   yields(起手元素, dx) 方向锁定那一刻问一次：这一划要不要让给它自己的横滑（行上滑出按钮）。
+ *   isOpen 抽屉现在开着没有（必给）、onOpenChange(fn) 开合之后叫一声（右侧面板给 drawer.js 的 isDrawerOpen / onDrawerChange；预画和图层预热靠它，Prepreset 两样都不用，不给）。
  */
-export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBar, panelClass = 'tab', media = NARROW, yields,
-    isOpen = () => document.body.classList.contains('drawer-open') } = {}) {
+export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBar, panelClass = 'tab', media = NARROW, yields, isOpen, onOpenChange }) {
     const inspector = root ?? document.querySelector('#inspector');
     const tabs = tabBar ?? document.querySelector('#tabs');
     if (!inspector || !tabs) return;
@@ -120,11 +122,11 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBa
         return false;
     };
 
-    /** 清掉所有临时 class / 内联样式（不碰 DOM 位置） */
+    /** 清掉所有临时标记 / 内联样式（不碰 DOM 位置） */
     function cleanup() {
-        inspector.classList.remove('swipe-dragging');
+        inspector.removeAttribute('data-swipe-dragging');
         for (const el of inspector.querySelectorAll(`.${panelClass}`)) {
-            el.classList.remove('swipe-peer');
+            el.removeAttribute('data-swipe-peer');
             el.style.transform = ''; el.style.transition = ''; el.style.top = '';
         }
     }
@@ -153,11 +155,11 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBa
     /** 图层预热的开关 + 抽屉刚开 / 窄屏刚变时触发一次预画 */
     function syncArmed() {
         const on = armed();
-        inspector.classList.toggle('swipe-armed', on);
+        inspector.toggleAttribute('data-swipe-armed', on);
         if (on) schedulePre();
     }
     onDrawn?.(schedulePre);                                     // 当前页被 renderInspector 重画后（shell.js）
-    new MutationObserver(syncArmed).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    onOpenChange?.(syncArmed);
     if (media) mq.addEventListener?.('change', syncArmed);
     syncArmed();
 
@@ -198,13 +200,13 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBa
         const nextBtn = btns[i + (dir < 0 ? 1 : -1)];
         const peerId = nextBtn ? `tab-${nextBtn.dataset.tab}` : null;
         if (s.peer?.id !== peerId) {
-            s.peer?.classList.remove('swipe-peer');
+            s.peer?.removeAttribute('data-swipe-peer');
             if (s.peer) { s.peer.style.transform = ''; s.peer.style.top = ''; }
             s.peer = peerId ? document.getElementById(peerId) : null;
             // 相邻页平时已经在空闲时画好了；只有还没画过（刚改了数据、预画还没轮到）才在这里同步补画。
             // 画法只用现有数据，不发请求、不写存储；先画再显示，画失败也不影响拖动
             if (s.peer && renderTab && !(isFresh && isFresh(nextBtn.dataset.tab))) { try { renderTab(nextBtn.dataset.tab); } catch (err) { console.warn('drawer-swipe: 画相邻页失败', err); } }
-            if (s.peer) { s.peer.style.top = s.top + 'px'; s.peer.classList.add('swipe-peer'); }
+            if (s.peer) { s.peer.style.top = s.top + 'px'; s.peer.setAttribute('data-swipe-peer', ''); }
         }
         s.btn = nextBtn || null;
         s.dir = dir;
@@ -301,7 +303,7 @@ export function initDrawerSwipe({ renderTab, isFresh, onDrawn, root, tabs: tabBa
             s.phase = 'drag';
             s.lockDx = dx; s.lockDir = Math.sign(dx);           // 锁定时页面位移为 0（落后量 = dx），之后落后量按时间衰减到 0，不会一下子跳到 dx
             s.lag = dx; s.lockT = performance.now();
-            inspector.classList.add('swipe-dragging');
+            inspector.setAttribute('data-swipe-dragging', '');
         }
         const now = performance.now();
         s.samples.push({ x: t.clientX, t: now });

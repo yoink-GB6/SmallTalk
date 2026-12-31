@@ -35,6 +35,7 @@ import { chatKey } from '../migrate.js';
 import { listCards, cardChats, liveChats, openChat, editHighlightsAcross, highlightEditBlocked } from './archive.js';   // 循环依赖：只在函数体里调用
 import { flashHighlight, repaintHighlights, scrollToHighlight } from './highlight-ui.js';     // 同上
 import { restoreActive } from './backup.js';                              // 同上
+import { ensureFloorDrawn } from './chat.js';                             // 同上
 import { closePhoneToHome, isClippingsShown } from './phone/phone.js';   // 这一页现在是手机里的 Clippings 应用
 import { chatDoc, isShown, sliceHighlight, storedHighlights, comparePoint } from '../highlight.js';
 import { lookCardReady, lookFor, resetLookDom, clearLooks } from './clip-look.js';   // 同上
@@ -120,7 +121,7 @@ async function jump(cardId, chatId, hl) {
     closePhoneToHome();
     const cur = currentHighlights().find(x => x.id === hl.id);
     const floor = cur?.from.floor ?? hl.from.floor;
-    const row = $('#chat').children[floor];
+    const row = ensureFloorDrawn(floor);   // 长存档里这一楼的内容可能还没补（chat.js「楼层内容晚补」）：先补上才找得到划线
     if (!cur || !row) { toast('这条划线对应的楼已经不在了', 'error'); return; }
     const shown = isShown(cur, chatDoc(state.chat));
     const found = scrollToHighlight(shown ? cur.id : null, row);

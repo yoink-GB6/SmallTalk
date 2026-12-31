@@ -203,6 +203,6 @@ export function buildDrawer(ctx) {
     };
     initDrawerSwipe({ root, tabs: nav, panelClass: 'pre-pane', media: null, isOpen: ctx.isOpen, yields });
     // 已经在切页签了：手指再往回划也不许把行滑开（行的手势走 pointer 事件，在这里拦住）
-    root.addEventListener('pointermove', e => { if (root.classList.contains('swipe-dragging')) e.stopPropagation(); }, true);
+    root.addEventListener('pointermove', e => { if (root.hasAttribute('data-swipe-dragging')) e.stopPropagation(); }, true);
     return { el: root, refresh, reset };
 }

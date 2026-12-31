@@ -22,7 +22,7 @@ import { substitute } from '../macros.js';
 import { $, toast, safeJson } from './dom.js';
 import { state, ui, card, save, persist, cardVarsReady, setCardVarsField, highlightsAfterEdit, highlightsAfterDelete } from './state.js';
 import { macroContext, permanentRegex, refreshPreview } from './pipeline.js';
-import { generateReply, scrollChatToEnd, chatWriteBlocked, fitInput, setGreetingAt } from './chat.js';   // chatWriteBlocked / setGreetingAt：只在函数体里调用（循环依赖）
+import { generateReply, scrollChatToEnd, chatWriteBlocked, fitInput, setGreetingAt, noteFloorHeights, drawFloorsInView } from './chat.js';   // chatWriteBlocked / setGreetingAt：只在函数体里调用（循环依赖）
 import { greetingPager } from './archive.js';   // 循环依赖（archive.js 经 chat.js 导入本文件）：只在函数体里调用
 import { renderAll, renderInspector } from './shell.js';
 import { renderMiscLog } from './tab-misc.js';
@@ -504,8 +504,9 @@ const hostImpl = {
         // 前端卡可以单删任意一楼（酒馆的接口就是这样）：删掉的楼后面那一轮变了（少了输入，或两轮并成一轮），它的摘要作废重压
         invalidateAfterDelete(state.chat, drop); setTimeout(ensureMemories, 0);
         highlightsAfterDelete(drop);   // 任一端在被删的楼里的划线删掉，其余的楼号往前挪
+        noteFloorHeights();   // 长存档重画时旧楼先放空壳：按现在的高度占位，滚动位置不跑（chat.js「楼层内容晚补」）
         state.chat = state.chat.filter((_, i) => !drop.has(i));
-        ui.rendered.clear(); $('#chat').replaceChildren(); save(); renderAll();
+        ui.rendered.clear(); $('#chat').replaceChildren(); save(); renderAll(); drawFloorsInView();
         emitTavernEvent('message_deleted', state.chat.length);   // 酒馆：删完之后的楼数
     },
     getCharAvatarPath: () => state.avatar || null,   // data URL，本身就是绝对地址

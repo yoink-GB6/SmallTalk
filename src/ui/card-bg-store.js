@@ -25,7 +25,7 @@ export async function getCardBg(cardId) {
     return normalizeCardBg(await store.get(cardBgKey(cardId)));
 }
 
-/** 一个事务里读出本机这条、交给 change 算新值（null = 删掉）。被拒 / 失败抛带原因的 Error */
+/** 一个事务里读出本机这条、交给 change 算新值（null = 删掉，undefined = 不动）。被拒 / 失败抛带原因的 Error */
 async function patch(cardId, change) {
     const why = cardBgBlocked();
     if (why) throw new Error(why);
@@ -34,6 +34,7 @@ async function patch(cardId, change) {
         // 卡已经被删了（排队期间删的）：不写，免得留下一条没人认领的图。当前卡可能还没落过盘，不算
         if (card === undefined && cardId !== persist.cardId) throw new Error('这张卡已经不在了');
         const next = change(normalizeCardBg(cur));
+        if (next === undefined) return [];
         if (next) return [{ set: key, value: next }];
         return cur === undefined ? [] : [{ del: key }];
     });
@@ -42,10 +43,10 @@ async function patch(cardId, change) {
 }
 
 /**
- * 改一张卡的背景：只改给了的字段（换图时清晰度 / 明暗留着）。给 img = 换成自选图片（去掉 mode），给 mode = 用纯色（去掉存着的图）。
+ * 改一张卡的背景：只改给了的字段（换图时清晰度 / 明暗留着）。给 img = 换成自选图片（去掉 mode），给 mode = 用纯色 / 明确用卡面图（去掉存着的图）。
  * 只给 blur / light 不改是哪一种；自动状态拖回默认值 = 记录删掉。
  * @param {string} cardId
- * @param {{img?: string, mode?: 'plain', blur?: number, light?: number}} fields
+ * @param {{img?: string, mode?: 'plain'|'card', blur?: number, light?: number}} fields
  */
 export const setCardBg = (cardId, fields) => patch(cardId, cur => {
     const next = { ...cur, ...fields };
@@ -56,5 +57,8 @@ export const setCardBg = (cardId, fields) => patch(cardId, cur => {
     return bg;
 });
 
-/** 回到自动（「用卡面图」）：整条记录删掉，清晰度 / 明暗也回默认 */
+/** 回到自动（没开全局美化时点「用卡面图」）：整条记录删掉，清晰度 / 明暗也回默认 */
 export const clearCardBg = cardId => patch(cardId, () => null);
+
+/** 打开全局美化那一下：记录是「明确用卡面图」就删掉（回到自动，让位给美化）；自选图片、用纯色、只有拉条值的都不动 */
+export const dropCardMark = cardId => patch(cardId, cur => (cur?.mode === 'card' ? null : undefined));

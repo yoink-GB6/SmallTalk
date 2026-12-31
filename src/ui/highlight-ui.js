@@ -44,7 +44,7 @@ import {
     state, ui, persist, currentHighlights, addChatHighlight, removeChatHighlight, setChatHighlightNote,
 } from './state.js';
 import { displayMapOf } from './pipeline.js';
-import { chatWriteBlocked } from './chat.js';          // 循环依赖：只在函数体里调用
+import { chatWriteBlocked, ensureFloorDrawn, drawFloorsInView, floorShift } from './chat.js';          // 循环依赖：只在函数体里调用
 import { highlightsListChanged } from './tab-excerpts.js';   // 循环依赖：只在函数体里调用
 import { frontendInfoOf, setFrameHighlightHandler, postFrameHighlight } from '../render.js';
 import {
@@ -82,6 +82,7 @@ let cacheEpoch = -1;
 function viewOf(i) {
     const row = $('#chat')?.children[i], msg = state.chat[i];
     if (!row || !msg) return { err: 'gone' };
+    if (row.classList.contains('mes-pending')) return { err: 'pending' };   // 长存档里内容还没补的旧楼（chat.js「楼层内容晚补」）：先不画，补的时候 floorsFilled 会叫重画
     if (row.classList.contains('editing') || row.classList.contains('streaming')) return { err: 'busy' };
     // 正在用旧楼层的候选查看器看别的候选（chat.js peekSwipe）：显示的不是存档里选中的原文，划线的位置对不上——不画、不让新划
     if (row.classList.contains('mes-peeking')) return { err: 'peek' };
@@ -158,6 +159,7 @@ let lastList = null;
 /** 按当前存档的划线重画全部高亮（幂等，便宜到可以随便调；DOM 一个字不动） */
 export function repaintHighlights() {
     clearTimeout(paintTimer);
+    clearTimeout(fillTimer); fillTimer = 0; fillAt = Infinity;
     if (cacheEpoch !== persist.epoch) { fmCache.clear(); cacheEpoch = persist.epoch; closePop(); hideBtn(); }
     entries = [];
     const list = currentHighlights();
@@ -184,6 +186,31 @@ export function repaintHighlights() {
     CSS.highlights.set(NAME_NOTE, noted);
     paintFrames(shown, view);
     if (pop && !currentHighlights().some(x => x.id === pop.id)) closePop();   // 浮层开着、这条被别处删了
+}
+
+// ── 长存档的楼层内容是晚补的（chat.js「楼层内容晚补」）：补一批就会动一批 DOM。照平时那样每次变动都整份重建高亮太贵，所以补楼时
+//    先不让观察器看见（quietly），补完由 floorsFilled 看这几楼上有没有划线，有才安排一次重建 ──
+let chatObserver = null;
+let fillTimer = 0, fillAt = Infinity;   // 排着的那次重建和它的时刻
+const onChatMutations = ms => {
+    if (ms.some(m => !(m.target.nodeType === 1 ? m.target : m.target.parentElement)?.closest?.('.streaming'))) scheduleRepaint();
+};
+/** 跑 fn()，它在聊天区里做的 DOM 变动不触发重建高亮（之前攒着的变动照常处理） */
+export function quietly(fn) {
+    const before = chatObserver?.takeRecords() ?? [];
+    if (before.length) onChatMutations(before);
+    try { fn(); } finally { chatObserver?.takeRecords(); }
+}
+/** chat.js 刚补完这几楼的内容。soon：用户正要看它们（跳转、滚到眼前），很快就画；否则（空闲时补的）攒着，最多 400ms 画一次 */
+export function floorsFilled(floors, soon) {
+    if (!floors.length || !supported()) return;
+    const lo = Math.min(...floors), hi = Math.max(...floors);
+    if (!currentHighlights().some(x => x.from?.floor <= hi && x.to?.floor >= lo)) return;
+    const at = performance.now() + (soon ? 30 : 400);
+    if (at >= fillAt) return;   // 已经排了更早的
+    clearTimeout(fillTimer);
+    fillAt = at;
+    fillTimer = setTimeout(repaintHighlights, soon ? 30 : 400);
 }
 
 // ───────────────────────────── 前端卡里的划线：画 ─────────────────────────────
@@ -242,13 +269,18 @@ function paintFrames(shown, view) {
     if (!wrappers.length) return;
     const byFloor = new Map();
     for (const p of shown) { if (!byFloor.has(p.floor)) byFloor.set(p.floor, []); byFloor.get(p.floor).push(p); }
+    // 楼号一次排好，不用每个前端卡都把整个聊天区数一遍；一条划线都没有就不用知道楼号
+    const floors = byFloor.size ? new Map([...box.children].map((row, i) => [row, i])) : null;
     let colors = null;
     for (const w of wrappers) {
-        const floor = floorOfEl(w);
+        const floor = floors?.get(w.closest('.mes')) ?? -1;
         const marks = floor >= 0 ? marksFor(w, floor, byFloor.get(floor) ?? [], view) : [];
         for (const m of marks) frameEntries.push({ id: m.id, floor, wrapper: w });
         const iframe = frameOf(w);
-        if (iframe) sendMarks(iframe, marks, colors ??= hlColors());
+        if (!iframe) continue;
+        // 现在没有要画的、上次也没发过什么：桩那边本来就是空的，不用发。也就不用读颜色——读计算样式会让浏览器把整个聊天区的样式当场重算一遍
+        if (!marks.length && !frameSent.get(iframe)?.ids.size) continue;
+        sendMarks(iframe, marks, colors ??= hlColors());
     }
 }
 
@@ -356,7 +388,8 @@ export function scrollToHighlight(id, row) {
         return hits.length ? hits.reduce((a, b) => (b.floor < a.floor ? b : a)) : null;
     };
     if (id != null && !find() && !findFrame() && supported()) repaintHighlights();   // 刚换过存档 / 重画过、还没重建：先重建一次
-    let last = -1;
+    let last = -1;   // 上次滚到的位置，已经减掉「补楼自动挪的量」（chat.js floorShift）：长存档里补上方的楼也会改 scrollTop，不能当成用户滚的
+    const at = () => box.scrollTop - floorShift();
     const place = () => {
         const e = find(), fe = e ? null : findFrame();
         const b = box.getBoundingClientRect();
@@ -373,14 +406,15 @@ export function scrollToHighlight(id, row) {
             target = box.scrollTop + (row.getBoundingClientRect().top - b.top) - 8;
         } else return false;
         box.scrollTop = Math.max(0, Math.min(target, box.scrollHeight - box.clientHeight));
-        last = box.scrollTop;
+        last = at();
         return !!(e || fe);
     };
     const found = place();
+    if (drawFloorsInView()) place();   // 跳过去后露出来的、内容还没补的楼当场补上，再对一次位置
     // iframe 还没画好（晚建、刚建）：桩报上来位置后再校正一次（onFrameMessage 的 hlpainted）
-    pendingJump = id != null && !find() && findFrame() ? { id, place: () => { if (Math.abs(box.scrollTop - last) <= 2) place(); }, until: Date.now() + 5000 } : null;
+    pendingJump = id != null && !find() && findFrame() ? { id, place: () => { if (Math.abs(at() - last) <= 2) place(); }, until: Date.now() + 5000 } : null;
     const until = Date.now() + 3000;
-    const again = () => { if (Date.now() > until || Math.abs(box.scrollTop - last) > 2) return; place(); };
+    const again = () => { if (Date.now() > until || Math.abs(at() - last) > 2) return; place(); };
     requestAnimationFrame(() => requestAnimationFrame(again));
     setTimeout(again, 400);
     for (const el of box.querySelectorAll('img, iframe')) {
@@ -529,8 +563,9 @@ function endpoint(range, isEnd) {
     }
     if (!body) return { err: 'empty' };
     const floor = [...$('#chat').children].indexOf(body.closest('.mes'));
+    ensureFloorDrawn(floor);   // 选区能跨到很远的楼：那一楼的内容可能还没补
     // 端点落在前端卡 / 样式块里：那里面的文字不在「可见文字」里，对不回去
-    if (!atEnd && (node.nodeType === 1 ? node : node.parentElement)?.closest(SKIP)) return { err: 'frontend', floor };
+    if (!atEnd &&(node.nodeType === 1 ? node : node.parentElement)?.closest(SKIP)) return { err: 'frontend', floor };
     const view = viewOf(floor);
     if (view.err) return { err: view.err, floor };
     return { floor, view, offset: atEnd ? view.visible.length : toVisibleIndex(view, node, off) };
@@ -702,8 +737,8 @@ export function bindHighlights() {
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && pop) { e.preventDefault(); closePop(); } });
     // 聊天 DOM 变了就重建高亮（renderChat 末尾已经直接调过一次；这里补搜索的 <mark>、前端卡挂载、切存档清空这类不经过它的变动）。
     // 流式输出中的那一楼不触发：每个片段都重建会拖慢长聊天
-    new MutationObserver(ms => {
-        if (ms.some(m => !(m.target.nodeType === 1 ? m.target : m.target.parentElement)?.closest?.('.streaming'))) scheduleRepaint();
-    }).observe(chat, { childList: true, subtree: true, characterData: true });
+    // 长存档补旧楼内容的变动也不经过这里（quietly / floorsFilled）
+    chatObserver = new MutationObserver(onChatMutations);
+    chatObserver.observe(chat, { childList: true, subtree: true, characterData: true });
     scheduleRepaint();
 }

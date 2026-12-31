@@ -32,7 +32,7 @@
 //   顶栏 / 聊天区 / 输入区是不是看得见、有正常大小；页面上有没有来路不明的大块遮挡（不是快照时就有的、不是我们建的、position fixed / absolute、
 //   盖住视口四分之一以上、看得见且挡点击或不透明）。查出问题同样交给调用方刷新页面。
 //
-// 「我们自己会改的」（运行中合法改动，不能当成脚本的撤掉）：body 的 panel-collapsed / drawer-open（drawer.js），
+// 「我们自己会改的」（运行中合法改动，不能当成脚本的撤掉）：body 的 panel-collapsed（drawer.js）、#inspector 的 data-drawer（drawer.js）和 data-swipe-*（drawer-swipe.js），
 //   html 的 data-theme（theme.js）、主题装饰图那几个属性和变量（themes.js 的 DECO_*：--deco-pick、data-deco-fit / -pos / -raw）、data-hide-floor（tab-misc.js）、data-vault-locked（vault-boot.js）、
 //   data-boot-cover（phone.js）、行内的 --topbar-h（drawer.js）；顶栏的 --topbar-bg / data-topbar-tone（topbar-tint.js）、data-theme-linked
 //   （theme-link.js；它写的变量在 restorePage 之前已经由 stopThemeLink 撤掉）。新加这类东西时要记得加进下面的名单
@@ -45,7 +45,7 @@
 import { isOwnNode } from './dom.js';
 import { DECO_VAR, DECO_ATTRS } from '../themes.js';
 
-const OWN_CLASSES = new Set(['panel-collapsed', 'drawer-open']);
+const OWN_CLASSES = new Set(['panel-collapsed']);
 // 主题装饰图的属性 / 变量：所有主题共用一套固定的名字（themes.js 的 DECO_*，2026-12-16 起；以前要从每套主题的 decoPick 里收集各自的名字）
 const OWN_ATTRS = new Set(['data-theme', 'data-hide-floor', 'data-vault-locked', 'data-boot-cover', 'data-boot-splash', 'data-boot-fade', 'data-boot-finish', ...DECO_ATTRS]);
 const OWN_PROPS = new Set(['--topbar-h', '--splash-from', '--splash-ty', '--splash-dur', DECO_VAR]);
@@ -56,7 +56,8 @@ const KEY_IDS = ['top-bar', 'layout', 'sheld', 'chat', 'send_form', 'inspector',
 /** 关键节点上我们自己运行中会改的 */
 const KEY_OWN = { 'top-bar': { attrs: new Set(['data-topbar-tone', 'data-theme-linked']), props: new Set(['--topbar-bg']) },
     sheld: { classes: new Set(['has-card-bg']) },   // 角色卡背景图（card-bg.js）：运行中可能设 / 清，也可能刚切到另一张卡
-    inspector: { classes: new Set(['has-card-bg']), props: new Set(['--cbg-frost']) } };   // 同上：窄屏抽屉的假亚克力
+    inspector: { classes: new Set(['has-card-bg']), props: new Set(['--cbg-frost']),   // 同上：窄屏抽屉的假亚克力
+        attrs: new Set(['data-drawer', 'data-swipe-armed', 'data-swipe-dragging']) } };   // 窄屏抽屉的开合（drawer.js）、左右滑切页签（drawer-swipe.js）
 /** 被挪走 / 删掉要放回原位的（按文档顺序：外层先放回，里层才找得到父节点） */
 const RESCUE_IDS = ['top-bar', 'layout', 'sheld', 'chat-info', 'chat', 'script-buttons', 'send_form', 'leftSendForm', 'send_textarea', 'rightSendForm', 'send_but',
     'inspector', 'tabs', 'bg1', 'toasts', 'phone', 'custom-style'];
