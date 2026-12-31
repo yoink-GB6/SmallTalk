@@ -89,6 +89,7 @@ html[data-boot-cover][data-boot-fade] body::before, html[data-boot-cover][data-b
   --hl-line: #b4532a;                /* 划线的下划线颜色（划线现在只画下划线、没有底色；--hl-bg 已不再使用） */
   --hl-flash-bg: rgb(245 150 40 / .75);   /* 摘抄页「跳转」后闪一下的底色 */
   --src-authorNote: #2b6cb0;
+  --src-styleRef: #7a5230;           /* 文风参考（开场白）。主题没单独写它，都用这里的浅 / 深两个值 */
 
   /* ── 背景：页面底、聊天区底，以及给背景花纹预留的口子 ── */
   --bg-page: var(--bg);            /* 页面底色 */
@@ -208,6 +209,7 @@ html[data-boot-cover][data-boot-fade] body::before, html[data-boot-cover][data-b
     --hl-line: #e0855a;
     --hl-flash-bg: rgb(240 160 60 / .65);
     --src-authorNote: #7ab8f5;
+    --src-styleRef: #d3a273;
     color-scheme: dark;
     --on-bad: #1a1310;
   }
@@ -1359,3 +1361,29 @@ details[open] > .scr-head::before { content: '▾'; }
 .clip-look:is([data-bg="floor"], [data-bg="chat"]) :is(.mes, .mes_block, .mes_text) { background: transparent !important; }
 .clip-look:is([data-bg="floor"], [data-bg="chat"]) .mes { padding: 0 !important; border: 0 !important; box-shadow: none !important; outline: 0 !important; }
 .clip-look .mes, .clip-look .mes * { pointer-events: none !important; }
+
+/* ═══ 角色卡背景图（2026-12-31；src/ui/card-bg.js，契约 types.js「补记：RP 页按角色卡的背景图」）═══
+   #chat-bg 只在当前卡设了图时才在页面上，垫在 #sheld 的底色之上、所有内容之下（#sheld 自己有层叠上下文，见上面 isolation）。
+   图靠上对齐：卡面图多是人像，裁也别裁头；顶栏跟色取的也是图的最上面。模糊的外扩（inset 负值）和 filter 由 JS 写。 */
+@layer juttu-base {
+#chat-bg { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.chat-bg-img { position: absolute; inset: 0; background: center top / cover no-repeat; }
+#chat-bg::after { content: ""; position: absolute; inset: 0; background: var(--cbg-shade, transparent); }   /* 明暗：盖一层半透明的黑 / 白 */
+/* 有图时聊天区和每一楼的底全透明，只留细边线。用户自己选的图要压过卡 / 全局美化写的样式（连同它们的 !important），
+   所以和「聊天里的字一律能选」一样放进 juttu-base 的子层再带 !important（层里的 !important 越靠前越强）。
+   .mes_block / .mes_text 是楼层自己的盒子，美化常把楼层底色写在它们上面；消息内容里的元素、前端卡 iframe 不动 */
+@layer smalltalk-card-bg {
+  #sheld.has-card-bg #chat { background: none !important; backdrop-filter: none !important; }
+  #sheld.has-card-bg #chat .mes { background: none !important; box-shadow: none !important; backdrop-filter: none !important;
+    border-width: max(1px, var(--border-width)) !important; border-style: solid !important; border-color: var(--line) !important; border-image: none !important; }
+  #sheld.has-card-bg #chat .mes.mes-hidden { border-style: dashed !important; }
+  #sheld.has-card-bg #chat :is(.mes_block, .mes_text) { background: none !important; }
+}
+/* 「卡设」页「聊天背景」一节 */
+.cbg { display: flex; flex-direction: column; gap: 8px; }
+.cbg-btns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.cbg-sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.cbg-slider { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; font-size: var(--font-size-sm); }
+.cbg-slider input { flex: 1; min-width: 0; width: 0; }
+.cbg-slider input[data-fk="cbg-blur"] { direction: rtl; }   /* 值是模糊像素：0 在最右 = 最清晰，和「清晰度」这个名字对得上 */
+}

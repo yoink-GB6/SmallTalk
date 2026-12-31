@@ -227,6 +227,15 @@ export const STORE_KEYS = {
             + '没有单独的导入导出；导出卡时【不写回】卡文件（运行时状态不随分享的卡走；卡文件里的 tavern_helper.variables 和脚本的 data 只当初值）。'
             + '不发给模型；只有这张卡的前端卡和脚本读写得到（frame-host.js 的变量作用域）',
     },
+    cardbg: {
+        key: 'cardbg:<cardId>', what: 'RP 聊天页这张卡的背景图（2026-12-31，types.js「补记：RP 页按角色卡的背景图」）：CardBg {img: data URL, blur?（清晰度：模糊像素 0–20）, light?（明暗 −100…100）}。没设 = 没有这条；默认值 0 不写字段',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '单独一个键、不进卡记录（卡记录会被整条读）。进整体备份（一键 / 完整都带）：挂在备份文件里卡那一项的 bg 上（backup.js buildBackup；没设就没有这个字段）。'
+            + '恢复时卡是新建的 → 整条带过来（卡 id 换算成新的，所以登记成 fresh = remap）；卡和本机已有的判成同一张 → 本机这张卡没设过才用备份的，设过的不动，'
+            + '在恢复的写入事务里现读现写、读回核对、出错一起撤。读入容错 cardbg.js normalizeCardBg：图不是 png / jpeg / webp / gif 的 data URL = 整条当没有。'
+            + '进镜像（角色卡/<卡名>（背景）.json）。删卡时和卡在同一个事务里删；同名卡「更新」时保留（卡 id 不变）；导出单张卡 / 酒馆 zip 不带；「清空所有数据」整库清空时跟着没。'
+            + '不发给模型；给前端卡 / 脚本的接口里没有它',
+    },
     chat: {
         key: 'chat:<cardId>:<chatId>', what: '存档（ChatRecord：消息、局部变量、名字、作者注释 authorNote（默认值时不写）、划线 highlights（没有时不写）、记的人设 personaId（没有时不写）……）',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: 'Meetup 页：存档的导出 / 导入（酒馆 .jsonl；作者注释在头的 chat_metadata.note_*）；手机 Settings「和酒馆整体互通」：从酒馆整体备份 zip 导入（合并） / 导出成酒馆目录结构的 zip（chats/<卡文件名>/）',
@@ -289,9 +298,11 @@ export const STORE_KEYS = {
     vault: {
         key: 'vault', what: '保险箱的密文（2026-12-11 第 ② 阶段，只有网页版、给 key 设了密码时才有；types.js「保险箱」）：VaultBlob {format, version, vaultId, updatedAt, wraps, body}，'
             + '正文是「接口地址 ↔ key」表（接口 + 图片搜索接口，含 key），用随机数据密钥加密，数据密钥再用密码（PBKDF2 300 万次）包一层。有它 = 保险箱模式：endpoints / imgsearch 两个键只是不含 key 的公开缓存',
-        kind: 'content', backup: 'no', restore: 'never', fresh: 'default', export: null,
-        how: '第 ② 阶段【不进整体备份、不进镜像】（第 ③ 阶段再把密文本身带进去）；保险箱模式下的备份 / 镜像都不带 key（说明见 types.js），恢复时不动它。'
-            + '只在启动锁屏上、保险箱封存之前写入 / 删除（设密码、改密码、不再加密、补完迁移，src/vault-migrate.js），之后每次保险箱改了表和公开缓存在同一个事务里重写；「清空所有数据」时跟着删。'
+        kind: 'content', backup: 'yes', restore: 'none', fresh: 'same', export: null,
+        how: '不按键搬（不在 isBackupKey 白名单里）：完整备份勾了「带上 API key」时，密文原样进顶层的 vault 字段（旁边 vaultList = 同一时刻不含 key 的公开缓存，带 id），不要求另设密码；'
+            + '一键备份永远不带，「发送到…」看上次完整备份带没带 key；镜像里只写进「接口和key（加密）.json」一个文件（开着「一起备份」才写），散文件和每日整包都没有（2026-12-31，src/vault-backup.js，types.js「补记：保险箱模式的备份」）。'
+            + '恢复：本机没有任何接口（含图片搜索接口）也没有密文 → 三个键在恢复的写入事务里一起原样写下，重新加载后在锁屏上输当时的密码；否则一个字都不动、摘要里说一句（restore 写 none：不合并、不问）。读入的密文当不可信数据严格校验，坏的只是不恢复 key。'
+            + '除了恢复，只在启动锁屏上、保险箱封存之前写入 / 删除（设密码、改密码、不再加密、补完迁移，src/vault-migrate.js），之后每次保险箱改了表和公开缓存在同一个事务里重写；「清空所有数据」时跟着删。'
             + '不发给模型；沙箱里的前端卡和脚本碰不到；主页面读得到但解不开（数据密钥只在保险箱 iframe 的内存里）',
     },
     imgSearch: {
@@ -573,10 +584,10 @@ export const STORE_KEYS = {
             + '断开 / 「清空所有数据」时删掉这个键（文件夹里的备份文件不动）。读写权限不存（浏览器自己管，每次写之前查、不够就在那次点击里问）。不发给模型，前端卡和脚本碰不到',
     },
     mirrorState: {
-        key: 'idb:smalltalk-backupdest/mirror', what: '镜像文件夹（2026-12-08，types.js「镜像文件夹」）的本机状态：{device: 本机随机标识, on?: 开着, sub?: 设备子文件夹名, lastOkAt?: 上次成功写的时间, lastBundleAt?: 上次每日整包的时间, dirty?: 上次整包之后有过改动}。镜像的清单在文件夹里（.smalltalk-mirror.json），不在这里',
+        key: 'idb:smalltalk-backupdest/mirror', what: '镜像文件夹（2026-12-08，types.js「镜像文件夹」）的本机状态：{device: 本机随机标识, on?: 开着, sub?: 设备子文件夹名, lastOkAt?: 上次成功写的时间, lastBundleAt?: 上次每日整包的时间, bundleTooBig?: 上次的整包太大、恢复不了所以没写, dirty?: 上次整包之后有过改动, vaultKeys?: 保险箱模式下带不带加密的 key（没有 = 看有没有 mirrorkeys）, vaultMark?: 上次写进文件夹的是哪一份密文（几个随机 iv，不是秘密）}。镜像的清单在文件夹里（.smalltalk-mirror.json），不在这里',
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '这台设备的当前选择 / 状态：不进备份、不进镜像自身、恢复时不动、空浏览器 = 镜像没开。和 backupDir 放在同一个小库（只读标签页也能读；不进提醒备份的数据指纹）。'
-            + '断开 / 换文件夹时只留 device；「清空所有数据」时整条删掉（文件夹里的镜像文件不动）。不发给模型，前端卡和脚本碰不到',
+            + '断开 / 换文件夹时只留 device（和 vaultKeys）；「清空所有数据」时整条删掉（文件夹里的镜像文件不动）。不发给模型，前端卡和脚本碰不到',
     },
     mirrorKeys: {
         key: 'idb:smalltalk-backupdest/mirrorkeys', what: '镜像里「接口和key（加密）.json」用的加密钥匙（2026-12-11，只有网页版，types.js「镜像文件夹」）：{key: CryptoKey（AES-GCM 256，'

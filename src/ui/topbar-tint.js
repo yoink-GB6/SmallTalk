@@ -181,15 +181,32 @@ function chatLayers(bar) {
  * Clippings 的原貌窗口拿它当底色（2026-12-05 用户定的：直通美化把深色画在 #bg1 / #sheld 上时，原貌里按深色配的字才不会落在浅底上）
  */
 export function chatSurfaceColor() {
-    const rgb = pickOpaque(chatLayers(document.getElementById('top-bar')).colors);
-    return rgb ? `rgb(${rgb.map(Math.round).join(' ')})` : null;
+    // 这张卡设了聊天背景图（#sheld.has-card-bg，card-bg.js）时聊天区是透明的；原貌窗口不用那张图，要的是没有图时的底色：
+    // 临时摘掉 class 量一次再装回（同步完成，画面上看不到）
+    const sheld = document.getElementById('sheld');
+    const bg = !!sheld?.classList.contains('has-card-bg');
+    if (bg) sheld.classList.remove('has-card-bg');
+    try {
+        const rgb = pickOpaque(chatLayers(document.getElementById('top-bar')).colors);
+        return rgb ? `rgb(${rgb.map(Math.round).join(' ')})` : null;
+    } finally { if (bg) sheld.classList.add('has-card-bg'); }
+}
+
+// 角色卡背景图最上面那一条的平均色 'rgb(r, g, b)'（card-bg.js 算好交过来，已经算上明暗）；null = 没图，下面的规则和以前完全一样
+let imageTint = null;
+/** @param {[number, number, number]|null} rgb */
+export function setImageTint(rgb) {
+    const next = rgb ? `rgb(${rgb.join(', ')})` : null;
+    if (next === imageTint) return;
+    imageTint = next;
+    syncTopbarTint();
 }
 
 export function syncTopbarTint() {
     const bar = document.getElementById('top-bar');
     if (!bar) return;
     const { els, colors } = chatLayers(bar);
-    const t = tintFor(colors, getComputedStyle(els[0]).color);
+    const t = tintFor(imageTint ? [imageTint, ...colors] : colors, getComputedStyle(els[0]).color);   // 有背景图时它算最上面一层
     if (t.bg) bar.style.setProperty('--topbar-bg', t.bg); else bar.style.removeProperty('--topbar-bg');
     if (t.tone) bar.setAttribute('data-topbar-tone', t.tone); else bar.removeAttribute('data-topbar-tone');
 }

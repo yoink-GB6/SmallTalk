@@ -48,7 +48,7 @@ export const POST_TEXT_MAX = 1000;
 export const COMMENT_TEXT_MAX = 300;
 /** 用户一条帖子最多几张图（同发图片的一次最多 9 张） */
 export const MAX_POST_PHOTOS = 9;
-/** 同一条帖子下，同一个角色最多回几次（评论 + 回复别人的评论合计；点赞不算）。用户定的 2 */
+/** 同一条帖子下，同一个角色最多回几次（评论 + 回复别人的评论合计；点赞不算）。用户定的 2。回复【用户】的评论不算在内（2026-12-31：用户问的都要回，见 repliesBy） */
 export const REPLIES_PER_POST = 2;
 /** 一次「刷朋友圈」的回复里最多几条新帖、几个评论 / 点赞（合计） */
 export const ROUND_MAX_POSTS = 1;
@@ -255,9 +255,16 @@ export function canSee(post, cardId) {
     return !Array.isArray(post.vis) || post.vis.includes(cardId);
 }
 
-/** 这个角色在这条帖子下已经说了几句（评论 + 回复；点赞不算） */
-export const repliesBy = (post, cardId) => (Array.isArray(post?.comments) ? post.comments.filter(c => c.by === cardId).length : 0);
-/** 还能不能在这条帖子下再说一句（同帖最多 REPLIES_PER_POST 次） */
+/**
+ * 这个角色在这条帖子下已经说了几句（评论 + 回复；点赞不算）。回复用户评论的那几条不算（2026-12-31）：回复的是谁看 replyToOf
+ * （有 to 用 to，旧数据按 re 现查；查不到 = 普通评论，照算）。
+ */
+export function repliesBy(post, cardId) {
+    const list = Array.isArray(post?.comments) ? post.comments : [];
+    const byId = new Map(list.map(c => [c.id, c]));
+    return list.filter(c => c.by === cardId && replyToOf(c, byId) !== 'me').length;
+}
+/** 还能不能在这条帖子下再说一句（同帖最多 REPLIES_PER_POST 次；回复用户的评论不受这条管，调用方自己放行） */
 export const canReply = (post, cardId) => canSee(post, cardId) && repliesBy(post, cardId) < REPLIES_PER_POST;
 
 // ═══════════════════════════ 时间线事件（并进每个角色平时的聊天历史） ═══════════════════════════
@@ -546,7 +553,7 @@ export function reactionRequestCount({ visibleTo = null, friends = [], react = t
 /**
  * 用户刚写的这条评论要不要给某个角色发一次请求、发给谁：
  *   回复的是某个角色的评论 → 那个角色；不是回复、帖子是角色发的 → 发帖的角色；其余（用户在自己的帖子下自言自语、回复自己）→ null。
- *   那个角色还得看得见这条帖子、在这条帖子下还没说满 2 次（满了就不发请求）、是现在能聊的好友。
+ *   那个角色还得看得见这条帖子、是现在能聊的好友。说满 2 次了也照发（2026-12-31：回复用户的评论不占上限）。
  * @returns {string|null} 卡 id
  */
 export function replyTarget(post, comment, friends) {
@@ -554,7 +561,7 @@ export function replyTarget(post, comment, friends) {
     const target = comment.re ? (post.comments ?? []).find(c => c.id === comment.re) : null;
     const who = target ? (target.by !== 'me' ? target.by : null) : (post.by !== 'me' ? post.by : null);
     if (!who || !(Array.isArray(friends) && friends.includes(who))) return null;
-    return canReply(post, who) ? who : null;
+    return canSee(post, who) ? who : null;
 }
 
 // ═══════════════════════════ 点名（@名字）和「被点到的人再来一次」（2026-12-05） ═══════════════════════════
@@ -610,8 +617,12 @@ export function findMentions(text, candidates) {
     return out;
 }
 
-/** 这个好友能不能被这条评论「点到」：现在的好友、不是写这条评论的人、看得见这条帖子、在这条帖子下还没说满 REPLIES_PER_POST 句（满了被点到也回不了，不花这次钱） */
-const mentionable = (post, comment, id, friends) => isNonEmptyStr(id) && id !== 'me' && id !== comment?.by && Array.isArray(friends) && friends.includes(id) && canReply(post, id);
+/**
+ * 这个好友能不能被这条评论「点到」：现在的好友、不是写这条评论的人、看得见这条帖子。
+ * 用户写的评论：说满了也照样点得到（它回复用户不占上限，2026-12-31）；角色写的评论：还得没说满 REPLIES_PER_POST 句（满了被点到也回不了，不花这次钱）。
+ */
+const mentionable = (post, comment, id, friends) => isNonEmptyStr(id) && id !== 'me' && id !== comment?.by && Array.isArray(friends) && friends.includes(id)
+    && (comment?.by === 'me' ? canSee(post, id) : canReply(post, id));
 
 /**
  * 一条评论里 @ 到的、合格的好友（按出现顺序，最多 MENTION_MAX 个；不合格的不占名额）。exclude：已经因为别的原因要请求的（如被回复的那个），不重复。
@@ -730,12 +741,13 @@ const shortTime = t => { const d = new Date(t); return `${d.getMonth() + 1}月${
  *   kind 'mention'（2026-12-05）：点到它的那条评论（commentId，谁写的都行）所在的帖子，只能回复 / 评论 / 点赞这一条。
  * 帖子不在 / 看不见 / 评论不在（react / reply / mention）→ null（调用方就不发请求）。
  * friends（可选）：现在的好友卡 id——给了就在说明里加点名那一句（mentionHint），列出能 @ 的名字（names 里要有它们的名字）。
+ * candidates（可选，认 @ 用的名单，moments-store.js mentionRoster）：reply / mention 里那条评论是【用户】写的、且 @ 到了这个角色 → 说明里不给 [不发]，要求必须回复（2026-12-31）。
  * @param {Object|null} rec
  * @param {string} viewer   卡 id
- * @param {{kind: 'round'|'react'|'reply'|'mention', postId?: string, commentId?: string, userName: string, names?: Map<string, string>, now: Date, webImage?: boolean, friends?: string[]}} o
+ * @param {{kind: 'round'|'react'|'reply'|'mention', postId?: string, commentId?: string, userName: string, names?: Map<string, string>, now: Date, webImage?: boolean, friends?: string[], candidates?: {cardId: string, name: string}[]}} o
  * @returns {{note: string, refs: {posts: Map<string, string>, comments: Map<string, {postId: string, commentId: string}>}}|null}
  */
-export function momentsView(rec, viewer, { kind, postId, commentId, userName, names = new Map(), now, webImage = true, friends = null }) {
+export function momentsView(rec, viewer, { kind, postId, commentId, userName, names = new Map(), now, webImage = true, friends = null, candidates = [] }) {
     const all = (Array.isArray(rec?.posts) ? rec.posts : []).filter(p => canSee(p, viewer));
     const who = by => (by === viewer ? '我' : by === 'me' ? (userName || '对方') : (names.get(by) || '一位好友'));
     let shown;
@@ -769,6 +781,10 @@ export function momentsView(rec, viewer, { kind, postId, commentId, userName, na
         if (p.likes?.length) lines.push(`  赞：${p.likes.map(l => who(l.by)).join('、')}`);
     });
     const time = phoneTimeText(now);
+    // 用户 @ 到了这个角色（2026-12-31 用户定的：被 @ 了必须回）：reply / mention 那次不给「不回」的余地。模型硬回 [不发] 照旧处理（什么都不写、不重试）
+    const asked = kind === 'reply' || kind === 'mention' ? (shown[0].comments ?? []).find(c => c.id === commentId) : null;
+    const mustReply = asked?.by === 'me' && findMentions(asked.text, candidates).includes(viewer);
+    const mustLine = ref => `${who('me')} @ 了你，这次必须回复这条：按你的人设和你们的关系写 [回复:${ref}:内容]（最多 1 条），想点赞可以另外加 [点赞:1]。`;
     const tail = '这次不是聊天：不要写聊天消息，只写上面说的标记，别的什么都不要写。';
     let note;
     if (kind === 'round') {
@@ -777,7 +793,7 @@ export function momentsView(rec, viewer, { kind, postId, commentId, userName, na
             '按你的人设和你们的关系，决定要做下面哪几样（想做几样就写几样）：',
             `自己发一条朋友圈：[发朋友圈:内容]（最多 ${ROUND_MAX_POSTS} 条）${webImage ? '；想配一张网上的图，再单独写一行 [配图@来源:关键词]（来源和关键词的写法和发图片一样）' : ''}`,
             '评论一条：[评论:编号:内容]，比如 [评论:1:真好看]；回复一条评论：[回复:编号:内容]，比如 [回复:1-2:哈哈]；点赞：[点赞:编号]',
-            `评论、回复和点赞加起来最多 ${ROUND_MAX_REACTS} 个；同一条朋友圈下你最多说 ${REPLIES_PER_POST} 句话（之前说过的也算）。一样都不想做，才只回一行 ${SKIP_TOKEN}。`,
+            `评论、回复和点赞加起来最多 ${ROUND_MAX_REACTS} 个；同一条朋友圈下你最多说 ${REPLIES_PER_POST} 句话（之前说过的也算；回复${who('me')}的评论不算在内）。一样都不想做，才只回一行 ${SKIP_TOKEN}。`,
             ...(atHint ? [atHint] : []),
             tail].join('\n');
     } else if (kind === 'react') {
@@ -793,7 +809,7 @@ export function momentsView(rec, viewer, { kind, postId, commentId, userName, na
         const how = replyToOf(c, byId) === viewer ? '回复了你' : '@了你';
         const whosePost = p.by === viewer ? '你的' : `${who(p.by)}的`;
         note = [`（这不是对方发来的消息。）现在是 ${time}，${who(c.by)}在${whosePost}朋友圈下${how}：「${c.text}」。这条朋友圈：`, ...lines,
-            `按你的人设和你们的关系决定理不理：回复写 [回复:${ref}:内容]（最多 1 条），也可以只点个赞 [点赞:1]；不想理才只回一行 ${SKIP_TOKEN}。`,
+            mustReply ? mustLine(ref) : `按你的人设和你们的关系决定理不理：回复写 [回复:${ref}:内容]（最多 1 条），也可以只点个赞 [点赞:1]；不想理才只回一行 ${SKIP_TOKEN}。`,
             ...(atHint ? [atHint] : []), tail].join('\n');
     } else {
         const p = shown[0];
@@ -803,7 +819,7 @@ export function momentsView(rec, viewer, { kind, postId, commentId, userName, na
         const toBy = c ? replyToOf(c, byId) : undefined;
         const what = toBy !== undefined ? `回复了${toBy === viewer ? '你' : who(toBy)}` : `评论了${p.by === viewer ? '你' : `${who(p.by)}`}的朋友圈`;
         note = [`（这不是对方发来的消息。）现在是 ${time}，${who('me')}在朋友圈里${what}：「${c?.text ?? ''}」。这条朋友圈：`, ...lines,
-            `按你的人设和你们的关系决定回不回对方：回复写 [回复:${ref}:内容]（最多 1 条）；不想回才只回一行 ${SKIP_TOKEN}。`,
+            mustReply ? mustLine(ref) : `按你的人设和你们的关系决定回不回对方：回复写 [回复:${ref}:内容]（最多 1 条）；不想回才只回一行 ${SKIP_TOKEN}。`,
             ...(atHint ? [atHint] : []), tail].join('\n');
     }
     return { note, refs };
@@ -951,7 +967,7 @@ export function actionAt({ kind, now, rand = Math.random, after = 0, readAt = 0 
 
 /**
  * 把一次朋友圈请求解析出来的动作写进记录（纯函数；moments-store.js 在事务里按【现读的】记录调它）。每一条再查一遍：
- *   帖子还在、这个角色看得见；评论 / 回复：这条帖子下它还没说满 REPLIES_PER_POST 次（这次前面几条也算）；回复的评论还在（不在了 = 当普通评论）；
+ *   帖子还在、这个角色看得见；评论 / 回复：这条帖子下它还没说满 REPLIES_PER_POST 次（这次前面几条也算；回复用户评论的不算、也不受拦）；回复的评论还在（不在了 = 当普通评论）；
  *   点赞：没点过。新帖：作者是这个角色，webimg 是调用方搜好的（没搜到只有 {q}）。不满足的丢掉。
  * @param {Object|null} rec
  * @param {string} cardId
@@ -978,8 +994,9 @@ export function applyMomentActions(rec, cardId, actions, { kind, now, rand = Mat
             added.posts++;
         } else if (a?.type === 'comment') {
             const p = (next.posts ?? []).find(x => x.id === a.postId);
-            if (!p || !canReply(p, cardId)) continue;
+            if (!p || !canSee(p, cardId)) continue;
             const target = a.re ? (p.comments ?? []).find(c => c.id === a.re) : null;
+            if (target?.by !== 'me' && !canReply(p, cardId)) continue;   // 回复用户的评论不受上限拦
             const list = p.comments ?? [];
             const after = Math.max(p.at, target?.at ?? -Infinity, list.length ? list[list.length - 1].at : -Infinity);
             const r = addComment(next, p.id, { id: newId(), by: cardId, text: a.text, at: actionAt({ kind, now, rand, after, readAt }), re: target ? target.id : undefined });

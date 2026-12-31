@@ -5,7 +5,7 @@
 import { store } from '../../../store.js';
 import { presetKey, isPresetRecord } from '../../../migrate.js';
 import { presetLibrary, bookPresetLibrary, builtinPreset, builtinBookPreset, DEFAULT_PRESET_ID } from '../../../phone-data.js';
-import { state, presets, listPresets, addPresetQuietly, patchPhone, DEFAULT_PRESET } from '../../state.js';
+import { state, presets, listPresets, addPresetQuietly, replacePreset, patchPhone, DEFAULT_PRESET } from '../../state.js';
 import { phoneMem, ensurePhoneLoaded, phoneWriteGuard, chatPresets, bookPresets, saveChatPreset, saveBookPreset, deleteBookPreset, importBookPresetText } from '../phone-store.js';
 import { BUILTIN_ID, PREDRAFT_KEY, createPreDraft, makePreSource, preDraftBody, preDraftFile, preDraftName, packPreDraft, unpackPreDraft } from '../../../prepreset.js';
 
@@ -61,21 +61,43 @@ async function readSource(kind, id) {
 }
 
 /**
- * 存成对应库里【新的一套】：不覆盖已有的，不动当前选中 / 默认。撞名照各库的规矩加「 (2)」。写不了（只读、正在恢复……）= 抛带原因的 Error。
- * 存成了就清空暂存那一格。
+ * 「替换原本的预设」能换哪一套：草稿的底子在库里的那一行（名字是它现在的）。null = 没有可换的：底子是出厂默认（三个库都不许改写它），或者那套已经不在了。
+ * 库里列得出来的（含 Chat / 读书改过的「默认」）在各自的页面都能改，所以都能换。
+ */
+export async function replaceTarget(draft) {
+    if (draft.baseId === BUILTIN_ID) return null;
+    return (await listSources())[draft.kind].find(s => s.id === draft.baseId) ?? null;
+}
+
+/**
+ * 存进对应的库。写不了（只读、正在恢复……）= 抛带原因的 Error。存成了就清空暂存那一格。
+ *   平时 = 【新的一套】：不覆盖已有的，不动当前选中 / 默认，撞名照各库的规矩加「 (2)」；
+ *   replace = 把底子那套（replaceTarget）的内容整份换成草稿的，id 和名字不变，草稿上的名字不用。
  * @returns {Promise<{id: string, name: string}>}   name = 实际用的名字
  */
-export async function savePreDraft(draft) {
+export async function savePreDraft(draft, { replace = false } = {}) {
     phoneWriteGuard();
     await ensurePhoneLoaded();
     const name = preDraftName(draft), body = preDraftBody(draft);
-    const p = draft.kind === 'rp' ? await addPresetQuietly(body, name)
+    const p = replace ? await replaceBase(draft, body) : draft.kind === 'rp' ? await addPresetQuietly(body, name)
         : draft.kind === 'chat' ? await saveChatPreset({ ...body, name }) : await saveBookPreset({ name, preset: body });
     // 新的一套已经在库里了：清暂存没成也不能报「没保存」，不然用户会再存一遍
     await clearStashedPreDraft().catch(e => console.warn('暂存的草稿没清掉', e?.message ?? e));
     // 右侧面板的「预设」页可能正开着：选择器里要多出这一套。用到时才取，手机模块不在顶层导入右侧面板
     if (draft.kind === 'rp') import('../../shell.js').then(m => m.renderInspector()).catch(e => console.warn(e));
     return { id: p.id, name: p.name };
+}
+
+/** 整份换掉底子那套，走各库自己的写入。先查它还在不在：聊天和读书的存入口遇到没有的 id 会当成新建，把删掉的那套又弄出来 */
+async function replaceBase(draft, body) {
+    const target = await replaceTarget(draft);
+    if (!target) throw new Error('原来那套预设已经不在了，没有替换；可以改选「另存为新预设」');
+    const { id } = target;
+    if (draft.kind === 'rp') return replacePreset(id, body);
+    if (draft.kind === 'chat') return (await import('../chat/me-preset.js')).replaceChatPreset(id, body);
+    // 原来那套带着的扩展（导入的酒馆预设里的正则等）留着，理由同 state.js replacePreset
+    const old = bookPresets().find(p => p.id === id)?.preset.extensions;
+    return saveBookPreset({ id, preset: old === undefined ? body : { ...body, extensions: old } });
 }
 
 /**
@@ -175,5 +197,5 @@ export async function clearStashedPreDraft() {
     await patchPhone([PREDRAFT_KEY], ([cur]) => (cur === undefined ? [] : [{ del: PREDRAFT_KEY }]));
 }
 
-/** 导出：{file: 对象, fileName}，格式和对应的库自己导出的一样。太大 = 抛 Error。只读时也能导 */
-export const exportPreDraft = async draft => preDraftFile(draft);
+/** 导出：{file: 对象, fileName}，格式和对应的库自己导出的一样。name 给了 = 用它，不给 = 草稿上的名字。太大 = 抛 Error。只读时也能导 */
+export const exportPreDraft = async (draft, name = draft.name) => preDraftFile({ ...draft, name });

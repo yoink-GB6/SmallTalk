@@ -284,7 +284,7 @@ export async function mentionRoster() {
 
 /**
  * 用户写一条评论（replyTo：回复的是哪条评论的 id）。写成功后（反应开关开着才排；评论和待发请求同一个事务）：
- *   - 回复的是某个角色的评论 / 评论的是角色的帖子 → 给那个角色排一次 'reply'（它是现在的好友、看得见、在这条帖子下还没说满 2 次——满了就【不发请求】）；
+ *   - 回复的是某个角色的评论 / 评论的是角色的帖子 → 给那个角色排一次 'reply'（它是现在的好友、看得见；说满 2 次了也照排——回复用户不占上限，2026-12-31）；
  *   - 内容里 @ 到的好友（2026-12-05；合格的前 MENTION_MAX 个，和上面那个去重）→ 各排一次 'mention'（那一次的回复不再往下触发）。
  * 所以同一个角色因同一条用户评论最多一次请求；一条用户评论最多 1 + MENTION_MAX 次。
  * @returns {Promise<{comment: Object, request: boolean, requests: number}>}   request：有没有排请求（老字段）；requests：排了几个
@@ -384,7 +384,7 @@ export async function bumpRoundCount(cardId, now) {
 }
 
 /**
- * 一次朋友圈请求的回复解析出来的动作写进去（phone-moments.js applyMomentActions：在事务里按现读的记录再查一遍「同帖最多 2 次」「看得见」「点过赞」）。
+ * 一次朋友圈请求的回复解析出来的动作写进去（phone-moments.js applyMomentActions：在事务里按现读的记录再查一遍「同帖最多 2 次（回复用户的不算）」「看得见」「点过赞」）。
  * 被点到的人（2026-12-05）：这次新写的评论里回复了另一个角色、或 @ 到了好友 → 在【同一个事务】里给那几个排 'mention'（phone-moments.js mentionJobs，整次最多 MENTION_MAX 个）。
  *   【最多触发别人一次】就靠这里：kind 是 'mention'（这次请求本身就是被点到才来的）时根本不算；「让好友回应」关着也不算。排了就叫醒待发清单。
  * 只读 / 被拒 = 抛错（这次花的额度就白花了，但不会写坏东西）。返回 {posts, comments, likes, mentions}（mentions：排了几个被点到的请求）

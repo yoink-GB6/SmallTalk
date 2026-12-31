@@ -562,6 +562,11 @@ export const PHOTO_MAX_SIDE = 1536;
 export const PHOTO_JPEG_QUALITY = 0.85;
 export const PHOTO_STATIC_KEEP_BYTES = 1.5 * 1024 * 1024;
 export const PHOTO_ANIMATED_MAX_BYTES = 3 * 1024 * 1024;
+/**
+ * RP 页按角色卡的背景图（2026-12-31，kind 'cardbg'）：静态图一律重压成 JPEG（长边超过 2048 先缩到 2048，不超过也重压，不原样存 PNG，透明处垫图片自己的平均色）；动图（GIF、动态 WebP、APNG）原样、最多 5 MB。
+ * 为什么比壁纸严：壁纸只有三张，这个每张卡都能有一张，全都进整体备份；原样存很快就把备份撑过恢复时的上限（backup-gzip.js MAX_UNPACKED_BYTES）。
+ */
+export const CARDBG_ANIMATED_MAX_BYTES = 5 * 1024 * 1024;
 
 /**
  * 这张图是不是动图（看文件头，不靠扩展名）。
@@ -583,19 +588,38 @@ export function isAnimatedImage(bytes) {
 }
 
 /**
+ * 是不是会动的 PNG（APNG）：PNG 的块一个接一个（4 字节长度、4 字节类型、内容、4 字节校验），规范要求 acTL 块在第一个 IDAT 之前。
+ * 只看给进来的开头这一段的块头，截断了 / 不是 PNG = false，不抛错。
+ * 单独一个函数、不并进 isAnimatedImage：现在只有角色卡背景图（kind 'cardbg'）认它，表情 / 壁纸 / 头像照旧当静态图处理。
+ * @param {Uint8Array} bytes
+ */
+export function isAnimatedPng(bytes) {
+    if (!(bytes instanceof Uint8Array) || ![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((v, i) => bytes[i] === v)) return false;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let at = 8; at + 8 <= bytes.length; at += 12 + view.getUint32(at)) {
+        const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+        if (type === 'acTL') return true;
+        if (type === 'IDAT') return false;
+    }
+    return false;
+}
+
+/**
  * 上传一张图要怎么处理（纯函数：界面先读出字节、量出宽高，按这里的结论去缩放 / 原样存 / 拒收）。
  *   kind 'sticker'：动图原样（超过 1 MB 拒收）；静态图长边 ≤ 512 原样（超过 1 MB 拒收），超过就缩到 512、存 PNG。
  *   kind 'avatar'（个人头像，2026-11-29）：和表情完全一样（头像显示得比表情还小，512 足够；PNG 留透明）。
  *   kind 'wallpaper'：动图原样（超过 15 MB 拒收）；静态图长边 ≤ 2048 原样（超过 8 MB 拒收），超过就缩到 2048、存 JPEG。三个壁纸位置都用它。
  *   kind 'photo'（聊天里发的图片，2026-11-29）：动图原样（超过 3 MB 拒收）；静态图长边超过 1536 缩到 1536 存 JPEG；不超过 1536 但大于 1.5 MB 的
  *     同尺寸重新存成 JPEG（action 'resize'，w / h 不变）；其余原样。静态图不拒收（再大的照片缩完也就几百 KB）。
+ *   kind 'cardbg'（RP 页角色卡的背景图，2026-12-31）：动图原样（超过 5 MB 拒收）；静态图一律重新存成 JPEG，长边超过 2048 的先缩到 2048。
  *   不认识的类型（不是 png / jpeg / webp / gif，比如视频、SVG）拒收。
- * @param {{kind: 'sticker'|'avatar'|'wallpaper'|'photo', type: string, bytes: number, w: number, h: number, animated: boolean}} f   type 是文件的 MIME，bytes 是字节数
+ * @param {{kind: 'sticker'|'avatar'|'wallpaper'|'photo'|'cardbg', type: string, bytes: number, w: number, h: number, animated: boolean}} f   type 是文件的 MIME，bytes 是字节数
  * @returns {{action: 'keep'} | {action: 'resize', w: number, h: number, type: 'image/png'|'image/jpeg', quality?: number} | {action: 'reject', reason: string}}
  */
 export function imagePlan({ kind, type, bytes, w, h, animated }) {
     if (!IMAGE_TYPES.includes(type)) return { action: 'reject', reason: '只能用 PNG、JPEG、WebP、GIF 图片' };
     if (kind === 'photo') return photoPlan({ bytes, w, h, animated });
+    if (kind === 'cardbg') return cardBgPlan({ bytes, w, h, animated });
     // 「小图」规则：表情和头像共用（尺寸上限 512、1 MB、缩了存 PNG）
     const sticker = kind === 'sticker' || kind === 'avatar';
     const what = kind === 'avatar' ? '头像' : '表情';
@@ -628,6 +652,14 @@ function photoPlan({ bytes, w, h, animated }) {
     // 尺寸不大、文件却大（未压缩的 PNG、高质量 JPEG）：同尺寸重新存一遍 JPEG。量不出尺寸（w / h 是 0）时只能原样
     if (bytes > PHOTO_STATIC_KEEP_BYTES && w > 0 && h > 0) return { action: 'resize', w, h, ...jpeg };
     return { action: 'keep' };
+}
+
+/** imagePlan 的 'cardbg' 分支（规则见 CARDBG_ANIMATED_MAX_BYTES 的说明） */
+function cardBgPlan({ bytes, w, h, animated }) {
+    const mb = n => `${Math.round(n / 1024 / 1024 * 10) / 10} MB`;
+    if (animated) return bytes > CARDBG_ANIMATED_MAX_BYTES ? { action: 'reject', reason: `动图太大了（${mb(bytes)}），聊天背景的动图最多 ${mb(CARDBG_ANIMATED_MAX_BYTES)}` } : { action: 'keep' };
+    const s = Math.min(1, WALLPAPER_MAX_SIDE / Math.max(w, h));
+    return { action: 'resize', w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)), type: 'image/jpeg', quality: WALLPAPER_JPEG_QUALITY };
 }
 
 // 换行类字符（含 U+0085、U+2028、U+2029）。用 fromCharCode 拼，源码里不直接写看不见的字符（同 personas.js）

@@ -17,18 +17,27 @@
 
 /**
  * 目的地名单：代号 → {label: 按钮上「带我去 → 」后面的字 / 「跳转到」后面的字, go: 怎么去（ui/guide-nav.js 照着做）}。
- * go 的几种：{settings: Settings 里某一页里的元素选择器}、{app: 手机应用 id, focus?: 进去后把焦点放到的按钮}、{tab: 右侧面板页签}。
+ * go 的几种：{settings: Settings 里某一页里的元素选择器}、{app: 手机应用 id, focus?: 进去后把焦点放到的按钮, press?: 进去后替用户点一下的页签（只能是切页的按钮）}、{tab: 右侧面板页签}。
  */
 export const GUIDE_DESTS = Object.freeze({
     '接口': { label: '接口页', go: { settings: '#tab-provider' } },
     '备份': { label: '备份页', go: { settings: '.ph-set-page[data-page="backup"]' } },
     '风格': { label: '样式页', go: { settings: '.ph-set-page[data-page="style"]' } },   // 代号不改（卡里写的是它）；「锁屏壁纸」「桌面」「风格」三页 2026-12-14 合成了「样式」一页
+    '样式': { label: '样式页', go: { settings: '.ph-set-page[data-page="style"]' } },   // 和「风格」同一个去处；「风格」是旧名，留着（老存档的历史回复里写的是它）
+    '关于': { label: '关于 Juttu', go: { settings: '.ph-set-page[data-page="about"]' } },
     '导入': { label: 'Meetup 的导入', go: { app: 'meetup', focus: '[data-fk="import-card"]' } },
     '写卡': { label: 'Meetup 的写卡', go: { app: 'meetup', focus: '[data-fk="card-writer"]' } },
     '聊天': { label: '手机 Chat', go: { app: 'chat' } },
+    '朋友圈': { label: '朋友圈（Moments）', go: { app: 'chat', press: '[data-fk="chat-tab-moments"]' } },
+    'Reading': { label: 'Reading', go: { app: 'reading' } },
+    'Music': { label: 'Music', go: { app: 'music' } },
+    'Clippings': { label: 'Clippings', go: { app: 'clippings' } },
+    'Prepreset': { label: 'Prepreset', go: { app: 'prepreset' } },
     'Feedback': { label: 'Feedback', go: { app: 'feedback' } },
     '预设': { label: '预设页（选模型）', go: { tab: 'preset' } },
+    '人设': { label: '人设页', go: { tab: 'persona' } },
     '世界书': { label: '世界书页', go: { tab: 'world' } },
+    '卡设': { label: '卡设页', go: { tab: 'cardinfo' } },
     '正则': { label: '正则页', go: { tab: 'regex' } },
     '拼装': { label: '拼装页', go: { tab: 'prompt' } },
     '记忆': { label: '记忆页', go: { tab: 'memory' } },

@@ -237,7 +237,7 @@ export async function deleteEndpoint(id) {
  * 拿到结果的一方要负责：含 key 时整个备份必须加密后才能落到文件里；结果不进 state、DOM、console、提示文字。
  *
  *   direct（网页版）：[{name, baseUrl, models, apiKey}]，key 本来就存在这个浏览器里；没填 key 的 apiKey 为 ''。
- *     保险箱模式（给 key 设了密码，llm-vault.js）：【没有 apiKey 字段】，同本地版——key 不离开保险箱（第 ③ 阶段再把密文本身带进备份）。
+ *     保险箱模式（给 key 设了密码，llm-vault.js）：【没有 apiKey 字段】，同本地版——key 不离开保险箱（备份里带的是加密后的那份，不经过这里，见 vault-backup.js）。
  *   server（本地服务版）：[{name, baseUrl, models}]，【没有 apiKey 字段】。key 在服务端，页面读不到——这是有意的隔离，
  *     不为备份加任何能让页面读到 key 的服务端接口，所以这里只是把 listEndpoints() 的公开信息挑出来。
  * 两种后端都不含 id、不含内置的 Claude Code。

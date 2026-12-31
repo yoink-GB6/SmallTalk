@@ -273,6 +273,15 @@ export async function removeChatPreset(p) {
     return await attempt(async () => { await deleteChatPreset(p.id); return true; }) === true;
 }
 
+/**
+ * 把库里 id 那一套的正文整份换掉（Prepreset 的「替换原本的预设」），id、名字不变，用它的会话一起变。body = 完整的正文（prepreset.js preDraftBody）。
+ * 原来不跟随现实时间、换成跟随的：先推「已处理到」（理由见 timeHint 那个开关）。写不了 = 抛带原因的 Error。返回存下来的那份。
+ */
+export async function replaceChatPreset(id, body) {
+    if (body.timeHint) await catchUpBeforeFollow(withPresetPatch(id, { timeHint: true }));
+    return saveChatPreset({ ...body, id });
+}
+
 /** Me →「聊天预设」整页 */
 export function makePreset() {
     const note = blockNote();

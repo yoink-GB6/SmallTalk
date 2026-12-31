@@ -21,12 +21,37 @@ export const MAX_UNPACKED_BYTES = 200 * 1024 * 1024;
 
 /** 压缩 / 解压的错误：code 给程序判断，message 是给人看的中文（不含任何文件内容） */
 export class GzipError extends Error {
-    /** @param {'unavailable'|'too-big'|'corrupt'|'not-text'|'mismatch'} code */
+    /** @param {'unavailable'|'too-big'|'corrupt'|'not-text'|'mismatch'|'too-big-to-restore'} code */
     constructor(code, message) {
         super(message);
         this.name = 'GzipError';
         this.code = code;
     }
+}
+
+// ───────────────────────────── 导出前：这么大恢复得了吗（2026-12-31） ─────────────────────────────
+// 恢复时解压超过上限就拒绝。导出要是不管，用户会拿到一个「备份成功」、真要用时却恢复不了的文件。
+// 所以每条会撞上限的导出路都在写文件之前量一遍，超了抛 'too-big-to-restore'（和恢复时的 'too-big' 分开：那个说的是「文件可能被改过」）。
+
+/**
+ * 这段文字存成 UTF-8 有多少字节；不超过 maxBytes 返回 0（= 恢复得了），超过返回字节数。
+ * 一个 UTF-16 码元最多占 3 字节：绝大多数备份看长度就知道没事，不用真的编码一遍。
+ */
+export function bytesOver(text, maxBytes) {
+    if (text.length * 3 <= maxBytes) return 0;
+    const n = new Blob([text]).size;
+    return n > maxBytes ? n : 0;
+}
+
+const mbUp = n => Math.ceil(n / 1024 / 1024 * 10) / 10;   // 往上取：刚超一点也不会显示成和上限一样大
+
+/** 恢复不了的大备份：给人看的第一句。怎么办由界面接着说（ui/backup.js tooBigAdvice），这里不知道用户还有哪些选项 */
+export const tooBigText = (bytes, maxBytes) => `备份内容太大（约 ${mbUp(bytes)} MB，上限 ${Math.round(maxBytes / 1024 / 1024 * 10) / 10} MB），这个文件以后恢复不了，所以没有存`;
+
+/** 超过上限就抛 GzipError('too-big-to-restore') */
+export function assertRestorable(text, maxBytes = MAX_UNPACKED_BYTES) {
+    const n = bytesOver(text, maxBytes);
+    if (n) throw new GzipError('too-big-to-restore', tooBigText(n, maxBytes));
 }
 
 /** 这个环境有没有 gzip 的压缩 / 解压（旧浏览器没有：导出时退回不压缩，恢复 .gz 时说明原因） */
@@ -91,13 +116,16 @@ export async function gunzipText(input, { maxBytes = MAX_UNPACKED_BYTES } = {}) 
 /**
  * 压缩并【当场核对】：压好的字节再解一遍，必须和原文一字不差，才交出去下载。
  * 下载前的自检（backup.js exportSelfCheck）是对原文做的；这一步保证真正下载的就是自检过的那份（压缩出错不会悄悄写出坏文件）。
+ * 核对用的上限就是恢复时的上限（不放宽）：明文超过它 → GzipError('too-big-to-restore')，不交出文件。
  * @param {string} text
+ * @param {{maxBytes?: number}} [opts]   maxBytes 只给测试改小
  * @returns {Promise<Uint8Array>}
  */
-export async function gzipVerified(text) {
+export async function gzipVerified(text, { maxBytes = MAX_UNPACKED_BYTES } = {}) {
+    if (typeof text === 'string') assertRestorable(text, maxBytes);
     const bytes = await gzipText(text);
     let back;
-    try { back = await gunzipText(bytes, { maxBytes: Math.max(MAX_UNPACKED_BYTES, text.length * 4 + 1024) }); } catch { back = null; }
+    try { back = await gunzipText(bytes, { maxBytes }); } catch { back = null; }
     if (back !== text) throw new GzipError('mismatch', '压缩后核对不一致（浏览器的压缩功能出了问题），没有下载');
     return bytes;
 }

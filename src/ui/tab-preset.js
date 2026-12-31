@@ -20,6 +20,7 @@ import { pickJson } from './importer.js';
 import { pickAndImportFiles } from './pick-import-files.js';
 import { importFiles } from './importer.js';
 import { sanitizePreset } from '../preset-sanitize.js';
+import { STYLE_REF_ID, STYLE_REF_PROMPT, virtualStyleRef } from '../style-ref.js';
 import { askRegexFate, moveAndFlush, undoMove, refreshRegexViews, moveSummary } from './regex-delete.js';
 import { enabledScripts } from '../regex-move.js';
 
@@ -40,6 +41,7 @@ import { enabledScripts } from '../regex-move.js';
  * @property {string} sampTitle
  * @property {string} sampHint
  * @property {boolean} squash               有没有「合并连续 system」
+ * @property {boolean} [styleRef]           有没有「文风参考（开场白）」这个占位（只有 RP 有）
  * @property {() => HTMLElement[]} options  选择器里的选项
  * @property {(value: string) => Promise<any>} switchTo
  * @property {() => string} name            当前这套的名字
@@ -58,6 +60,23 @@ function orderOf(src) {
     const po = src.preset().prompt_order ?? [];
     return (po.find(o => o.character_id === 100001) ?? po[0])?.order ?? [];
 }
+
+/**
+ * 页面上的行：顺序表，加上「文风参考」那条虚拟的（style-ref.js：顺序表里没有它的记录 = 开着、排在「聊天记录」正前面；酒馆没有这一条）。
+ * 虚拟的只是画出来，不写进预设；用户开关 / 挪了它才写成普通记录（setRowEnabled / moveItemTo）。书评预设没有开场白，不出这一行
+ */
+function rowsOf(src) {
+    const order = orderOf(src), v = src.styleRef ? virtualStyleRef(order) : null;
+    return v ? [...order.slice(0, v.at), { identifier: STYLE_REF_ID, enabled: v.enabled }, ...order.slice(v.at)] : order;
+}
+
+/** 顺序表里写进了「文风参考」的记录时，把定义也补进 prompts：和别的占位一样完整，拿这套当 Prepreset 的底子时才不会当成「找不到定义」丢掉 */
+function defineStyleRef(src) {
+    const p = src.own();
+    p.prompts ??= [];
+    if (!p.prompts.some(x => x?.identifier === STYLE_REF_ID)) p.prompts.push({ ...STYLE_REF_PROMPT });
+}
+
 /** RP 当前预设的顺序表 */
 export function activeOrder() { return orderOf(RP); }
 
@@ -192,6 +211,7 @@ const RP = {
     sampTitle: '采样参数和上下文上限',
     sampHint: '留空 = 不发这一项，让接口用它自己的默认值（上下文上限留空 = 不限）。',
     squash: true,
+    styleRef: true,
     // value '' = 内置默认预设（switchPreset('') 切回 DEFAULT_PRESET）。正在用自己的预设时它也一直在列表最上面，
     // 这样不用把预设全删光也能回到默认
     options: () => [
@@ -268,8 +288,8 @@ export function renderPresetPage(src) {
         return;
     }
     const p = src.preset(), { openPrompts } = src.view;
-    const order = orderOf(src);
-    const byId = new Map((p.prompts ?? []).map(x => [x.identifier, x]));
+    const order = rowsOf(src);
+    const byId = new Map([[STYLE_REF_ID, STYLE_REF_PROMPT], ...(p.prompts ?? []).map(x => [x.identifier, x])]);
     const enabled = order.filter(o => o.enabled).length;
 
     const opt = (key, label) => h('label', { class: 'inline' },
@@ -294,7 +314,7 @@ export function renderPresetPage(src) {
         const open = openPrompts.has(o.identifier);
         const abs = pr?.injection_position === 1;
         const head = h('header', null,
-            h('input', { type: 'checkbox', checked: o.enabled, onchange: e => { ownOrderItem(src, i).enabled = e.target.checked; keepView(src.root(), () => changed(src)); } }),
+            h('input', { type: 'checkbox', checked: o.enabled, onchange: e => { setRowEnabled(src, o.identifier, i, e.target.checked); keepView(src.root(), () => changed(src)); } }),
             h('span', { class: 'name', title: o.identifier, onclick: () => { open ? openPrompts.delete(o.identifier) : openPrompts.add(o.identifier); renderPresetPage(src); } },
                 pr ? (pr.name || o.identifier) : `（找不到条目 ${o.identifier}）`),
             pr?.marker ? h('span', { class: 'badge' }, '占位') : h('span', { class: `badge role-${pr?.role ?? 'system'}` }, pr?.role ?? 'system'),
@@ -307,33 +327,50 @@ export function renderPresetPage(src) {
             pr ? null : h('button', { class: 'ghost', title: '删除条目', onclick: () => deletePrompt(src, i) }, '✕'),
         );
         const item = h('div', { class: `pitem ${o.enabled ? '' : 'disabled'}` }, head);
-        if (open && pr) item.append(promptEditor(src, pr, () => deletePrompt(src, i)));
+        // 文风参考没有可编辑的，也不能删（删了记录就又回到默认的开着）：不想要就关掉
+        if (open && pr) item.append(o.identifier === STYLE_REF_ID ? styleRefBody() : promptEditor(src, pr, () => deletePrompt(src, i)));
         list.append(item);
     });
     // 落下：从 from 挪到 to（和点「↑ ↓」走同一个 moveItemTo，只存一次、重画一次）
     attachDragSort(list, { item: '.pitem', handle: '.drag-handle', onMove: (from, to) => moveItemTo(src, from, to),
-        ids: () => orderOf(src).map(o => o.identifier), scope: () => src.preset() });
+        ids: () => rowsOf(src).map(o => o.identifier), scope: () => src.preset() });
     kids.push(list);
     tab.replaceChildren(...kids);
     src.painted?.();
 }
 
-function ownOrderItem(src, i) {
+/** 「文风参考」展开后的说明 */
+const styleRefBody = () => h('div', { class: 'body' }, h('div', { class: 'dim' },
+    '占位条目：开场白不在发出去的聊天记录里时（隐藏了、折叠进了外置记忆、超出上下文上限），把它的正文放在这里，给模型当行文风格的参考，并写明这不是剧情。开场白还在聊天记录里时不发。'));
+
+/** 第 i 行开 / 关。开关的是虚拟的「文风参考」才把它写成记录；别的行不顺带写 */
+function setRowEnabled(src, identifier, i, enabled) {
     src.own();
-    return orderOf(src)[i];
+    const row = rowsOf(src)[i], order = orderOf(src);
+    row.enabled = enabled;
+    if (identifier === STYLE_REF_ID && !order.includes(row)) { order.splice(i, 0, row); defineStyleRef(src); }
 }
 
 /**
- * 把顺序表里第 from 个条目挪到第 to 个（拖动排序落下、「↑ ↓」都走这里）：一次挪好、存一次、重画一次。
+ * 把页面上第 from 行挪到第 to 行（拖动排序落下、「↑ ↓」都走这里）：一次挪好、存一次、重画一次。
  * 越界 / 原地不动什么都不做（也不会把内置默认预设复制成自己的）。重画包 keepView：滚动位置不跳
  */
 function moveItemTo(src, from, to) {
-    const n = orderOf(src).length;
+    const n = rowsOf(src).length;
     if (from === to || from < 0 || to < 0 || from >= n || to >= n) return;
     src.own();
-    const order = orderOf(src);
-    const [x] = order.splice(from, 1);
-    order.splice(to, 0, x);
+    const order = orderOf(src), virtual = order.length < n;
+    let rows = [...rowsOf(src)];
+    const [x] = rows.splice(from, 1);
+    rows.splice(to, 0, x);
+    // 「文风参考」是虚拟的、挪完仍在「聊天记录」正前面（挪的是不相干的条目）：不写记录，预设里还和没碰过它一样。
+    // 不在正前面了（挪的是它、挪走了聊天记录、把别的条目放到了它俩中间）才写——松手时看到什么顺序就是什么顺序
+    if (virtual) {
+        const at = rows.findIndex(o => o.identifier === STYLE_REF_ID);
+        if (rows[at + 1]?.identifier === 'chatHistory') rows = rows.filter(o => o.identifier !== STYLE_REF_ID);
+        else defineStyleRef(src);
+    }
+    order.splice(0, order.length, ...rows);
     keepView(src.root(), () => changed(src));
 }
 
@@ -342,7 +379,7 @@ function moveItemTo(src, from, to) {
  * 只从顺序表里拿掉——定义留着，酒馆拼装时本来也会把缺的内置定义补回来。
  */
 async function deletePrompt(src, i) {
-    const item = orderOf(src)[i];
+    const item = rowsOf(src)[i];
     if (!item) return;
     const pr = (src.preset().prompts ?? []).find(x => x.identifier === item.identifier);
     const builtin = pr?.system_prompt === true;

@@ -55,7 +55,17 @@
 //   - 编辑原文 / 换候选 / 重新生成 / 删楼：标记跟着回复走。编辑不碰它；换候选、重新生成（回复对象还是那一个）摘要作废但标记留着
 //     （它说的是「这一轮我要原文」，不针对哪个候选）；回复被删，标记跟着没；删楼让两轮并成一轮时，留下的那条回复上的标记照旧。
 //   - 提示缓存：切换会改变历史前缀，这是用户主动操作，正常。
-
+//
+// ───── 压缩失败的轮（turnFailed，2026-12-31 用户定：别因为某一轮摘要失败就挡住后面的折叠和合并） ─────
+// 「失败轮」= 回复上有 memoryError、没有摘要、没标「发原文」、没被已换上的合并段覆盖。每次照现有字段现算，不往消息上写新字段。
+//   - 折叠：失败轮算「已处理」，不挡切点；它在切点之前时在原来的位置照发这一轮的原文——和上面「这一轮发原文」同一条路（fold.raw、记忆块断开）。
+//     「待压缩」（没有失败记录、还没轮到或正在压）照旧挡切点：它马上会有结果。
+//   - 点「↻」/「补全 / 重试」会清掉失败记录：那一刻它变回待压缩、重新挡住切点，压好后切点再前移，它就是一条普通的有摘要的轮。
+//   - 合并：失败轮照样进合并组、算一行、占 x 的名额、不把串断开；合并请求里别的成员给摘要行，它给这一轮的原文（mergeRawRow；取材见 ui/memory.js mergeOne）。
+//     待换上期间它和别的成员一样照旧（照发原文、失败记录留着），换上（commitMerged）时失败记录删掉、被这一段覆盖。
+//     合并失败就是合并失败（mergeWork.error 停住），不猜是谁的错。请求在路上时它的原文变了：mergeFingerprint 对不上，不写。
+//   - 隐藏：回复隐藏着的失败轮不进合并组（同别的隐藏回复）；整轮隐藏的什么都不发、也不进 raw；只隐藏了一部分的，没隐藏的那几楼照发原文。
+//   - 和 memoryRaw 是两回事：memoryRaw 是用户要的、不压缩也不合并；失败轮随时能重压。一条失败轮又标了「发原文」时按「发原文」算。
 //
 // ───── 隐藏楼层（ChatMessage.hidden，酒馆的 is_system）和记忆（2026-12-11 用户定：隐藏的回复，它的记忆也不发） ─────
 // 规矩：隐藏一楼 = 这一楼的原文不发；隐藏的是【回复】时，挂在它上面的记忆（摘要、表格改动）也一起不发。取消隐藏就都回来。
@@ -108,7 +118,7 @@
 //   一段的「范围」（segmentStart … 锚）：第一条成员那一轮的第一条输入起，到锚为止；界面上的「3–24」就是它。
 //
 // 两种状态：
-//   待换上（wait 有值）：成员各自的 memory 还在、还照常按行发（记忆块里仍是一行行的），段只是一份「算好了的提议」，成员没有 memoryIn。
+//   待换上（wait 有值）：成员各自的 memory（失败轮是 memoryError）还在、还照常按行发（失败轮发原文），段只是一份「算好了的提议」，成员没有 memoryIn。
 //   已换上（没有 wait）：成员的 memory 删掉、锚以外的成员带 memoryIn，记忆块里这一段只占一行。
 //   「没有哪一轮既有自己的摘要又被合并段覆盖」说的是已换上的段；待换上的段可以随时整份扔掉，成员的摘要一条不少。
 //
@@ -125,7 +135,7 @@
 //   不把段劈开（段是一整段文字，没法只发一半）。和第 2 条「宁可多发也不丢内容」同一个方向。待换上的段被切点劈开时照旧按行发。
 //
 // 什么时候合并（nextMergeGroup）：只看已折叠（切点之前）的回复，跳过已经在某一段里（含待换上）的，从最老的开始，
-//   连续攒够 x 行（写成「-」的不算行数、但算成员）就是一组；中间隔着一段的不连起来（一段作废后中间空出来、不够 x 行的就留着按行发）。
+//   连续攒够 x 行（写成「-」的不算行数、但算成员；压缩失败的轮算一行，见「压缩失败的轮」）就是一组；中间隔着一段的不连起来（一段作废后中间空出来、不够 x 行的就留着按行发）。
 //   隐藏着的回复（memoryWithheld，2026-12-11 用户定）：不进任何新的组、不占 x 的名额、它的摘要不发给压缩模型去合并；它自己那条逐轮摘要原样留着
 //   （隐藏期间不发，取消隐藏后作为单独一行照发）。它和「已在段里」「发原文」一样把连续的一串【断开】，而不是跳过去接着数——
 //   为什么不沿用 2026-11-23 之前「成员跳过隐藏回复」的数法：那样段的成员就不连续了，而 mergedSegments 从锚往前数 count 条回复认成员、
@@ -197,6 +207,9 @@ export function turnPending(chat, r) {
 
 /** 这一轮设成了发原文（ChatMessage.memoryRaw，只认 true、只看回复；规则见文件头「这一轮发原文」） */
 export const isMemoryRaw = m => m?.role === 'assistant' && m.memoryRaw === true;
+
+/** 这条回复是不是「压缩失败的轮」（文件头「压缩失败的轮」）：有失败记录、没有摘要、没标「发原文」、没被已换上的合并段覆盖 */
+export const turnFailed = m => m?.role === 'assistant' && !m.memory && Boolean(m.memoryError) && !isMemoryRaw(m) && !coveredByMerge(m);
 
 /**
  * 把一批楼设成隐藏 / 取消隐藏（原地改 chat）。只改标记，【不碰记忆】（文件头「隐藏楼层」）。
@@ -277,8 +290,8 @@ export function batchSize(memory) {
  *
  * 规则（每一条都只看聊天内容和设置，不看内存里的「上次切到哪」——刷新页面后必须得到同一个切点）：
  *   1. 目标：保留最近 keep 楼原文，cut = 楼数 − keep。
- *   2. 折叠段里每条回复都必须已有摘要：摘要还没压好（或压缩失败）的那一轮及之后一律照发原文，宁可多发也不丢内容。
- *      → cut 不超过第一条「还没有摘要的回复」的下标。
+ *   2. 折叠段里每条回复都必须已处理：摘要还没压好（待压缩）的那一轮及之后一律照发原文，宁可多发也不丢内容。
+ *      → cut 不超过第一条「待压缩的回复」的下标。压缩失败的轮（turnFailed）不挡：它自己照发原文（进 raw），后面的照常折叠。
  *   3. 攒一批再滑动（batch，默认 10 楼）：上面两条得出的 cut 向下对齐到 batch 的整数倍。
  *      为什么：提示缓存只认「和上次一字不差的开头」。以前每多一轮，最老的一楼就从原文换成摘要，记忆块和它后面的原文起点
  *      每轮都变，从记忆块往后的内容永远吃不到缓存。对齐到固定的边界后，切点只在楼数跨过下一个边界时才一次前移一批，
@@ -303,9 +316,10 @@ export function batchSize(memory) {
  *
  * 这一轮发原文（memoryRaw，见文件头）：标了的轮算已处理（第 2 条不被它挡住）；它在切点之前时不出摘要行，
  * 它这一轮的楼层号（输入 + 回复，含隐藏的，调用方再去掉隐藏的）放进 raw。在用的合并段里的成员不看标记（整段发段文字）。
- * 没有标记时不带 raw 这个键，结果和以前逐字相同。
+ * 压缩失败的轮（turnFailed）走同一条路：算已处理、不出摘要行、楼层进 raw（整轮隐藏的不进：没有一个字要发）。
+ * 没有标记、也没有失败轮时不带 raw 这个键，结果和以前逐字相同。
  *
- * @param {{role: string, memory?: string, hidden?: boolean, memoryMerged?: object, memoryIn?: true, memoryRaw?: true}[]} chat
+ * @param {{role: string, memory?: string, memoryError?: string, hidden?: boolean, memoryMerged?: object, memoryIn?: true, memoryRaw?: true}[]} chat
  * @param {{enabled?: boolean, keep?: number, batch?: number} | null | undefined} memory  GlobalRecord.memory（运行时调用方要把 batch 盖成 MEMORY_BATCH_DEFAULT，见上）
  * @returns {{cut: number, rows: {index: number, text: string, merged?: {from: number, to: number, count: number}}[], raw?: number[]}}
  *   raw：切点之前要发原文的楼（旧 → 新），只在有的时候出现
@@ -315,7 +329,7 @@ export function foldCut(chat, memory) {
     const segs = hasMergeFields(chat) ? mergedSegments(chat).segs : [];
     const segOf = new Map();   // 楼层号 → 它所在的段
     for (const s of segs) for (const k of s.members) segOf.set(k, s);
-    const done = i => Boolean(chat[i].memory) || segOf.get(i)?.pending === false || turnFullyHidden(chat, i) || isMemoryRaw(chat[i]);
+    const done = i => Boolean(chat[i].memory) || segOf.get(i)?.pending === false || turnFullyHidden(chat, i) || isMemoryRaw(chat[i]) || turnFailed(chat[i]);
     let cut = Math.max(0, chat.length - Math.max(0, Number(memory.keep) || 0));
     const firstMissing = chat.findIndex((m, i) => m.role === 'assistant' && !done(i));
     if (firstMissing >= 0) cut = Math.min(cut, firstMissing);
@@ -346,7 +360,8 @@ export function foldCut(chat, memory) {
             continue;
         }
         // 这一轮发原文：不出摘要行，这一轮的楼进 raw（文件头「这一轮发原文」）
-        if (isMemoryRaw(m)) { raw.push(...turnInputs(chat, i), i); continue; }
+        // 压缩失败的轮同样照发原文（文件头「压缩失败的轮」）；整轮隐藏的没有字要发，不进 raw，免得白白把记忆块断开
+        if (isMemoryRaw(m) || (turnFailed(m) && !turnFullyHidden(chat, i))) { raw.push(...turnInputs(chat, i), i); continue; }
         // 回复隐藏着：它的摘要不发（memoryWithheld，文件头「隐藏楼层」）。切点照旧，只是少这一行
         if (memoryWithheld(m)) continue;
         // 没有摘要的只可能是整轮隐藏的那种（它算已处理，见上面第 2 条）：什么都不发
@@ -356,7 +371,7 @@ export function foldCut(chat, memory) {
 }
 
 /**
- * 发给 assemble 的聊天记录是完整记录里的哪几楼（旧 → 新）：切点之前标了「发原文」的轮（fold.raw）+ 切点之后的楼，都去掉隐藏的。
+ * 发给 assemble 的聊天记录是完整记录里的哪几楼（旧 → 新）：切点之前标了「发原文」的轮和压缩失败的轮（fold.raw）+ 切点之后的楼，都去掉隐藏的。
  * ui/pipeline.js computePrompt 在有隐藏楼或有 fold.raw 时用它（两样都没有时直接 chat.slice(cut)，结果相同）。
  * @param {object[]} chat
  * @param {{cut: number, raw?: number[]}} fold  foldCut 的结果
@@ -473,10 +488,11 @@ export function mergeEveryOf(memory) {
 /** 合并段的目标字数 = 每条摘要的字数 × 4（默认 60 → 240） */
 export const mergeLenOf = memory => summaryLenOf(memory) * 4;
 
-/** 合并用的提示词（发给摘要模型）。len = 合并段的目标字数 */
-export function mergeSystem(len = MEMORY_SUMMARY_LEN_DEFAULT * 4) {
+/** 合并用的提示词（发给摘要模型）。len = 合并段的目标字数；raw = 这一组里有压缩失败的轮（正文里给的是原文），多一句说明，没有时逐字同以前 */
+export function mergeSystem(len = MEMORY_SUMMARY_LEN_DEFAULT * 4, { raw = false } = {}) {
     return [
         '你是剧情记录员。下面是一段角色扮演里按时间顺序排列的若干行剧情摘要，每行是一轮交互。',
+        ...(raw ? ['其中标着「（原文）」的那几轮没有摘要，从「（原文）」到「（原文结束）」是那一轮的原文：和别的行一样，只取其中的剧情要点合并进去。'] : []),
         `请把它们合并成连贯的一段中文摘要，不超过 ${len} 个字：保留出场人物、关键事件、人物关系和状态的变化，以及还没有了结的事。`,
         '按时间顺序写，只写摘要里有的内容，不加评论、不评价、不推测后续。你不参与扮演，也不要续写剧情。',
         '只输出这一段摘要本身：不要标题、不要序号、不要「以下是合并后的摘要」之类的引子、不要解释、不要换行。',
@@ -485,6 +501,9 @@ export function mergeSystem(len = MEMORY_SUMMARY_LEN_DEFAULT * 4) {
 
 /** 发给摘要模型的合并请求正文：若干行摘要按时间顺序编号 */
 export const mergeBody = texts => '【按时间顺序的剧情摘要】\n' + texts.map((t, k) => `${k + 1}. ${t}`).join('\n');
+
+/** 合并请求正文里压缩失败的轮占的那一「行」：body = 这一轮的原文（用户输入 + 回复，和逐轮压缩同一种写法） */
+export const mergeRawRow = body => `（原文）\n${body}\n（原文结束）`;
 
 const isObjM = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -518,7 +537,7 @@ export function mergedSegments(chat) {
             if (x?.role !== 'assistant') continue;
             if (k !== a && (x.memoryMerged !== undefined || claimed.has(k))) { ok = false; break; }
             const fits = pending
-                ? typeof x.memory === 'string' && x.memory !== '' && x.memoryIn === undefined                    // 待换上：成员的行都在、没有标记
+                ? ((typeof x.memory === 'string' && x.memory !== '') || turnFailed(x)) && x.memoryIn === undefined   // 待换上：成员的行（失败轮是失败记录）都在、没有标记
                 : x.memory === undefined && (k === a ? x.memoryIn === undefined : x.memoryIn === true);          // 已换上：行已删、锚以外带标记
             if (!fits) { ok = false; break; }
             members.unshift(k);
@@ -648,7 +667,7 @@ function normalizeRaw(chat) {
 
 /**
  * 拆掉一段（seg 来自 mergedSegments）。已换上的：成员的覆盖标记和「原文改过」一起删，成员没有摘要了，交给 ensureMemories 逐轮重压。
- * 待换上的：只删段，成员自己的行（和行上的「原文改过」）原本就在、照旧有效
+ * 待换上的：只删段，成员自己的行（和行上的「原文改过」、失败轮的失败记录）原本就在、照旧有效
  */
 function dissolve(chat, seg) {
     delete chat[seg.anchor].memoryMerged;
@@ -739,7 +758,8 @@ export function mergeGroups(chat, memory, every, limit = Infinity) {
         if (m?.role !== 'assistant') continue;
         // 标了「发原文」的轮不进合并组（文件头「这一轮发原文」）：和已在段里的轮一样把连续的一串断开。
         // 回复隐藏着的（memoryWithheld，2026-12-11）同样：不进组、不占名额，它自己的摘要原样留着；也把串断开，段的成员始终连续（见文件头「什么时候合并」）
-        if (inSeg.has(i) || isMemoryRaw(m) || memoryWithheld(m) || typeof m.memory !== 'string' || !m.memory) { run = []; rows = 0; continue; }
+        // 压缩失败的轮（turnFailed）不断开：它是成员、算一行，合并请求里给原文（文件头「压缩失败的轮」）
+        if (inSeg.has(i) || isMemoryRaw(m) || memoryWithheld(m) || (!turnFailed(m) && (typeof m.memory !== 'string' || !m.memory))) { run = []; rows = 0; continue; }
         run.push(i);
         if (m.memory !== MEMORY_SKIP) rows++;
         if (rows >= every) { out.push(run); run = []; rows = 0; }
@@ -752,6 +772,7 @@ export function mergeGroups(chat, memory, every, limit = Infinity) {
  * 合并的输入只有成员的摘要行（不读原文），所以【不看原文】（2026-11-29 起）：合并请求在路上时手动改了某一楼，结果照样写下，
  * 那一轮带着「原文改过」的标记，段跟着显示出来——和「编辑不作废合并段」一致，也不会因为一次编辑把这一组合并重发一遍。
  * 换候选 / 重新生成会删掉那一轮的摘要（摘要行变了），删楼会改变楼层结构，这两种照样认得出来。不看隐藏标记、不看「原文改过」
+ * 例外：压缩失败的轮（turnFailed）发出去的就是原文，所以它这一轮的原文（输入 + 回复）也算进指纹：在路上时被改了、或被重压了，结果不写
  */
 export function mergeFingerprint(chat, members) {
     if (!Array.isArray(chat) || !members.length) return '';
@@ -762,7 +783,11 @@ export function mergeFingerprint(chat, members) {
         const m = chat[k];
         // 「发原文」的标记也算（合并请求在路上时标了某一轮：结果不写，按现在的样子重挑，标了的轮不会被合并进去）。
         // 指纹只在这次运行里比，不存盘，所以多一项不影响任何旧数据
-        return m ? [m.role, m.memory ?? null, turnInputs(chat, k), isMemoryRaw(m)] : null;
+        if (!m) return null;
+        const inputs = turnInputs(chat, k);
+        const print = [m.role, m.memory ?? null, inputs, isMemoryRaw(m)];
+        if (turnFailed(m)) print.push([...inputs, k].map(j => chat[j].content));   // 没有失败轮时指纹和以前逐字相同
+        return print;
     })]);
 }
 

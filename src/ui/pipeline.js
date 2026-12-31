@@ -14,7 +14,7 @@ import { guideNavScripts, guidePageScript } from '../guide-nav.js';
 import { $ } from './dom.js';
 import { state, ui, card, preset, persist } from './state.js';
 import { foldChat } from './memory.js';
-import { foldSendFloors, memoryChunkTexts, placeMemory } from '../memory-fold.js';
+import { foldSendFloors, memoryChunkTexts, placeMemory, turnFailed } from '../memory-fold.js';
 import { TABLES, tablesOf, tablesForChat, trimTables, cleanTableMax } from '../memory-table.js';
 import { makeTemplateEnv, evaluateTemplate, evaluateCondition, prepareWorldEntries, stripChatTemplates, latestMessageVars, newBudget, createVarSession, flushVarSession } from '../prompt-template.js';
 import { setMessageVars } from '../script-sync.js';
@@ -27,6 +27,7 @@ import { modelCtxOf } from './model-picker.js';   // 只在函数体里调用
 import { renderChatInfo } from './chat.js';   // 循环依赖（chat.js 也导入本文件）：只在函数体里调用，安全
 import { wiEntriesNote } from './worldbook-host.js';   // 世界书事件的日志（循环依赖：只在函数体里调用）
 import { stripStatusPlaceholder } from '../mvu.js';
+import { buildStyleRef, STYLE_REF_ID, STYLE_REF_PROMPT } from '../style-ref.js';
 
 // ───────────────────────────── 拼装的入口 ─────────────────────────────
 
@@ -184,8 +185,8 @@ export function computePrompt(chat, { commit, wiEntries = null }) {
     // 3. 拼装：预设条目 + 角色卡 + 世界书 + 聊天记录 → messages
     // 3'. 外置记忆：把较早的楼层从聊天记录里拿掉（世界书扫描和宏仍然看得到完整记录），稍后换成一块摘要
     //     切点 fold.cut 是完整记录里的楼层号（foldCut 数所有楼，规则见 memory-fold.js 文件头「隐藏楼层」），然后再去掉切点之后的隐藏楼层
-    //     「这一轮发原文」（ChatMessage.memoryRaw，memory-fold.js 文件头）：切点之前标了的轮在 fold.raw 里，它们的原文按时间顺序放在聊天记录最前面，
-    //     记忆块在它们的位置断开成几块（placeMemory）。没有标记时 fold.raw 不存在，下面每一步都和以前一样
+    //     「这一轮发原文」（ChatMessage.memoryRaw，memory-fold.js 文件头）：切点之前标了的轮（和压缩失败的轮，2026-12-31）在 fold.raw 里，它们的原文按时间顺序放在聊天记录最前面，
+    //     记忆块在它们的位置断开成几块（placeMemory）。都没有时 fold.raw 不存在，下面每一步都和以前一样
     const fold = foldChat(chat);
     const hiddenFloors = chat.length - floors.length;
     let sendChat, sendFloors = null;
@@ -233,6 +234,9 @@ export function computePrompt(chat, { commit, wiEntries = null }) {
         // 「聊天内」的深度和别的 @深度 条目一样按发出去的 sendChat 数（隐藏的楼不算、折叠进记忆的楼不在里面）
         authorNote: currentAuthorNote(),
         depthMessages,
+        // 文风参考（占位条目）：这里只管把完整记录第 0 楼变成那块文字；要不要发、放在哪由 assemble 定——
+        // 第 0 楼在不在发出去的历史里，它靠上面的 chatOffset / chatFloors 就认得出
+        styleRef: styleRefOf(chat, variables),
     });
 
     // 记忆块插进去（memory-fold.js placeMemory：没有发原文的轮时只有一块、插在第一条聊天记录前面，和以前逐字相同）
@@ -263,8 +267,10 @@ export function computePrompt(chat, { commit, wiEntries = null }) {
         ? `外置记忆：记忆表格 ${tableText.length} 字，单独一条插在最后一条消息之前（深度 1）`
         : '外置记忆：记忆表格超出上下文上限，这次没发' });
     if (fold.raw) {
-        const rawTurns = fold.raw.filter(i => chat[i]?.role === 'assistant').length;
-        log.push({ level: 'info', message: `外置记忆：第 0–${fold.cut - 1} 楼里有 ${rawTurns} 轮设成了发原文（「记忆」页手动切的），按时间顺序照发原文；`
+        const rawReplies = fold.raw.filter(i => chat[i]?.role === 'assistant');
+        const failedN = rawReplies.filter(i => turnFailed(chat[i])).length, rawTurns = rawReplies.length - failedN;
+        const why = [rawTurns ? `${rawTurns} 轮设成了发原文（「记忆」页手动切的）` : '', failedN ? `${failedN} 轮压缩失败、没有摘要` : ''].filter(Boolean).join('、');
+        log.push({ level: 'info', message: `外置记忆：第 0–${fold.cut - 1} 楼里有 ${why}，按时间顺序照发原文；`
             + (fold.rows.length ? `其余改为 ${fold.rows.length} 行摘要，分成 ${placed.length} 块插在对应位置` : '其余没有要发的摘要') });
     } else if (fold.rows.length) {
         log.push({ level: 'info', message: `外置记忆：第 0–${fold.cut - 1} 楼不再发送原文，改为 ${fold.rows.length} 行摘要，插在聊天记录之前` });
@@ -277,6 +283,22 @@ export function computePrompt(chat, { commit, wiEntries = null }) {
 
     if (commit) recordSent(messages);   // 真发送才记，「拼装」页拿它和之后的预览对比（纯展示）
     return { messages, log, worldInfo, regexHits, variables, fold, budget: budget ?? null, limitInfo, hidden };
+}
+
+/**
+ * 第 0 楼 → 文风参考块（types.js「补记：文风参考」）。第 0 楼不是角色的回复 / 处理完是空的 = undefined。
+ * 自带说明书卡也不发：它的开场白是目录和按钮，不是行文
+ * 宏用变量的副本求值：这块多半用不上（开场白还在历史里），开场白里的 {{setvar}} / {{incvar}} 不能因为它多执行一遍
+ */
+function styleRefOf(chat, variables) {
+    const first = chat[0];
+    if (first?.role !== 'assistant' || isGuideCard(card())) return undefined;
+    let ctx = null;
+    const text = buildStyleRef(promptContent(first), {
+        substitute: t => (/\{\{|</.test(t) ? substitute(t, ctx ??= macroContext(chat, structuredClone(variables))) : t),   // 没有宏就不拷变量；< 是 <user> 那类老写法
+        stripTemplates: t => stripChatTemplates(t).text,
+    });
+    return text ? { text, src: { kind: 'styleRef', id: STYLE_REF_ID, label: STYLE_REF_PROMPT.name } } : undefined;
 }
 
 /** 提示词模板在世界书扫描前那一步、以及聊天正文过滤的日志（「拼装」页的拼装日志里看得到） */

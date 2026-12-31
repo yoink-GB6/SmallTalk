@@ -16,6 +16,7 @@ import { initArchive, bindArchive, newChat } from './ui/archive.js';
 import { initDrawer } from './ui/drawer.js';
 import { initDrawerSwipe } from './ui/drawer-swipe.js';
 import { initTheme } from './ui/theme.js';
+import { initCardBg } from './ui/card-bg.js';
 import { initPhone, openSettings, onSettingsPage, onPhoneView, openMeetup, onAppHome, openPhoneAtBoot, onAppLayers } from './ui/phone/phone.js';
 import { writerOwnsTab, closeWriter, writerLayers } from './ui/card-writer.js';
 import { defineLayerGroup, setBackBlocker } from './ui/nav-history.js';
@@ -178,4 +179,5 @@ import('./ui/backup-remind.js').then(m => m.initBackupRemind());   // 提醒备�
 import('./ui/mirror.js').then(m => m.initMirror());   // 镜像文件夹（types.js「镜像文件夹」）：开着就查权限、对账；之后跟着存储的变更通知写
 import('./ui/theme-migrate.js').then(m => m.initThemeMigration());   // 老用户一次性把以前的四套自带主题装成主题文件（types.js「补记：只有默认是自带的」）；只读标签页不做，失败下次再试
 import('./ui/guide-card.js').then(m => m.initGuideCard());   // 说明书卡（types.js「说明书卡」）：这个浏览器还没自动放过、也没有这张卡就放一张（老用户只加不切）；不挡启动、不发模型请求
+initCardBg();         // RP 聊天页按角色卡的背景图（types.js「补记：RP 页按角色卡的背景图」）：跟着当前卡换；没设图的卡什么都不做
 import('./ui/perf-hud.js').then(m => m.initPerfHud());   // 诊断开关「显示性能数字」（杂项页，默认关；关着什么都不做）

@@ -66,6 +66,8 @@ export function goGuide(code) {
     if (go.settings) { openSettings(go.settings); return; }
     if (go.app) {
         openPhoneApp(go.app);
+        // 应用里的某一栏（现在只有 Chat 底部的 Moments）：和用户自己点那个页签是同一个处理器
+        if (go.press) $(`#phone .ph-view[data-view="${go.app}"] ${go.press}`)?.click();
         // 进 Meetup 时把焦点放到「导入」/「写卡」按钮上（Meetup 的列表由 onPhoneView 异步重画，下一帧再找）
         if (go.focus) setTimeout(() => $(`#tab-archive ${go.focus}`)?.focus({ preventScroll: false }), 60);
         return;

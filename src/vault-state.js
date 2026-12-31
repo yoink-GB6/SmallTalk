@@ -9,7 +9,8 @@
 //
 // ② 这次页面加载的保险箱状态（vaultInfo）：mode = 'plain'（明文模式：key 明文存在 IndexedDB，页面直连）| 'vault'（key 只以密文落盘，请求由保险箱代发）；
 //   unlocked = 这次解锁了没有（跳过 = false：能看能改卡，但所有要 key 的请求都发不了）。由 ui/vault-boot.js 在启动锁屏上定下，之后这次页面加载里不再变
-//   （设密码 / 关掉保险箱都要重新加载，在锁屏上做）。
+//   （设密码 / 关掉保险箱都要重新加载，在锁屏上做）。唯一的例外（2026-12-31）：恢复备份时收下了加密的 key（ui/backup.js doImport），
+//   当场从 'plain' 变成「'vault' + 没解锁」，和在锁屏上点了「跳过」一样，直到重新加载。
 
 let open = true;
 const openHooks = [];

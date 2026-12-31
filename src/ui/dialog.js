@@ -99,6 +99,37 @@ export function askChoice({ fk, title, label, panelClass = '', body = [], button
 }
 
 /**
+ * 每行选一个：几行按钮，每行里只能选中一个（打开时都没选），每一行都选了「确定」才能点。
+ * 选中的样子是全站的规矩（phone.css 开头）：.btn 加 .primary，aria-pressed 同步；一行平分宽度的 .bk-picks 也在 phone.css。
+ * @param {Object} o
+ * @param {string} o.fk
+ * @param {string} o.title
+ * @param {{label: string, options: {text: string, value: any, fk: string, disabled?: boolean}[]}[]} o.rows   label 是读屏的名字，不显示
+ * @param {string} o.okFk
+ * @param {string} o.cancelFk
+ * @param {string} [o.panelClass]
+ * @returns {Promise<any[]|null>}  各行选中的 value，按行的顺序；null = 取消
+ */
+export function askPicks({ fk, title, rows, okFk, cancelFk, panelClass = '' }) {
+    const { overlay, panel, close, result } = openShell({ fk, title, panelClass });
+    const picked = rows.map(() => null);   // 每行选中的那个选项
+    const yes = h('button', { type: 'button', class: 'primary', 'data-fk': okFk, disabled: true, onclick: () => close(picked.map(o => o.value)) }, '确定');
+    const no = h('button', { type: 'button', 'data-fk': cancelFk, onclick: () => close(null) }, '取消');
+    const lines = rows.map(({ label, options }, i) => {
+        const btns = options.map(o => h('button', { type: 'button', class: 'btn', 'data-fk': o.fk, 'aria-pressed': 'false', disabled: Boolean(o.disabled), onclick: () => {
+            picked[i] = o;
+            btns.forEach((b, k) => { b.classList.toggle('primary', options[k] === o); b.setAttribute('aria-pressed', String(options[k] === o)); });
+            yes.disabled = picked.includes(null);
+        } }, o.text));
+        return h('div', { class: 'bk-picks', role: 'group', 'aria-label': label }, btns);
+    });
+    panel.append(h('div', { class: 'bk-body imp-body' }, lines), h('div', { class: 'bk-foot' }, no, yes));
+    document.body.append(overlay);
+    no.focus();
+    return result;
+}
+
+/**
  * 确认一次（删除类操作用）。初始焦点在「取消」：手滑按回车什么都不会发生。
  * fk / okFk / cancelFk / panelClass 的默认值是手机聊天里一直用的那套（测试按它们找按钮），别的地方要换就传。
  * @param {{title: string, text?: string, ok?: string, cancel?: string, danger?: boolean, fk?: string, okFk?: string, cancelFk?: string,

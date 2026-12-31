@@ -16,6 +16,7 @@ import { safeFileName } from './card-export.js';
 import { fnv1a } from './backup-remind.js';
 import { cleanBackupEndpoints, BACKUP_FORMAT, BACKUP_VERSION } from './backup.js';
 import { cleanBackupImgSearch, sameShape } from './phone-imgsearch.js';
+import { normalizeCardBg } from './cardbg.js';
 import { PREDRAFT_KEY, packPreDraft, unpackPreDraft } from './prepreset.js';   // Prepreset 暂存的草稿（2026-12-30）：不进整体备份、只进镜像的唯一一种
 
 export const MIRROR_FORMAT = 'smalltalk-mirror';
@@ -59,11 +60,12 @@ export function mirrorKind(key) {
     if (key === 'phonecal') return 'phonecal';
     if (key === 'endpoints') return 'endpoints';
     if (key === 'imgsearch') return 'imgsearch';
+    if (key === 'vault') return 'vault';   // 加密的 key：变了要叫醒镜像，但【不进任何散文件】（itemsForKey 给空列表），只由 ui/mirror.js writeVaultFile 写进 KEYS_NAME
     if (key === 'musicindex') return 'musicindex';
     if (key === 'bookindex') return 'bookindex';
     if (key === 'petfood') return 'petfood';   // 桌宠「吃什么」的候选菜（2026-12-21 第四步）
     if (key === PREDRAFT_KEY) return 'predraft';
-    for (const p of ['card', 'cardvars', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'bookcmt', 'theme', 'pet', 'pettalk']) {
+    for (const p of ['card', 'cardvars', 'cardbg', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'bookcmt', 'theme', 'pet', 'pettalk']) {
         if (key.startsWith(p + ':') && key.length > p.length + 1) return p;
     }
     return null;
@@ -89,9 +91,11 @@ export const MIRROR_PLACES = Object.freeze({
     // STORE_KEYS
     card: '角色卡/<卡名>.json + 角色卡/头像/<卡 id>.<扩展名>',
     cardvars: '角色卡/<卡名>（变量）.json',
+    cardbg: '角色卡/<卡名>（背景）.json（整条记录：图是 data URL，连同清晰度和明暗）',
     chat: '聊天记录/<卡名>/<存档名>.json',
     endpoints: '其它/接口列表（不含 key）.json',
     imgSearch: '其它/图片搜索接口（不含 key）.json',
+    vault: '接口和key（加密）.json（密文原样；只有这一个文件，不进清单，开着「一起备份」才写）',
     serverConfig: '其它/接口列表（不含 key）.json',
     phone: '手机/手机设置.json + 手机/聊天预设/<名字>.json',
     phoneWallpaper: '手机/手机设置.json（wallpaper 里的图 id）+ 图片/',
@@ -278,6 +282,12 @@ export function itemsForKey(key, value, ctx) {
             const cid = key.slice('cardvars:'.length);
             return [{ ...jsonItem(key, key, `角色卡/${stemOfCard(cid)}（变量）.json`, value), card: cid }];
         }
+        case 'cardbg': {
+            // RP 聊天页按角色卡的背景图（cardbg.js）：坏记录不写；恢复时原样放回键，buildBackup 挂到卡那一项上
+            const cid = key.slice('cardbg:'.length), bg = normalizeCardBg(value);
+            // 后缀别再加长：卡名最多占 180 字节，单段文件名上限 200（safeRel）
+            return bg ? [{ ...jsonItem(key, key, `角色卡/${stemOfCard(cid)}（背景）.json`, bg), card: cid }] : [];
+        }
         case 'chat': {
             const cid = chatCardId(key, value);
             if (!cid) return [];
@@ -383,6 +393,7 @@ export function itemsForKey(key, value, ctx) {
             const d = unpackPreDraft(value);
             return d ? [jsonItem(key, key, 'Prepreset/暂存.json', packPreDraft(d))] : [];
         }
+        case 'vault':   // 没有散文件（见 mirrorKind）
         default:
             return [];
     }
@@ -450,6 +461,9 @@ export const isReservedPath = p => p === MANIFEST_NAME || p === README_NAME || p
 // 它是保留路径（isReservedPath）：不进清单、对账不碰它、恢复扫散文件时跳过；只由 ui/mirror.js 自己写 / 删。
 // 恰好是一份合法的加密备份：就算拿到别处，「从备份恢复」选它、输密码也能恢复（只恢复接口）。
 
+// 保险箱模式的设备（给 key 设了密码，2026-12-31）写的是另一种内容，靠 format 区分：外面不套加密容器（format 是普通备份的 'smalltalk-backup'），
+// 里面是 vaultBackupObject——锁屏密码加密过的那份密文原样（vault）+ 公开列表 + 正在用的接口模型。同样可以直接拿去「从备份恢复」。
+
 export const KEYS_NAME = '接口和key（加密）.json';
 
 /**
@@ -463,6 +477,11 @@ export function keysBackupObject({ endpoints = [], imgSearch = [], selection = n
         format: BACKUP_FORMAT, version: BACKUP_VERSION, exportedAt: now.toISOString(), cards: [],
         ...(endpoints.length ? { endpoints } : {}), ...(imgSearch.length ? { imgSearch } : {}), ...(selection ? { selection } : {}),
     };
+}
+
+/** 保险箱模式写进 KEYS_NAME 的那份：普通备份的形状，只带 vault / vaultList（src/vault-backup.js vaultForBackup 给的）和 selection。没有明文 key */
+export function vaultBackupObject({ vault, vaultList, selection = null, now }) {
+    return { ...keysBackupObject({ selection, now }), vault, vaultList };
 }
 
 /**
@@ -530,12 +549,12 @@ export function readmeText(name) {
         `这个文件夹（${name}）是 Juttu 自动写的「镜像」：页面里的数据按类别拆成一个个文件，改了哪个就重写哪个。`,
         '',
         '· 只从页面往这里写，这里的文件改了不会读回页面。要把数据拿回 Juttu：手机 Settings →「备份」→「从备份文件夹恢复」，选这个镜像。',
-        '· 内容是明文，不含任何 API key（接口只记了名字、地址和模型名单）。恢复后要到「接口」页重新填 key。带 key 的加密备份请用页面里的「完整备份」。',
+        `· 内容是明文，不含任何 API key（接口只记了名字、地址和模型名单）。唯一的例外是下面说的「${KEYS_NAME}」，没有它的话恢复后要到「接口」页重新填 key。`,
         '· 页面里删掉的东西，这里对应的文件挪进「已删除」文件夹（按日期分），不会直接删掉；不需要了可以自己清。',
         '· 「整体备份」文件夹里是每天最多更新一次的一整份备份（.json.gz，带上一份），不含音乐和书。',
         '· .smalltalk-mirror.json 是清单（记着哪个文件对应哪条数据），请不要改它。',
         '· .nomedia 是个空文件，告诉安卓别把这里的图片收进相册，请不要删它。在相册里删图等于删掉镜像里的文件（下次对账会补回来，但最好别删）。',
-        `· 「${KEYS_NAME}」只在网页版设了密码后才有：接口和 key 用那个密码加密后存在这里，恢复时要输密码；忘了密码它就解不开，只能重新填 key。`,
+        `· 「${KEYS_NAME}」只在网页版设了密码后才有：接口和 key 用那个密码加密后存在这里，恢复时要输密码；忘了密码它就解不开，只能重新填 key。给 key 设过锁屏密码的，用的就是锁屏密码，恢复后重新加载页面、在锁屏上输。`,
         '· 每台设备 / 每个浏览器用自己的子文件夹；别让两台设备往同一个子文件夹里写。',
         '',
     ].join('\r\n');
@@ -602,6 +621,7 @@ export function assembleEntries(jsons, bins) {
                 break;
             case 'endpoints': endpoints = Array.isArray(data) ? cleanBackupEndpoints(data, { allowKeys: false }) : []; break;
             case 'imgsearch': imgSearch = Array.isArray(data) ? cleanBackupImgSearch(data, { allowKeys: false }) : []; break;
+            case 'vault': skipped.push(`${path}：不是镜像写的文件，跳过`); break;   // 我们从不写这样的散文件
             case 'musicindex': media.musicindex = data; break;
             case 'bookindex': media.bookindex = data; break;
             case 'book': book(key.slice(5)).rec = data; break;
@@ -613,7 +633,7 @@ export function assembleEntries(jsons, bins) {
                 break;
             }
             default:
-                // card vars / chat / preset / phonechat / phonemoments / phonecal：原样
+                // card vars / cardbg / chat / preset / phonechat / phonemoments / phonecal：原样
                 entries[key] = data;
         }
     }

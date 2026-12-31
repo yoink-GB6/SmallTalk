@@ -416,7 +416,14 @@ export function applyCardChat(cardRec, chatRec, { freshCard = false, freshChat =
         // 和换 state 在同一个同步块里拆掉旧存档的界面：之后旧楼层上的按钮、旧 iframe 的调用都碰不到新存档
         persist.onSwap?.();
     }
+    for (const fn of cardAppliedFns) { try { fn(); } catch (e) { console.error(e); } }
 }
+/**
+ * 登记「state 刚指向一张卡 / 一个存档（或变成没卡）」的通知：每次 applyCardChat 做完都调，卡没变也调（听的人自己比 persist.cardId）。
+ * 现在只有 card-bg.js（聊天背景图跟着当前卡换）在听。
+ */
+const cardAppliedFns = [];
+export function onCardApplied(fn) { cardAppliedFns.push(fn); }
 
 // ───────────────────────────── 人设跟着存档走（types.js ChatRecord.personaId） ─────────────────────────────
 // 每个存档记着「在它里面最后用的是哪个人设」（persist.chatMeta.personaId，默认不写）。规则（2026-12-08 用户定）：
@@ -1322,6 +1329,40 @@ export async function deleteOtherPreset(id) {
         console.error(e);
         toast(`操作失败：${e.message}`, 'error');
         return false;
+    } finally {
+        presetWorking = false;
+    }
+}
+
+/**
+ * 把一套已有的预设整份换成新的内容（手机 Prepreset 的「替换原本的预设」）：id、名字、建立时间不变，global 不碰。
+ * 原来那套上挂的扩展（自带的正则、酒馆助手脚本等，extensions）留着：Prepreset 的草稿不带、也不显示它们，跟着换掉就是悄悄删了用户的东西。
+ * 是当前预设 = 改 state 再走普通的保存，整页重画（马上生效）；不是 = 只重写那一条记录。
+ * 拒绝条件和切换 / 删除一样（presetBlocked），期间占着同一把锁。写不了 = 抛带原因的 Error，内容还是原来的。返回 {id, name}。
+ */
+export async function replacePreset(id, body) {
+    const why = presetBlocked();
+    if (why) throw new Error(why);
+    presetWorking = true;
+    try {
+        const next = old => cleanPresetBody({ ...structuredClone(body), ...(old.extensions === undefined ? {} : { extensions: structuredClone(old.extensions) }) }).preset;
+        if (id !== presets.activeId) {
+            let rec;
+            await patchPhone([presetKey(id)], ([cur]) => {
+                if (!isPresetRecord(cur) || cur.id !== id) throw new Error('这套预设已经不在了');
+                rec = { ...cur, preset: next(cur.preset), updatedAt: new Date().toISOString() };
+                return [{ set: presetKey(id), value: rec }];
+            });
+            presets.catalog.set(id, metaOf(rec));
+            return { id, name: metaOf(rec).name };
+        }
+        await settlePreset();   // 正在条目框里打的字先存完
+        const old = state.preset;
+        state.preset = next(old);
+        if (!await flushNow()) { state.preset = old; throw new Error('没能保存，预设没有替换'); }
+        ui.openPrompts.clear();
+        presets.onChange?.();
+        return { id, name: state.presetName };
     } finally {
         presetWorking = false;
     }

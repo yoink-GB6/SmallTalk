@@ -3,7 +3,7 @@
 import { substitute } from '../macros.js';
 import { foldCut, memorySystem, MEMORY_SKIP, MEMORY_BATCH_DEFAULT, MEMORY_SUMMARY_LEN_DEFAULT, MEMORY_SUMMARY_LEN_MAX, summaryLenOf, turnInputs,
     turnFullyHidden, turnPending, mergeEveryOf, MERGE_EVERY_MIN, MERGE_EVERY_MAX, mergeLenOf, mergeSystem, mergeBody, mergedSegments, segmentStart, coveredByMerge,
-    normalizeMerged, commitMerged, nextMergeGroup, mergeGroups, mergeFingerprint, applyMerge, dissolveMerged,
+    normalizeMerged, commitMerged, nextMergeGroup, mergeGroups, mergeFingerprint, applyMerge, dissolveMerged, turnFailed, mergeRawRow,
     isMemoryStale, segmentStale, clearSegmentStale, isMemoryRaw, memoryWithheld, segmentWithheld, segmentHiddenCount } from '../memory-fold.js';
 import { createMemoryQueue, MEMORY_REQUEST_GAP_MS, MEMORY_MAX_FAILS } from '../memory-queue.js';
 import { TABLES, tablesOf, tableInstructions, tablesForCompressor, splitTableOutput, parseTableOps, fillUser, rowToLines, linesToRow, cleanTableMax, trimTables, TABLE_MAX_LIMIT } from '../memory-table.js';
@@ -43,7 +43,7 @@ const foldMem = () => ({ ...state.memory, batch: MEMORY_BATCH_DEFAULT });
 
 /**
  * 决定哪些楼层折叠成记忆（按当前的记忆设置）。返回 cut：chat[0..cut) 不发原文；rows：对应的摘要行（合并段占一行）。
- * 规则见 memory-fold.js foldCut：保留最近 keep 楼、折叠段里每条回复都已有摘要、切点对齐到 batch 的整数倍、停在一轮结束处。
+ * 规则见 memory-fold.js foldCut：保留最近 keep 楼、折叠段里没有待压缩的回复（压缩失败的轮不挡，它自己照发原文）、切点对齐到 batch 的整数倍、停在一轮结束处。
  */
 export function foldChat(chat) {
     return foldCut(chat, foldMem());
@@ -74,12 +74,13 @@ function summaryOutput(out) {
  * 把若干行摘要合并成一段（记忆再压缩，规则见 memory-fold.js 文件头「合并段」）。
  * 和 summarizeTurn 同一个摘要模型、同一种调用（本地版的命令行接口也一样走 complete）。
  * max_tokens = 按合并段字数放宽的 cap（默认 240 字 → 720）+ THINK_ROOM，所以和逐轮压缩的请求（默认 200 + THINK_ROOM）分得开
+ * raw = texts 里有压缩失败的轮的原文（mergeRawRow 包好的）：提示词多一句说明；没有时请求和以前逐字相同
  */
-export async function mergeRows(texts) {
+export async function mergeRows(texts, { raw = false } = {}) {
     const ref = state.memory.modelRef ?? { endpoint: 'claude-code', model: 'haiku' };
     const len = mergeLenOf(state.memory);
     const cap = Math.max(600, len * 3);
-    const out = summaryOutput(await complete(mergeSystem(len), mergeBody(texts), { endpoint: ref.endpoint, model: ref.model || undefined, params: { max_tokens: cap + THINK_ROOM, temperature: 0.3 } }));
+    const out = summaryOutput(await complete(mergeSystem(len, { raw }), mergeBody(texts), { endpoint: ref.endpoint, model: ref.model || undefined, params: { max_tokens: cap + THINK_ROOM, temperature: 0.3 } }));
     // 合成一段：去掉可能的引子（「以下是合并后的摘要：」）、开头的序号 / 引号，多行接成一行
     const lines = out.split('\n').map(s => s.trim()).filter(Boolean);
     const text = (lines.length > 1 && /[:：]$/.test(lines[0]) ? lines.slice(1) : lines).join('')
@@ -102,6 +103,16 @@ function turnCleaner() {
     return m => runRegexScripts(promptContent(m), scripts, {
         placement: placementOf(m), isPrompt: true, depth: 0, substitute: t => substitute(t, ctx),
     }).trim().slice(0, 8000);
+}
+
+/**
+ * 第 i 楼（一条回复）这一轮给压缩模型看的原文：这一轮的输入 + 回复，都过 clean（turnCleaner()）。逐轮压缩和合并请求里的失败轮共用。
+ * 输入 = 紧挨在前面的那串用户输入。隐藏的也算（取材照原文压；隐藏只决定发不发，规则见 memory-fold.js 文件头「隐藏楼层」）
+ */
+function turnBody(i, clean, reply = clean(state.chat[i])) {
+    const inputs = turnInputs(state.chat, i).map(j => clean(state.chat[j]));
+    return (inputs.length ? `【${state.persona.name || 'User'} 的输入】\n${inputs.join('\n')}\n\n` : '')
+        + `【${state.chat[i].name} 的回复】\n${reply}`;
 }
 
 /** 回复不到这么多字就不发请求，直接拿原文当摘要 */
@@ -130,12 +141,9 @@ async function summarizeTurnInfo(i) {
         if (!reply || (shown !== body && shown.length > body.length * 5)) return { line: MEMORY_SKIP, sent: false };
         return { line: reply, sent: false };
     }
-    // 这一轮的输入：紧挨在前面的那串用户输入。隐藏的也算（取材照原文压；隐藏只决定发不发，规则见 memory-fold.js 文件头「隐藏楼层」）。
     // 下面给压缩模型的「当前表格」走 tablesOf，隐藏着的楼的表格改动已经跳过（和发给聊天模型的同一个规矩）
-    const inputs = turnInputs(state.chat, i).map(j => clean(state.chat[j]));
     const userName = state.persona.name || 'User';
-    let body = (inputs.length ? `【${userName} 的输入】\n${inputs.join('\n')}\n\n` : '')
-        + `【${msg.name} 的回复】\n${reply}`;
+    let body = turnBody(i, clean, reply);
     // 压缩用的「接口 + 模型」是「记忆」页选的（可以和聊天不是同一个接口）；claude-code 下 model '' = 默认模型，不传
     const ref = state.memory.modelRef ?? { endpoint: 'claude-code', model: 'haiku' };
     const len = summaryLenOf(state.memory);
@@ -308,7 +316,9 @@ export function ensureMemories() {
 /** 「补全 / 重试」：清掉失败记录和停下的状态，接着来 */
 export function resumeMemories() {
     if (!canWrite()) return Promise.resolve();
-    for (const m of state.chat) if (m.role === 'assistant') delete m.memoryError;
+    // 已经算进一段待换上的合并段里的失败轮不重压：它的原文已经在那一段里了，清掉失败记录反而会让那一段对不上、作废重来
+    const inSeg = new Set(mergedSegments(state.chat).segs.flatMap(s => s.members));
+    state.chat.forEach((m, i) => { if (m.role === 'assistant' && !inSeg.has(i)) delete m.memoryError; });
     mergeWork.error = null;
     lastMerge = null;
     save();
@@ -354,11 +364,14 @@ async function mergeOne({ members }) {
     lastMerge = null;
     const snap = mergeFingerprint(state.chat, members);
     const objs = members.map(k => state.chat[k]);
-    const texts = members.map(k => state.chat[k].memory).filter(t => t !== MEMORY_SKIP);
     const epoch = persist.epoch;
     let text;
     try {
-        text = await mergeRows(texts);
+        // 压缩失败的轮没有摘要，给它这一轮的原文（memory-fold.js 文件头「压缩失败的轮」），取材和逐轮压缩一样（turnBody）；没有失败轮时请求和以前逐字相同
+        const raw = members.some(k => turnFailed(state.chat[k]));
+        const clean = raw ? turnCleaner() : null;
+        const texts = members.map(k => (turnFailed(state.chat[k]) ? mergeRawRow(turnBody(k, clean)) : state.chat[k].memory)).filter(t => t !== MEMORY_SKIP);
+        text = await mergeRows(texts, { raw });
     } catch (e) {
         // 压缩期间用户把接口删了 / 清了模型：不算合并失败，停下（选好后会再触发）
         if (memoryRefStatus().state === 'no') { renderMemoryIfActive(); return { sent: true, outcome: 'stop' }; }
@@ -571,7 +584,11 @@ export function renderMemoryTab() {
     ].filter(Boolean);
     // 失败的轮：表格行里只留「失败」标记，原因在这里统一说一次（同样的原因每行重复一大句太吵）。
     // 判定和行里的「失败」标记一致：有 memoryError、不是旧的「接口没配好」（staleErr 当待压缩）、不在压缩中
-    const failed = turns.filter(({ msg }) => msg.memoryError && !staleErr(msg) && ui.memoryPending !== msg);
+    // 已经并进一段的（待换上期间失败记录还在）那一行显示的是「已合并」，这里也不数
+    const segs = mergedSegments(state.chat).segs;
+    const segOf = new Map();
+    for (const s of segs) for (const k of s.members) segOf.set(k, s);
+    const failed = turns.filter(({ msg, i }) => msg.memoryError && !staleErr(msg) && ui.memoryPending !== msg && !segOf.has(i));
     if (failed.length) {
         const reasons = [...new Set(failed.map(({ msg }) => String(msg.memoryError)))];
         const shown = reasons.slice(0, 3).join('；') + (reasons.length > 3 ? ' 等' : '');
@@ -582,10 +599,7 @@ export function renderMemoryTab() {
         return void mountMemoryTab(tab, kids);
     }
     // 合并段（memory-fold.js 文件头「合并段」）：一段只占一行（排在它第一条成员的位置），被它覆盖的轮不再各占一行。
-    // 待换上的段（成员的行还在、还照常按行发）也显示成一行「已合并」，提示里说明什么时候换上
-    const segs = mergedSegments(state.chat).segs;
-    const segOf = new Map();
-    for (const s of segs) for (const k of s.members) segOf.set(k, s);
+    // 待换上的段（成员的行还在、还照常按行发）也显示成一行「已合并」，提示里说明什么时候换上（segs / segOf 上面算好了）
     // 「原文改过」（memory-fold.js 文件头「原文改过」）：这一轮（这一段里有一轮）压好之后原文被手动改过，摘要没跟着更新。
     // 只是提示，不影响发送、不触发重压；改这一行的摘要或点「重压」就消失。没有标记的行和以前完全一样
     const staleBadge = what => h('span', { class: 'badge', 'data-fk': 'mem-stale',
@@ -684,13 +698,15 @@ export function renderMemoryTab() {
         // 「这一轮发原文」（memory-fold.js 文件头）：标了的行状态标识是「原文（手动）」，压缩中 / 失败 / 待压缩 / 已折叠这些都让位给它
         // （标了就不压缩、不用摘要，那些状态这时没有意义；取消后原样回来）。别的状态标识点一下 = 标上，见 toggleRaw
         const raw = isMemoryRaw(msg);
+        // 切点之前、真的换成了摘要的行（变色、提示「现在发的是摘要」）。压缩失败的轮在切点之前照发原文，不算
+        const folded = i < cut && !turnFailed(msg);
         const status = raw ? h('span', { class: 'badge role-user' }, '原文（手动）')   // 借现成的有色徽章：和「已折叠」（绿）、「失败」（红）分得开
             : pending ? h('span', { class: 'badge' }, '压缩中…')
             : msg.memoryError && !staleErr(msg) ? h('span', { class: 'badge bad', title: msg.memoryError }, '失败')   // 旧的「接口没配好」错误当作待压缩
                 : !msg.memory ? (wholeHidden ? null : h('span', { class: 'badge' }, '待压缩'))
                     : i < cut ? h('span', { class: 'badge on' }, '已折叠') : hid ? null : h('span', { class: 'badge' }, '原文发送');
-        if (status) rawToggle(status, msg, raw, i < cut);
-        return h('tr', { class: [i < cut && !raw && !hid ? 'hit' : '', hid ? 'mem-hidden-row' : ''].filter(Boolean).join(' '), ...(raw ? { 'data-raw': '1' } : {}),
+        if (status) rawToggle(status, msg, raw, folded);
+        return h('tr', { class: [folded && !raw && !hid ? 'hit' : '', hid ? 'mem-hidden-row' : ''].filter(Boolean).join(' '), ...(raw ? { 'data-raw': '1' } : {}),
             title: !hid ? null : hasSum ? '已隐藏：这一轮的回复隐藏着，摘要留着、能改，但不发给模型（取消隐藏就回来）' : '已隐藏：这一轮的回复隐藏着，不发给模型' },
             h('td', { class: 'dim mono' }, `#${i}`),
             h('td', null, status, isMemoryStale(msg) ? staleBadge('这一轮') : null),

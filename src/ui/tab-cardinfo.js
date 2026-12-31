@@ -1,8 +1,9 @@
 // 右侧面板的「卡设」页：当前这张角色卡的编辑处（2026-12-16 起，"写卡和玩卡一体"）。一张卡的全部东西 = 卡设（这一页）+ 世界书页 + 正则页（含脚本）。
 // Meetup 里的写卡页照旧在、行为不变；两边改的是同一张卡（state.card），写法也是同一套。
 //
-// 分三组：
+// 分四组：
 //   资料（不发给模型）：头像、名字、作者、版本、标签、作者备注
+//   聊天背景（不是卡的内容，只管这台设备上聊天页的样子；整节在 card-bg.js cardBgSection）
 //   设定（会发给模型）：描述、性格、场景、对话示例、system_prompt、post_history_instructions、深度提示（正文 + 深度 + 角色）
 //   开场白：主开场白 + 全部备选（空的也列），每条能改、删、按住右边的把手拖动排序（没有「设为当前」：聊天区左侧的开场白翻页就能换），末尾「加一条」
 //   （标题上不写括号里的说明；上面括号里的话只是这份注释里的说明）
@@ -43,6 +44,7 @@ import {
 } from './card-writer.js';                          // 循环依赖：只在函数体里调用
 import { writeCardField } from './prompt-edit.js';   // 同上
 import { refreshPreview } from './pipeline.js';     // 同上
+import { cardBgSection, cardBgSig } from './card-bg.js';   // 同上：「聊天背景」一节（存在 cardbg:<卡 id>，不进卡记录）
 
 const SHORT = 120;   // 不超过这个字数的块默认展开
 const ROLES = ['system', 'user', 'assistant'];
@@ -96,6 +98,8 @@ function extraLine(c) {
 
 /** 重画这一页（保住滚动位置） */
 const redraw = () => keepView($('#tab-cardinfo'), renderCardInfoTab);
+/** 聊天背景图换了（card-bg.js 调）：这一页画过才重画 */
+export const redrawCardInfo = () => { if (drawn.root) redraw(); };
 
 /** 画完把焦点放进这一块的第一个输入框 */
 function focusEditor(key) {
@@ -377,7 +381,7 @@ export function renderCardInfoTab() {
     const texts = Object.fromEntries(cardTextFields(c, { keepEmpty: true }).map(f => [f.key, f]));
     const dp = depthPromptOf(c);
     const sig = JSON.stringify([cardId, c.name, meta, SETTING_KEYS.map(k => texts[k]?.text ?? ''), dp, greets, curSlot, note, [...edits.keys()].sort(),
-        isGuideCard(c), extraLine(c)]);
+        isGuideCard(c), extraLine(c), cardBgSig()]);
     if (sig === drawn.sig && state.avatar === drawn.avatar && drawn.root && tab.contains(drawn.root)) return;
 
     const name = typeof c.name === 'string' && c.name ? c.name : '?';
@@ -440,6 +444,7 @@ export function renderCardInfoTab() {
     const root = h('div', { class: 'cardinfo' },
         head, guideNote,
         h('div', { class: 'section-title' }, '资料'), ...profile,
+        h('div', { class: 'section-title' }, '聊天背景'), cardBgSection(),
         h('div', { class: 'section-title' }, '设定'), ...settings,
         h('div', { class: 'section-title' }, '开场白'), greetList,
         h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', 'data-fk': 'cardinfo-greet-add', title: '在最后加一个备选开场白', onclick: addGreeting }, '加一条')),

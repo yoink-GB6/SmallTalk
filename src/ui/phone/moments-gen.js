@@ -115,9 +115,10 @@ export async function momentsRequest(job, { clock, rand }) {
         const webImage = ruleOn(phoneMem.record, 'webImage');
         const now = clock();
         // friends：说明里点名那一句列出能 @ 的名字（2026-12-05），所以名字表要连好友一起查
-        const { friends } = await mentionRoster();
+        // candidates：认「用户 @ 到了它」用（卡名和备注名），被 @ 到的那次说明里要求必须回复
+        const { friends, candidates } = await mentionRoster();
         const names = await cardNames([...authorsOf(momMem.record), ...friends]);
-        const view = momentsView(momMem.record, job.cardId, { ...job, userName: persona.name, names, now, webImage, friends });
+        const view = momentsView(momMem.record, job.cardId, { ...job, userName: persona.name, names, now, webImage, friends, candidates });
         if (!view) return { ...out, ok: true, skipped: true, error: '那条朋友圈已经不在了 / 看不见了' };   // 不发
         const ctx = await phonePromptFor(session, { auto: { note: view.note, now } });
         const prompt = buildPhonePrompt(ctx.args);

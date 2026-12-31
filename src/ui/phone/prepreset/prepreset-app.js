@@ -10,13 +10,13 @@
 
 import { h, toast, download } from '../../dom.js';
 import { icon } from '../icons.js';
-import { askChoice, askConfirm } from '../../dialog.js';
+import { askPicks, askConfirm } from '../../dialog.js';
 import { attachDragSort, dragHandle } from '../../drag-sort.js';
 import { keepView } from '../../keep-view.js';
 import { attachCardSwipe, resetCardSwipe, recentTouch } from '../../card-swipe.js';   // 叶子模块
 import { openImportMenu, closeImportMenu } from '../../import-menu.js';
 import { onPhoneShown, onAppHome, onAppBack, onAppLayers, phoneNavChanged, phoneView } from '../phone.js';
-import { newPreDraft, copyPreDraft, listSources, savePreDraft, exportPreDraft, stashPreDraft, loadStashedPreDraft, clearStashedPreDraft } from './prepreset-store.js';
+import { newPreDraft, copyPreDraft, listSources, replaceTarget, savePreDraft, exportPreDraft, stashPreDraft, loadStashedPreDraft, clearStashedPreDraft } from './prepreset-store.js';
 import { movePreEntry, editPreEntry, removePreEntry, resetPreParams, isPreParamsFrom, listPreParams, preDraftName, packPreDraft, BUILTIN_ID, PRE_KINDS } from '../../../prepreset.js';
 import { buildDrawer, paramsText, KIND_TAB } from './prepreset-drawer.js';
 
@@ -242,24 +242,29 @@ const discard = () => once(async () => {
 const save = () => once(async () => {
     const mine = draft;
     autoStash();
-    const choice = await askChoice({ fk: 'pre-save-dialog', title: '保存', buttons: [
-        { text: `保存至 ${KIND_NAME[mine.kind]}库`, value: 'library', fk: 'pre-save-library', primary: true },
-        { text: '导出文件', value: 'export', fk: 'pre-save-export' },
-        { text: '取消', value: null, fk: 'pre-save-cancel' },
+    const target = await replaceTarget(mine);   // 没有可替换的 = 那个选项灰着
+    const picks = await askPicks({ fk: 'pre-save-dialog', title: '保存', okFk: 'pre-save-ok', cancelFk: 'pre-save-cancel', rows: [
+        { label: '替换还是另存', options: [
+            { text: target ? `替换原本的「${target.name}」预设` : '替换原本的预设', value: true, fk: 'pre-save-replace', disabled: !target },
+            { text: '另存为新预设', value: false, fk: 'pre-save-new' }] },
+        { label: '存到哪里', options: [
+            { text: `保存到${mine.kind === 'rp' ? ' ' : ''}${KIND_NAME[mine.kind]}库`, value: 'library', fk: 'pre-save-library' },
+            { text: '导出', value: 'export', fk: 'pre-save-export' }] },
     ] });
-    if (!choice || draft !== mine) return;
-    if (choice === 'export') {
-        const { file, fileName } = await exportPreDraft(mine);
+    if (!picks || draft !== mine) return;
+    const [replace, where] = picks;
+    if (where === 'export') {
+        const { file, fileName } = await exportPreDraft(mine, replace ? target.name : undefined);   // 「替换」只借用原来的名字，库不动
         download(fileName, JSON.stringify(file, null, 2));
         return;
     }
     clearTimeout(autoTimer);
     autoHold = true;
     let saved;
-    try { saved = await savePreDraft(mine); }
+    try { saved = await savePreDraft(mine, { replace }); }
     catch (e) { autoHold = false; touched(); throw e; }   // 没存进库：草稿照常自动暂存
     autoHold = false;
-    toast(`已保存为《${saved.name}》`, 'ok');
+    toast(replace ? `已替换《${saved.name}》` : `已保存为《${saved.name}》`, 'ok');
     start(null);
 });
 

@@ -18,7 +18,7 @@ const PREFIX = [
     ['chat:', 'chats'],
     ['card:', 'cards'], ['cardvars:', 'cards'], ['cardlist:', 'cards'], ['thumb:', 'cards'],   // 后两个是列表用的派生数据（card-thumb.js）
     ['phonechat:', 'phone'],
-    ['phoneimg:', 'images'],
+    ['phoneimg:', 'images'], ['cardbg:', 'images'],   // 后一个：RP 聊天页按角色卡的背景图
     ['music:', 'music'], ['musicart:', 'music'], ['musiclrc:', 'music'],
     ['book:', 'books'], ['bookmeta:', 'books'], ['bookcmt:', 'books'],
 ];

@@ -72,11 +72,16 @@
 //      内容为空的消息记 0（Message.createAsync 只在有内容时计数）。
 // 我们的差异：token 用 estimateTokens 粗估（中文误差可达三四成），酒馆有真分词器；
 //   外置记忆块（调用方插入）以 contextLimit.reserved 的形式先占预算，相当于又一条必需内容。
+//
+// ─────────────────────────── 文风参考（酒馆没有，有意不同） ───────────────────────────
+// 占位条目 smalltalkStyleRef（style-ref.js，规则在 types.js「补记：文风参考」）：第 0 楼（开场白）不在这一次发出去的历史里时，
+// 把它的正文放在这个占位的位置，只当行文样板。只有调用方传了 args.styleRef 才有这回事；不传 = 每一步和没有这个功能时一样。
 
 import { substitute } from './macros.js';
 import { estimateTokens } from './tokens.js';
 import { modelCtxCap } from './openai-shared.js';
 import { normalizeAuthorNote, noteTurn, joinNoteText, NOTE_POSITION, NOTE_ROLES } from './author-note.js';
+import { STYLE_REF_ID, STYLE_REF_PROMPT, STYLE_REF_MAX_SHARE, virtualStyleRef } from './style-ref.js';
 
 /** @typedef {import('./types.js').Source} Source */
 /** @typedef {import('./types.js').AssembledMessage} AssembledMessage */
@@ -513,6 +518,10 @@ export function assemble(args) {
     } else {
         info(`使用 prompt_order 中 character_id=${DUMMY_CHARACTER_ID} 的列表：共 ${order.length} 条，启用 ${order.filter((e) => e?.enabled).length} 条`);
     }
+    // 文风参考：顺序表里没有它的记录 = 当作开着、排在「聊天记录」正前面（只在这次拼装里算，不往预设里写）
+    const styleRef = args.styleRef && str(args.styleRef.text) ? args.styleRef : null;
+    const styleRow = styleRef ? virtualStyleRef(order) : null;
+    if (styleRow?.enabled) order = [...order.slice(0, styleRow.at), { identifier: STYLE_REF_ID, enabled: true }, ...order.slice(styleRow.at)];
     // PromptManager sanitizeServiceSettings（~L1018）+ checkForMissingPrompts（~L1043）：
     // 预设的 prompts 为空 → 整套换成默认定义；否则把缺失的默认条目（main、chatHistory 等 12 个）补到末尾。
     // 所以 prompt_order 里引用了它们而 prompts 里没有定义时，酒馆照样能拼出来。
@@ -520,7 +529,7 @@ export function assemble(args) {
     const presetPrompts = ownPrompts.length === 0
         ? DEFAULT_PROMPTS
         : [...ownPrompts, ...DEFAULT_PROMPTS.filter((d) => !ownPrompts.some((p) => p && p.identifier === d.identifier))];
-    const getPromptById = (id) => presetPrompts.find((p) => p && p.identifier === id) ?? null;
+    const getPromptById = (id) => presetPrompts.find((p) => p && p.identifier === id) ?? (id === STYLE_REF_ID ? STYLE_REF_PROMPT : null);
     const orderEntry = (id) => order.find((e) => e?.identifier === id) ?? null;
     const isDisabled = (id) => { const e = orderEntry(id); return e ? !e.enabled : false; };
 
@@ -653,6 +662,7 @@ export function assemble(args) {
     const blocks = new Array(collection.length).fill(null);
     const absolutePrompts = [];
     collection.forEach((p, i) => {
+        if (p.identifier === STYLE_REF_ID) return; // 文风参考：放聊天记录时才知道要不要它（J 步）
         if (p.injection_position === INJECTION_ABSOLUTE) absolutePrompts.push(p);
         if (p.identifier === 'chatHistory' || p.identifier === 'dialogueExamples') return; // 稍后填
         const addable = BUILTIN_ADDED.has(p.identifier) || p.system_prompt === false;
@@ -814,7 +824,15 @@ export function assemble(args) {
 
     // ── J. 聊天记录（populateChatHistory ~L885）
     const chatHistoryIdx = indexOf('chatHistory');
-    if (chatHistoryIdx !== -1) {
+    const styleIdx = styleRef ? indexOf(STYLE_REF_ID) : -1;
+    const styleMsg = styleIdx !== -1 ? { role: 'system', identifier: STYLE_REF_ID, parts: [part(styleRef.text, styleRef.src)] } : null;
+    /** 放文风块：占的预算算在非聊天内容里 */
+    const putStyleRef = () => { const t = tok(styleMsg); spent.fixed += t; remaining -= t; blocks[styleIdx] = [styleMsg]; };
+    const styleTooBig = (why = '放不进上下文上限') => warn(`文风参考（开场白）${why}，这次没发（只丢它自己，聊天记录不受影响）。`);
+    if (chatHistoryIdx === -1) {
+        // 聊天记录这个占位没开、文风参考自己有记录且开着：历史一楼都不发，照记录的位置放
+        if (styleMsg) { if (tok(styleMsg) <= remaining) putStyleRef(); else styleTooBig(); }
+    } else {
         const newChatText = sub(typeof preset.new_chat_prompt === 'string' ? preset.new_chat_prompt : '[Start a new Chat]');
         const last = history[history.length - 1];
         const sendIfEmpty = str(preset.send_if_empty);
@@ -831,11 +849,9 @@ export function assemble(args) {
         }
         // 从新到旧逐楼（含注入的条目）：先替换宏，再看预算放不放得下，放不下就停（chatPool = [...messages].reverse()，~L948-1075）。
         // 没有上限时 remaining 是 Infinity，永远放得下，宏的求值顺序和以前完全一样（新 → 旧）。
-        const kept = [];        // 新 → 旧
-        const emptyFloors = []; // 内容为空的楼层（新 → 旧），之后按旧 → 新写日志，和以前的日志顺序一致
-        let stopAt = -1;        // history 里从这个下标（含）往前都没放进去
-        for (let i = history.length - 1; i >= 0; i--) {
-            const h = history[i];
+        // 一条历史 → 消息（空楼 = null）。结果记在 h.msg 上：放第二遍（给文风参考让出预算）时不能再求值一次宏，{{incvar}} 会多加
+        const historyMsg = (h) => {
+            if (h.msg !== undefined) return h.msg;
             let m = null;
             if (h.injected) {
                 m = { role: h.role, identifier: 'injected', parts: h.parts }; // 简化：注入的消息酒馆会再替换一遍宏，这里省略
@@ -851,15 +867,59 @@ export function assemble(args) {
                     if (namesBehavior === 1 && h.name) m.name = isValidName(h.name) ? h.name : sanitizeName(h.name);
                 }
             }
-            // 空楼层记 0 token；canAfford(0) 只在预算已经是负数时才不成立
-            const t = m ? tok(m) : 0;
-            // 调用方另给的单独一条（depthMessages，记忆表格）放不下：只跳过它自己，更旧的历史照放——它只是附加信息，
-            // 不该因为它太大把聊天记录一起挤掉。酒馆原有的注入条目照旧「放不下就停」（不传 depthMessages 时这里永远走不到）
-            if (t > remaining && h.optional) { dropped.optional = (dropped.optional ?? 0) + 1; continue; }
-            if (t > remaining) { stopAt = i; break; }
-            remaining -= t;
-            if (m) { spent.chat += t; kept.push(m); } else emptyFloors.push(h.chatIndex);
+            return (h.msg = m);
+        };
+        const isFloor0 = (h) => !h.injected && floorNo(h.chatIndex) === 0;
+        /** 用 budget 这么多预算放一遍历史，只算不改外面的状态。noFloor0：文风参考已经替它发了，第 0 楼不再放（两样都发就重复了） */
+        const fitHistory = (budget, noFloor0 = false) => {
+            const r = {
+                kept: [],        // 新 → 旧
+                floors: 0,       // kept 里有几条是楼层（不算注入的）
+                emptyFloors: [], // 内容为空的楼层（新 → 旧），之后按旧 → 新写日志，和以前的日志顺序一致
+                stopAt: -1,      // history 里从这个下标（含）往前都没放进去
+                used: 0, optional: 0,
+            };
+            for (let i = history.length - 1; i >= 0; i--) {
+                const h = history[i];
+                if (noFloor0 && isFloor0(h)) { r.stopAt = i; break; }
+                const m = historyMsg(h);
+                // 空楼层记 0 token；canAfford(0) 只在预算已经是负数时才不成立
+                const t = m ? tok(m) : 0;
+                // 调用方另给的单独一条（depthMessages，记忆表格）放不下：只跳过它自己，更旧的历史照放——它只是附加信息，
+                // 不该因为它太大把聊天记录一起挤掉。酒馆原有的注入条目照旧「放不下就停」（不传 depthMessages 时这里永远走不到）
+                if (t > budget && h.optional) { r.optional++; continue; }
+                if (t > budget) { r.stopAt = i; break; }
+                budget -= t;
+                r.used += t;
+                if (m) { r.kept.push(m); if (!h.injected) r.floors++; } else r.emptyFloors.push(h.chatIndex);
+            }
+            return r;
+        };
+        let fit = fitHistory(remaining);
+        // 文风参考：第 0 楼的原文还在 = 不发。不在（调用方没给：隐藏 / 折叠进记忆；或者刚才被上限丢了）= 先给文风块留出预算，再放一遍历史
+        if (styleMsg) {
+            const at0 = history.findIndex(isFloor0);
+            if (at0 === -1 || at0 <= fit.stopAt) {
+                const t = tok(styleMsg);
+                const again = t <= remaining ? fitHistory(remaining - t, at0 !== -1) : null;
+                // 此时的 remaining = 没有文风块时留给聊天记录的预算（没设上限是 Infinity，占比这一条就永远不成立）
+                if (!again) styleTooBig();
+                else if (t > remaining * STYLE_REF_MAX_SHARE) styleTooBig(`太长（约 ${t} token），超过了留给聊天记录的预算的 ${STYLE_REF_MAX_SHARE * 100}%`);
+                // 留了预算之后历史一楼都放不下了：宁可不要文风块，也不能把用户刚说的话挤掉
+                else if (!again.floors && fit.floors) styleTooBig();
+                // @深度 的条目（作者注释、世界书、记忆表格）没有它时放得下、有它就放不下：它们比样板重要。逐条看在不在，不比条数（让位后可能是另外几条）
+                else if (fit.kept.some(m => m.identifier === 'injected' && !again.kept.includes(m))) styleTooBig('会挤掉插在聊天记录里的条目（作者注释、世界书、记忆表格）');
+                else {
+                    fit = again;
+                    putStyleRef();
+                    info(`文风参考：开场白不在这次发出去的聊天记录里（${at0 === -1 ? '隐藏了，或者折叠进了外置记忆' : '超出上下文上限'}），把它的正文单独放在占位的位置，只当行文样板`);
+                }
+            }
         }
+        const { kept, emptyFloors, stopAt } = fit;
+        remaining -= fit.used;
+        spent.chat += fit.used;
+        if (fit.optional) dropped.optional = fit.optional;
         for (const idx of emptyFloors.reverse()) info(`第 ${floorNo(idx)} 楼内容为空，酒馆会丢弃它`);
         if (stopAt >= 0) {
             for (let i = 0; i <= stopAt; i++) {

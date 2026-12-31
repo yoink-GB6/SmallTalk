@@ -35,6 +35,7 @@ import { enabledScripts } from '../regex-move.js';
 import { cardScripts } from '../scripts.js';
 import { restoreActive } from './backup.js';   // 循环依赖（backup.js 导入本文件）：只在函数体里调用
 import { cardVarsKey } from '../cardvars.js';
+import { cardBgKey } from '../cardbg.js';
 import { blankCard, uniqueCardName, isPristineBlank, BLANK_CARD_NAME } from '../card-writer.js';
 import { sessionsUsingCard } from './phone/phone-store.js';   // 循环依赖（phone-store.js 经 backup.js 间接导入本文件）：只在函数体里调用
 
@@ -1117,8 +1118,8 @@ export const deleteCard = (cardId, { confirmed = false } = {}) => op(async () =>
         if (persist.stopped) { toast(STOPPED_TEXT, 'error'); return; }
         if (!await store.get(cardKey(cardId))) { toast('这张卡已经不在了', 'error'); return; }
     }
-    // 卡的运行时数据（脚本变量、角色卡变量，cardvars.js）和卡在同一个事务里删
-    const keys = [cardKey(cardId), indexKey(cardId), cardVarsKey(cardId), ...await store.keys(chatPrefix(cardId))];
+    // 卡的运行时数据（脚本变量、角色卡变量，cardvars.js）、聊天背景图（cardbg.js）和卡在同一个事务里删
+    const keys = [cardKey(cardId), indexKey(cardId), cardVarsKey(cardId), cardBgKey(cardId),...await store.keys(chatPrefix(cardId))];
     const isCurrent = cardId === persist.cardId;
     if (isCurrent) applyCardChat(null, null);   // 先离开，之后的保存不会再写回这张卡
     const booksBefore = state.books;

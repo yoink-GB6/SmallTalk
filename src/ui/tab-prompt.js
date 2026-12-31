@@ -19,7 +19,7 @@ import { segView, resolveSource, messageHasEdit } from './prompt-edit.js';   // 
 export const SOURCE_KINDS = {
     prompt: '预设条目', marker: '占位条目', chat: '聊天记录', worldinfo: '世界书',
     depthPrompt: '角色卡深度提示', example: '示例对话', utility: '工具提示', prefill: '预填充', memory: '外置记忆',
-    authorNote: '作者注释',
+    authorNote: '作者注释', styleRef: '文风参考',
 };
 
 // 图例筛选：选中的出处类别（界面状态，不进存档，和下面的 openCats 一样放内存）。空 = 不筛，和没有这个功能时一样
@@ -139,7 +139,7 @@ export function segments(m, shown = new Set()) {
 // ───────────────────────────── 字数去向 + 和上次发送的对比 ─────────────────────────────
 
 const openCats = new Set();   // 展开了「最大的几段」的类别（界面状态，不进存档）
-const CAT_COLOR = { preset: 'prompt', card: 'example', persona: 'marker', worldinfo: 'worldinfo', chat: 'chat', memory: 'memory', note: 'authorNote', other: 'utility', joiner: 'utility' };
+const CAT_COLOR = { preset: 'prompt', card: 'example', persona: 'marker', worldinfo: 'worldinfo', chat: 'chat', memory: 'memory', note: 'authorNote', styleRef: 'styleRef', other: 'utility', joiner: 'utility' };
 const TOP_N = 8;
 
 // ───────────────────────────── 上下文上限 ─────────────────────────────

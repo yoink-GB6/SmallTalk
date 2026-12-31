@@ -763,11 +763,11 @@ export {};
 //     已经有带标识的卡 → 只记标记。被拒 / 读不到文件：不弹提示、不记标记，下次启动再试。标记记下后永不再自动放（删了不回来）。
 //     switchTo: false = 只加不切：只写一条 'card:<新id>'（和「更新同名卡」给非当前卡写记录同一个 store.set），state / 当前卡 / 当前存档不动。
 //     没卡的新用户：和导入一张卡一样切过去，进草稿（第一个开场白，0 个存档）。
-//   - 开场白是一本 7 页的说明书（版本 4）：第 1 页目录、第 2–6 页内容页、第 7 页进阶配置。翻页按钮 [翻页:页码|字]（guide-nav.js guidePageScript，
+//   - 开场白是一本 7 页的说明书（版本 4 起；版本 8 换成现在的七页）：第 1 页快速配置（两个 details 折叠块）+ 目录、第 2–6 页内容页、第 7 页 Feedback。翻页按钮 [翻页:页码|字]（guide-nav.js guidePageScript，
 //     ui/guide-nav.js goPage）= chat.js setGreetingAt，在 archive.js greetingPager 认为能翻时真的翻（草稿 / 没动过的旧存档）；聊过的存档里临时翻过去看（第 0 楼查看器，见上面，不改历史）。
 //   - Meetup「导入」菜单的「导入说明书」（import-menu-guide）：每次打开菜单现查，没有带标识的卡才出现；点了 = importGuideCard（addCard asNew，切过去）。
 //   - 测试开关：cookie smalltalk_test_no_guide=1（browser-tests/harness.mjs setNoBootPhone 默认放）= 不自动放；「导入说明书」不受它管。
-//   - 不发任何模型请求。卡里的世界书 6 条只按词触发（扫描深度 1：只看用户刚发的那条）。
+//   - 不发任何模型请求。卡里的世界书：一条常驻「总目录」，24 条资料只按词触发（扫描深度 1：只看用户刚发的那条），另有好感度两条。
 //   - 带路按钮（src/guide-nav.js 名单 GUIDE_DESTS + 内置替换规则，ui/guide-nav.js 收尾和导航）：当前卡是说明书卡时，ui/pipeline.js displayScripts 在显示正则之后
 //     把 AI 输出里单独一行的 [带路:代号]、以及任意位置的短字写法 [带路:代号|跳转]（短字只能是 GUIDE_SHORT_LABELS 里的词；开场白版面里用）
 //     换成 <button data-fk="guide-go" data-go="代号" [data-short]>；卡自带的显示正则（「星卷」两条）先把整条开场白排成版面，带路这一步在它之后；只改显示（原文 / 发送 / 搜索 / 编辑不变），
@@ -1434,6 +1434,12 @@ export {};
 // 防解压炸弹：解压是流式的，边解边数字节，超过 MAX_UNPACKED_BYTES（200 MiB）立刻取消并拒绝（不会先整个解出来再判断）；
 //   被截断 / 改坏的 gzip（尾部有 CRC32 和长度）、解出来不是 UTF-8 → 明白的中文错误（GzipError），什么都不写、本机内容不动。
 //   上限取 200 MiB（复核后从 500 MiB 降下来：解到 500 MB 时进程内存约 680 MB，手机上可能先撑崩标签页）：正常备份远到不了；再大 JSON.parse 也会把手机撑爆。
+// 导出时用同样的上限核对（2026-12-31）：恢复不了的文件不许报「备份成功」。写文件之前量明文的 UTF-8 大小，超了抛 GzipError('too-big-to-restore')，
+//   什么都不下载 / 不写 / 不分享、不记「备份过了」，提示里说多大、上限多少、怎么办（ui/backup.js tooBigAdvice）。恢复的上限和校验一点没放宽。各出口的上限：
+//   · 明文 .json.gz（一键、完整、「发送到…」、备份文件夹、镜像的每日整包）和加密 version 2（单独的 / 放在 zip 里的都是）：200 MiB（MAX_UNPACKED_BYTES）；
+//   · zip 里明文那份：1024 MiB（ui/media-backup.js MAX_ZIP_INNER_BYTES，恢复时 openMediaZip 读它的上限）；
+//   · 不支持压缩的旧浏览器写的明文 .json 和加密 version 1：恢复时不解压，没有这个上限，不拦。
+//   镜像的每日整包超了：不写那一份（旧的留着）、不算镜像失败，散文件和加密的 key 照写，状态行说一句；隔一天、又有改动时再试。
 // 酒馆互通的 zip 导入导出（src/tavern-*.js）不受影响。
 //
 // ───────────────────────────── 一键备份、提醒备份（2026-12-02；纯逻辑 src/backup-remind.js，读写 / 横幅 src/ui/backup-remind.js，流程 src/ui/backup.js） ─────────────────────────────
@@ -1552,7 +1558,7 @@ export {};
 // 从镜像恢复：「从备份文件夹恢复」的列表里多出镜像子文件夹；选了 → 扫目录、读信封 → 拼回存储键值 → buildBackup（+ 接口 / 图片搜索接口，不含 key）→
 //   交给 importBackupFile（空浏览器判断、设置问话、事务、读回校验、撤销都是现成的）；音乐和书拼成一个「虚拟 zip」交给 importMedia。
 //   读坏的文件跳过并写进摘要；摘要里提醒接口的 key 要重新填。散文件读不出一份像样的备份时退回子文件夹里的每日整包。
-// 本机状态（当前选择，不进备份、不进镜像自身）：小库 'smalltalk-backupdest' 的键 'mirror' = {device, on?, sub?, lastOkAt?, lastBundleAt?, dirty?}（data-inventory.js STORE_KEYS.mirrorState）。
+// 本机状态（当前选择，不进备份、不进镜像自身）：小库 'smalltalk-backupdest' 的键 'mirror' = {device, on?, sub?, lastOkAt?, lastBundleAt?, bundleTooBig?: true（上次的整包太大没写）, dirty?}（data-inventory.js STORE_KEYS.mirrorState）。
 //   断开 / 换文件夹 = 只留 device；「清空所有数据」= 整条删。
 // 加密的接口和 key（2026-12-11，【只有网页版】；本地版的 key 在服务端、页面拿不到，这一块不显示不写）：
 //   · 镜像开着时状态那块多一行：没设 →「接口和 key 没有备份」+「设置密码」；设了 →「接口和 key 已加密备份」+「改密码」「不再备份 key」。
@@ -2839,6 +2845,7 @@ export {};
 //     [不发]                什么都不做
 //   上限：round 评论 + 回复 + 点赞合计最多 ROUND_MAX_REACTS（3）个；react / reply 评论 + 回复最多 1 条、点赞最多 1 个。
 //   【同一条帖子下，同一个角色最多说 REPLIES_PER_POST（2）句】（评论 + 回复合计，之前说过的也算；点赞不算）：超出的丢掉（写入时在事务里按现读的记录再查，applyMomentActions）。
+//     2026-12-31：回复【用户】评论的那几条不占这个上限、也不受它拦（见文件末尾「补记：朋友圈回复用户不占上限」，下面各处的「说满 2 句」以那节为准）。
 //   回复【只认标记，其余文字全部丢掉】（它不是聊天：一个字都不变成气泡，也不存）；格式不对的行整行丢；编号在这次的编号表里找不到的丢；看不见 / 已经点过赞的丢；
 //     思维链 / 状态栏（<think>、<details>）里的不算。朋友圈请求的回复不产生约定、不换头像（不看那两种标记）、不抓网页；可以搜图（[配图:…]）。
 //   给角色的说明原文（round；react / reply 是同样的口吻，只给那几个动作）：
@@ -3431,7 +3438,7 @@ export {};
 //                wraps: [{kind: 'password', kdf: {name: 'PBKDF2', hash: 'SHA-256', iterations（写 3000000；读时只认 100000～10000000）, salt: 16 字节 b64}, iv: 12 字节 b64, data: AES-GCM(密码钥匙, DEK 32 字节)}, …以后的 kind: 'prf'（不认识的 kind 跳过）],
 //                body: {iv, data: AES-GCM(DEK, JSON 正文)}}。正文 = {v: 1, endpoints: Endpoint[]（含 apiKey、models、modelCtx）, imgsearch: 图片搜索接口[]（含 apiKey）}。
 //                AAD：包装 ['smalltalk-vault', 1, vaultId, kind, 'PBKDF2', 'SHA-256', iterations, salt]；正文 ['smalltalk-vault', 1, vaultId, 'body', updatedAt]。
-//                第 ② 阶段【不进整体备份、不进镜像】（data-inventory.js STORE_KEYS.vault），第 ③ 阶段再对接。
+//                进完整备份和镜像里那一个加密文件（2026-12-31，见文件末尾「补记：保险箱模式的备份（带密文 key）」）。
 //   'endpoints'  保险箱模式下是公开缓存 {version: 2, endpoints: [{id, name, type, baseUrl, models, modelsFetchedAt, modelCtx?, hasKey}]}（没有 apiKey；llm-vault.js storeEndpoint）。
 //   'imgsearch'  保险箱模式下是公开缓存 {version: 1, list: [publicProvider 的结果（没有 apiKey，有 hasKey）]}。
 //   sessionStorage 'smalltalk.vaultTodo' = 'setup'|'change'|'disable'：接口页点了「给 key 设个密码 / 改密码 / 不再加密」就记下并重新加载，启动锁屏上读一次就删（ui/vault-boot.js）。
@@ -3466,7 +3473,7 @@ export {};
 //   不再加密：disable → 先写回明文（P + V）→ 读回核对 → 删密文（P）。改密码：DEK 不变，原子替换 'vault' 一个键，读回后 reloadBlob 让保险箱认新包装。
 //   启动时发现 P + V（上次做到一半）：按保险箱模式走，解锁后 finishMigration（importPlain 并进 → 写 → 核对 → 去掉明文）。
 //
-// 保险箱模式下的备份 / 镜像 / 恢复（第 ② 阶段的过渡，第 ③ 阶段再改）：exportEndpointsForBackup 不带 apiKey（同本地版），完整备份 / 一键备份都不带 key，导出框里一句说明；
+// 【已被文件末尾「补记：保险箱模式的备份（带密文 key）」取代，留着备查】保险箱模式下的备份 / 镜像 / 恢复（第 ② 阶段的过渡）：exportEndpointsForBackup 不带 apiKey（同本地版），完整备份 / 一键备份都不带 key，导出框里一句说明；
 //   镜像的「加密的接口和 key」那一行不可用（一句说明，keysCapable 为假）；恢复时备份里的 key 去掉（只恢复名字 / 地址 / 模型名单，摘要里说一句），
 //   镜像的加密 key 文件跳过（主页面不解开）；图片搜索接口经保险箱 imgImport 并入（不带 key）。没解锁时恢复接口会失败（摘要里有原因），别的照常。
 //
@@ -5197,3 +5204,156 @@ export {};
 //   state.js addPresetQuietly(body, name) → Promise<{id, name}>：往 RP 预设库加一套，不切过去、不提示、不重画。
 //   state.js deleteOtherPreset(id) → Promise<boolean>：删一套不是当前的 RP 预设，当前预设和 global 不碰；拒绝条件同 deleteCurrentPreset。
 //   mirror.js assembleEntries 多返回 preDraft；ui/backup.js importBackupFile 多一个可选参数 preDraft（只有从镜像恢复时传）。
+
+// ═══════════════════════════ 补记：文风参考（开场白占位条目） ═══════════════════════════
+// 用户 2026-12-31 定的。RP 拼装时多一种【占位条目】（和「角色设定」「聊天记录」同一类：预设页里一行占位标识，能拖、能开关，内容由程序填）。
+// 【有意和酒馆不同】酒馆没有这个标记（酒馆遇到不认识的标记直接跳过，所以带着它导出回酒馆无害）。
+//
+// 标识：identifier = 'smalltalkStyleRef'，显示名「文风参考（开场白）」，marker: true，role system。
+// 默认：【开着】，排在「聊天记录」(chatHistory) 的正前面。预设的 prompt_order 里没有它的记录时就按这个默认算（"虚拟"的一行）——
+//   不往预设里写任何东西，没碰过它的人存储形状不变；用户在预设页拖它 / 开关它时才把一条普通记录写进那套预设的 prompt_order（之后就按记录来）。
+//   预设没启用 chatHistory 且没有它自己的记录 → 不发。
+// 内容 = 当前存档【完整记录】第 0 楼的当前文字（选中的那个开场白；手改过就是改后的；临时翻看 peek 的不算）。
+//   第 0 楼不是角色的回复（比如导入的聊天以用户开头）/ 没有聊天记录 → 不发。
+//   自带说明书卡（guide-card.js isGuideCard）→ 不发，pipeline 不传 styleRef：它的开场白是目录和按钮，不是行文。预设页那一行照常显示。
+//   宏用变量的【副本】求值：开场白里的 {{setvar}} / {{incvar}} 不因为这一块多执行一遍。
+//   文字处理（src/style-ref.js，纯函数）：去开头思考（同 promptContent）→ 去 HTML（下面）→ 宏替换 → 去 <% %> 模板块。【不跑正则】。
+//   去 HTML：```html 等代码围栏里的整份 HTML、<style>…</style>、<script>…</script>、HTML 注释整段删；
+//            标准 HTML 标签（div / span / p / br / img / table / details … 这类真标签）去掉标签、留里面的正文；
+//            MVU 的 <UpdateVariable>…</UpdateVariable>、<StatusPlaceHolderImpl/> 整段删；
+//            不是标准 HTML 标签的短标记（<status_panel>、<xx_yy> 这类等正则来渲染的）原样留着；多余的空行收成最多一个空行。
+//            必须线性时间（卡作者能放大的计算：不许有能回溯爆炸的正则，长度有上限 STYLE_REF_MAX_IN，超出的截掉再处理）。
+//   处理完是空的 → 不发。
+// 包装（程序写死，STYLE_REF_HEAD；用户定的要求：一定写清这不是剧情、只是参考行文风格）：
+//   以下是这段对话的开场白，只用来参考行文风格（人称、语气、篇幅、排版），不是当前剧情，不要复述、不要接着它往下写：
+//   <文风参考>
+//   …正文…
+//   </文风参考>
+// 什么时候发（不重复）：第 0 楼的原文【还在这一次的聊天记录里】就不发（占位条目是空的，和别的空标记一样不产生消息）；
+//   第 0 楼不在了才发——三种原因：被隐藏、被外置记忆折叠掉（且没标「发原文」）、被上下文上限丢掉。
+//   前两种拼装前就知道；第三种：先照常放历史，发现第 0 楼被上限丢了 → 给文风块留出预算后重新放一遍历史（可能多丢一两楼旧历史）；
+//   留了预算文风块自己还是放不下（比上限还大）→ 只丢它自己，历史按没有它时的结果，拼装日志里说一句。
+//   同样只丢它自己的还有两种（2026-12-31 复核后加）：它的 token 数超过「留给聊天记录的预算」的四分之一（STYLE_REF_MAX_SHARE = 0.25，
+//     基数 = 没有文风块时聊天记录可用的预算）；放了它会挤掉本来放得下的 @深度 条目（作者注释、世界书 @深度、记忆表格那条）。没设上限时都不受影响。
+//   没设上下文上限、第 0 楼在历史里的普通短对话：请求和以前【逐字节相同】。
+// 接口：Assemble 多一个可选参数 args.styleRef = { text: string, src: Source }（text 是已包装好的整块；src.kind = 'styleRef'）
+//   不传 = 和以前完全一样。哪一条是完整记录的第 0 楼，assemble 靠现成的 chatOffset / chatFloors 认，不另加参数。
+//   占的预算记在 spent.fixed；留了预算后历史会一楼都不剩（连用户刚说的话都放不下）时，也算放不下，只丢文风块。
+//   去 HTML 另外：<svg> 整段删；块级标签换成换行、单元格换成空格（不然两段会粘在一起）。
+// 预设页：用户开关它，或者一次拖动后它不在「聊天记录」正前面了（挪的是它 / 挪走了聊天记录 / 把别的条目放到它俩中间）才写记录，
+//   同时把定义补进这套预设的 prompts（和别的占位一样完整，Prepreset 当底子时才不会丢）。它没有「删除」：删了记录就又变回默认的开着。
+//   「拼装」页：单独一种色块 / 字数去向单列一行「文风参考」。
+// 不影响：手机聊天、记忆压缩请求、书评、Clippings。Prepreset 里它照普通占位处理（不许因为它出错）。
+// 不新增存储键（开关和位置就是预设 prompt_order 里的普通记录）。
+
+// ═══════════════════════════ 补记：RP 页按角色卡的背景图 ═══════════════════════════
+// 用户 2026-12-31 定的。优先级：用户给这张卡设的图 ＞ 卡 / 全局美化的样式 ＞ 主题 ＞ 默认。
+//
+// 存储：新键 `cardbg:<卡id>` → CardBg = { img: string(data URL), blur?: number, light?: number }
+//   blur「清晰度」= 模糊像素 0–20，默认 0 不写；light「明暗」= −100…100，0 = 原图，负 = 压暗、正 = 提亮，默认 0 不写。没有这条记录 = 这张卡没设图。
+//   图单独存、【不进卡记录】（卡记录会被列表整条读）。选图 = pick-image.js fileToPhoneImage(file, 'cardbg')：
+//     静态图一律重压成 JPEG（长边超过 2048 先缩到 2048；透明处垫这张图不透明部分的平均色，整张透明用白），
+//     动图（GIF、动态 WebP、APNG = 第一个 IDAT 之前有 acTL 块）原样、最多 5 MB（2026-12-31 复核后改，比手机壁纸严；已经存下的旧大图不迁移）。
+//   「用卡面图」= 把卡头像存一份副本进来（之后换卡头像不跟着变）。
+//   类别 = 内容：跟着卡进整体备份（一键 / 完整都带，形态照 phoneimg 那类图）和镜像；恢复时本机这张卡已有图的不动，卡 id 在恢复时换了要跟着换；
+//   删卡时一起删；导出单张卡 png / json 不带；清空所有数据时清掉；存储占用里算进去。读入容错：坏记录当没有，不能挡住页面。
+//   只读页 / 恢复中拒绝写（抛带原因的 Error）。
+// 显示（src/ui/card-bg.js，新文件）：#sheld 里、#chat 后面垫一层 #chat-bg（JS 建，不挪别的 DOM），图画在它上面，
+//   模糊和明暗只作用在这一层（模糊时四周外扩，边缘不露底）；blob: 地址，不把 data URL 塞进样式。
+//   有图时 #sheld 带 class `has-card-bg`：#chat 自己的背景透明、每一楼 .mes 的底【全透明】（用户定的，不做可调）、去掉阴影、留细边线；
+//   楼里的前端卡 iframe / 消息里自己带底色的元素不动；字的颜色仍跟主题。
+//   要压过卡和全局美化写的样式（含它们的 !important）：#chat 用内联 !important；.mes 的规则放进一个声明在最前面的层里带 !important
+//   （照 style.css `@layer smalltalk-text-select` 的先例）。脚本自己塞的不透明铺满元素压不过，不管。
+//   跟着"当前卡"走：切卡 / 进存档 / 草稿都按当前卡；没有当前卡 / 这张卡没设 → 摘掉层和 class，一切回到原样（没设图的人页面逐像素不变）。
+//   Clippings 原貌窗口、手机壳里都不用这张图。
+// 顶栏跟色：设图 / 拖明暗时把图缩小画到画布，取最上面约一成的平均色（算上明暗），交给 topbar-tint.js 当最上面一层的颜色；没图时不介入。
+// 入口：右侧面板「卡设」页（tab-cardinfo.js）加一节「聊天背景」：
+//   第一行三个按钮【平分一整行】：选择图片 `cbg-pick` / 用卡面图 `cbg-card` / 恢复默认 `cbg-reset`（都是 class="btn"）；
+//   第二行两个拉条：清晰度 `cbg-blur`、明暗 `cbg-light`（没设图时两个拉条禁用；拖动时实时预览、停手后落盘）。
+// 接口（实现者可在这一节里补细，别处不改）：
+//   state.js / 新 store：getCardBg(cardId) → Promise<CardBg|null>；setCardBg(cardId, {img?, blur?, light?}) → Promise<void>；clearCardBg(cardId) → Promise<void>
+//   card-bg.js：initCardBg()（app.js 末尾一行）；refreshCardBg()（当前卡或它的图变了时调）
+// 实现时补的细（2026-12-31；和上面不一样的以这里为准）：
+//   文件：src/cardbg.js（纯函数：键名、normalizeCardBg、shadeOf、averageColor）、src/ui/card-bg-store.js（上面三个存取函数 + cardBgBlocked() → 原因|null，写入走 patchPhone）、
+//     src/ui/card-bg.js（画 + 「聊天背景」一节）。同一张卡重读要传 refreshCardBg({force: true})。state.js 新增 onCardApplied(fn)：每次 applyCardChat 之后通知。
+//   【#chat 不写内联样式】：#chat 和 .mes / .mes_block / .mes_text 都写在 style.css 末尾 `@layer juttu-base { @layer smalltalk-card-bg { … !important } }` 里，一样压得过
+//     卡和全局美化的 !important 和普通内联。内联的不行：脚本写 chat.style.background 会把我们那句连 !important 一起换掉；离开那张卡时 page-guard.js 也分不清内联里哪句是谁的。
+//     压不过的只剩脚本写在元素上的内联 !important。page-guard.js KEY_OWN 登记了 #sheld 的 has-card-bg。
+//   .mes_block / .mes_text（楼层自己的盒子）的底也透明：美化常把楼层底色写在它们上面。图靠上对齐（center top / cover）。明暗拉到头是 85% 的黑 / 白。
+//   清晰度的拉条左右反着放（direction: rtl，值不变）：最右 = 0 = 最清晰。换图时清晰度 / 明暗留着，恢复默认才一起清。
+//   备份：挂在 cards[] 那一项的 `bg` 字段（和 vars 一样）；镜像：角色卡/<卡名>（背景）.json。
+//   topbar-tint.js：setImageTint([r,g,b]|null)；chatSurfaceColor()（原貌窗口取底色）量的时候临时摘掉 has-card-bg，量到的是没有图时的颜色。
+
+// ═══════════════════════════ 补记：Prepreset 保存弹框（替换 / 另存） ═══════════════════════════
+// 用户 2026-12-31 定的。「补记：Prepreset」里讲「保存 = 库里新的一套」的地方以这里为准。不新增存储。
+//
+// 弹框 pre-save-dialog 三行，前两行每行只能选中一个（选中 = .primary + aria-pressed），打开时都没选；两行各选了一个「确定」才能点：
+//   第一行：「替换原本的「<原预设名>」预设」pre-save-replace｜「另存为新预设」pre-save-new
+//   第二行：「保存到 RP / 聊天 / 书评预设库」pre-save-library｜「导出」pre-save-export
+//   第三行：「取消」pre-save-cancel｜「确定」pre-save-ok。后退键 / Esc / 点框外 = 取消
+// 四种组合：
+//   替换 + 库：草稿的底子（baseId）那一套内容整份换成草稿的，【id、名字、建立时间不变】，草稿上的名字不用；引用它的当前选择 / 默认 / 会话都不用动。不再另问。
+//     是当前在用的 RP 预设时马上生效、重拼。RP / 读书原来那套挂着的 extensions（自带的正则、酒馆助手脚本等）【留着】：草稿不带也不显示它们，跟着换掉就是悄悄删了。
+//     顺序表里没有的定义草稿不带，换完就没了（RP「预设」页本来也看不见它们）。底子那套在复制之后又被改过的，以草稿为准。
+//   另存 + 库：库里新的一套，不切过去（原来的行为）。
+//   另存 + 导出：原来的导出。替换 + 导出：导出文件用原预设【现在】的名字，库不动。
+// 「替换」灰着（文字「替换原本的预设」）= 底子是出厂默认，或者底子那套已经不在库里。
+//   三个库里不许改写的只有出厂那份（BUILTIN_ID）：RP 的「内置默认预设」一改就另存成新的一套；聊天 / 读书改过的「默认」（id 'default'）在各自页面能改，所以也能换。
+// 收尾：存进库 = 提示（「已替换《X》」/「已保存为《X》」）、清草稿和暂存、回选择页；导出 = 草稿留着；失败 = 提示原因，草稿留着、照常自动暂存。
+//
+// 接口：
+//   prepreset-store.js  replaceTarget(draft) → Promise<PreSourceInfo|null>；savePreDraft(draft, {replace?: boolean})；exportPreDraft(draft, name?)
+//   state.js            replacePreset(id, body) → Promise<{id, name}>   拒绝条件同切换 / 删除预设（presetBlocked：生成中、只读……），失败抛 Error
+//   me-preset.js        replaceChatPreset(id, body) → Promise<ChatPreset>   变成「跟随现实时间」时先推「已处理到」；读书直接用 saveBookPreset
+//   dialog.js           askPicks({fk, title, rows: {label, options: {text, value, fk, disabled?}[]}[], okFk, cancelFk, panelClass?}) → Promise<any[]|null>
+
+// ═════════════════════════════ 补记：保险箱模式的备份（带密文 key）（2026-12-31；src/vault-backup.js、src/ui/backup.js、src/ui/mirror.js） ═════════════════════════════
+// 给 key 设了密码（保险箱模式，只有网页版）的用户，备份带上【加密后的 key】，换设备后用当时的锁屏密码解开。主页面只搬密文，任何时候没有明文 key。
+// 设计 docs/vault-plan.md H.4 / H.5，只做了「空设备原样收下」这条路：不合并进已有的保险箱（没有 vaultPending）、旧格式带 key 的备份不在锁屏上解。
+//
+// 备份对象（BackupFile）的两个可选顶层字段，成对出现：
+//   vault      存储键 'vault' 的值原样（VaultBlob）
+//   vaultList  {endpoints, imgsearch}：导出那一刻的公开缓存（llm-vault.js storeEndpoint / storeImgSearch 的形状：带 id、hasKey，没有 apiKey），和 vault 在一个事务里读
+//   普通的 endpoints / imgSearch / selection 照旧带（没有 apiKey）；老版本页面不认识这两个字段 = 忽略。
+//
+// 导出：
+//   · 完整备份：「带上 API key」的勾照旧在（默认勾着），勾着 = 带这两个字段，【不要求设密码】；仍可以另设密码给整个文件加密（容器头 hasKeys 为 false：里面没有明文 key）。
+//     没设密码时文件名带「含加密的key」。一个 key 都没有时没有这个勾、不带。密文不像样（恢复那边不会收）时不带并说明。
+//   · 一键备份：永远不带。「发送到…」：上次完整备份带了 key 才带。备份文件夹：写的就是上面的文件。
+//   · 镜像：只进 KEYS_NAME「接口和key（加密）.json」一个文件，内容 = 普通备份的形状 {format: 'smalltalk-backup', version, exportedAt, cards: [], selection?, vault, vaultList}
+//     （mirror.js vaultBackupObject；和旧的加密容器靠 format 区分，单独拿去「从备份恢复」也认）。不用 mirrorkeys（也不删它）。散文件、每日整包都没有。
+//     开关 = 本机状态 cfg.vaultKeys（mirror-vault-on「一起备份」/ mirror-vault-off「不再备份 key」，后者删掉那个文件）；没点过 = 有 mirrorkeys（以前就在备份 key）就开，没有就关。
+//     文件夹里原有的那份：密文和本机的一样 → 直接重写；不一样 → 先挪进「已删除」再写（只看 vaultId 不行：同一份备份恢复出来的两台设备 vaultId 相同，文件里的可能更新）。
+//       例外：正是本机自己上次写的那份（本机状态 cfg.vaultMark = vaultId / 正文 iv / 包装 iv）→ 直接覆盖，不然每次改接口都往「已删除」里堆一份；恢复备份时先清掉这个记号（forgetVaultMark）。
+//     明文 + 密文并存（设密码没做完，vaultForBackup 的 pending）：不写，原来那份留着；完整备份照带，提示「可能缺最近新加的接口和 key」。
+//     明文模式下（「不再加密」之后；或接着用了别的设备的子文件夹）那个文件是带 vault 的那种 → 挪进「已删除」；有 mirrorkeys 的照旧写自己的加密文件（盐对不上，同样先挪走）。
+//
+// 恢复（整体备份文件、zip、备份文件夹、镜像 = 同一条路 importBackupFile → takeVault → doImport）：
+//   校验（cleanVaultBlob，读进来的当不可信）：format / version 认识；vaultId、salt 16 字节，iv 12 字节，包装密文 48 字节；【恰好一份】密码包装；迭代 10 万～1000 万；
+//     正文 base64 ≤ 16 MB；updatedAt 是日期；不认识的字段和包装丢掉。不过关 = 不恢复 key + 摘要里一句，别的照常。
+//   收不收在恢复的写入事务里现读现判（planVaultRestore）：
+//     本机没有任何接口（endpoints 和 imgsearch 都空；形状不认识的算「有」）、也没有 'vault' → 'vault' / 'endpoints' / 'imgsearch' 和其余写入同一个事务写下，零合并，
+//       备份里的 endpoints / imgSearch 不再另外导入，其中 vaultList 里没有的（按地址 + 名字，missingFromVault）在摘要里逐个列出「没有恢复，要重新添加」；读回核对，不一致全部撤销。成功后这次页面加载当场变成「保险箱模式、没解锁」（vaultInfo），
+//       selection 照常补（id 用 vaultList 里的）；最后弹 imp-vault-reload（稍后 / 重新加载）。重新加载 → 现成的锁屏；解锁后 refreshPublicCache 以保险箱的列表改正公开缓存。
+//     否则 'vault' 一个字都不动，接口照原来的并集规则恢复（没有 key），摘要里说「本机已有接口」/「本机已经给 key 设过密码」。
+//   本地版（server）：不收，说一句。旧格式（endpoints 里带 apiKey 的加密备份、镜像密码的 key 文件）恢复到保险箱模式的设备：key 不恢复（VAULT_RESTORE_NOTE），不变。
+
+// ───────────────────────────── 补记：压缩失败的轮不挡折叠和合并（2026-12-31） ─────────────────────────────
+// 规则全文在 src/memory-fold.js 文件头「压缩失败的轮」。存储没有新字段，失败轮每次照现有字段现算：
+//   turnFailed(msg) → 有 memoryError、没有 memory、没标 memoryRaw、没被已换上的合并段覆盖的回复。
+//   foldCut：失败轮算已处理（不挡切点），在切点之前时楼层进 fold.raw（和 memoryRaw 同一条路，照发原文；整轮隐藏的不进）。待压缩的轮照旧挡。
+//   mergeGroups：失败轮是成员、占一个名额。待换上的段（memoryMerged.wait 有值）的成员因此可以是「有 memory」或「失败轮」；
+//     换上时 memoryError 删掉、打 memoryIn。「补全 / 重试」不清已经在段里的失败轮的 memoryError。
+//   mergeFingerprint：失败轮多记这一轮的原文（输入 + 回复的 content）；没有失败轮时和以前逐字相同。
+//   合并请求：mergeSystem(len, {raw: true}) 多一句说明；失败轮那一行 = mergeRawRow(原文) = 「（原文）\n…\n（原文结束）」。没有失败轮时逐字节同以前，max_tokens 不变。
+
+// ───────────────────────────── 补记：朋友圈回复用户不占上限（2026-12-31） ─────────────────────────────
+// 用户定的：角色回复用户的评论不计入「同一条帖子下最多 REPLIES_PER_POST 句」——用户问的都要回。存储没有新字段。
+//   计数 repliesBy：replyToOf(评论) === 'me' 的不算（有 to 用 to；旧数据按 re 现查，查不到 = 普通评论，照算）。直接评论帖子、回复别的角色照旧算。
+//   点到：用户写的评论（回复 / 评论 / @）点到谁，说满了也照样排请求（replyTarget、mentionable）；角色写的评论点到谁，照旧要没说满。
+//   写入 applyMomentActions：回复的那条评论是用户写的 = 不受上限拦（哪种请求都一样，含 round 和聊天以外的自动轮次）；别的评论 / 回复照旧。
+//   每次请求最多几条不变（react / reply / mention 1 条评论或回复，round 合计 3 个）。
+//   round 的说明那句改成「同一条朋友圈下你最多说 2 句话（之前说过的也算；回复<用户名>的评论不算在内）。」
+//   用户 @ 到的那次（momentsView：kind 'mention' / 'reply'、那条评论是用户写的、candidates 认出它 @ 了这个角色）：说明里不给 [不发]，换成
+//     「<用户名> @ 了你，这次必须回复这条：按你的人设和你们的关系写 [回复:编号:内容]（最多 1 条），想点赞可以另外加 [点赞:1]。」
+//     模型仍回 [不发] / 没写出可用的：照旧（什么都不写、不重试）。

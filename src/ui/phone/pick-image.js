@@ -4,7 +4,8 @@
 // 【接缝，2026-11-29 定的签名】
 //   调用方自己放 <input type="file" accept="image/*">，拿到 File 之后调这里；被拒时抛带原因的 Error（message 直接给人看），调用方 toast。
 
-import { imagePlan, isAnimatedImage } from '../../phone-data.js';
+import { imagePlan, isAnimatedImage, isAnimatedPng } from '../../phone-data.js';
+import { backingColor } from '../../cardbg.js';
 import { readDataUrl } from '../dom.js';
 
 /** 文件头认出来的类型（比扩展名和 file.type 可靠；有的系统给 .webp 的 type 是空的）。认不出 = ''。 */
@@ -33,9 +34,19 @@ async function measure(file) {
     // 成功时 src 不在这里回收：缩放还要用 img，调用方用完调 done()
 }
 
+/** 图里不透明部分的平均色（CSS 颜色）：缩到 32×32 上算，不扫全尺寸 */
+function backingOf(img) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 32;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, 32, 32);
+    return `rgb(${backingColor(ctx.getImageData(0, 0, 32, 32).data).join(' ')})`;
+}
+
 /**
  * @param {File} file
- * @param {'sticker'|'avatar'|'wallpaper'|'photo'} kind   对应 imagePlan 的 kind（'photo' = 聊天里发的图片，2026-11-29）
+ * @param {'sticker'|'avatar'|'wallpaper'|'photo'|'cardbg'} kind   对应 imagePlan 的 kind（'photo' = 聊天里发的图片，2026-11-29；'cardbg' = RP 页角色卡的背景图，2026-12-31）
  * @returns {Promise<{dataUrl: string, w: number, h: number, name: string}>}  name = 文件名去掉扩展名（表情的默认名字）
  */
 export async function fileToPhoneImage(file, kind) {
@@ -43,7 +54,7 @@ export async function fileToPhoneImage(file, kind) {
     const name = String(file.name ?? '').replace(/\.[^.]*$/, '');
     const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
     const type = sniffType(head);
-    const animated = isAnimatedImage(head);
+    const animated = isAnimatedImage(head) || (kind === 'cardbg' && isAnimatedPng(head));
     // 不认识的类型不用量尺寸，直接让 imagePlan 给原因
     if (!type) {
         const plan = imagePlan({ kind, type: file.type || 'application/octet-stream', bytes: file.size, w: 0, h: 0, animated: false });
@@ -63,7 +74,7 @@ export async function fileToPhoneImage(file, kind) {
         canvas.width = plan.w;
         canvas.height = plan.h;
         const ctx = canvas.getContext('2d');
-        if (plan.type === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, plan.w, plan.h); }   // JPEG 没有透明：透明处铺白，免得变黑
+        if (plan.type === 'image/jpeg') { ctx.fillStyle = kind === 'cardbg' ? backingOf(img) : '#fff'; ctx.fillRect(0, 0, plan.w, plan.h); }   // JPEG 没有透明：透明处铺白，免得变黑（角色卡背景图垫图片自己的颜色）
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, plan.w, plan.h);
         const dataUrl = plan.type === 'image/jpeg' ? canvas.toDataURL('image/jpeg', plan.quality) : canvas.toDataURL('image/png');

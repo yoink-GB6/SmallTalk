@@ -28,6 +28,7 @@ import { store } from '../store.js';
 import { uid } from './dom.js';
 import { patchPhone } from './state.js';
 import { openZip, readEntry, entryBlob, buildZip, ZipError } from '../zip.js';
+import { assertRestorable } from '../backup-gzip.js';
 import { normalizeMusicIndex, lyricKind, LYRIC_MAX_CHARS, DEFAULT_LIST_ID } from '../music.js';
 import { normalizeBookIndex, normalizeBookRecord, normalizeBookHighlights, newBookEntry, bookDoc, MAX_BOOKS } from '../reading.js';
 import { mergeHighlights } from '../highlight.js';
@@ -45,6 +46,8 @@ const enc = new TextEncoder();
 const isQuota = e => e?.name === 'QuotaExceededError' || /quota/i.test(String(e?.message ?? ''));
 /** 连着几首歌 / 几本书写入失败就停（认不出名字的配额错误兜底，2026-11-30） */
 export const WRITE_FAIL_STOP = 3;
+/** 恢复时 zip 里那份普通备份最多读多大（openMediaZip）。导出时用同一个数核对，超了不打包。单文件形态的上限小得多（backup-gzip.js MAX_UNPACKED_BYTES） */
+export const MAX_ZIP_INNER_BYTES = 1024 * 1024 * 1024;
 
 // ───────────────────────────── 导出 ─────────────────────────────
 
@@ -75,9 +78,10 @@ const leaks = (text, secrets) => secrets.some(k => typeof k === 'string' && k.le
  * 打 zip。innerText 是已经算好、自检过的普通备份文本（加密的就是加密容器）。
  * @param {{innerName: string, innerText: string, withMusic: boolean, withBooks: boolean, secrets: string[], now: Date, onProgress?: (text: string) => void}} o
  * @returns {Promise<{blob: Blob, tracks: number, books: number, missing: number}>}  missing：索引里有、音频 / 正文却读不到而没带的
- * 不加密的部分里搜到 key 时抛 Error（code 'key-in-media'，消息不含 key）
+ * 不加密的部分里搜到 key 时抛 Error（code 'key-in-media'，消息不含 key）；innerText 超过恢复时读得了的大小 → GzipError('too-big-to-restore')
  */
 export async function buildMediaZip({ innerName, innerText, withMusic, withBooks, secrets, now, onProgress }) {
+    assertRestorable(innerText, MAX_ZIP_INNER_BYTES);
     const entries = [];
     const plainTexts = [];   // zip 里不加密的文字：最后搜一遍 key
     let tracks = 0, books = 0, missing = 0;
@@ -190,7 +194,7 @@ export async function openMediaZip(file) {
     const inner = byPath.get(marker.backup);
     if (!inner) return { ok: false, error: '这个 zip 里缺了那份普通备份文件，文件可能不完整' };
     let innerText;
-    try { innerText = new TextDecoder('utf-8').decode(await readEntry(zip, inner, { maxSize: 1024 * 1024 * 1024 })); } catch (e) {
+    try { innerText = new TextDecoder('utf-8').decode(await readEntry(zip, inner, { maxSize: MAX_ZIP_INNER_BYTES })); } catch (e) {
         return { ok: false, error: `zip 里的普通备份读不出来（${e instanceof ZipError ? e.message : (e?.message ?? e)}）` };
     }
     return { ok: true, zip, marker, innerText };

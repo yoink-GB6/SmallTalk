@@ -174,7 +174,7 @@ export function createVaultBackend({ kv, canWrite = () => null, client, unlocked
     await mutate('deleteEndpoint', { id });
   }
 
-  /** 整体备份要带的接口（保险箱模式下【不带 key】：key 不离开保险箱。第 ③ 阶段再把密文本身带进备份） */
+  /** 整体备份要带的接口（保险箱模式下【不带 key】：key 不离开保险箱。备份带的是加密后的那份，vault-backup.js） */
   async function exportEndpointsForBackup() {
     return (await readList()).map((e) => ({ name: e.name, baseUrl: e.baseUrl, models: [...e.models], ...(e.modelCtx ? { modelCtx: { ...e.modelCtx } } : {}), ...(e.autoModels === false ? { autoModels: false } : {}) }));
   }

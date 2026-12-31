@@ -10,6 +10,7 @@ export const CATEGORIES = [
     { key: 'chat', label: '聊天记录' },
     { key: 'memory', label: '外置记忆' },
     { key: 'note', label: '作者注释' },
+    { key: 'styleRef', label: '文风参考' },
     { key: 'other', label: '其它' },
     { key: 'joiner', label: '连接符' },
 ];
@@ -36,6 +37,7 @@ export function categoryOf(s) {
         case 'memory': return 'memory';
         // 作者注释的正文（和它拼在一起的世界书「作者注释上 / 下」条目是 worldinfo 出处，仍算世界书）
         case 'authorNote': return 'note';
+        case 'styleRef': return 'styleRef';   // 开场白当文风样板那一块（style-ref.js）
         default: return 'other';
     }
 }

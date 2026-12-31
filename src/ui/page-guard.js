@@ -54,7 +54,8 @@ export const SLOT_IDS = ['leftSendForm', 'rightSendForm', 'bg1'];
 /** 关键节点：class / 属性 / 行内样式恢复，新加的直接子节点删掉 */
 const KEY_IDS = ['top-bar', 'layout', 'sheld', 'chat', 'send_form', 'inspector', 'tabs'];
 /** 关键节点上我们自己运行中会改的 */
-const KEY_OWN = { 'top-bar': { attrs: new Set(['data-topbar-tone', 'data-theme-linked']), props: new Set(['--topbar-bg']) } };
+const KEY_OWN = { 'top-bar': { attrs: new Set(['data-topbar-tone', 'data-theme-linked']), props: new Set(['--topbar-bg']) },
+    sheld: { classes: new Set(['has-card-bg']) } };   // 角色卡背景图（card-bg.js）：运行中可能设 / 清，也可能刚切到另一张卡
 /** 被挪走 / 删掉要放回原位的（按文档顺序：外层先放回，里层才找得到父节点） */
 const RESCUE_IDS = ['top-bar', 'layout', 'sheld', 'chat-info', 'chat', 'script-buttons', 'send_form', 'leftSendForm', 'send_textarea', 'rightSendForm', 'send_but',
     'inspector', 'tabs', 'bg1', 'toasts', 'phone', 'custom-style'];
@@ -235,11 +236,11 @@ export function restorePage(snap, keep = () => false) {
         const el = els[k];
         if (!el?.isConnected || !snap.cls[k]) continue;
         const top = k === 'html' || k === 'body';
-        const ownCls = top ? OWN_CLASSES : new Set();
+        const ownCls = top ? OWN_CLASSES : (KEY_OWN[k]?.classes ?? new Set());
         const ownAttr = top ? OWN_ATTRS : (KEY_OWN[k]?.attrs ?? new Set());
         const ownProp = top ? OWN_PROPS : (KEY_OWN[k]?.props ?? new Set());
         for (const c of [...el.classList]) if (!snap.cls[k].has(c) && !ownCls.has(c)) { el.classList.remove(c); out.classes++; }
-        if (!top) for (const c of snap.cls[k]) if (!el.classList.contains(c)) { el.classList.add(c); out.classes++; }
+        if (!top) for (const c of snap.cls[k]) if (!ownCls.has(c) && !el.classList.contains(c)) { el.classList.add(c); out.classes++; }
         if (!el.classList.length && el.hasAttribute('class') && !snap.had[k].cls) el.removeAttribute('class');
         const before = snap.attrs[k], now = attrMap(el);
         for (const [name, v] of now) {

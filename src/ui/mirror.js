@@ -20,13 +20,13 @@ import { setSettingsBadge } from './phone/phone.js';                            
 import { exportImgSearchForBackup } from './phone/imgsearch-store.js';                         // 同上
 import { exportEndpointsForBackup, backendKind, listEndpoints } from '../llm.js';
 import { vaultInfo } from '../vault-state.js';   // 保险箱模式（纯模块）
-import { buildBackup, endpointsForExport, exportSelfCheck, cleanBackupEndpoints } from '../backup.js';
+import { buildBackup, endpointsForExport, exportSelfCheck, cleanBackupEndpoints, parseBackup } from '../backup.js';
 // 加密的接口和 key（2026-12-11，只有网页版；见下面「加密的接口和 key」一节）
 import { deriveBackupKey, encryptBackupWithKey, backupKeyProblem, cryptoAvailable, isEncryptedBackup, encryptedHeaderProblem } from '../backup-crypto.js';
 import { selectionForBackup } from '../backup-selection.js';
 import { confirmBox } from './dialog.js';
 import { cleanBackupImgSearch } from '../phone-imgsearch.js';
-import { compressionAvailable, gzipVerified } from '../backup-gzip.js';
+import { compressionAvailable, gzipVerified, GzipError } from '../backup-gzip.js';
 import { dataUrlToBlob, randomToken, toHex } from '../bytes.js';
 import { REMIND_DAYS } from '../backup-remind.js';
 import { normalizeMusicIndex } from '../music.js';
@@ -36,7 +36,7 @@ import {
     mirrorKind, itemsForKey, assignPath, pathKey, stemOf, safeRel, isReservedPath, itemLeak, normalizeManifest, trashPath, withSuffix,
     bundleDue, backoffMs, FAIL_PAUSE, defaultSubName, readmeText, classifyBinary, assembleEntries, imageTypeOfExt, safeStem, fallbackWant,
     MIRROR_FORMAT, ITEM_FORMAT, MIRROR_VERSION, MANIFEST_NAME, README_NAME, NOMEDIA_NAME, TRASH_DIR, BUNDLE_DIR, BUNDLE_NAME, BUNDLE_NAME_PLAIN, LEGACY_BUNDLE_NAMES, QUIET_MS, MAX_WAIT_MS, DAY_MS,
-    KEYS_NAME, keysBackupObject, keysObjectHasKeys,
+    KEYS_NAME, keysBackupObject, keysObjectHasKeys, vaultBackupObject,
 } from '../mirror.js';
 
 // ───────────────────────────── 测试钩子、时间 ─────────────────────────────
@@ -48,7 +48,7 @@ const DEST_KEY = 'mirror';
 
 // ───────────────────────────── 状态 ─────────────────────────────
 
-/** 本机状态（小库 smalltalk-backupdest / 'mirror'）：{device, on?, sub?, lastOkAt?, lastBundleAt?, dirty?} */
+/** 本机状态（小库 smalltalk-backupdest / 'mirror'）：{device, on?, sub?, lastOkAt?, lastBundleAt?, bundleTooBig?, dirty?, vaultKeys?（保险箱模式下带不带加密的 key）, vaultMark?（上次写进文件夹的是哪一份密文）} */
 let cfg = null;
 let man = null;          // 清单（这次会话里第一次写之前从子文件夹读进来）
 let root = null;         // 设备子文件夹的句柄
@@ -521,7 +521,17 @@ async function maybeBundle() {
     const why = exportSelfCheck(text, { encrypted: false, hasKeys: false, secrets });
     if (why) throw Object.assign(new Error(`每日整包没通过安全检查（${why}），没有写`), { leak: true });
     const gz = compressionAvailable();
-    const blob = gz ? new Blob([await gzipVerified(text)], { type: 'application/gzip' }) : new Blob([text], { type: 'application/json' });
+    let blob;
+    try { blob = gz ? new Blob([await gzipVerified(text)], { type: 'application/gzip' }) : new Blob([text], { type: 'application/json' }); } catch (e) {
+        if (!(e instanceof GzipError) || e.code !== 'too-big-to-restore') throw e;
+        // 整包大到以后恢复不了（2026-12-31）：不写（文件夹里原来那份留着）。【不算镜像失败】：散文件已经写好、恢复用的就是它们，
+        // 抛出去会让整个镜像退避、暂停，后面「接口和 key」那一份也写不成。记一笔给状态行说，明天有改动再试（每次都要把全部数据读一遍，不能一直试）
+        console.warn('每日整包没有写：', e.message);
+        cfg.bundleTooBig = true;
+        cfg.lastBundleAt = now();
+        cfg.dirty = false;
+        return;
+    }
     text = null;
     const dir = await root.getDirectoryHandle(BUNDLE_DIR, { create: true });
     const fail = T().failWrite;
@@ -529,6 +539,7 @@ async function maybeBundle() {
     const w = await writeToDir(dir, gz ? BUNDLE_NAME : BUNDLE_NAME_PLAIN, blob);   // 覆盖写、旧的改名成「-上一份」
     if (!w.ok) throw new Error(`每日整包没写进去（${w.why}）`);
     debug.bundles++;
+    delete cfg.bundleTooBig;
     cfg.lastBundleAt = now();
     cfg.dirty = false;
 }
@@ -546,6 +557,7 @@ async function maybeBundle() {
 //   刷新页面后摘要没了，于是每次打开页面后的第一轮会重写一次这个小文件（简单，代价可以忽略）。
 // 明文（带 key 的对象和它的 JSON）只活在 writeKeysFile 的局部变量里，用完置空；不进日志、不进提示、不挂在任何全局对象上。
 
+const MAX_KEYS_FILE = 32 * 1024 * 1024;   // KEYS_NAME 最多读多大（正常几十 KB）
 const KEYS_KV = 'mirrorkeys';
 let keysRec;              // undefined = 还没读；null = 没设；否则 {key: CryptoKey（不可导出）, salt, iterations}
 let keysDigest = null;    // 上次写进文件的内容的 HMAC（十六进制，只在内存里）
@@ -556,9 +568,9 @@ let hmacKey = null;       // 这次页面会话的随机 HMAC 钥匙（不可导
 // 盐是设密码时随机生成的 16 字节，两次设密码撞上的概率可以忽略。「已删除」里多一份密文不算泄露。
 let keysCheckedRoot = null;
 
-/** 这个页面能不能用「加密的接口和 key」：网页版 + 有 WebCrypto */
+/** 这个页面能不能用「加密的接口和 key」（另设密码的那套）：网页版 + 有 WebCrypto，而且主页面有明文 key 可加密 */
 async function keysCapable() {
-    // 保险箱模式（第 ② 阶段）：主页面根本没有明文 key，这一行暂时不可用（renderKeys 里说一句；第 ③ 阶段改成直接写保险箱的密文）
+    // 保险箱模式：主页面根本没有明文 key，走下面「锁屏密码加密过的 key」那一套（writeVaultFile），不用 mirrorkeys
     if (vaultInfo.mode === 'vault') return false;
     try { return cryptoAvailable() && await backendKind() === 'direct'; } catch { return false; }
 }
@@ -598,9 +610,15 @@ async function keysPayload() {
  * 设 / 改密码后把 keysDigest 清空，下一轮就一定重写。失败抛出，交给 runNow 的失败处理；摘要没更新，下一轮再写。
  */
 async function writeKeysFile() {
+    if (vaultInfo.mode === 'vault') return writeVaultFile();
     if (!await keysCapable()) return;
     const rec = await loadKeysRec();
-    if (!rec) return;
+    if (!rec) {
+        // 明文模式、没设镜像密码：文件夹里要是留着保险箱模式写的那种（「不再加密」之后），它不会再更新，恢复时会拿旧的接口盖过新的 → 挪进「已删除」。
+        // 设了镜像密码的走下面：第一次写时盐对不上，同样先挪走
+        if (await vaultInFile(await fileAt(KEYS_NAME))) { await trashRel(KEYS_NAME); redrawBlocks(); }
+        return;
+    }
     // 这个子文件夹这次还没核对过（刚打开页面、换了文件夹、接着用了别人的）：不管内容变没变都要走到下面的核对 + 写
     if (keysCheckedRoot !== root) keysDigest = null;
     let p = await keysPayload();
@@ -633,6 +651,96 @@ async function writeKeysFile() {
     keysDigest = dg;
 }
 
+// ── 保险箱模式（给 key 设了密码，2026-12-31，types.js「补记：保险箱模式的备份（带密文 key）」）──
+// 同一个文件 KEYS_NAME，内容换成锁屏密码加密过的那份密文原样（mirror.js vaultBackupObject），不用另设密码、不碰 mirrorkeys。密文只进这一个文件。
+// 开关记在本机状态 cfg.vaultKeys；没点过 = 看这台设备以前设没设过镜像的加密密码（设过 = 本来就在备份 key，设锁屏密码不该让它停下；没设过 = 照旧不带，等用户点）。
+
+async function vaultKeysOn() {
+    await loadCfg();
+    return typeof cfg?.vaultKeys === 'boolean' ? cfg.vaultKeys : !!(await loadKeysRec());
+}
+
+/** 文件夹里那个 key 文件要是保险箱模式写的那种（带 vault），返回里面的密文；没有文件 / 不是那种 / 读不出 = null */
+async function vaultInFile(file) {
+    try { return (file && file.size <= MAX_KEYS_FILE && JSON.parse(await file.text())?.vault) || null; } catch { return null; }
+}
+
+/** 一份密文的记号：每次重新加密正文、每次改密码，对应的随机 iv 都会换，所以记号一样 = 同一份。不是秘密 */
+const vaultMark = v => [v?.vaultId, v?.body?.iv, v?.wraps?.[0]?.iv].join('/');
+
+/**
+ * 忘掉「上次往文件夹里写的是哪一份」（ui/backup.js 恢复备份、可能收下一份更旧的密文之前调）：
+ * 之后第一次写，文件里的密文只要和本机的不一样，就先挪进「已删除」
+ */
+export async function forgetVaultMark() {
+    await loadCfg();
+    if (!cfg?.vaultMark) return;
+    delete cfg.vaultMark;
+    await saveCfg();
+}
+
+/**
+ * 能不能直接盖掉文件夹里原有的那份：里面的密文和本机现在的一样，或者正是本机自己上次写的那份（cfg.vaultMark，之后本机又改过接口）。
+ * 别的一律先挪进「已删除」——只看 vaultId 不行：同一份备份恢复出来的两台设备 vaultId 相同，文件里的可能比本机的新（多了后来加的 key）。
+ * 本机自己写的要认出来，是因为每次改接口、每次拉模型列表密文都会变，全挪的话「已删除」里会越堆越多。
+ */
+async function canReplaceKeysFile(file, mine) {
+    const v = await vaultInFile(file);
+    if (!v) return false;
+    if (JSON.stringify(v) === JSON.stringify(mine)) return true;
+    return v.vaultId === mine.vaultId && !!cfg?.vaultMark && cfg.vaultMark === vaultMark(v);
+}
+
+async function writeVaultFile() {
+    if (!await vaultKeysOn()) return;
+    if (keysCheckedRoot !== root) keysDigest = null;
+    const vm = await import('../vault-backup.js');
+    const { readPublicEndpoints } = await import('../llm-vault.js');
+    // 密文、公开缓存、正在用的模型：一个事务里读，保证互相对得上
+    const keys = [...vm.VAULT_BACKUP_KEYS, 'global', 'phone'];
+    const snap = await readSnapshot(keys);
+    const v = vm.vaultForBackup(vm.VAULT_BACKUP_KEYS.map(k => snap[k]));
+    if (!v || v.why) { if (v) console.warn('镜像：加密的 key 没写', v.why); return; }
+    // 设密码没做完（明文和密文并存）：密文可能缺最近新加的接口和 key，先不写，文件夹里原来那份留着；下次在锁屏上解锁补完后再写
+    if (v.pending) return;
+    const selection = selectionForBackup({ chat: snap.global?.chatModel, memory: snap.global?.memory?.modelRef, phone: snap.phone?.modelRef },
+        readPublicEndpoints(snap.endpoints), v.vaultList.endpoints);
+    const dg = await digestOf(JSON.stringify(['vault', v.vault, v.vaultList, selection]));
+    if (dg === keysDigest && await fileAt(KEYS_NAME)) return;
+    const out = JSON.stringify(vaultBackupObject({ vault: v.vault, vaultList: v.vaultList, selection, now: new Date(now()) }));
+    // 结构检查：不许有 apiKey 字段（主页面本来就没有明文 key，这是防我们自己写错）
+    const why = exportSelfCheck(out, { encrypted: false, hasKeys: false, secrets: await loadSecrets() });
+    if (why) throw Object.assign(new Error(`加密的接口和 key 没通过安全检查（${why}），没有写`), { leak: true });
+    // 每次写都看一眼现有的（不只是这次会话的第一次）：文件夹是同步盘时，别的设备随时可能写进来一份
+    const there = await fileAt(KEYS_NAME);
+    if (there && !await canReplaceKeysFile(there, v.vault)) await trashRel(KEYS_NAME);
+    keysCheckedRoot = root;
+    await writeRel(KEYS_NAME, 'text', out);
+    // 写的途中用户点了「不再备份 key」：删掉
+    if (cfg && !await vaultKeysOn()) { await removeRel(KEYS_NAME); keysDigest = null; return; }
+    keysDigest = dg;
+    if (cfg) { cfg.vaultMark = vaultMark(v.vault); await saveCfg(); }
+}
+
+/** 保险箱模式下「一起备份」/「不再备份 key」。关 = 记下选择、删掉文件夹里的文件；本机的 mirrorkeys 不动 */
+async function setVaultKeys(on) {
+    if (persist.readOnly || persist.stopped) return void toast(readOnlyText() ?? '这个标签页是只读的', 'error');
+    if (!on && !await confirmBox(`会删掉文件夹里的「${KEYS_NAME}」，之后自动备份里就不带接口的 key 了（别的文件照旧）。`, { title: '不再备份 key', ok: '删掉', danger: true })) return;
+    await loadCfg();
+    cfg.vaultKeys = on;
+    keysDigest = null;
+    await saveCfg();
+    redrawBlocks();
+    if (on) { await runNow({ ask: true }); return; }
+    let why = '';
+    try {
+        if (!await ensureRoot({ ask: true })) why = '没有这个文件夹的读写权限';
+        else { await removeRel(KEYS_NAME); if (await fileAt(KEYS_NAME)) why = '删了但它还在'; }
+    } catch (e) { why = errText(e); }
+    if (why) toast(`之后不再备份 key，但文件夹里的「${KEYS_NAME}」还在（${why}）：可以自己到文件夹里删掉它`, 'error');
+    else toast(`不再备份 key：文件夹里的「${KEYS_NAME}」删掉了`);
+}
+
 /** 一个加密文件头里的盐（读不出 / 不是我们的加密容器 = null）。只读明文头部，不解密 */
 async function keysFileSalt(file) {
     try {
@@ -642,9 +750,13 @@ async function keysFileSalt(file) {
     } catch { return null; }
 }
 
-/** 镜像开着时，设备子文件夹里有没有这个加密文件（本机没设密码时，状态行要如实说「这里有一份别人的」）。只查不问权限 */
+/** 镜像开着时，设备子文件夹里有没有【别的镜像密码写的】加密文件（本机没设密码时，状态行要如实说「这里有一份别人的」）。保险箱模式写的那种不算：这一轮就会被挪走。只查不问权限 */
 async function keysFileThere() {
-    try { return !!cfg?.on && !!(await ensureRoot({ ask: false })) && !!(await fileAt(KEYS_NAME)); } catch { return false; }
+    try {
+        if (!cfg?.on || !await ensureRoot({ ask: false })) return false;
+        const f = await fileAt(KEYS_NAME);
+        return !!f && !await vaultInFile(f);
+    } catch { return false; }
 }
 
 /**
@@ -727,9 +839,16 @@ async function dropKeys() {
 async function renderKeys(el) {
     if (!el) return;
     if (vaultInfo.mode === 'vault') {
+        const on = await vaultKeysOn();
+        const ro = persist.readOnly;
+        const tip = ro ? (readOnlyText() ?? '这个标签页是只读的') : '';
         el.hidden = false;
-        el.replaceChildren(h('div', { class: 'bkd-mirror-line', 'data-fk': 'mirror-keys-vault' },
-            h('span', { class: 'dim' }, 'key 加了密码（保险箱）：自动备份暂时不带 key（以后会把加密后的 key 一起带上）')));
+        el.replaceChildren(
+            h('div', { class: 'bkd-mirror-line', 'data-fk': 'mirror-keys-vault' },
+                h('span', { class: 'bkd-mirror-status', 'data-fk': 'mirror-keys-state' }, on ? '接口和 key 已加密备份（用锁屏密码）' : '接口和 key 没有备份'),
+                on ? h('button', { class: 'btn', 'data-fk': 'mirror-vault-off', disabled: ro, title: tip, onclick: () => setVaultKeys(false) }, '不再备份 key')
+                    : h('button', { class: 'btn', 'data-fk': 'mirror-vault-on', disabled: ro, title: tip, onclick: () => setVaultKeys(true) }, '一起备份')),
+            h('div', { class: 'dim bkx-row-sub', 'data-fk': 'mirror-keys-note' }, '接口和 key 用你的锁屏密码加密后一起存，不用另外设密码；换设备恢复后，在锁屏上输这个密码。'));
         return;
     }
     if (!await keysCapable()) { el.hidden = true; el.replaceChildren(); return; }
@@ -756,15 +875,20 @@ async function renderKeys(el) {
 
 /**
  * 从镜像恢复时（restoreFromMirror）：子文件夹里有加密的接口和 key 就读出来（只读文件、不解密；头部不对 = 当没有）。
- * 返回加密容器对象（JSON.parse 后的）或 null。
+ * @returns {Promise<{keysFile: Object|null, vaultFile: Object|null}>}
+ *   keysFile：加密容器（JSON.parse 后的，恢复时要问密码）；vaultFile：保险箱模式的设备写的那种（普通备份形状，带 vault；内容由 ui/backup.js takeVault 校验）
  */
 async function readKeysFile(sub) {
+    const none = { keysFile: null, vaultFile: null };
     try {
         const f = await (await sub.getFileHandle(KEYS_NAME)).getFile();
-        if (f.size > 16 * 1024 * 1024) return null;
-        const o = JSON.parse(await f.text());
-        return isEncryptedBackup(o) && !encryptedHeaderProblem(o) ? o : null;
-    } catch { return null; }
+        if (f.size > MAX_KEYS_FILE) return none;
+        const text = await f.text();
+        const o = JSON.parse(text);
+        if (isEncryptedBackup(o)) return encryptedHeaderProblem(o) ? none : { ...none, keysFile: o };
+        const p = parseBackup(text);
+        return p.ok && p.backup.vault !== undefined ? { ...none, vaultFile: p.backup } : none;
+    } catch { return none; }
 }
 
 // ───────────────────────────── 开 / 关 / 断开 ─────────────────────────────
@@ -840,6 +964,7 @@ export async function enableMirror() {
     }
     cfg.on = true; cfg.sub = pick.name; cfg.dirty = true;
     delete cfg.lastBundleAt;
+    delete cfg.bundleTooBig;
     stopped = false;
     root = null; man = null;
     await saveCfg();
@@ -875,7 +1000,7 @@ export function stopMirrorNow() {
 export async function mirrorDirForgotten() {
     if (stopped) { try { await destKv.del(DEST_KEY); } catch { /* 无所谓 */ } return; }
     await loadCfg();
-    cfg = { device: cfg.device };
+    cfg = { device: cfg.device, ...(typeof cfg.vaultKeys === 'boolean' ? { vaultKeys: cfg.vaultKeys } : {}) };   // 「一起备份 key」的选择留着（同 mirrorkeys）
     root = null; man = null;
     pending.clear();
     clearTimeout(timer); clearTimeout(retryTimer); clearTimeout(bundleTimer);
@@ -906,7 +1031,7 @@ function ago(t) {
 
 function statusText() {
     switch (status.state) {
-        case 'ok': return `已同步 · ${cfg?.lastOkAt ? ago(cfg.lastOkAt) : '刚刚'}`;
+        case 'ok': return `已同步 · ${cfg?.lastOkAt ? ago(cfg.lastOkAt) : '刚刚'}${cfg?.bundleTooBig ? '（「整体备份」太大，那一份没有写；拆开的文件都在，恢复用它们）' : ''}`;
         case 'pending': return '有改动，稍后写入';
         case 'writing': return status.total ? `正在写 ${status.done}/${status.total}` : '正在写…';
         case 'paused': return status.why === 'permission' ? '暂停了：点一下继续' : `暂停了（${status.why}）：点一下继续`;
@@ -1093,8 +1218,9 @@ export async function restoreFromMirror(sub) {
     const why = restoreBlocked();
     if (why) return void toast(why, 'error');
     // 加密的接口和 key（2026-12-11）：有就交给 importBackupFile，主体恢复完后问一次密码（可以跳过）；没有 / 跳过了才说「key 要重新填」
-    const keysFile = await readKeysFile(sub);
-    const keyNote = keysFile ? '没有输密码解开「接口和key（加密）」：接口和图片搜索接口的 key 要到「接口」页重新填'
+    // 保险箱模式的设备写的那种（vaultFile）不问密码，收不收、说什么都由 importBackupFile 定
+    const { keysFile, vaultFile } = await readKeysFile(sub);
+    const keyNote = vaultFile ? null : keysFile ? '没有输密码解开「接口和key（加密）」：接口和图片搜索接口的 key 要到「接口」页重新填'
         : '镜像里没有 API key：接口和图片搜索接口的 key 要到「接口」页重新填';
     let r = null;
     try { r = await readMirror(sub); } catch (e) { console.warn('读镜像失败', e?.name, e?.message); r = null; }
@@ -1103,7 +1229,7 @@ export async function restoreFromMirror(sub) {
         r.text = null;
         const notes = r.skipped.length ? [`镜像里有 ${r.skipped.length} 个文件读不出来或缺了，跳过了：${r.skipped.slice(0, 5).join('；')}${r.skipped.length > 5 ? '……' : ''}`] : [];
         if (r.skipped.length) console.warn('从镜像恢复时跳过：', r.skipped);
-        await importBackupFile(file, { media: r.media, notes, keyNotes: [keyNote], keysFile, preDraft: r.preDraft });
+        await importBackupFile(file, { media: r.media, notes, keyNotes: keyNote ? [keyNote] : [], keysFile, vaultFile, preDraft: r.preDraft });
         return;
     }
     // 散文件读不出一份像样的备份：用子文件夹里的每日整包
@@ -1114,5 +1240,5 @@ export async function restoreFromMirror(sub) {
     } catch { /* 没有整体备份文件夹 */ }
     if (!bundle) return void toast(`「${sub.name}」里没有读得出来的镜像文件，也没有每日整包，什么都没有恢复`, 'error');
     toast(`「${sub.name}」的散文件读不出来，改用每日整包恢复`);
-    await importBackupFile(bundle, { media: r?.media ?? null, notes: ['这次用的是镜像里的每日整包（不是最新的散文件）'], keyNotes: [keyNote], keysFile });
+    await importBackupFile(bundle, { media: r?.media ?? null, notes: ['这次用的是镜像里的每日整包（不是最新的散文件）'], keyNotes: keyNote ? [keyNote] : [], keysFile, vaultFile });
 }

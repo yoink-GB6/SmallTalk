@@ -199,7 +199,7 @@ export async function exportImgSearchForBackup() {
 export async function importImgSearchFromBackup(items) {
     let res = { added: 0, filled: 0, skipped: 0, dropped: 0 };
     if (inVault()) {
-        // 保险箱模式（第 ② 阶段）：只并入名字 / 模板，key 不恢复（llm-vault.js imgImport 去掉了 apiKey；第 ③ 阶段再对接加密的 key）。没解锁就并不进去
+        // 保险箱模式：只并入名字 / 模板，key 不恢复（llm-vault.js imgImport 去掉了 apiKey）。没解锁就并不进去。备份里加密的 key 不走这里（ui/backup.js doImport）
         try { res = await (await vb()).imgImport(items); emit(); return res; }
         catch (e) { return { ...res, failed: String(e?.message ?? e) }; }
     }

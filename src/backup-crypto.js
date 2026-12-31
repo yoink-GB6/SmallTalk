@@ -21,7 +21,7 @@
 //   版本号在 AAD 里：把 2 改成 1 想骗我们跳过解压（或反过来），解密就会失败。旧版本的页面读到 version 2 会明确说「更新版本导出的」，不会乱解。
 //   头部字段一个没加（ENC_TOP_KEYS、导出自检都不用改），区别只在 version。
 
-import { gzipText, gunzipText, compressionAvailable, GzipError } from './backup-gzip.js';
+import { gzipText, gunzipText, assertRestorable, compressionAvailable, GzipError } from './backup-gzip.js';
 
 export const ENCRYPTED_FORMAT = 'smalltalk-backup-encrypted';
 /** 认识的最高版本（解密时接受 1 和 2） */
@@ -173,17 +173,20 @@ export async function derivePasswordKey(password, saltBytes, iterations, usages)
  * 加密一份备份的 JSON 文本。
  * @param {string} plainText   备份对象的 JSON（format: 'smalltalk-backup'）
  * @param {string} password    非空；长度要求由界面判断（含 key 时至少 8 位）
- * @param {{hasKeys: boolean, now?: Date, iterations?: number, compress?: boolean}} opts
+ * @param {{hasKeys: boolean, now?: Date, iterations?: number, compress?: boolean, maxBytes?: number}} opts
  *        hasKeys：里面有没有 API key（写进明文头部，只用于提示）；iterations 只给测试用（默认 600000）；
- *        compress：先 gzip 再加密（version 2）。不传 / 浏览器不支持压缩 = 不压缩（version 1，和以前逐字节同形）
- * @returns {Promise<Object>}  EncryptedBackupFile（调用方 JSON.stringify 后下载）
+ *        compress：先 gzip 再加密（version 2）。不传 / 浏览器不支持压缩 = 不压缩（version 1，和以前逐字节同形）；
+ *        maxBytes 只给测试改小（version 2 恢复时解压的上限）
+ * @returns {Promise<Object>}  EncryptedBackupFile（调用方 JSON.stringify 后下载）。
+ *          version 2 的明文超过恢复时的解压上限 → 抛 GzipError('too-big-to-restore')，不产出恢复不了的文件（version 1 恢复时不解压，没有这个上限）
  */
-export async function encryptBackup(plainText, password, { hasKeys, now = new Date(), iterations = KDF_ITERATIONS, compress = false } = {}) {
+export async function encryptBackup(plainText, password, { hasKeys, now = new Date(), iterations = KDF_ITERATIONS, compress = false, maxBytes } = {}) {
     if (typeof plainText !== 'string') throw new BackupCryptoError('failed', '要加密的内容不是文字');
     if (typeof password !== 'string' || !password) throw new BackupCryptoError('password', '没有设置密码');
     if (typeof hasKeys !== 'boolean') throw new BackupCryptoError('failed', 'hasKeys 必须是 true / false');
     if (!Number.isInteger(iterations) || iterations < MIN_KDF_ITERATIONS || iterations > MAX_KDF_ITERATIONS) throw new BackupCryptoError('failed', '迭代次数不在允许范围内');
     subtle();
+    if (compress && compressionAvailable()) assertRestorable(plainText, maxBytes);   // 先量再算密钥：恢复不了就不白等那一两秒
     const salt = globalThis.crypto.getRandomValues(new Uint8Array(SALT_BYTES));
     const key = await deriveKey(password, salt, iterations, 'encrypt');
     return seal(plainText, key, bytesToBase64(salt), iterations, { hasKeys, now, compress });
@@ -238,6 +241,7 @@ export async function encryptBackupWithKey(plainText, rec, { hasKeys, now = new 
     if (typeof hasKeys !== 'boolean') throw new BackupCryptoError('failed', 'hasKeys 必须是 true / false');
     if (backupKeyProblem(rec)) throw new BackupCryptoError('failed', '本机存的加密钥匙不对，请重新设置密码');
     subtle();
+    if (compress && compressionAvailable()) assertRestorable(plainText);
     return seal(plainText, rec.key, rec.salt, rec.iterations, { hasKeys, now, compress });
 }
 

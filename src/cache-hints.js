@@ -25,6 +25,7 @@ export function describeSource(s) {
         case 'chat': text = `聊天记录第 ${s.id} 楼`; break;
         case 'memory': text = s.id === 'memory-table' ? '记忆表格' : '外置记忆'; break;   // 记忆表格单独一条（深度 1），对比时点名它，免得被当成记忆块变了
         case 'authorNote': text = '作者注释'; break;
+        case 'styleRef': text = s.label; break;
         case 'worldinfo': text = `世界书条目「${s.label}」`; break;
         case 'marker': text = `${cat}（${s.label}）`; break;
         case 'depthPrompt': text = '角色卡的深度提示'; break;

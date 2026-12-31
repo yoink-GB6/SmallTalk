@@ -28,6 +28,7 @@ import { storedAuthorNote } from './author-note.js';
 import { storedHighlights, mergeHighlights, chatDoc } from './highlight.js';
 import { cardScripts } from './scripts.js';
 import { CARDVARS_PREFIX, normalizeCardVars, unionCardVars } from './cardvars.js';
+import { CARDBG_PREFIX, normalizeCardBg } from './cardbg.js';   // 聊天背景图（cardbg:<卡 id>，2026-12-31）：挂在备份里卡那一项的 bg 上
 import { isPhoneBackupKey, phoneForBackup, countPhone, phoneSummaryBits, phoneAdded } from './phone-backup.js';
 import { cleanBackupImgSearch } from './phone-imgsearch.js';
 import { cleanBackupSelection } from './backup-selection.js';
@@ -105,12 +106,13 @@ export const presetSig = rec => JSON.stringify(rec?.preset);
  *   · zip 形态（带音乐 / 书）里那份普通备份：名字照旧 .json（media-backup.js okInnerName 只认 .json），明文不再单独 gzip——
  *     zip 自己对它用 deflate（zip.js buildZip 对文字条目先试 deflate），不双重压缩；加密的照样是 version 2 的容器。
  * 恢复时认格式只看文件头（1F 8B = gzip、PK = zip、否则当 JSON 文字），不看扩展名。
+ * sealedKeys（2026-12-31，保险箱模式）：文件里带着加密后的 key（vault 字段）。没另外设密码时文件名写「含加密的key」；压不压缩照普通明文备份。
  * @param {Date} date
- * @param {{hasKeys?: boolean, encrypted?: boolean, gzip?: boolean}} [opts]   gzip：明文备份压缩了（.json.gz）
+ * @param {{hasKeys?: boolean, encrypted?: boolean, gzip?: boolean, sealedKeys?: boolean}} [opts]   gzip：明文备份压缩了（.json.gz）
  */
-export function backupFileName(date, { hasKeys = false, encrypted = false, gzip = false } = {}) {
+export function backupFileName(date, { hasKeys = false, encrypted = false, gzip = false, sealedKeys = false } = {}) {
     const stamp = `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-${pad2(date.getHours())}${pad2(date.getMinutes())}`;
-    const tag = hasKeys ? '-含APIkey-谨慎传播' : encrypted ? '-已加密' : '';
+    const tag = hasKeys ? '-含APIkey-谨慎传播' : encrypted ? '-已加密' : sealedKeys ? '-含加密的key' : '';
     // 加密的外面是 JSON 容器（可读的头部 + base64），不叫 .gz；hasKeys 一定是加密的，同理
     const ext = gzip && !hasKeys && !encrypted ? '.json.gz' : '.json';
     return `juttu-备份${tag}-${stamp}${ext}`;
@@ -126,7 +128,7 @@ export function backupFileName(date, { hasKeys = false, encrypted = false, gzip 
  *          orphanChats：找不到所属卡的存档数（界面上本来就看不见，没导出）；legacyKeys：没导出的旧版本数据的键
  */
 export function buildBackup(entries, { now, stickers = true }) {
-    const cards = [], presets = [], chatsByCard = new Map(), legacyKeys = [], varsByCard = new Map(), phoneEntries = {}, themes = [], pets = [], petTalk = [];
+    const cards = [], presets = [], chatsByCard = new Map(), legacyKeys = [], varsByCard = new Map(), bgByCard = new Map(), phoneEntries = {}, themes = [], pets = [], petTalk = [];
     let orphanChats = 0, petFood = null;
     for (const [key, value] of Object.entries(entries)) {
         if (key === PET_FOOD_KEY) {
@@ -149,6 +151,10 @@ export function buildBackup(entries, { now, stickers = true }) {
             // 卡的运行时数据（脚本变量、角色卡变量）：挂在那张卡的那一项上（vars）。规范化后是空的不带；卡不在了的丢掉
             const v = normalizeCardVars(value);
             if (v) varsByCard.set(key.slice(CARDVARS_PREFIX.length), v);
+        } else if (key.startsWith(CARDBG_PREFIX)) {
+            // 这张卡的聊天背景图：挂在那张卡的那一项上（bg）。坏记录不带；卡不在了的丢掉
+            const v = normalizeCardBg(value);
+            if (v) bgByCard.set(key.slice(CARDBG_PREFIX.length), v);
         } else if (key.startsWith('card:')) {
             // 键和记录里的 id 对不上的不要：archive.js 按 id 去拼键，这种记录在界面上本来就找不到
             if (isObj(value) && `card:${value.id}` === key) cards.push(value);
@@ -177,7 +183,8 @@ export function buildBackup(entries, { now, stickers = true }) {
             // 去掉「当前在用的选择」（当前预设、人设、接口和模型……；规则见下面「全局记录的三类字段」）
             global: globalForBackup(entries.global),
             presets: presets.sort(byTime),
-            cards: cards.sort(byTime).map(card => ({ card, chats: (chatsByCard.get(card.id) ?? []).sort(byTime), ...(varsByCard.has(card.id) ? { vars: varsByCard.get(card.id) } : {}) })),
+            cards: cards.sort(byTime).map(card => ({ card, chats: (chatsByCard.get(card.id) ?? []).sort(byTime), ...(varsByCard.has(card.id) ? { vars: varsByCard.get(card.id) } : {}),
+                ...(bgByCard.has(card.id) ? { bg: bgByCard.get(card.id) } : {}) })),
             ...(phone ? { phone } : {}),
             // 没导入过主题 = 没有这个字段，备份和以前逐字相同
             ...(themes.length ? { themes: themes.sort((a, b) => String(a.importedAt ?? '').localeCompare(String(b.importedAt ?? ''))) } : {}),
@@ -409,6 +416,7 @@ export function parseBackup(text, { fromEncrypted = false } = {}) {
         const sel = cleanBackupSelection(data.selection);
         if (sel) data.selection = sel; else delete data.selection;
     }
+    // vault / vaultList（2026-12-31，加密后的 key，src/vault-backup.js）：这里不看、原样留着，由 ui/backup.js takeVault 严格校验；坏的只是不恢复 key，不拒绝整个文件
     return { ok: true, backup: data, notes };
 }
 
@@ -1002,6 +1010,8 @@ function unionContent(g, localG, backupG, { summary, newId, now, cardIdMap }) {
  *   备份里两个除划线外相同、都不在本机的存档：只进来第一个，后面的划线并进它（还在 chats 里，直接改；不计入上面三个数）
  *   cardvars: {cardId: string, value: CardVars}[],        新建的卡的 cardvars:<id>（规范化过）
  *   cardvarsMerges: {cardId: string, value: CardVars}[],  并进【已有的卡】的 cardvars（写入事务里和本机那条按键取并集，见 cardvars.js unionCardVars）
+ *   cardbg: {cardId: string, value: CardBg}[],          新建的卡的 cardbg:<id>（聊天背景图，规范化过）
+ *   cardbgMerges: {cardId: string, value: CardBg}[],    【已有的卡】的聊天背景图：写入事务里现读，本机这张卡没设过才用（设过的不动）
  *   global: Object|null,          要写进 'global' 的新记录；null = 不用动
  *   settingsApplied: string[],    实际用了备份里的哪几样设置（SETTING_KEYS 里的键；空浏览器是备份里有的那几样）
  *   target: {cardId: string, chatId: string|null}|null,  备份里原来的当前卡 / 存档在导入后的 id（取最近使用的那张卡）
@@ -1019,7 +1029,7 @@ export function planBackupImport(backup, existing, { newId, now, fresh = false, 
         personasAdded: 0, personasDup: 0, booksAdded: 0, booksDup: 0, booksRenamed: 0, booksRebound: 0, regexAdded: 0, regexDup: 0, notesAdded: 0, notesDup: 0, varsAdded: 0, varsDup: 0,
         highlightsMerged: 0, highlightNotesFilled: 0, highlightChats: 0,
         settingsApplied: [], renamed: [], skipped: [], notes: [], worldKept: [], worldReenabled: [] };
-    const out = { cards: [], chats: [], presets: [], indexes: [], merges: [], highlightMerges: [], cardvars: [], cardvarsMerges: [], global: null, settingsApplied: summary.settingsApplied, target: null, summary,
+    const out = { cards: [], chats: [], presets: [], indexes: [], merges: [], highlightMerges: [], cardvars: [], cardvarsMerges: [], cardbg: [], cardbgMerges: [], global: null, settingsApplied: summary.settingsApplied, target: null, summary,
         // 手机会话里的卡引用要跟着换算（phone-backup.js planPhoneImport）：cards = 备份里的卡 id → 本机的卡 id（新建的卡是新 id，判重并进的是本机那张）。
         // （以前还有 personas 给会话的 personaId 换算用；personaId 2026-11-29 作废，这张表只有手机在用，一并去掉了）
         // chats（2026-12-09）：'备份里的卡 id\n备份里的存档 id' → {cardId: 导入后的卡 id, chatId: 导入后的存档 id}（重复的指向本机已有的那个）；
@@ -1133,6 +1143,12 @@ export function planBackupImport(backup, existing, { newId, now, fresh = false, 
             const hit = list.find(x => x.cardId === target.id);
             if (hit) hit.value = unionCardVars(hit.value, cv).value;
             else list.push({ cardId: target.id, value: cv });
+        }
+        // 聊天背景图：一张卡只有一张，备份里判成同一张的卡各带一张时先出现的那张优先
+        const bg = normalizeCardBg(entry.bg);
+        if (bg) {
+            const list = target.isNew ? out.cardbg : out.cardbgMerges;
+            if (!list.some(x => x.cardId === target.id)) list.push({ cardId: target.id, value: bg });
         }
         if (!chatSigs.has(target.id)) chatSigs.set(target.id, new Map());
         const sigs = chatSigs.get(target.id);
@@ -1355,6 +1371,8 @@ const CONTENT_SUMMARY = [
     ['regexAdded', 'regexDup', '条全局正则', n => `${n} 条全局正则和这里已有的内容相同，跳过（保留了这里的开关状态）`],
     ['notesAdded', 'notesDup', '条便签', n => `${n} 条便签和这里已有的标题、内容都相同，跳过（保留了这里的完成状态）`],
     ['varsAdded', 'varsDup', '个全局变量', n => `${n} 个全局变量这里已经有了，保留了这里的值`],
+    // 角色卡的聊天背景图（2026-12-31）：ui/backup.js doImport 按事务里实际写进去的填这两个数
+    ['cardbgAdded', 'cardbgDup', '张聊天背景图', n => `${n} 张角色卡这里已经设过聊天背景，保留了这里的`],
     // 导入的主题（2026-12-17）：ui/backup.js doImport 按 planThemeImport 的结果填这两个数
     ['themesAdded', 'themesDup', '套主题', n => `${n} 套主题这里已经有了，保留了这里的`],
     // 导入的桌宠（2026-12-21）：ui/backup.js doImport 按 planPetImport 的结果填这两个数
