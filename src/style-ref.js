@@ -22,14 +22,12 @@ export const STYLE_REF_MAX_SHARE = 0.25;
 // ───────────────────────────── 预设顺序表里的位置 ─────────────────────────────
 
 /**
- * 顺序表里没有它的记录时，它该在第几个（= 插在「聊天记录」正前面）。拼装和预设页都用这一个，两边一定一致。
+ * 默认关着。顺序表里没有它的记录时，预设页在哪儿画那条没勾的行（= 插在「聊天记录」正前面）。拼装不用它：没有记录就是不发。
  * @param {{identifier: string, enabled: boolean}[]} order
- * @returns {{at: number, enabled: boolean}|null}  null = 有自己的记录，或者没有「聊天记录」可跟；聊天记录关着时它也算关着
+ * @returns {number}  下标；-1 = 有自己的记录，或者没有「聊天记录」可跟，不用画
  */
-export function virtualStyleRef(order) {
-    if (order.some(o => o?.identifier === STYLE_REF_ID)) return null;
-    const at = order.findIndex(o => o?.identifier === 'chatHistory');
-    return at < 0 ? null : { at, enabled: Boolean(order[at].enabled) };
+export function virtualStyleRefAt(order) {
+    return order.some(o => o?.identifier === STYLE_REF_ID) ? -1 : order.findIndex(o => o?.identifier === 'chatHistory');
 }
 
 // ───────────────────────────── 去 HTML ─────────────────────────────

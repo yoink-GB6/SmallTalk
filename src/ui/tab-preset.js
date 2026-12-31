@@ -20,7 +20,7 @@ import { pickJson } from './importer.js';
 import { pickAndImportFiles } from './pick-import-files.js';
 import { importFiles } from './importer.js';
 import { sanitizePreset } from '../preset-sanitize.js';
-import { STYLE_REF_ID, STYLE_REF_PROMPT, virtualStyleRef } from '../style-ref.js';
+import { STYLE_REF_ID, STYLE_REF_PROMPT, virtualStyleRefAt } from '../style-ref.js';
 import { askRegexFate, moveAndFlush, undoMove, refreshRegexViews, moveSummary } from './regex-delete.js';
 import { enabledScripts } from '../regex-move.js';
 
@@ -62,12 +62,12 @@ function orderOf(src) {
 }
 
 /**
- * 页面上的行：顺序表，加上「文风参考」那条虚拟的（style-ref.js：顺序表里没有它的记录 = 开着、排在「聊天记录」正前面；酒馆没有这一条）。
+ * 页面上的行：顺序表，加上「文风参考」那条虚拟的（style-ref.js：顺序表里没有它的记录 = 关着、排在「聊天记录」正前面；酒馆没有这一条）。
  * 虚拟的只是画出来，不写进预设；用户开关 / 挪了它才写成普通记录（setRowEnabled / moveItemTo）。书评预设没有开场白，不出这一行
  */
 function rowsOf(src) {
-    const order = orderOf(src), v = src.styleRef ? virtualStyleRef(order) : null;
-    return v ? [...order.slice(0, v.at), { identifier: STYLE_REF_ID, enabled: v.enabled }, ...order.slice(v.at)] : order;
+    const order = orderOf(src), at = src.styleRef ? virtualStyleRefAt(order) : -1;
+    return at < 0 ? order : [...order.slice(0, at), { identifier: STYLE_REF_ID, enabled: false }, ...order.slice(at)];
 }
 
 /** 顺序表里写进了「文风参考」的记录时，把定义也补进 prompts：和别的占位一样完整，拿这套当 Prepreset 的底子时才不会当成「找不到定义」丢掉 */
@@ -327,7 +327,7 @@ export function renderPresetPage(src) {
             pr ? null : h('button', { class: 'ghost', title: '删除条目', onclick: () => deletePrompt(src, i) }, '✕'),
         );
         const item = h('div', { class: `pitem ${o.enabled ? '' : 'disabled'}` }, head);
-        // 文风参考没有可编辑的，也不能删（删了记录就又回到默认的开着）：不想要就关掉
+        // 文风参考没有可编辑的，也不给删除（删了记录这一行照样会画出来，和关掉一样）：只有开关
         if (open && pr) item.append(o.identifier === STYLE_REF_ID ? styleRefBody() : promptEditor(src, pr, () => deletePrompt(src, i)));
         list.append(item);
     });

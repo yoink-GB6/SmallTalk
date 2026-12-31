@@ -75,13 +75,14 @@
 //
 // ─────────────────────────── 文风参考（酒馆没有，有意不同） ───────────────────────────
 // 占位条目 smalltalkStyleRef（style-ref.js，规则在 types.js「补记：文风参考」）：第 0 楼（开场白）不在这一次发出去的历史里时，
-// 把它的正文放在这个占位的位置，只当行文样板。只有调用方传了 args.styleRef 才有这回事；不传 = 每一步和没有这个功能时一样。
+// 把它的正文放在这个占位的位置，只当行文样板。默认关着：预设里有它开着的记录、调用方又传了 args.styleRef 才有这回事；
+// 少一样 = 发出去的和没有这个功能时一样。
 
 import { substitute } from './macros.js';
 import { estimateTokens } from './tokens.js';
 import { modelCtxCap } from './openai-shared.js';
 import { normalizeAuthorNote, noteTurn, joinNoteText, NOTE_POSITION, NOTE_ROLES } from './author-note.js';
-import { STYLE_REF_ID, STYLE_REF_PROMPT, STYLE_REF_MAX_SHARE, virtualStyleRef } from './style-ref.js';
+import { STYLE_REF_ID, STYLE_REF_PROMPT, STYLE_REF_MAX_SHARE } from './style-ref.js';
 
 /** @typedef {import('./types.js').Source} Source */
 /** @typedef {import('./types.js').AssembledMessage} AssembledMessage */
@@ -518,10 +519,8 @@ export function assemble(args) {
     } else {
         info(`使用 prompt_order 中 character_id=${DUMMY_CHARACTER_ID} 的列表：共 ${order.length} 条，启用 ${order.filter((e) => e?.enabled).length} 条`);
     }
-    // 文风参考：顺序表里没有它的记录 = 当作开着、排在「聊天记录」正前面（只在这次拼装里算，不往预设里写）
+    // 文风参考：默认关着，顺序表里没有它的记录就什么都不做；用户在预设页勾上才有记录，之后和别的占位一样走下面的循环
     const styleRef = args.styleRef && str(args.styleRef.text) ? args.styleRef : null;
-    const styleRow = styleRef ? virtualStyleRef(order) : null;
-    if (styleRow?.enabled) order = [...order.slice(0, styleRow.at), { identifier: STYLE_REF_ID, enabled: true }, ...order.slice(styleRow.at)];
     // PromptManager sanitizeServiceSettings（~L1018）+ checkForMissingPrompts（~L1043）：
     // 预设的 prompts 为空 → 整套换成默认定义；否则把缺失的默认条目（main、chatHistory 等 12 个）补到末尾。
     // 所以 prompt_order 里引用了它们而 prompts 里没有定义时，酒馆照样能拼出来。
