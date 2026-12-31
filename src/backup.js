@@ -1372,7 +1372,7 @@ const CONTENT_SUMMARY = [
     ['notesAdded', 'notesDup', '条便签', n => `${n} 条便签和这里已有的标题、内容都相同，跳过（保留了这里的完成状态）`],
     ['varsAdded', 'varsDup', '个全局变量', n => `${n} 个全局变量这里已经有了，保留了这里的值`],
     // 角色卡的聊天背景图（2026-12-31）：ui/backup.js doImport 按事务里实际写进去的填这两个数
-    ['cardbgAdded', 'cardbgDup', '张聊天背景图', n => `${n} 张角色卡这里已经设过聊天背景，保留了这里的`],
+    ['cardbgAdded', 'cardbgDup', '张角色卡的聊天背景',n => `${n} 张角色卡这里已经设过聊天背景，保留了这里的`],
     // 导入的主题（2026-12-17）：ui/backup.js doImport 按 planThemeImport 的结果填这两个数
     ['themesAdded', 'themesDup', '套主题', n => `${n} 套主题这里已经有了，保留了这里的`],
     // 导入的桌宠（2026-12-21）：ui/backup.js doImport 按 planPetImport 的结果填这两个数

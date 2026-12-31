@@ -228,11 +228,11 @@ export const STORE_KEYS = {
             + '不发给模型；只有这张卡的前端卡和脚本读写得到（frame-host.js 的变量作用域）',
     },
     cardbg: {
-        key: 'cardbg:<cardId>', what: 'RP 聊天页这张卡的背景图（2026-12-31，types.js「补记：RP 页按角色卡的背景图」）：CardBg {img: data URL, blur?（清晰度：模糊像素 0–20）, light?（明暗 −100…100）}。没设 = 没有这条；默认值 0 不写字段',
+        key: 'cardbg:<cardId>', what: 'RP 聊天页这张卡的背景图（2026-12-31，types.js「补记：RP 页按角色卡的背景图」）：CardBg {img?: data URL（自选图片）, mode?: "plain" 用纯色（不存图）,blur?（清晰度：模糊像素 0–20）, light?（明暗 −100…100）}。没有这条 = 自动（没开全局美化就拿卡的头像当背景，不存副本）；默认值不写字段',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '单独一个键、不进卡记录（卡记录会被整条读）。进整体备份（一键 / 完整都带）：挂在备份文件里卡那一项的 bg 上（backup.js buildBackup；没设就没有这个字段）。'
             + '恢复时卡是新建的 → 整条带过来（卡 id 换算成新的，所以登记成 fresh = remap）；卡和本机已有的判成同一张 → 本机这张卡没设过才用备份的，设过的不动，'
-            + '在恢复的写入事务里现读现写、读回核对、出错一起撤。读入容错 cardbg.js normalizeCardBg：图不是 png / jpeg / webp / gif 的 data URL = 整条当没有。'
+            + '在恢复的写入事务里现读现写、读回核对、出错一起撤。读入容错 cardbg.js normalizeCardBg：图不是 png / jpeg / webp / gif 的 data URL、mode 不认识 = 整条当没有。'
             + '进镜像（角色卡/<卡名>（背景）.json）。删卡时和卡在同一个事务里删；同名卡「更新」时保留（卡 id 不变）；导出单张卡 / 酒馆 zip 不带；「清空所有数据」整库清空时跟着没。'
             + '不发给模型；给前端卡 / 脚本的接口里没有它',
     },

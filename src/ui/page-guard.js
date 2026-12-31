@@ -55,7 +55,8 @@ export const SLOT_IDS = ['leftSendForm', 'rightSendForm', 'bg1'];
 const KEY_IDS = ['top-bar', 'layout', 'sheld', 'chat', 'send_form', 'inspector', 'tabs'];
 /** 关键节点上我们自己运行中会改的 */
 const KEY_OWN = { 'top-bar': { attrs: new Set(['data-topbar-tone', 'data-theme-linked']), props: new Set(['--topbar-bg']) },
-    sheld: { classes: new Set(['has-card-bg']) } };   // 角色卡背景图（card-bg.js）：运行中可能设 / 清，也可能刚切到另一张卡
+    sheld: { classes: new Set(['has-card-bg']) },   // 角色卡背景图（card-bg.js）：运行中可能设 / 清，也可能刚切到另一张卡
+    inspector: { classes: new Set(['has-card-bg']), props: new Set(['--cbg-frost']) } };   // 同上：窄屏抽屉的假亚克力
 /** 被挪走 / 删掉要放回原位的（按文档顺序：外层先放回，里层才找得到父节点） */
 const RESCUE_IDS = ['top-bar', 'layout', 'sheld', 'chat-info', 'chat', 'script-buttons', 'send_form', 'leftSendForm', 'send_textarea', 'rightSendForm', 'send_but',
     'inspector', 'tabs', 'bg1', 'toasts', 'phone', 'custom-style'];

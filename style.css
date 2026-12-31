@@ -1387,3 +1387,18 @@ details[open] > .scr-head::before { content: '▾'; }
 .cbg-slider input { flex: 1; min-width: 0; width: 0; }
 .cbg-slider input[data-fk="cbg-blur"] { direction: rtl; }   /* 值是模糊像素：0 在最右 = 最清晰，和「清晰度」这个名字对得上 */
 }
+/* 窄屏抽屉的"假亚克力"（2026-12-31 晚）：有背景图时抽屉的底 = 主题的面板色上面铺一张提前糊好、约 25% 不透明的小图（--cbg-frost，card-bg.js 画好写在 #inspector 上）。
+   不用 backdrop-filter / filter（用户嫌卡）：就是一张普通背景图，抽屉开合、里面左右拖页签都只动 transform，它不重画。
+   放在主题那一层（同 phone.css 的先例）：要盖过主题自己给抽屉画的底图（星体、扫描线），多写的 class 是为了优先级；没有 !important，卡 / 全局美化照样压得过它。
+   只盖底图不碰底色，所以卡只改抽屉底色时也以卡的为准。里面的框保持主题原来的底，字不直接压在图上；
+   直接压在抽屉底上的小字把 --dim 往正文色靠一半（变量不能引用自己，所以先在抽屉上抄一份 --cbg-dim，再给里面的子元素重新算） */
+@layer juttu-theme {
+@media (max-width: 900px) {
+  :root #inspector.has-card-bg.has-card-bg { background-image: var(--cbg-frost); background-position: center top; background-size: cover; background-repeat: no-repeat; --cbg-dim: var(--dim); }
+  :root #inspector.has-card-bg.has-card-bg > * { --dim: color-mix(in srgb, var(--cbg-dim) 50%, var(--text)); }
+  :root #inspector.has-card-bg.has-card-bg > #tabs { background-color: color-mix(in srgb, var(--panel) 50%, transparent); }
+  /* bubble gum 的抽屉底本来是 95% 的，聊天区的字会淡淡透上来；底变花之后更显眼，换成不透明的 */
+  :root[data-theme="bubblegum"] #inspector.has-card-bg.has-card-bg { --gum-holo-bg: rgb(228 245 254); }
+}
+@media (max-width: 900px) and (prefers-color-scheme: dark) { :root[data-theme="bubblegum"] #inspector.has-card-bg.has-card-bg { --gum-holo-bg: rgb(13 42 64); } }
+}

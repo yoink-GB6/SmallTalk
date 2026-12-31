@@ -42,15 +42,19 @@ async function patch(cardId, change) {
 }
 
 /**
- * 改一张卡的背景图：只改给了的字段（换图时清晰度 / 明暗留着）。没图时只给 blur / light 会被拒。
+ * 改一张卡的背景：只改给了的字段（换图时清晰度 / 明暗留着）。给 img = 换成自选图片（去掉 mode），给 mode = 用纯色（去掉存着的图）。
+ * 只给 blur / light 不改是哪一种；自动状态拖回默认值 = 记录删掉。
  * @param {string} cardId
- * @param {{img?: string, blur?: number, light?: number}} fields
+ * @param {{img?: string, mode?: 'plain', blur?: number, light?: number}} fields
  */
 export const setCardBg = (cardId, fields) => patch(cardId, cur => {
-    const next = normalizeCardBg({ ...cur, ...fields });
-    if (!next) throw new Error(fields.img === undefined ? '这张卡还没有背景图' : '这张图用不了');
-    return next;
+    const next = { ...cur, ...fields };
+    if (fields.img !== undefined) delete next.mode;
+    else if (fields.mode !== undefined) delete next.img;
+    const bg = normalizeCardBg(next);
+    if (!bg && fields.img !== undefined) throw new Error('这张图用不了');
+    return bg;
 });
 
-/** 恢复默认：整条记录删掉（清晰度 / 明暗也一起没了） */
+/** 回到自动（「用卡面图」）：整条记录删掉，清晰度 / 明暗也回默认 */
 export const clearCardBg = cardId => patch(cardId, () => null);

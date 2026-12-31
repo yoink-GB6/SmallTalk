@@ -87,6 +87,7 @@ import { isGuideCard } from '../guide-card.js';
 import { restoreActive } from './backup.js';                        // 同上
 import { paintScriptStatus, ownScriptTree, renderScriptsTab } from './tab-scripts.js';   // 同上
 import { renderScriptButtons } from './script-buttons.js';          // 同上
+import { refreshCardBg } from './card-bg.js';                       // 同上
 
 const UNSAFE_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 // ───────────────────────────── 状态 ─────────────────────────────
@@ -158,6 +159,7 @@ export function setTrusted(on) {
     if (!id || !state.card) return false;
     const ok = writeTrust(withTrust(readTrust(), id, on ? { fp: enabledFp() } : null));
     restartScripts();
+    refreshCardBg();   // 没设过背景的卡：开着全局美化就不拿卡面图当背景，关掉又回来
     return ok;
 }
 /** 删掉某张卡的信任记录（删卡时 archive.js 调；不重建：卡已经不在了） */

@@ -98,8 +98,11 @@ function extraLine(c) {
 
 /** 重画这一页（保住滚动位置） */
 const redraw = () => keepView($('#tab-cardinfo'), renderCardInfoTab);
-/** 聊天背景图换了（card-bg.js 调）：这一页画过才重画 */
-export const redrawCardInfo = () => { if (drawn.root) redraw(); };
+/** 聊天背景图换了（card-bg.js 调）：这一页画过才重画；正在这一页的文本框里打字就不画（同 shell.js renderInspector，焦点离开时会补） */
+export const redrawCardInfo = () => {
+    const f = document.activeElement;
+    if (drawn.root && !(f?.matches?.('textarea, input:not([type]), input[type="text"]') && $('#tab-cardinfo')?.contains(f))) redraw();
+};
 
 /** 画完把焦点放进这一块的第一个输入框 */
 function focusEditor(key) {

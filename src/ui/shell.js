@@ -19,6 +19,7 @@ import { renderPresetTab } from './tab-preset.js';
 import { refreshHealth, paintChatWarn } from './tab-provider.js';
 import { renderModelPicker } from './model-picker.js';
 import { reconcileScripts } from './script-host.js';
+import { refreshCardBg } from './card-bg.js';
 import { keepView } from './keep-view.js';
 import { isDragSorting, whenSortIdle } from './drag-sort.js';   // 叶子模块：拖动排序进行中先不整页重画（见 renderInspector）
 
@@ -120,4 +121,5 @@ export function renderAll() {
     else refreshPreview();
     // 酒馆助手脚本的沙箱：换了卡就重建、换了存档就推新聊天 + CHAT_CHANGED、别的改动推副本（只比引用，便宜；规则见 script-host.js 文件头）
     reconcileScripts();
+    refreshCardBg();   // 聊天背景可能就是卡的头像：换了头像、卡被换成别的脚本而自动关了全局美化，都要重新判断（没变就什么都不做）
 }
