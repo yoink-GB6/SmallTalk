@@ -763,7 +763,7 @@ export {};
 //     已经有带标识的卡 → 只记标记。被拒 / 读不到文件：不弹提示、不记标记，下次启动再试。标记记下后永不再自动放（删了不回来）。
 //     switchTo: false = 只加不切：只写一条 'card:<新id>'（和「更新同名卡」给非当前卡写记录同一个 store.set），state / 当前卡 / 当前存档不动。
 //     没卡的新用户：和导入一张卡一样切过去，进草稿（第一个开场白，0 个存档）。
-//   - 开场白是一本 7 页的说明书（版本 4 起；版本 8 换成现在的七页，版本 9 只改第 1 页文字）：第 1 页快速配置（两个 details 折叠块）+ 目录、第 2–6 页内容页、第 7 页 Feedback。翻页按钮 [翻页:页码|字]（guide-nav.js guidePageScript，
+//   - 开场白是一本 7 页的说明书（版本 4 起；版本 8 换成现在的七页，版本 9 只改第 1 页文字，版本 10 两个折叠块默认都收起）：第 1 页快速配置（两个 details 折叠块）+ 目录、第 2–6 页内容页、第 7 页 Feedback。翻页按钮 [翻页:页码|字]（guide-nav.js guidePageScript，
 //     ui/guide-nav.js goPage）= chat.js setGreetingAt，在 archive.js greetingPager 认为能翻时真的翻（草稿 / 没动过的旧存档）；聊过的存档里临时翻过去看（第 0 楼查看器，见上面，不改历史）。
 //   - Meetup「导入」菜单的「导入说明书」（import-menu-guide）：每次打开菜单现查，没有带标识的卡才出现；点了 = importGuideCard（addCard asNew，切过去）。
 //   - 测试开关：cookie smalltalk_test_no_guide=1（browser-tests/harness.mjs setNoBootPhone 默认放）= 不自动放；「导入说明书」不受它管。
