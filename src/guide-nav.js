@@ -27,6 +27,7 @@ export const GUIDE_DESTS = Object.freeze({
     '关于': { label: '关于 Juttu', go: { settings: '.ph-set-page[data-page="about"]' } },
     '导入': { label: 'Meetup 的导入', go: { app: 'meetup', focus: '[data-fk="import-card"]' } },
     '写卡': { label: 'Meetup 的写卡', go: { app: 'meetup', focus: '[data-fk="card-writer"]' } },
+    'meetup': { label: 'Meetup', go: { app: 'meetup' } },   // 小写是说明书定稿里的写法
     '聊天': { label: '手机 Chat', go: { app: 'chat' } },
     '朋友圈': { label: '朋友圈（Moments）', go: { app: 'chat', press: '[data-fk="chat-tab-moments"]' } },
     'Reading': { label: 'Reading', go: { app: 'reading' } },
