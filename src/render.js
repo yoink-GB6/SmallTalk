@@ -1094,6 +1094,9 @@ function buildFrame(placeholder, code, { messageId, host, frameIndex }) {
     const frameId = randomToken();
     const iframe = doc.createElement('iframe');
     iframe.setAttribute('sandbox', FRAME_SANDBOX);
+    // 让卡里的「全屏」按钮能用：iframe 里调 requestFullscreen，浏览器要求 iframe 标签自己带 allowfullscreen，
+    // 不带就直接拒绝（卡多半 catch 掉了，表现为点了没反应）。只放开全屏这一项，sandbox 不变、仍然读不到主页面。
+    iframe.setAttribute('allowfullscreen', '');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     iframe.setAttribute('title', '前端卡');
     iframe.className = 'smalltalk-frontend-frame';
