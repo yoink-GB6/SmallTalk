@@ -900,11 +900,16 @@ table.grid input.mem:hover, table.grid input.mem:focus { border-color: var(--lin
 .about-log-card > summary::-webkit-details-marker { display: none; }
 .about-log-card:not([open]) > summary::after { content: " …"; color: var(--dim); font-weight: 400; }
 .about-log-card[open] > summary { margin-bottom: 6px; }
-.about-log-list { line-height: 1.5; max-height: calc(12 * 1.5em + 16px); overflow-y: auto; padding: 2px 0; }
+.about-log-list { line-height: 1.5; padding: 2px 0; }   /* 2027-01-01 用户定：不限高、不在框里滚，内容多高框就多高（一页最多 10 条，高不到哪去；整页照常能滚） */
 .about-log-pager { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .about-log-pager:empty { display: none; }
 .about-log-day + .about-log-day { margin-top: 10px; }
 .about-log-date { text-align: right; }
+/* 日志里的聊天气泡：取值照手机聊天的文字气泡（phone.css .ph-bub），用的都是全局主题变量，所以跟着主题和深浅色变。左 = 对方（--bot-bg），右 = 自己（--user-bg 掺强调色） */
+.about-log-bubble { width: fit-content; max-width: 82%; box-sizing: border-box; margin-top: 3px; padding: 6px 9px; border: var(--border-width) solid var(--line); border-radius: calc(var(--radius-message) + 4px); background: var(--bot-bg); color: var(--text); font-family: var(--font-chat); font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.about-log-bubble.about-log-right { margin-left: auto; background: color-mix(in srgb, var(--accent) 18%, var(--user-bg)); border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.about-log-bubble-name { margin-top: 6px; padding: 0 4px; font-size: 11px; overflow-wrap: anywhere; }
+.about-log-bubble-name.about-log-right { text-align: right; }
 
 /* ───── 便签（src/ui/tab-notes.js）───── */
 /* 条目沿用「预设」页的 .plist / .pitem；这里只补便签特有的几处 */

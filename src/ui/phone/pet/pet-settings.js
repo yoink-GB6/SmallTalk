@@ -92,13 +92,26 @@ async function fillPetSettings() {
     );
 }
 
-/** 最后一格（2026-12-22）：和别的格子一样大，预览框里一个加号，名字「自定义」；点了打开「新增桌宠」表单 */
+// 「自定义」（新增桌宠）还没做完，先不对用户开放（2027-01-01 用户定）：格子照常显示，点了只弹一句「敬请期待」。
+// 表单、导入、存储的代码都原样留着，做完把 PET_CUSTOM_READY 改成 true 就恢复。
+// 测试照旧要走表单，所以认一个测试开关 cookie（browser-tests/harness.mjs 默认放）。
+const PET_CUSTOM_READY = false;
+const PET_CUSTOM_TEST_COOKIE = 'smalltalk_test_pet_custom=1';
+const petCustomOpen = () => {
+    if (PET_CUSTOM_READY) return true;
+    try { return document.cookie.split(/;\s*/).includes(PET_CUSTOM_TEST_COOKIE); } catch { return false; }
+};
+
+/** 最后一格（2026-12-22）：和别的格子一样大，预览框里一个加号，名字「自定义」；点了打开「新增桌宠」表单（没开放时只提示，见上） */
 function newCell() {
     const prev = h('div', { class: 'pet-prev pet-prev-new' });
     prev.append(icon('chat-plus'));
     const hit = h('div', { class: 'pet-pick', 'data-fk': 'pet-new', role: 'button', tabindex: '0', 'aria-label': '新增桌宠' },
         prev, h('div', { class: 'pet-tile-name' }, '自定义'));
-    const go = () => { openNewPetForm().catch(e => console.warn('桌宠：新增表单', e)); };
+    const go = () => {
+        if (!petCustomOpen()) { import('../../dom.js').then(m => m.toast('敬请期待')); return; }
+        openNewPetForm().catch(e => console.warn('桌宠：新增表单', e));
+    };
     hit.addEventListener('click', go);
     hit.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
     return h('section', { class: 'pet-cell pet-cell-new', 'data-pet-id': '' }, hit);

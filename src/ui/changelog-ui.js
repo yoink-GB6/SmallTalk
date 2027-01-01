@@ -6,6 +6,7 @@
 //   - 样子照 RP 聊天页一楼回复的框（.mes）：整个 <details> 就是一个带边框的框，<summary> 是标题栏「更新日志」（点整行展开 / 收起），
 //     展开后同一个框往下长，里面依次是内容区（.about-log-list，有最大高度、超出在里面滚）和最下面一行翻页「‹ 1 / 3 ›」。
 //   - 内容区按日期成组：组内一条一行靠左，组尾一行「——日期」靠右；留空的日期组内是一条「不告诉你」。
+//   - 气泡条目（写法见 src/changelog.js）画成聊天气泡，左的靠左、右的靠右；连着的同一边、同一个名字只在第一条上面写一次名字；一个气泡算一条内容。
 //   - 一页最多 10 条内容行，按日期装页、不拆日期；只有一页时不画翻页行；空 / 没取到 / 取失败一律在框里只显示一句「不告诉你」，不弹提示。
 //   - 文字全部走 h() 的文本子节点（textContent），绝不当 HTML。
 //   - 展开状态和页码留在模块变量里：renderAboutPage 每次进页都会重画整页，重画不能把它们丢了（和 pwa-ui.js 的 checkMsg 同一个思路）。
@@ -76,6 +77,25 @@ function paginate(list) {
     return pages;
 }
 
+/** 一个日期里的内容节点。气泡的名字单独占一行；「连着」被普通条目或换日期打断 */
+function lineNodes(lines) {
+    const nodes = [];
+    let prev = null;   // 上一条是气泡时记着它，否则 null
+    for (const t of lines) {
+        if (typeof t === 'string') {
+            nodes.push(h('div', { 'data-fk': 'about-log-item' }, t));
+            prev = null;
+            continue;
+        }
+        if (t.name && !(prev && prev.side === t.side && prev.name === t.name)) {
+            nodes.push(h('div', { class: `dim about-log-bubble-name about-log-${t.side}`, 'data-fk': 'about-log-bubble-name' }, t.name));
+        }
+        nodes.push(h('div', { class: `about-log-bubble about-log-${t.side}`, 'data-fk': 'about-log-bubble', 'data-side': t.side }, t.text));
+        prev = t;
+    }
+    return nodes;
+}
+
 function paint(list) {
     const pager = list.parentNode.querySelector('[data-fk="about-log-pager"]');
     pager.replaceChildren();
@@ -87,7 +107,7 @@ function paint(list) {
     page = Math.min(Math.max(page, 0), pages.length - 1);
     // 每个日期一组：条目一行一条靠左，最后一行「——日期」靠右
     list.replaceChildren(...pages[page].map(d => h('div', { class: 'about-log-day', 'data-fk': 'about-log-day' },
-        ...(d.blank ? [EMPTY_TEXT] : d.lines).map(t => h('div', { 'data-fk': 'about-log-item' }, t)),
+        ...lineNodes(d.blank ? [EMPTY_TEXT] : d.lines),
         h('div', { class: 'dim about-log-date', 'data-fk': 'about-log-date' }, `——${d.date}`))));
     if (pages.length > 1) {
         const go = n => { page = n; paint(list); };

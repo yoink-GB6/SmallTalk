@@ -3759,6 +3759,8 @@ export {};
 //   src/ui/changelog-ui.js  changelogSection() → HTMLElement（tab-misc.js renderAboutPage 挂在 versionSection() 后）
 //     <details> 默认折叠；不展开不取文件，第一次展开 fetch('changelog.md') 一次并记在内存；内容画在带边框的框里（about-log-list，框样式同记忆页 .mem-box，有 max-height、超出滚动），按日期成组 about-log-day：组内每条一行靠左 about-log-item，组尾一行「——日期」靠右 about-log-date（class dim；留空的日期 = 组内一条「不告诉你」+ 日期行）；每页最多 10 条内容行（留空算 1 条），按日期装页、不把同一个日期拆到两页，单个日期自己超过 10 条就独占一页；多于一页才有翻页（about-log-pager，在框外）；
 //     一个标题都没有 / 取失败 → 只显示一句「不告诉你」（about-log-empty，没有翻页）；展开状态和页码在模块变量里，重画不丢。data-fk：about-log、about-log-list、about-log-day、about-log-item、about-log-date、about-log-pager、about-log-prev / -next / -page、about-log-empty。
+//   聊天气泡（2027-01-01，以这几行为准）：内容行以 ">" 开头 = 左边的气泡（对方），以 "<" 开头 = 右边的气泡（自己）；符号后第一个冒号（全角半角都认）前是名字、后是话，没有冒号 = 没名字；话是空的整行忽略。
+//     所以 lines 的每一项是 string | {text, side: 'left'|'right', name?}。界面：气泡 about-log-bubble（data-side）、名字 about-log-bubble-name（连着的同边同名只写一次）；一个气泡算一条内容；全是纯文字。
 
 // ═══ 补记：跟随现实时间（timeHint 的新含义，2026-12-15；判断 src/phone-data.js followsRealTime，拼装 src/phone-prompt.js，自动请求 src/ui/phone/phone-gen.js sessionAutoBlocked，界面 chat-room.js / chat-list.js / chat-find.js / me-preset.js，样式 phone.css 末尾）═══
 //   冲突以这里为准。推翻的旧说法：ChatPreset.timeHint「只是在最后加一句现在是…」、补记 C「timeHint 只管历史分隔行和最后一条 system 里的时间」、
