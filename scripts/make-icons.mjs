@@ -19,10 +19,11 @@
 //   display "standalone"：从主屏幕打开时没有浏览器地址栏，像独立应用。
 //   start_url "." / scope "."：全部用相对路径，网页版可能挂在子路径（/仓库名/）下，写 "/" 会跑到站点根。
 //   icons 的 src 同理是相对路径。
-//   background_color #f4f2ee：启动画面的底色，取浅色主题 --bg。
-//   theme_color #ffffff：系统标题栏 / 状态栏的颜色，取浅色主题 --panel，因为页面顶栏（#top-bar）就是 --panel 色。
-//     清单只能写一个 theme_color，没法跟随深色模式；深色的那条放在 index.html 里用 media 区分
-//     （深色顶栏 --panel 是 #1f2125），页面打开后以 <meta name="theme-color"> 为准。
+//   background_color #16171a：启动画面的底色，取深色主题 --bg（2027-01-01 用户定：以前是浅色的 #f4f2ee，晚上打开太亮）。
+//     这一屏是浏览器画的，只能写死一个颜色，不跟主题和深浅色；用浅色的人会先暗一下再到欢迎页。
+//   theme_color #16171a：页面还没加载时（启动画面那一屏）状态栏的颜色，和上面的 background_color 同色，免得深色启动画面顶上一条白边。
+//     清单只能写一个 theme_color，没法跟随深色模式；页面打开后以 index.html 的 <meta name="theme-color"> 为准
+//     （浅色 #ffffff / 深色 #1f2125 两条，用 media 区分，取顶栏 --panel 色），所以这里写什么不影响加载完之后。
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
