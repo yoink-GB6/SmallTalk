@@ -48,12 +48,22 @@ export const DEFAULT_PRESET = {
         { identifier: 'scenario', name: 'Scenario', system_prompt: true, marker: true },
         { identifier: 'worldInfoAfter', name: 'World Info (after)', system_prompt: true, marker: true },
         { identifier: 'dialogueExamples', name: 'Chat Examples', system_prompt: true, marker: true },
+        // 2026-12-31：普通文字条目（system_prompt: false），用户能关能改能删
+        { identifier: 'noCliche', name: '去八股', system_prompt: false, role: 'system', content: [
+            '写作时避开套路化的表达：',
+            '- 不用「不是……而是……」「与其说……不如说……」这类先否定再肯定的句式，不堆排比和工整的对仗。',
+            '- 不用用滥了的描写：眼中闪过一丝什么、嘴角勾起一抹弧度、像石子投入湖面、空气仿佛凝固、心跳漏了一拍、指节泛白、不易察觉地。',
+            '- 不在段尾或结尾做总结、升华、抒情、点题，不用意味深长的短句收尾。',
+            '- 不直接说出情绪或给情绪贴标签，用具体的动作、细节和对话让人看出来。',
+            '- 少用「仿佛」「似乎」「一丝」「些许」「某种」这类含糊的修饰，少用破折号和省略号。',
+            '- 用词朴素、具体，句子长短跟着内容走；宁可平实，不要华丽而空洞。',
+        ].join('\n'), injection_position: 0, injection_depth: 4, injection_order: 100, forbid_overrides: false },
         { identifier: 'chatHistory', name: 'Chat History', system_prompt: true, marker: true },
         { identifier: 'jailbreak', name: 'Post-History Instructions', system_prompt: true, role: 'system', content: '', injection_position: 0, injection_depth: 4, injection_order: 100, forbid_overrides: false },
     ],
     prompt_order: [{
         character_id: 100001,
-        order: ['main', 'worldInfoBefore', 'personaDescription', 'charDescription', 'charPersonality', 'scenario', 'worldInfoAfter', 'dialogueExamples', 'chatHistory', 'jailbreak']
+        order: ['main', 'worldInfoBefore', 'personaDescription', 'charDescription', 'charPersonality', 'scenario', 'worldInfoAfter', 'dialogueExamples', 'noCliche', 'chatHistory', 'jailbreak']
             .map(identifier => ({ identifier, enabled: true })),
     }],
     extensions: { regex_scripts: [] },

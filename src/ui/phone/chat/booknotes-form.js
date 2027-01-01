@@ -5,10 +5,10 @@ import { h } from '../../dom.js';
 import { openDialog } from './chat-ui.js';
 
 /** 一本书下面那行小字 */
-const bookLine = b => [`段评 ${b.mine} 条`, b.review ? '有总书评' : '没有总书评', `你的备注 ${b.user} 条`].join(' · ');
+const bookLine = b => [`段评 ${b.mine} 条`, b.review ? '有总书评' : '没有总书评', `你的备注 ${b.user} 条`, ...(b.userReview ? ['有你的总书评'] : [])].join(' · ');
 
 /**
- * @param {{id: string, title: string, mine: number, review: boolean, user: number}[]} books   listCommentedBooks 的结果（书架上全部的书）
+ * @param {{id: string, title: string, mine: number, review: boolean, user: number, userReview?: boolean}[]} books   listCommentedBooks 的结果（书架上全部的书）
  * @param {string[]} checked   这个会话现在勾着的书 id
  * @returns {Promise<string[]|null>}   确定 = 勾着的书 id（原来勾着的顺序在前，新勾的接在后面；空数组 = 不带）；取消 / Esc / 点外面 / 后退 = null
  */

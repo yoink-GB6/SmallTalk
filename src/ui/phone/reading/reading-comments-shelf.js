@@ -1,5 +1,5 @@
 // 读书评论在书架这边的界面（2026-12-29，types.js「补记：读书评论」）：
-//   openBookReviews(book)   书架上一本书的「书评」弹框：勾角色、一键全书（进度 / 停止）、每个角色的总书评（看 / 改 / 删 / 生成）和清空段评
+//   openBookReviews(book)   书架上一本书的「书评」弹框：勾角色、一键全书（进度 / 停止）、每个角色写的（「查看」= 总书评 + 全部段评，只读；总书评能重新生成）和清空段评
 //   openReviewSettings()    书架顶上的「设置」：书评模型、书评预设（「管理」打开 reading-preset-page.js）、每批字数
 // 花钱的规矩：这里只在用户点按钮时调 runBook / runReview（一键全书点了直接开始，覆盖总书评先确认一次，都是用户定的）；打开弹框、勾角色只读写本机。
 // 发请求在 reading-comments-run.js，关掉弹框不影响它继续跑。
@@ -8,17 +8,20 @@
 
 import { h, toast } from '../../dom.js';
 import { state } from '../../state.js';
-import { openShell, askChoice, askConfirm, askText } from '../../dialog.js';
+import { openShell, askConfirm } from '../../dialog.js';
 import { renderModelPicker, endpointById, endpointsLoading, refProblem, endpointList } from '../../model-picker.js';
 import { isBuiltinId } from '../../../openai-shared.js';
 import { phoneModelRef, resolveBookPreset } from '../../../phone-data.js';
-import { BATCH_MIN, BATCH_MAX, BATCH_DEFAULT, BOOK_CARDS_MAX, REVIEW_CHARS_MAX, batchSizeOf } from '../../../reading-comments.js';
+import { BATCH_MIN, BATCH_MAX, BATCH_DEFAULT, BOOK_CARDS_MAX, batchSizeOf, quoteClip } from '../../../reading-comments.js';
 import { phoneMem, ensurePhoneLoaded, phoneWriteBlocked, setBookModelRef, setBookBatch } from '../phone-store.js';
 import { avatarEl, cardInfo } from '../chat/chat-ui.js';
-import { getBookComments, setBookCards, setReview, clearCardComments, onCommentsChange } from './reading-comments-store.js';
+import { getBookComments, setBookCards, clearCardComments, onCommentsChange } from './reading-comments-store.js';
 import { runBook, runReview, estimateRun, stopComments, commentRun, onCommentRun, bookRunBlocked } from './reading-comments-run.js';
 import { bookEntry } from './reading-store.js';
 import { openBookPresets } from './reading-preset-page.js';
+
+/** 「查看」里段评一次画几条 */
+const VIEW_STEP = 200;
 
 const message = e => e?.message ?? String(e);
 const button = (text, fk, onclick, cls = '') => h('button', { type: 'button', class: `btn${cls ? ` ${cls}` : ''}`, 'data-fk': fk, onclick }, text);
@@ -125,10 +128,11 @@ export async function openBookReviews(book) {
     }
 
     function paintReviews(c, st, blocked) {
-        const rows = wanted.filter(id => boxes.has(id) || c.reviews[id]).map(id => {
+        const wrote = new Set(c.items.map(x => x.card));
+        const rows = wanted.filter(id => boxes.has(id) || c.reviews[id] || wrote.has(id)).map(id => {
             const name = nameOf(id, c);
             const review = c.reviews[id];
-            const written = c.items.some(x => x.card === id);
+            const written = wrote.has(id);
             const gen = button(review ? '重新生成' : '生成', `rdc-gen:${id}`, () => startReview(id, name));
             const no = st ? '正在写书评，等它结束（或先停下）' : blocked ?? (!cards.has(id) ? '角色卡已经删了' : written ? '' : '还没写过段评');
             gen.disabled = !!no || starting;
@@ -141,7 +145,8 @@ export async function openBookReviews(book) {
             clear.title = stuck;
             return h('div', { class: 'rdc-review', 'data-fk': `rdc-review:${id}` },
                 h('span', { class: 'rdc-name' }, name),
-                review ? button('查看', `rdc-view:${id}`, () => viewReview(id, name)) : h('span', { class: 'dim' }, written ? '还没有总书评' : '还没写过段评'),
+                // 有段评或总书评就能看：总书评没跑出来时，已经花钱写下的段评也得看得到
+                review || written ? button('查看', `rdc-view:${id}`, () => viewAll(id, name)) : h('span', { class: 'dim' }, '还没写过段评'),
                 gen, clear);
         });
         reviews.replaceChildren(...(rows.length ? [h('b', null, '总书评'), ...rows] : []));
@@ -198,20 +203,38 @@ export async function openBookReviews(book) {
         redraw();
     }
 
-    async function viewReview(cardId, name) {
-        try {
-            const old = (await getBookComments(bookId)).reviews[cardId]?.text;
-            if (!old) return redraw();
-            const title = `${name} 的总书评`;
-            if (phoneWriteBlocked()) {
-                await askChoice({ fk: 'rdc-read', title, panelClass: 'ph-chat-dlg', body: [h('p', { style: 'white-space:pre-wrap' }, old)], buttons: [{ text: '关闭', value: null, fk: 'rdc-read-close' }] });
-                return;
-            }
-            const t = await askText({ title, value: old, hint: '清空再保存 = 删掉这篇。', rows: 14, maxLength: REVIEW_CHARS_MAX, textFk: 'rdc-text', okFk: 'rdc-text-ok', cancelFk: 'rdc-text-cancel' });
-            if (t === null || t === old) return;
-            if (!await setReview(bookId, cardId, t, old)) toast('这篇总书评已经不在了', 'error');
-        } catch (e) { toast(message(e), 'error'); }
-        redraw();
+    /**
+     * 「查看」：这个角色在这本书写的全部——总书评在上，下面是段评，按书里的先后，全是只读（用户定的）。
+     * 段评先画 VIEW_STEP 条，其余点「显示更多」再接：写完一整本可能有几千条，一次全建会卡。
+     */
+    async function viewAll(cardId, name) {
+        let c;
+        try { c = await getBookComments(bookId); } catch (e) { toast(message(e), 'error'); return; }
+        const text = c.reviews[cardId]?.text;
+        const items = c.items.filter(x => x.card === cardId)
+            .sort((a, b) => a.from.floor - b.from.floor || a.from.offset - b.from.offset || (a.at ?? 0) - (b.at ?? 0));
+        if (!text && !items.length) return redraw();
+        // 条目就是阅读器浮层里的那种；去掉它的高度上限，整个弹框一起滚，不套第二层滚动
+        const list = h('div', { class: 'rd-cmt-list', style: 'max-height:none;overflow:visible' });
+        const more = button('', 'rdc-view-more', () => grow());
+        let shown = 0;
+        const grow = () => {
+            list.append(...items.slice(shown, shown + VIEW_STEP).map(x => h('div', { class: 'rd-cmt-item', 'data-fk': 'rdc-view-item', 'data-id': x.id },
+                h('div', { class: 'rd-cmt-name dim' }, `「${quoteClip(x.q, 40)}」`),
+                h('div', { class: 'rd-cmt-text' }, x.text))));
+            shown = Math.min(items.length, shown + VIEW_STEP);
+            if (shown < items.length) more.textContent = `显示更多（还有 ${items.length - shown} 条）`; else more.remove();
+        };
+        const view = shellWithEscape('rdc-read', `${name} 的书评`);
+        view.panel.append(
+            h('div', { class: 'bk-body imp-body rdc-body' },
+                h('b', null, '总书评'),
+                text ? h('p', { class: 'rd-end-text', 'data-fk': 'rdc-view-review' }, text) : h('p', { class: 'dim', 'data-fk': 'rdc-view-none' }, '还没有总书评'),
+                h('b', null, `段评 ${items.length} 条`), list, more),
+            h('div', { class: 'bk-foot' }, button('关闭', 'rdc-read-close', () => view.close(null))));
+        grow();
+        document.body.append(view.overlay);
+        view.panel.querySelector('[data-fk="rdc-read-close"]').focus();
     }
 
     shell.panel.append(

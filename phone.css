@@ -2051,9 +2051,11 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
 .pre-stage.open .pre-drawer { transform: none; visibility: visible; }
 .pre-tabs { flex: none; display: flex; justify-content: center; gap: 6px; padding: 8px; border-bottom: var(--border-width) solid var(--line); }
 .pre-tabs .btn { flex: 1; }
-.pre-pane { display: none; flex: 1; min-height: 0; overflow-y: auto; box-sizing: border-box; padding: 8px; }
-.pre-pane.active { display: flex; flex-direction: column; }
-.pre-pane > .plist { flex: 1 0 auto; }   /* 列表短的时候也把「导入预设」顶到抽屉底部 */
+/* 三页叠在一起、只是看不见，不用 display:none：没了盒子的元素滚动位置会丢，翻回来就回到最顶 */
+.pre-pages { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.pre-pane { position: absolute; inset: 0; display: flex; flex-direction: column; overflow-y: auto; box-sizing: border-box; padding: 8px; visibility: hidden; }
+.pre-pane.active { visibility: inherit; }   /* inherit 而不是 visible：抽屉收着时要跟着一起藏 */
+.pre-pane > * { flex: none; }
 .pre-src > header { min-height: 40px; cursor: pointer; }
 .pre-src > header .name { white-space: normal; overflow-wrap: anywhere; }
 .pre-src > .body { gap: 2px; }
@@ -2065,8 +2067,9 @@ html:not([data-vault-tap]) #phone[data-vault-lock] .ph-finger { display: none; }
   .pre-src > header > .arch-swipe-act { display: flex; align-items: center; justify-content: center; position: absolute; top: 0; bottom: 0; right: 100%; width: 72px; min-width: 0; min-height: 0; margin: 0; padding: 0; box-sizing: border-box; border-radius: 0; visibility: hidden; transition: visibility 0s linear .2s; }
   .pre-src[data-swipe] > header > .arch-swipe-act { visibility: visible; transition-delay: 0s; }
 }
-/* 「导入预设」固定在抽屉底部（用户定的：不是跟在最后一套预设后面）：列表在它上面滚，四周用底色垫一圈，免得条目从按钮边上露出来 */
-.pre-pane > .pre-import.btn { flex: none; display: block; width: 100%; margin-top: 10px; position: sticky; bottom: 0; z-index: 1; box-shadow: 0 0 0 8px var(--bg); }
+/* 「导入预设」固定在抽屉底部（用户定的）：单独一条底栏，在滚动区外面 */
+.pre-foot { flex: none; padding: 8px; border-top: var(--border-width) solid var(--line); }
+.pre-foot > .pre-import.btn { display: block; width: 100%; margin: 0; }
 /* 左边只读的开关用原生尺寸（同 RP 预设页条目行）；右边「加进主页」的勾选框外面包一块大一点的可点区，不和点名字展开挨在一起 */
 .pre-pick { display: flex; align-items: center; gap: 6px; min-height: 34px; }
 .pre-pick > .pre-src-on, .pre-nocheck { flex: none; }
@@ -2085,7 +2088,7 @@ label.pre-add { cursor: pointer; }
 .pre-drawer input:not([type=checkbox]) { touch-action: pan-x pan-y; }
 .pre-drawer[data-swipe-dragging] { overflow: hidden; }
 .pre-drawer[data-swipe-dragging] .pre-pane.active, .pre-drawer[data-swipe-dragging] .pre-pane[data-swipe-peer] { will-change: transform; }
-.pre-drawer[data-swipe-dragging] .pre-pane[data-swipe-peer] { display: block; position: absolute; left: 0; bottom: 0; width: 100%; }
+.pre-drawer[data-swipe-dragging] .pre-pane[data-swipe-peer] { visibility: inherit; }
 @media (prefers-reduced-motion: reduce) { .pre-mask, .pre-drawer { transition: none; } }
 /* 「每行选一个」的弹框（dialog.js askPicks，保存弹框用）：一行里的按钮平分宽度、一样高，长名字折行；选中 = 公共的 .primary */
 .bk-picks { display: flex; gap: 8px; margin-top: 8px; }

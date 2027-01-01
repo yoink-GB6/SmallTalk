@@ -538,12 +538,12 @@ export const STORE_KEYS = {
             + '划线本身不发给模型；带备注的（q 的开头 + 备注）2026-12-29 起会当「用户的评论」发：写段评的请求里带落在那一批原文里的，私聊勾了书评时带最近的',
     },
     bookcmt: {
-        key: 'bookcmt:<bookId>', what: '一本书上角色写的评论（2026-12-29，types.js「补记：读书评论」）{v:1, id, cards?: 勾了哪些角色, names?: 卡 id → 名字, prog?: 每个角色写到哪, items?: 段评（位置形状同划线 + card、text）, reviews?: 每个角色一篇总书评}',
+        key: 'bookcmt:<bookId>', what: '一本书上角色写的评论（2026-12-29，types.js「补记：读书评论」）{v:1, id, cards?: 勾了哪些角色, names?: 卡 id → 名字, prog?: 每个角色写到哪, items?: 段评（位置形状同划线 + card、text）, reviews?: 每个角色一篇总书评, userReview?: 用户自己写的总书评 {text, at}（2027-01-01，「补记：用户的总书评」）}',
         kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
         how: '花了额度生成的、用户还能手改，算内容。跟着书进整体备份的 zip（books/NNNN.json 的 comments，没有就不写）；不带书的备份里没有它——离了书的正文，评论的位置没有意义。'
-            + '恢复（reading-comments.js mergeComments）：段评取并集（同 id 或「谁写的 + 位置 + 文字」一样 = 同一条，本机的不动），总书评每个角色本机有就留本机的；'
+            + '恢复（reading-comments.js mergeComments）：段评取并集（同 id 或「谁写的 + 位置 + 文字」一样 = 同一条，本机的不动），总书评每个角色本机有就留本机的，用户自己那篇同样；'
             + '勾选跟「读到哪」同一条规矩：本机这本有就保留本机的，没有才用备份的；写到哪取两边更靠后的那个（评论并进来了进度却落后，一键全书会把已有的部分再付一遍钱）；恢复不触发任何请求。卡 id 按 maps.cards 换算，映射不到的评论留着（names 显示是谁）、不勾。'
-            + '什么都没有时没有这条键；删书时一个事务一起删。会发给模型：写段评、写总书评、勾了书评的私聊',
+            + '什么都没有时没有这条键；删书时一个事务一起删。会发给模型：写段评、写总书评、勾了书评的私聊（userReview 只有最后这种带）',
     },
     music: {
         key: 'music:<trackId>', what: '一首歌的音频本体（Blob；单曲 ≤ 40 MB；mp3 / m4a / aac / ogg / opus / wav / flac，以浏览器 <audio> 能播为准）',

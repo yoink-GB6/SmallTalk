@@ -261,8 +261,29 @@ export function blocksFromTexts({ system, traits, format }) {
     ];
 }
 
+/** 出厂的「去八股」（2026-12-31）：普通文字条目，默认开，用户能关能改；排在「怎么回」后面、「程序规则」前面（程序标记的规则仍在它后面） */
+export const DEFAULT_NOCLICHE = [
+    '像真人在手机上发消息，避开套路：',
+    '- 不用书面腔，不用「不是……而是……」这类句式，不排比、不抒情、不打比方。',
+    '- 不要每条都工整完整，不要每次都以提问或关心收尾，不要总结对方刚说的话再回应。',
+    '- 不反复用同样的开头、语气词和口头禅，不每句都带省略号或波浪号。',
+    '- 想到什么说什么，可以短、可以只回半句、可以跑题。',
+].join('\n');
+
+/** 加「去八股」之前的出厂条目（旧三格迁移出来的也是这个形状） */
+const blocksBeforeNoCliche = () => blocksFromTexts({ system: DEFAULT_SYSTEM, traits: DEFAULT_TRAITS, format: DEFAULT_FORMAT });
+/**
+ * 这个时间以后存下的默认预设不再补「去八股」：加它之后存的，里面没有这条 = 用户自己删的，不能每次读入又塞回去。
+ * （不用新字段：看本来就有的 updatedAt；没有 updatedAt 的 = 很早的数据。）
+ */
+const NOCLICHE_SINCE = '2027-01-01T04:54:00.000Z';
+
 /** 出厂的 blocks（每次新造一份，可以改） */
-export const defaultBlocks = () => blocksFromTexts({ system: DEFAULT_SYSTEM, traits: DEFAULT_TRAITS, format: DEFAULT_FORMAT });
+export const defaultBlocks = () => {
+    const blocks = blocksBeforeNoCliche();
+    blocks.splice(blocks.findIndex(b => b.marker === 'rules'), 0, { id: 'nocliche', name: '去八股', content: DEFAULT_NOCLICHE, enabled: true });
+    return blocks;
+};
 
 /** 条目名：压成一行、去首尾空白、最长 BLOCK_NAME_MAX 字（按码点） */
 export function cleanBlockName(v) {
@@ -379,7 +400,10 @@ export function normalizeChatPreset(p) {
     // 【不能让旧字段覆盖 blocks】同一浏览器里还没更新的旧版本页面（主屏幕应用、后台标签页）写一次 'phone' 记录，它的规范化会给预设
     // 补上【出厂的】三格文字、并原样留着它不认识的 blocks；要是这里再把旧字段写进条目，用户在新界面改过的内容就被静默换回出厂文字。
     let blocks = normalizeBlocks(p.blocks);
-    if (!blocks) blocks = blocksFromTexts(oldTexts(p));
+    if (!blocks) blocks = PRESET_LEGACY_TEXT_KEYS.some(k => isStr(p[k])) ? blocksFromTexts(oldTexts(p)) : defaultBlocks();
+    // 改过别的（气泡数、温度……）但条目还是旧出厂原样的默认预设 → 跟着换成带「去八股」的新出厂（同 LEGACY_* 的意思，只是这回比的是整组条目）
+    if (p.id === DEFAULT_PRESET_ID && !(isStr(p.updatedAt) && p.updatedAt >= NOCLICHE_SINCE)
+        && JSON.stringify(blocks) === JSON.stringify(blocksBeforeNoCliche())) blocks = defaultBlocks();
     const out = {
         id: p.id,
         name: isStr(p.name) && p.name.trim() ? p.name.trim() : (p.id === DEFAULT_PRESET_ID ? DEFAULT_PRESET_NAME : '未命名聊天预设'),

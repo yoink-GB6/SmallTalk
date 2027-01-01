@@ -12,7 +12,7 @@ import { normalizeBookIndex } from '../../../reading.js';
 import { INDEX_KEY, commentsKey, loadIndex, getHighlights } from './reading-store.js';
 import { commentRun } from './reading-comments-run.js';   // 循环依赖：只在函数体里调用
 import {
-    normalizeComments, storedComments, emptyComments, advanceProg, cleanCommentText, cleanReviewText, bookNotesText,
+    normalizeComments, storedComments, emptyComments, advanceProg, cleanCommentText, cleanUserReviewText, bookNotesText,
     BOOK_CARDS_MAX, BOOK_COMMENTS_MAX,
 } from '../../../reading-comments.js';
 
@@ -96,22 +96,13 @@ export async function clearCardComments(bookId, cardId) {
     return n;
 }
 
-/**
- * 用户改总书评：'' = 删掉。没有这篇 = false。
- * was = 打开编辑框那一刻的原文：编辑框开着时可能又生成好了一篇新的，存储里的和 was 对不上就拒绝（抛错），不拿旧的盖掉刚花钱写的。不给 = 不核对。
- */
-export async function setReview(bookId, cardId, text, was) {
-    const t = cleanReviewText(text);
-    let hit = false, moved = false;
-    await updateComments(bookId, c => {
-        const cur = c.reviews[cardId];
-        hit = !!cur;
-        moved = hit && was !== undefined && cur.text !== was;
-        if (!hit || moved) return false;
-        if (t) c.reviews[cardId] = { ...cur, text: t }; else delete c.reviews[cardId];
+/** 用户自己给这本书写的总书评（一本一篇）：存下 / 换掉；'' = 删掉。书已经不在书架上 = false */
+export async function setUserReview(bookId, text) {
+    const t = cleanUserReviewText(text);
+    return !!await updateComments(bookId, c => {
+        if (!t) delete c.userReview;
+        else if (c.userReview?.text !== t) c.userReview = { text: t, at: Date.now() };
     });
-    if (moved) throw new Error('这篇刚被重新生成过，先关掉再打开看');   // 出了事务再抛：在里面抛会被当成写存储失败
-    return hit;
 }
 
 // ───────────────────────────── 给 reading-comments-run.js 用的（界面不要直接调） ─────────────────────────────
@@ -145,18 +136,18 @@ export async function saveReview(bookId, { cardId, name, text, segCount }) {
 
 // ───────────────────────────── 手机私聊带书评 ─────────────────────────────
 
-/** 一本书里这个角色自己写过的 + 用户在划线上写了备注的（别的角色写的不带） */
+/** 一本书里这个角色自己写过的 + 用户写的（划线上的备注、总书评）；别的角色写的不带 */
 async function notesOf(book, cardId) {
     const c = await getBookComments(book.id);
     const user = (await getHighlights(book.id)).filter(x => typeof x.note === 'string' && x.note.trim());
-    return { title: book.title, review: c.reviews[cardId]?.text ?? '', mine: c.items.filter(x => x.card === cardId), user };
+    return { title: book.title, review: c.reviews[cardId]?.text ?? '', mine: c.items.filter(x => x.card === cardId), user, userReview: c.userReview?.text ?? '' };
 }
 
 /** 「+」面板里能勾的书：书架上全部的书，各有多少东西可带（全是 0 的也列，用户定的）。只读书架和小记录，不读正文 */
 export async function listCommentedBooks(cardId) {
     return Promise.all((await loadIndex()).books.map(async b => {
         const n = await notesOf(b, cardId);
-        return { id: b.id, title: b.title, mine: n.mine.length, review: !!n.review, user: n.user.length };
+        return { id: b.id, title: b.title, mine: n.mine.length, review: !!n.review, user: n.user.length, userReview: !!n.userReview };
     }));
 }
 

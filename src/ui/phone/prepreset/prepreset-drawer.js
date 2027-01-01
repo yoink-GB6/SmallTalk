@@ -34,10 +34,14 @@ export function buildDrawer(ctx) {
     const nav = h('nav', { class: 'pre-tabs' }, tabButtons);
     // 页的 class 不能叫 .tab：app.js 点右侧面板的页签时会给全文档的 .tab 换 active
     const panes = Object.fromEntries(KINDS.map(kind => [kind, h('div', { class: 'pre-pane', id: `tab-pre-${kind}`, 'data-fk': `pre-pane-${kind}` })]));
-    const root = h('aside', { class: 'pre-drawer ph-settings', 'data-fk': 'pre-drawer', 'aria-label': '从哪套预设里勾' }, nav, Object.values(panes));
+    // 三页叠在同一块地方（不用 display:none 藏，见 phone.css）；「导入预设」在它们下面、不跟着任何一页滚，翻页时纹丝不动
+    const pages = h('div', { class: 'pre-pages' }, Object.values(panes));
+    const importButton = h('button', { type: 'button', class: 'btn pre-import', 'data-fk': 'pre-import', onclick: () => pickFiles(tab) }, '导入预设');
+    const root = h('aside', { class: 'pre-drawer ph-settings', 'data-fk': 'pre-drawer', 'aria-label': '从哪套预设里勾' }, nav, pages, h('div', { class: 'pre-foot' }, importButton));
 
     function select(kind) {
         tab = kind;
+        resetCardSwipe();   // 滑开着的「删除」按钮是强制可见的，不收起来会从藏着的那页透出来
         KINDS.forEach((k, i) => {
             const on = k === kind;
             tabButtons[i].classList.toggle('primary', on);
@@ -52,8 +56,7 @@ export function buildDrawer(ctx) {
         keepView(panes[kind], () => {
             const draft = ctx.draft();
             if (!draft || !lists) { panes[kind].replaceChildren(h('div', { class: 'dim' }, '正在读取……')); return; }
-            panes[kind].replaceChildren(h('div', { class: 'plist' }, lists[kind].map(src => sourceRow(draft, src))),
-                h('button', { type: 'button', class: 'btn pre-import', 'data-fk': 'pre-import', onclick: () => pickFiles(kind) }, '导入预设'));
+            panes[kind].replaceChildren(h('div', { class: 'plist' }, lists[kind].map(src => sourceRow(draft, src))));
         });
     }
     const paintAll = () => KINDS.forEach(paint);
@@ -129,7 +132,7 @@ export function buildDrawer(ctx) {
                     if (ev.target.checked) { const r = checkPreEntry(draft, source, e.id); if (!r.ok) toast(r.error, 'error'); }
                     else uncheckPreEntry(draft, kind, id, e.id);
                     ctx.changed();
-                    paint(kind);
+                    paintAll();   // 去重可能把别的来源（别的页签）里的一条顶掉了，它的勾要跟着没
                 } }));
             const name = h('button', { type: 'button', class: 'pre-entry-name', 'aria-expanded': String(seen),
                 onclick: () => { if (seen) openEntries.delete(ek); else openEntries.add(ek); paint(kind); } }, e.name);
@@ -147,7 +150,8 @@ export function buildDrawer(ctx) {
         try { next = await listSources(); } catch (e) { toast(e?.message ?? String(e), 'error'); return; }
         if (mine !== round) return;
         lists = next;
-        loaded.clear();
+        // 收着的丢掉、下次展开再读；展开着的先留着旧内容，读回来再换 —— 整个清掉会让列表瞬间变短，滚动位置就回到顶上了
+        for (const key of [...loaded.keys()]) if (!openSources.has(key)) loaded.delete(key);
         paintAll();
         for (const key of openSources) {
             const at = key.indexOf(':'), kind = key.slice(0, at), id = key.slice(at + 1);

@@ -223,7 +223,29 @@ function insertAt(draft, source, at) {
 }
 
 /**
+ * 草稿里第一条和它「一样」的文字条目：名字（去掉首尾空白）和正文都完全相等，来自哪套预设、开没开不算。没有 = -1。
+ * 只同名、正文不同的是两条不同的条目（很多预设都有叫同一个名字、写法各异的条目）。
+ */
+function duplicateAt(draft, name, content) {
+    const want = name.trim();
+    return draft.entries.findIndex(e => !e.marker && e.name.trim() === want && e.content === content);
+}
+
+/**
+ * 新勾的条目顶掉一样的那条：开关、角色、深度、来源都用新的；但「这个位置是谁」还留着旧的 ——
+ * 酒馆的 identifier（main、jailbreak……角色卡的覆盖按它认位置）和 Chat 的固定 id（开头设定等，程序按 id 认）。
+ * 换掉它们的话，文字一个没变，程序却会当成这个位置没了。
+ */
+function takeSlot(draft, old, added) {
+    if (draft.kind !== 'chat') added.prompt = { ...added.prompt, identifier: old.prompt.identifier, system_prompt: old.prompt.system_prompt ?? false };
+    else if (old.fixed && !added.fixed) added.fixed = old.fixed;
+    return added;
+}
+
+/**
  * 勾上一条：复制进草稿，开关照来源里的（关着的复制过来也关着，跨格式一样）。已经勾着 = 什么都不做，返回原来那条的 key。
+ * 草稿里已有一样的文字条目 = 原地换成这一条（条目自动去重），不新增。
+ * 草稿里已有同名的文字条目 = 原地换成这一条（条目自动去重），不新增。
  * @returns {{ok: true, key: string} | {ok: false, error: string}}
  */
 export function checkPreEntry(draft, source, entryId) {
@@ -233,11 +255,14 @@ export function checkPreEntry(draft, source, entryId) {
     if (e.marker) return { ok: false, error: '占位条目不能勾' };
     const had = draft.entries.find(x => sameFrom(x.from, source.kind, source.id, entryId));
     if (had) return { ok: true, key: had.key };
-    if (draft.kind === 'chat' && draft.entries.length >= BLOCKS_MAX) return { ok: false, error: `条目太多了（聊天预设最多 ${BLOCKS_MAX} 条）` };
     const long = textError(draft, e.content);
     if (long) return { ok: false, error: long };
+    // 按进了草稿以后的名字比（Chat 会清洗、截短名字）
+    const dup = duplicateAt(draft, draft.kind === 'chat' ? cleanBlockName(e.name) : e.name, e.content);
+    if (dup < 0 && draft.kind === 'chat' && draft.entries.length >= BLOCKS_MAX) return { ok: false, error: `条目太多了（聊天预设最多 ${BLOCKS_MAX} 条）` };
     const added = makeEntry(draft, source, e);
-    draft.entries.splice(insertAt(draft, source, at), 0, added);
+    if (dup >= 0) draft.entries[dup] = takeSlot(draft, draft.entries[dup], added);
+    else draft.entries.splice(insertAt(draft, source, at), 0, added);
     return { ok: true, key: added.key };
 }
 

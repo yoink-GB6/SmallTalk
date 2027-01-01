@@ -26,7 +26,7 @@
 // 角色写的评论（2026-12-29）同一套办法画双线（名字 rd-cmt，位置形状和划线一样）；点线的浮层里先列评论（只读）、下面才是自己那条划线的备注。进度条 / 评论列表在 reading-comments-ui.js；生成只从书架点，这里没有入口。
 // 浮层开着时正文不能滚（用户定的）：阅读画面上盖一层看不见的 .rd-veil（滚轮 / 手指滑动落在它上面，点一下 = 关浮层），键盘翻页键在 keydown 里拦掉。
 // 书内搜索（2026-12-30）：搜索栏和高亮在 reading-find.js，这里只给它位置运算（topPos / visibleAt / revealAt）；窗口一变（jumpTo / paint）叫它重画。
-// 书末的总书评列表 .rd-end 在正文后面（.rd-bot 之后），有总书评才显示。算「读到哪」时正文的尽头是它的上沿，不是容器的最底下（见 currentPos / jumpTo / farJump）。
+// 书末的总书评列表 .rd-end 在正文后面（.rd-bot 之后），每本书都有（最下面是用户自己写总书评的一行）；书刚打开、评论还没读回来那一下是藏着的。算「读到哪」时正文的尽头是它的上沿，不是容器的最底下（见 currentPos / jumpTo / farJump）。
 //
 // UI 模块之间有故意保留的循环依赖：本文件顶层只放声明，兄弟 ui 模块的函数只在函数体里调用。
 
@@ -585,7 +585,7 @@ async function refreshComments() {
     placePop();
 }
 
-/** 书末的总书评列表（没有总书评 = 这一块不出现） */
+/** 书末的总书评列表（角色写的 + 用户自己写的那一行；每本书都有） */
 function renderEnd() {
     const id = cur?.id, data = cur?.cmt;
     if (!data) return;

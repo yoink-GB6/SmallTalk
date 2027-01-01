@@ -39,11 +39,13 @@ export const NOTES_MAX = 60000;
 export const SESSION_BOOKS_MAX = 20;
 /** 一本书最多勾几个角色 */
 export const BOOK_CARDS_MAX = 20;
-/** 一次回复最多认几条段评；模型写的一条最多几个字（超了截断）；用户手改的一条、总书评最多几个字；一本书一共最多几条段评 */
+/** 一次回复最多认几条段评；模型写的一条最多几个字（超了截断）；存下的一条段评、一篇角色总书评最多几个字；一本书一共最多几条段评 */
 export const REPLY_COMMENTS_MAX = 60;
 export const REPLY_COMMENT_CHARS = 500;
 export const COMMENT_CHARS_MAX = 2000;
 export const REVIEW_CHARS_MAX = 10000;
+/** 用户自己写的总书评最多几个字（超了截断） */
+export const USER_REVIEW_CHARS_MAX = 20000;
 export const BOOK_COMMENTS_MAX = 5000;
 /** 写段评的请求里：带多少字「它自己以前写的」、多少字「这一批范围里别人写的」；写总书评的请求里带多少字它的段评 */
 export const OWN_PAST_CHARS = 12000;
@@ -156,6 +158,7 @@ export function planBatches(paras, ids, prog, size) {
 /** 一条评论的文字：去首尾空白、最长 max 字；空 = '' */
 export const cleanCommentText = (v, max = COMMENT_CHARS_MAX) => (typeof v === 'string' ? Array.from(v.trim()).slice(0, max).join('').trim() : '');
 export const cleanReviewText = v => cleanCommentText(v, REVIEW_CHARS_MAX);
+export const cleanUserReviewText = v => cleanCommentText(v, USER_REVIEW_CHARS_MAX);
 
 export const emptyComments = id => ({ v: 1, id, cards: [], names: {}, prog: {}, items: [], reviews: {} });
 
@@ -188,6 +191,9 @@ export function normalizeComments(raw, id, segsOrCount) {
             if (text) out.reviews[k] = { text, at: typeof r.at === 'number' && Number.isFinite(r.at) ? r.at : 0 };
         }
     }
+    // 用户自己写的总书评：单独一个字段，不塞进 reviews——那里的键是卡 id，混进去「谁有总书评」「名字留谁的」都得处处排除它。没写 = 没有这个字段
+    const u = raw.userReview, userText = isObj(u) ? cleanUserReviewText(u.text) : '';
+    if (userText) out.userReview = { text: userText, at: typeof u.at === 'number' && Number.isFinite(u.at) ? u.at : 0 };
     return out;
 }
 
@@ -198,6 +204,7 @@ export function storedComments(c) {
     if (Object.keys(c.prog).length) out.prog = c.prog;
     if (c.items.length) out.items = c.items;
     if (Object.keys(c.reviews).length) out.reviews = c.reviews;
+    if (c.userReview) out.userReview = c.userReview;
     if (Object.keys(out).length === 2) return null;
     // 名字只留还用得着的（勾着的、写过东西的）：角色卡删了以后，它写过的评论还能显示是谁写的
     const used = new Set([...c.cards, ...c.items.map(x => x.card), ...Object.keys(c.reviews)]);
@@ -221,7 +228,7 @@ const sigOf = x => JSON.stringify([x.card, x.from.floor, x.from.offset, x.to.flo
 /**
  * 恢复备份：两边的评论取并集（内容类：本机的一条不删不改）。
  *   段评：同一个 id（用户改过文字的那条，本机的为准）或「谁写的 + 位置 + 文字」都一样 = 同一条；新的接在后面，总数封顶。
- *   总书评：每个角色一篇，本机有就留本机的，没有才用备份的。
+ *   总书评：每个角色一篇，本机有就留本机的，没有才用备份的。用户自己写的那篇同样。
  *   勾的角色：本机这本书有就保留本机的，没有才用备份里的。
  *   写到哪：每个角色取更靠后的那份——评论已经并进来了，进度不跟上的话「继续」会把后面重付一遍、还盖掉刚恢复的总书评。
  *     位置取了备份的（或两边一样）、备份说总书评也写了：并完真有他的总书评才跟着记 done，没有就留着让「继续」补写。
@@ -246,6 +253,7 @@ export function mergeComments(mine, theirs, { segs, mapCard = x => x }) {
         added++;
     }
     for (const [k, r] of Object.entries(t.reviews)) if (!value.reviews[to(k)]) { value.reviews[to(k)] = r; added++; }
+    if (!value.userReview && t.userReview) { value.userReview = t.userReview; added++; }
     for (const [k, v] of Object.entries(t.names)) if (!value.names[to(k)]) value.names[to(k)] = v;
     if (!value.cards.length) value.cards = [...new Set(t.cards.map(mapCard).filter(Boolean))];
     for (const [k, p] of Object.entries(t.prog)) {
@@ -278,6 +286,13 @@ export const DEFAULT_BOOK_BLOCKS = Object.freeze([
     { id: 'voice', name: '按本人的样子写', content: '按这个人自己的性格、口气、见识和文化程度来写：懂多少说多少，看不懂就说看不懂，不要写成书评家。吐槽、夸、骂、走神、想起自己的事都行。' },
     { id: 'pick', name: '段评怎么写', content: '写段评时，只挑真的有话说的地方，不用每段都评。每条一两句话。接着自己以前的看法往下写，别重复说过的话；别人已经写了的评论，可以接话、反驳、附和，也可以不理。' },
     { id: 'review', name: '总书评怎么写', content: '写总书评时，看法要和自己写过的段评一致，没写到的情节不要编。几百字以内，分不分段随意。' },
+    { id: 'nocliche', name: '去八股', content: [
+        '写评论时避开套路：',
+        '- 不复述情节，不写「这一段写得很好」「让人深思」这类放在哪都能用的话。',
+        '- 不用「不是……而是……」「不仅……更……」的句式，不用「首先、其次、总的来说」的结构。',
+        '- 不在句尾或结尾升华、点题，不在最后补一句总结性的感慨；说完具体的反应就停。',
+        '- 不端着写读后感，用你自己平时说话的口吻，只说你对这一处具体的反应：哪句话、哪个细节、让你想到了什么。',
+    ].join('\n') },
 ].map(Object.freeze));
 /** 出厂的采样参数。回复长度不在这里（COMMENT_MAX_TOKENS / REVIEW_MAX_TOKENS） */
 export const DEFAULT_BOOK_PARAMS = Object.freeze({ temperature: 0.9 });
@@ -340,7 +355,8 @@ function newestFit(lines, max) {
     return out;
 }
 
-const quoteClip = (q, n) => clip(oneLine(q).replace(/[「」]/g, ''), n);
+/** 原文片段截短成一行（去掉自带的「」，外面会再括一层）。书架「查看」里列段评也用 */
+export const quoteClip = (q, n) => clip(oneLine(q).replace(/[「」]/g, ''), n);
 
 /**
  * 这个角色在这本书里以前写过的（不管哪一批）：一行一条「原文片段」→ 它写的话。超过 OWN_PAST_CHARS 只留最近写的。
@@ -626,19 +642,22 @@ const NOTES_MINE = '你写的段评：', NOTES_USER = '对方写的：';
 
 /**
  * 会话上勾了书评的书 → 放进这次私聊请求最后那条 system 的一段文字（phone-prompt.js args.bookReviews）。没有东西可带 = ''（请求逐字节不变）。
- * 每本书：这个角色自己的总书评 + 它的全部段评 + 用户在划线上写的全部备注（都按书里的顺序，原文片段截短）。哪样没有就没有那一段，三样都没有的书整本不出现（连书名也没有）。别的角色的不带。
- * max 是保险：总书评先占；剩下的地方几本书的段评和备注放在一起，从最近写的往回装，装不下的（最旧的）丢掉。
- * @param {{title: string, review: string, mine: Object[], user?: Object[]}[]} books   mine = 这个角色的段评；user = 带备注的划线
+ * 每本书：这个角色自己的总书评 + 它的全部段评 + 用户写的总书评 + 用户在划线上写的全部备注（都按书里的顺序，原文片段截短）。哪样没有就没有那一段，全都没有的书整本不出现（连书名也没有）。别的角色的不带。
+ * max 是保险：角色的总书评先占，再是用户的总书评；剩下的地方几本书的段评和备注放在一起，从最近写的往回装，装不下的（最旧的）丢掉。
+ * @param {{title: string, review: string, mine: Object[], user?: Object[], userReview?: string}[]} books   mine = 这个角色的段评；user = 带备注的划线；userReview = 用户写的总书评
  */
 export function bookNotesText(books, max = NOTES_MAX) {
     let left = max - NOTES_HEAD.length;
     const take = n => (n <= left ? ((left -= n), true) : false);
-    const blocks = books.filter(b => b.review || b.mine.length || b.user?.length).map(b => {
+    const flat = s => s.replace(/\s*\n\s*/g, ' ');
+    const blocks = books.filter(b => b.review || b.mine.length || b.user?.length || b.userReview).map(b => {
         const head = `《${cleanTitle(b.title) || '未命名'}》`;
-        const review = b.review ? `你写的总书评：${b.review.replace(/\s*\n\s*/g, ' ')}` : '';
+        const review = b.review ? `你写的总书评：${flat(b.review)}` : '';
         const ok = take(head.length + NOTES_MINE.length + NOTES_USER.length + 3);   // 书名和两行小标题先占好地方
-        return { head, ok, review: ok && review && take(review.length + 1) ? review : '', kept: [], keptUser: [], mine: b.mine, user: b.user ?? [] };
+        return { head, ok, review: ok && review && take(review.length + 1) ? review : '', userReview: b.userReview ? `对方写的总书评：${flat(b.userReview)}` : '', kept: [], keptUser: [], mine: b.mine, user: b.user ?? [] };
     }).filter(b => b.ok);
+    // 另走一遍：用户的一篇可以很长，别让前一本的把后一本里角色自己的总书评挤掉
+    for (const b of blocks) if (b.userReview && !take(b.userReview.length + 1)) b.userReview = '';
     const line = (x, text) => `「${quoteClip(x.q, 40)}」${oneLine(text)}`;
     const rows = blocks.flatMap(b => [...b.mine.map(x => ({ to: b.kept, x, line: line(x, x.text) })), ...b.user.map(x => ({ to: b.keptUser, x, line: line(x, x.note) }))]);
     for (const r of rows.sort((p, q) => (q.x.at ?? 0) - (p.x.at ?? 0))) {
@@ -646,7 +665,7 @@ export function bookNotesText(books, max = NOTES_MAX) {
         r.to.push(r);
     }
     const lines = (title, kept) => (kept.length ? [title, ...kept.sort((p, q) => comparePos({ seg: p.x.from.floor, off: p.x.from.offset }, { seg: q.x.from.floor, off: q.x.from.offset })).map(r => r.line)] : []);
-    const out = blocks.filter(b => b.review || b.kept.length || b.keptUser.length).map(b =>
-        [b.head, ...(b.review ? [b.review] : []), ...lines(NOTES_MINE, b.kept), ...lines(NOTES_USER, b.keptUser)].join('\n'));
+    const out = blocks.filter(b => b.review || b.userReview || b.kept.length || b.keptUser.length).map(b =>
+        [b.head, ...(b.review ? [b.review] : []), ...lines(NOTES_MINE, b.kept), ...(b.userReview ? [b.userReview] : []), ...lines(NOTES_USER, b.keptUser)].join('\n'));
     return out.length ? [NOTES_HEAD, ...out].join('\n') : '';
 }
