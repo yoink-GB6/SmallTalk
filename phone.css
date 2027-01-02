@@ -2095,3 +2095,64 @@ label.pre-add { cursor: pointer; }
 .bk-picks > .btn { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 }
 /* ── Prepreset 结束 ── */
+
+/* ── Alter：应用本体（加好友页、条目页、聊天室里 Alter 专有的样子）开始 ── */
+@layer juttu-base {
+.ph-chat-av-mirror { transform: scaleX(-1); }   /* 对面 = 自己的头像左右翻过来 */
+.ph-letter-row { justify-content: center; margin: 6px 0; }   /* 到了的信：居中一张贺卡，没有头像 */
+.ph-bub-letter { max-width: 100%; }
+/* 条目页：三类素材能点开看，名字要像能点的 */
+.ph-me-blocklist .pitem.marker > header .name[role="button"] { cursor: pointer; }
+.ph-alter-sample { max-height: 40vh; overflow-y: auto; font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.ph-alter-sample > p { margin: 0 0 4px; }
+}
+/* ── Alter：应用本体 结束 ── */
+
+/* ── Alter：「致 x 天后」写信弹框和贺卡 开始 ── */
+@layer juttu-base {
+/* 弹框（挂在 <body> 下，面板 .ph-chat-dlg.ph-letter-form）：内容长了在 .bk-body 里滚 */
+.ph-letter-form .bk-body { display: flex; flex-direction: column; gap: 10px; }
+.ph-letter-form .bk-body > * { flex: none; }
+.ph-letter-picked { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 6px; }
+.ph-letter-picked[hidden], .ph-letter-videoline[hidden], .ph-letter-stickers[hidden] { display: none; }
+.ph-letter-item { position: relative; }
+.ph-letter-item > img { display: block; width: 52px; height: 52px; object-fit: cover; border-radius: var(--radius-control); border: var(--border-width) solid var(--line); }
+.ph-letter-item-st > img { object-fit: contain; }
+.ph-letter-form .btn.ph-letter-x { min-width: 22px; width: 22px; height: 22px; min-height: 0; padding: 0; line-height: 1; border-radius: 50%; }
+.ph-letter-item > .ph-letter-x { position: absolute; top: -7px; right: -7px; }
+.ph-letter-videoline { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.ph-letter-videoname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-letter-videoline > .dim, .ph-letter-videoline > .ph-letter-x { flex: none; }
+.ph-letter-adds, .ph-letter-when { display: flex; flex-wrap: wrap; gap: 6px; }
+.ph-letter-stickers { max-height: 180px; overflow-y: auto; }
+.ph-letter-form .btn.ph-letter-st { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; padding: 4px 2px; }
+.ph-letter-st > span { color: inherit; }   /* 选中的格子是强调色底，名字跟着按钮的字色走 */
+.ph-letter-custom { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.ph-letter-custom .ph-chat-dlg-input { width: 72px; margin: 0; }
+
+/* 贺卡：颜色和造型走转账 / 外卖那套 --pay-* 变量，五套主题自动跟着变 */
+.ph-letter { width: 224px; max-width: 100%; box-sizing: border-box; border: var(--pay-border); border-radius: var(--pay-radius); background: var(--pay-card-bg); color: var(--pay-items-fg);
+  overflow: hidden; text-align: left; box-shadow: var(--pay-shadow); -webkit-backdrop-filter: var(--pay-blur); backdrop-filter: var(--pay-blur); cursor: pointer; perspective: 600px; }
+.ph-letter-cover { position: relative; display: flex; align-items: center; justify-content: center; min-height: 96px; padding: 14px; background: var(--pay-head-bg); color: var(--pay-head-fg); cursor: pointer; }
+.ph-letter.open > .ph-letter-cover { min-height: 40px; padding: 8px 14px; border-bottom: var(--pay-head-edge); }
+.ph-letter-from { font-family: var(--pay-font); font-style: var(--pay-font-style); font-size: 16px; font-weight: var(--pay-amt-weight); }
+.ph-letter-new { position: absolute; top: 9px; right: 9px; width: 9px; height: 9px; border-radius: 50%; background: var(--pay-head-fg); }   /* 用封面上的字色：封面是什么底它都看得见 */
+.ph-letter-new[hidden], .ph-letter-body[hidden] { display: none; }
+.ph-letter-body { display: flex; flex-direction: column; gap: 8px; padding: 12px; cursor: pointer; transform-origin: top center; }
+.ph-letter-body > * { cursor: auto; }
+.ph-letter-unfold { animation: ph-letter-unfold .45s ease-out; }
+@keyframes ph-letter-unfold { from { transform: rotateX(-90deg); opacity: .2; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .ph-letter-unfold { animation: none; } }
+.ph-letter-text { margin: 0; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.ph-letter-photos { display: flex; flex-direction: column; gap: 6px; }
+.ph-letter-photo { display: block; max-width: 100%; max-height: 240px; align-self: center; border-radius: min(8px, var(--pay-radius)); cursor: zoom-in; }
+.ph-letter-stks { display: flex; flex-wrap: wrap; gap: 6px; }
+.ph-letter-sticker { width: 64px; height: 64px; object-fit: contain; }
+.ph-letter-video video { display: block; width: 100%; max-height: 260px; border-radius: min(8px, var(--pay-radius)); background: #000; }
+.ph-letter-novideo { margin: 0; font-size: 12px; color: var(--pay-foot-fg); }
+/* 看大图：在聊天室里时吃公共那套 .ph-photo-view 规则，这里补上挂在别处时的样子 */
+.ph-letter-view { position: absolute; inset: 0; z-index: 5; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; box-sizing: border-box; padding: 12px;
+  background: rgb(0 0 0 / .86); cursor: zoom-out; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+.ph-letter-view > img { transform-origin: center; will-change: transform; touch-action: none; -webkit-user-drag: none; }
+}
+/* ── Alter：写信弹框和贺卡 结束 ── */

@@ -30,7 +30,8 @@ import { persist, state, patchPhone, STOPPED_TEXT, readOnlyText } from '../state
 import { cardKey, indexKey } from '../../migrate.js';
 import { makePatMessage, alreadyPatted, cleanPatSuffix } from '../../phone-pat.js';
 import { cleanRpChat, linkChoices } from '../../phone-link.js';
-import { isGroupChat, isPrivateChat, groupTarget, sessionTarget } from '../../phone-kind.js';
+import { isGroupChat, isPrivateChat, isAlterChat, isOneToOne, groupTarget, sessionTarget } from '../../phone-kind.js';
+import { letterVideoIds, videoKey } from '../../alter-letter.js';   // Alter 收到的信（2027-01-02）
 import { removeGroupMember, setGroupSettings, addGroupMembers, worldItems, itemLabel, groupCandidateList, makeNotice, planMemberMarks, makePrivateNotice, normalizeNotice, cleanGroupName, PRIVATE_NOTICE_KINDS } from '../../phone-group.js';
 import { paceFloor, replyTimes, sessionLastAt } from '../../phone-pace.js';
 import { unseenUserIds } from '../../phone-queue.js';
@@ -89,7 +90,7 @@ const listeners = new Set();
  */
 export function onPhoneChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function emit(what, id) { for (const fn of listeners) { try { fn({ what, id }); } catch (e) { console.error(e); } } }
-/** 朋友圈（moments-store.js）的数据变了：发一次 what 'moments' 的通知（角标跟着重算未读总数） */
+/** 朋友圈（moments-store.js）的数据变了：发一次 what 'moments' 的通知（角标跟着重算未读总数）。Alter（alter-store.js）建会话时也用它发 'index' */
 export const notifyPhoneChange = what => emit(what);
 
 /** 现在能不能改手机里的东西：能 = null，否则是给人看的原因 */
@@ -157,23 +158,24 @@ const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 async function repairGroupFlags(idx) {
     const ents = Object.entries(idx.sessions ?? {});
     const single = new Map();
+    // Alter 的条目（2027-01-02）没有卡：带着 alter 标记的不算可疑；标记被旧页面写丢了的，同群标记一样从会话记录补回
     for (const [, e] of ents) if (!e?.group && Array.isArray(e?.cards) && e.cards.length === 1) single.set(e.cards[0], (single.get(e.cards[0]) ?? 0) + 1);
-    const sus = ents.filter(([, e]) => !e?.group && (!Array.isArray(e?.cards) || e.cards.length !== 1 || single.get(e.cards[0]) > 1)).map(([id]) => id);
+    const sus = ents.filter(([, e]) => !e?.group && !isAlterChat(e) && (!Array.isArray(e?.cards) || e.cards.length !== 1 || single.get(e.cards[0]) > 1)).map(([id]) => id);
     if (!sus.length) return idx;
     try {
         const raws = await readKeys(sus.map(sessionKey));
         const fixed = {};
         raws.forEach((r, i) => {
-            if (!r || r.id !== sus[i] || !isObj(r.group)) return;
+            if (!r || r.id !== sus[i] || (!isObj(r.group) && !isAlterChat(r))) return;
             const ns = normalizeSession(r);
-            if (ns && isGroupChat(ns)) { fixed[ns.id] = sessionIndexEntry(ns); phoneMem.sessions.set(ns.id, ns); }
+            if (ns && (isGroupChat(ns) || isAlterChat(ns))) { fixed[ns.id] = sessionIndexEntry(ns); phoneMem.sessions.set(ns.id, ns); }
         });
         const ids = Object.keys(fixed);
         if (!ids.length) return idx;
         if (!phoneWriteBlocked()) {
             patchPhone([PHONE_INDEX_KEY], ([cur]) => {
                 const base = cur?.sessions ?? {};
-                const upd = Object.fromEntries(ids.filter(id => base[id] && !base[id].group).map(id => [id, fixed[id]]));
+                const upd = Object.fromEntries(ids.filter(id => base[id] && !base[id].group && !isAlterChat(base[id])).map(id => [id, fixed[id]]));
                 return Object.keys(upd).length ? [{ set: PHONE_INDEX_KEY, value: { ...cur, sessions: { ...base, ...upd } } }] : [];
             }).catch(e => console.warn('补回手机会话目录里的群标记没写成', e?.message ?? e));
         }
@@ -207,7 +209,7 @@ export async function reloadPhoneFromStore() {
  */
 export function unreadTotal() {
     let n = 0;
-    for (const e of Object.values(phoneMem.index.sessions)) n += Number.isFinite(e?.unread) ? e.unread : 0;
+    for (const e of Object.values(phoneMem.index.sessions)) n += Number.isFinite(e?.unread) && !isAlterChat(e) ? e.unread : 0;   // Alter 不在 Chat 里，它的红点另算（alter-store.js）
     return n + momentsUnreadCount();   // 朋友圈的未读（2026-11-29）也算进 Chat 图标 / 顶栏手机图标的角标
 }
 
@@ -256,13 +258,14 @@ export async function existingCardIds() {
 }
 
 /**
- * 会话列表（Chat 应用的首页）：目录里的每一项 + id + locked（引用的卡不在了 = 只能看），置顶的在前、然后新的在前。
+ * 会话列表（Chat 应用的首页、搜索、朋友圈的好友、Reading「发给…」）：目录里的每一项 + id + locked（引用的卡不在了 = 只能看），置顶的在前、然后新的在前。
+ * Alter 的会话不在里面（它不算好友，types.js「补记：Alter」）。
  * @returns {Promise<Array<Object>>}
  */
 export async function listSessions() {
     await ensurePhoneLoaded();
     const cards = await existingCardIds();
-    return sortIndex(phoneMem.index).map(([id, e]) => ({ id, ...e, locked: sessionCardsMissing(e, cards).length > 0 }));
+    return sortIndex(phoneMem.index).filter(([, e]) => !isAlterChat(e)).map(([id, e]) => ({ id, ...e, locked: sessionCardsMissing(e, cards).length > 0 }));
 }
 
 /** 这个会话现在能不能聊：能 = null，否则是原因（卡被删了） */
@@ -294,21 +297,23 @@ function indexWith(idx, id, entry) {
  *   删气泡、从这条往后全删、清空聊天记录都自动带上，不用各自记得删图。被表情 / 壁纸 / 头像指着的 id 不删（兜底）。
  * newImages：这次要一起写进去的新图（发图片时），只在会话真的写了的时候写。
  * calendar（2026-11-30）：要和这个会话在【同一个事务】里一起改的日历（'phonecal'）：calendar(现读的日历记录, 改完的会话) 返回新记录（原对象 = 不用改；null = 删键）。只在会话真的写了的时候写。
+ * extra（2027-01-02，只有 alter-store.js 用）：{key, ops(现读的值)}——另一条记录和会话在【同一个事务】里一起改。mutate 的第二个参数是它现读的值，会话真的写了才调 ops 拿要写的。
  * @param {string} id
- * @param {(s: Object) => Object|null} mutate
- * @param {{newImages?: Object[], calendar?: (rec: Object|null, next: Object) => Object|null}} [o]
+ * @param {(s: Object, extraValue?: any) => Object|null} mutate
+ * @param {{newImages?: Object[], calendar?: (rec: Object|null, next: Object) => Object|null, extra?: {key: string, ops: (value: any) => Object[]}}} [o]
  * @returns {Promise<Object|null>} 写完之后的会话（没写就是读到的那份；会话不在了 = null）
  */
-async function updateSession(id, mutate, { newImages = [], calendar = null, alts = null } = {}) {
+export async function updateSession(id, mutate, { newImages = [], calendar = null, alts = null, extra = null } = {}) {
     guard();
     await ensurePhoneLoaded();
     let result = null, index = null, dropped = [], calNext, before = null;
-    const wrote = await patchPhone([sessionKey(id), PHONE_INDEX_KEY, ...(calendar ? [CAL_KEY] : [])], ([raw, idx, calRaw]) => {
+    const wrote = await patchPhone([sessionKey(id), PHONE_INDEX_KEY, ...(calendar ? [CAL_KEY] : []), ...(extra ? [extra.key] : [])], ([raw, idx, ...more]) => {
+        const calRaw = calendar ? more[0] : undefined, extraRaw = extra ? more.at(-1) : undefined;
         result = null; index = null; dropped = []; calNext = undefined; before = null;
         const s = raw && raw.id === id ? normalizeSession(raw) : null;
         if (!s) return [];
         result = s; before = s;
-        const next0 = mutate(s);
+        const next0 = mutate(s, extraRaw);
         if (!next0 || next0 === s) return [];
         // 群聊匿名（2026-12-17，phone-anon.js stampAnon）：这个群开着匿名时，这一次新写进来的消息盖上代号、匿名期间新进群的人补抽代号。
         // 放在这里（所有改会话的写都经过它）而不是各个写函数里：发消息、回复、重新生成、拍一拍、加人、转发进来的……一处都不会漏。没开匿名 = 原对象
@@ -327,7 +332,8 @@ async function updateSession(id, mutate, { newImages = [], calendar = null, alts
             if (n !== cur) { calNext = n; calOps.push(n ? { set: CAL_KEY, value: n } : { del: CAL_KEY }); }
         }
         return [{ set: sessionKey(id), value: next }, { set: PHONE_INDEX_KEY, value: index },
-            ...newImages.map(img => ({ set: imageKey(img.id), value: img })), ...dropped.map(x => ({ del: imageKey(x) })), ...calOps];
+            ...newImages.map(img => ({ set: imageKey(img.id), value: img })), ...dropped.map(x => ({ del: imageKey(x) })), ...calOps,
+            ...droppedVideoOps(s, next), ...(extra ? extra.ops(extraRaw) : [])];
     });
     if (result) phoneMem.sessions.set(id, result); else phoneMem.sessions.delete(id);
     if (wrote) {
@@ -346,6 +352,12 @@ async function updateSession(id, mutate, { newImages = [], calendar = null, alts
         if (before && result && isGroupChat(result)) await noteMembersPrivately(before, result).catch(e => console.warn('[群聊] 没能通知被移出 / 加回的成员', e?.message ?? e));
     } else if (!result) dropAlts(id);
     return result;
+}
+
+/** Alter 收到的信里的视频（2027-01-02）：同图片「谁引用谁删」——改之前有、改之后没有的，同一个事务删掉。next = null：整个会话删了 */
+function droppedVideoOps(s, next) {
+    const still = new Set(next ? letterVideoIds(next) : []);
+    return letterVideoIds(s).filter(x => !still.has(x)).map(x => ({ del: videoKey(x) }));
 }
 
 /**
@@ -568,7 +580,7 @@ export async function deleteSession(id) {
         // 会话记录事务里现读：坏记录（读不出来）就没有图可删，照样把记录和目录条目删掉
         const s = raw && raw.id === id ? normalizeSession(raw) : null;
         dropped = s ? droppedPhotoIds(s, null, usedImageIds(phoneMem.record)) : [];
-        const ops = [{ del: sessionKey(id) }, { set: PHONE_INDEX_KEY, value: index }, ...dropped.map(x => ({ del: imageKey(x) }))];
+        const ops = [{ del: sessionKey(id) }, { set: PHONE_INDEX_KEY, value: index }, ...dropped.map(x => ({ del: imageKey(x) })), ...(s ? droppedVideoOps(s, null) : [])];
         const old = phoneMem.index.sessions[id];
         const cardId = isPrivateChat(s) ? s.cards[0] : (!s && isPrivateChat(old) ? old.cards[0] : null);
         // 同一张卡还有别的私聊（恢复备份带来的）：它还是好友，朋友圈 / 日历 / 群都不动
@@ -889,7 +901,7 @@ function withPatSuffix(s, sfx) {
  * @param {{gen: string, at: number}} o   at = 没有后续气泡时卡片的时间
  */
 function withGuessCards(s, msgs, marks, replaceIds, { gen, at }) {
-    if (!marks.length || !isPrivateChat(s)) return { msgs, guess: undefined };
+    if (!marks.length || !isOneToOne(s)) return { msgs, guess: undefined };
     let cur = guessOf(s);
     if (cur && replaceIds.includes(cur.mid)) cur = null;
     const plan = planGuessMarks(cur, marks);
@@ -939,7 +951,7 @@ export async function startGuess(id, { answer = '', img = null } = {}) {
     let why = '';
     const r = await updateSession(id, s => {
         why = '';
-        if (!isPrivateChat(s)) { why = '只有私聊里能玩'; return s; }
+        if (!isOneToOne(s)) { why = '只有私聊里能玩'; return s; }
         if (guessOf(s)) { why = '已经有一局在进行了'; return s; }
         const now = new Date();
         const at = paceFloor(s, now.getTime());
@@ -1599,7 +1611,7 @@ export async function listFavorites() {
         const items = favoriteItems(s);
         // 群聊（2026-11-30）：多带 group / gname，收藏页的小标题显示群名（备注 > 群名 > 成员名字）
         if (items.length) out.push({ sessionId: id, cardId: s.cards[0] ?? '', cards: [...s.cards], ...(s.title ? { title: s.title } : {}),
-            ...(isGroupChat(s) ? { group: true, ...(s.group.name ? { gname: s.group.name } : {}) } : {}), items });
+            ...(isGroupChat(s) ? { group: true, ...(s.group.name ? { gname: s.group.name } : {}) } : {}), ...(isAlterChat(s) ? { alter: true } : {}), items });
     }
     return out;
 }
@@ -1642,7 +1654,7 @@ export async function editPhoneFavorites(edits) {
  * 改 'phone' 记录：事务里现读、规范化，mutate(record, values) 返回 {record, ops?}（record = null 表示不用写；ops 是另外要一起写的图片等）。
  * extraKeys：要一起读的别的键（mutate 的 values 里跟在 'phone' 后面）。
  */
-async function updateRecord(mutate, extraKeys = []) {
+export async function updateRecord(mutate, extraKeys = []) {
     guard();
     await ensurePhoneLoaded();
     let next = null, extra = null;

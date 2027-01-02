@@ -17,6 +17,15 @@ export const isGroupChat = s => !!s && isObjOrTrue(s.group);
 export const isPrivateChat = s => !!s && !isGroupChat(s) && Array.isArray(s.cards) && s.cards.length === 1 && isNonEmptyStr(s.cards[0]);
 
 /**
+ * 是不是 Alter 的会话（2027-01-02，types.js「补记：Alter」；会话和目录条目都认）。它没有卡、不是群，所以上面两个对它都是 false：
+ * 按「好友」挑会话的地方天然没有它，直接遍历目录的地方要用这个把它排除。【别处不许自己看 alter 字段】
+ */
+export const isAlterChat = s => !!s && s.alter === true && !isGroupChat(s);
+
+/** 一对一的会话：私聊或 Alter（Sphinx 两边都能玩） */
+export const isOneToOne = s => isPrivateChat(s) || isAlterChat(s);
+
+/**
  * 日历事项「给谁」里群的写法：'g:<会话 id>'（卡 id 是我们生成的 uid，不会以 'g:' 开头）。
  * 为什么用会话 id：群没有卡，会话 id 就是群的身份；恢复备份时会话换新 id，phone-backup.js planPhoneImport 给出「备份里的会话 id → 本机的」映射，日历按它换算。
  */

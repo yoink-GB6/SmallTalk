@@ -52,7 +52,7 @@ export function noteBackupDone({ at, sig }) {
 // ───────────────────────────── 数据指纹 ─────────────────────────────
 
 /** 参与指纹的单个记录（都不大：目录、预设、手机 / 音乐 / 书的索引）。卡（带头像，可能很大）和存档正文不读，靠目录里的条数 / 修改时间代表 */
-const FP_SINGLE = ['phone', 'phoneindex', 'phonemoments', 'phonecal', 'musicindex', 'bookindex'];
+const FP_SINGLE = ['phone', 'phoneindex', 'phonemoments', 'phonecal', 'alterletters', 'musicindex', 'bookindex'];
 const FP_PREFIX = ['index:', 'preset:'];
 
 /**

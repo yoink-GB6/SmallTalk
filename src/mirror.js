@@ -17,6 +17,9 @@ import { fnv1a } from './backup-remind.js';
 import { cleanBackupEndpoints, BACKUP_FORMAT, BACKUP_VERSION } from './backup.js';
 import { cleanBackupImgSearch, sameShape } from './phone-imgsearch.js';
 import { normalizeCardBg } from './cardbg.js';
+import { ALTER_LETTERS_KEY, ALTER_VIDEO_PREFIX, videoExt } from './alter-letter.js';   // Alter 的信和视频（2027-01-02）
+import { ALTER_NAME } from './alter-data.js';
+import { isAlterChat } from './phone-kind.js';
 import { PREDRAFT_KEY, packPreDraft, unpackPreDraft } from './prepreset.js';   // Prepreset 暂存的草稿（2026-12-30）：不进整体备份、只进镜像的唯一一种
 
 export const MIRROR_FORMAT = 'smalltalk-mirror';
@@ -65,7 +68,8 @@ export function mirrorKind(key) {
     if (key === 'bookindex') return 'bookindex';
     if (key === 'petfood') return 'petfood';   // 桌宠「吃什么」的候选菜（2026-12-21 第四步）
     if (key === PREDRAFT_KEY) return 'predraft';
-    for (const p of ['card', 'cardvars', 'cardbg', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'bookcmt', 'theme', 'pet', 'pettalk']) {
+    if (key === ALTER_LETTERS_KEY) return 'alterletters';   // Alter 没到的信（2027-01-02）
+    for (const p of ['altervid', 'card', 'cardvars', 'cardbg', 'chat', 'preset', 'phonechat', 'phoneimg', 'music', 'musicart', 'musiclrc', 'book', 'bookmeta', 'bookcmt', 'theme', 'pet', 'pettalk']) {
         if (key.startsWith(p + ':') && key.length > p.length + 1) return p;
     }
     return null;
@@ -121,6 +125,10 @@ export const MIRROR_PLACES = Object.freeze({
     pet: '桌宠/<桌宠名>.json（整条记录：格子画或图片包（图是 data URL，在记录里）；自带的狐狸不写）',
     pettalk: '桌宠/语录/<桌宠 id>.json（语录和绑定的卡，含自带狐狸的 fox）',
     petfood: '桌宠/吃什么.json（「吃什么」的候选菜；没改过 = 没有这个文件）',
+    alter: '手机/手机设置.json（alter：条目、素材字数、图标出现过没有）',
+    alterSession: '手机/会话/Alter.json（就是一个会话；到了的信在消息上）',
+    alterletters: '手机/在路上的信.json（信里的图在 图片/、视频在 视频/）',
+    altervid: '视频/<视频 id>.<扩展名>',
     preDraft: 'Prepreset/暂存.json（暂存的草稿；没有暂存 = 没有这个文件。不进整体备份，只在这里）',
 });
 
@@ -338,13 +346,17 @@ export function itemsForKey(key, value, ctx) {
             const { handledUntil: _h, ...s } = value;
             const cards = Array.isArray(value.cards) ? value.cards : [];
             const name = (typeof value.title === 'string' && value.title.trim()) || (typeof value.group?.name === 'string' && value.group.name.trim())
-                || cards.map(c => ctx.cardName(c) ?? '').filter(Boolean).join('、') || `会话 ${String(value.id).slice(0, 8)}`;
+                || (isAlterChat(value) ? ALTER_NAME : cards.map(c => ctx.cardName(c) ?? '').filter(Boolean).join('、')) || `会话 ${String(value.id).slice(0, 8)}`;
             return [jsonItem(key, key, `手机/会话/${safeStem(name, '未命名会话')}.json`, s)];
         }
         case 'phonemoments':
             return isObj(value) && Array.isArray(value.posts) ? [jsonItem(key, key, '手机/朋友圈.json', { posts: value.posts })] : [];
         case 'phonecal':
             return isObj(value) ? [jsonItem(key, key, '手机/日历.json', value)] : [];
+        case 'alterletters':
+            return isObj(value) ? [jsonItem(key, key, '手机/在路上的信.json', value)] : [];
+        case 'altervid':
+            return value instanceof Blob ? [{ id: key, key, want: `视频/${safeId(key.slice(ALTER_VIDEO_PREFIX.length))}.${videoExt(value.type)}`, type: 'blob', body: value, fp: blobFp(value) }] : [];
         case 'phoneimg': {
             if (!isObj(value) || `phoneimg:${value.id}` !== key) return [];
             const type = dataUrlType(value.dataUrl);
@@ -573,6 +585,7 @@ export function classifyBinary(rel) {
     if ((m = /^音乐\/封面\/([A-Za-z0-9_-]{1,80})\.([a-z0-9]{2,5})$/i.exec(rel))) return { kind: 'musicart', id: m[1], ext: m[2] };
     if ((m = /^音乐\/歌词\/([A-Za-z0-9_-]{1,80})\.lrc$/i.exec(rel))) return { kind: 'musiclrc', id: m[1] };
     if ((m = /^音乐\/([A-Za-z0-9_-]{1,80})\.([a-z0-9]{2,5})$/i.exec(rel))) return { kind: 'music', id: m[1], ext: m[2] };
+    if ((m = /^视频\/([A-Za-z0-9_-]{1,80})\.([a-z0-9]{2,5})$/i.exec(rel))) return { kind: 'altervid', id: m[1], ext: m[2] };
     return null;
 }
 

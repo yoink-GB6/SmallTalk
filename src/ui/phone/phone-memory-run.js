@@ -8,7 +8,7 @@
 import { generate } from '../../llm.js';
 import { state } from '../state.js';
 import { phoneMem, getSession, advanceMemoryUpto, addModelMemoryItems, applyMemoryMerge } from './phone-store.js';
-import { phoneAutoBlocked, claimPhone, logAutoFail, memorySpeakers, AUTO_TIMEOUT_ERROR } from './phone-gen.js';
+import { phoneAutoBlocked, claimPhone, logAutoFail, memorySpeakers, modelProblem, AUTO_TIMEOUT_ERROR } from './phone-gen.js';
 import {
     memorySettings, memoryPlan, memoryRequestMessages, parseMemoryReply, memoryMaxTokens, memoryMergePlan, memoryMergeMessages, parseMergeReply, mergeMaxTokens,
 } from '../../phone-memory.js';
@@ -32,7 +32,8 @@ export let memoryWork = null;
  *   4. 先推 upto 并落盘成功（phone-store.js advanceMemoryUpto 返回 true），再发请求；推不成 = 不发。
  *   5. 失败 / 超时 / 输出解析不出 / 回 [无] = 这批就算了：不重试、不回退 upto、界面上什么都不出现（只记 console）。
  *   6. 回复里的任何隐藏标记都不执行（它不是聊天回复：这里只把文字切成条目）。
- *   7. 用手机用的模型（phoneModelRef），usageLog: false（不顶掉「拼装」页 RP 的「上次请求」那一行）。
+ *   7. 用「记忆」页另选的记忆模型（state.memory.modelRef，和 RP 外置记忆压缩同一个；2027-01-02 用户定的），它没选好 / 用不了就退回手机用的模型（见 memoryRef），
+ *      usageLog: false（不顶掉「拼装」页 RP 的「上次请求」那一行）。
  * @param {string} sessionId
  * @returns {Promise<string>}
  */
@@ -42,6 +43,16 @@ export function tidyMemory(sessionId) {
     memoryWork = p;
     p.finally(() => { if (memoryWork === p) memoryWork = null; });
     return p;
+}
+
+/**
+ * 整理和合并用哪个「接口 + 模型」：记忆模型能用就用它；没选好（网页版默认的 claude-code）、接口被删 / 没配好、没填模型名 → 手机用的模型，不提示。
+ * 能不能用问 phone-gen.js modelProblem（本地版也查；memory.js memoryRefStatus 在本地版一律说能用，不适合拿来决定退路）。
+ * 接口列表还没读回来时走不到这里：phoneAutoBlocked 已经先拦下了，所以不会把还没读到的接口当成已删除。
+ */
+function memoryRef() {
+    const ref = state.memory?.modelRef ?? { endpoint: 'claude-code', model: 'haiku' };   // 默认值同 memory.js
+    return modelProblem(ref) ? phoneModelRef(phoneMem.record, state.chatModel) : ref;
 }
 
 async function runTidy(sessionId) {
@@ -58,7 +69,7 @@ async function runTidy(sessionId) {
     const claim = claimPhone({ timeout: true });
     try {
         if (!await advanceMemoryUpto(sessionId, { from, upto: plan.upto, uptoAt: plan.uptoAt })) return 'stale';
-        const ref = phoneModelRef(phoneMem.record, state.chatModel);
+        const ref = memoryRef();
         const transcript = memoryTranscriptText(plan.batch, { stickers: phoneMem.record?.stickers ?? [], userName: names.userName, charName: names.charName, labels: names.labels });
         const messages = memoryRequestMessages({
             items: s.mem?.items ?? [], transcript, pick: settings.pick, userName: names.userName, charName: names.charName,
@@ -104,7 +115,7 @@ async function mergeOldest(sessionId) {
     if (phoneAutoBlocked()) return 'merge-blocked';
     const claim = claimPhone({ timeout: true });
     try {
-        const ref = phoneModelRef(phoneMem.record, state.chatModel);
+        const ref = memoryRef();
         const messages = memoryMergeMessages({
             picked, userName: names.userName, charName: names.charName, group: isGroupChat(s) ? (names.groupName ?? '') : null,
             withDate: followsRealTime(phoneMem.record, s),

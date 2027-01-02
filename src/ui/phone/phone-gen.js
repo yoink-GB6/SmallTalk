@@ -52,7 +52,10 @@ import { splitReply } from '../../phone-reply.js';
 import { attachQuotes } from '../../phone-quote.js';
 import { cleanKinCard, kinPayNote } from '../../phone-transfer.js';
 import { normalizePat, patReplyNote } from '../../phone-pat.js';
-import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
+import { isGroupChat, isPrivateChat, isAlterChat } from '../../phone-kind.js';
+import { alterSettings } from '../../alter-data.js';   // Alter（2027-01-02）
+import { alterPromptArgs, alterRules } from '../../alter-prompt.js';
+import { ensureAlterSample } from './alter/alter-store.js';   // 循环依赖：只在函数体里调用
 import { memberLabels, groupPromptName, worldItems, selectedWorldEntries, groupEvents, groupMaxBubbles, unnamedGroupLabels, memberSpans, cleanGroupName, normalizeNotice, noticeText, memberChangeNote, memberPingNote, formerMembers } from '../../phone-group.js';
 import { phoneTimeText } from '../../phone-auto.js';
 import { anonRound, anonRule, anonSpeakers, anonUserLabels, ANON_ME } from '../../phone-anon.js';   // 群聊匿名（2026-12-17）
@@ -69,7 +72,7 @@ import { uid } from '../dom.js';
  */
 const guessPeeks = new Map();
 export function markGuessPeeked(sessionId, mid) { if (sessionId && mid) guessPeeks.set(sessionId, mid); }
-import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds, ruleOn as presetRuleOn, followsRealTime } from '../../phone-data.js';
+import { resolvePreset, phonePersona, phoneModelRef, regenerateIds, withoutMessageIds, ruleOn as presetRuleOn, followsRealTime, PHONE_USER_FALLBACK } from '../../phone-data.js';
 import { isPhotoMessage, canSeeImages, NO_VISION_NOTE, photoErrorHint, scrubImageData } from '../../phone-photo.js';
 import { extractUrls, WEB_IMAGE_MAX_PER_REPLY } from '../../phone-web.js';
 import { appointOn, isSkipBubble, autoSettings, autoKindOn } from '../../phone-auto.js';
@@ -370,6 +373,8 @@ export async function linkedMemoryFor(session) {
  *   groupName：群 = 用户起的群名（没起 = ''），私聊 = null
  */
 export async function memorySpeakers(session) {
+    // Alter（2027-01-02）：条目以后是以「你记得的事」发给它的，所以它自己写「你」、用户写「对方」（和它请求里的称呼一样）
+    if (isAlterChat(session)) return { userName: PHONE_USER_FALLBACK, charName: '你', labels: null, groupName: null };
     const persona = phonePersona(phoneMem.record?.profile, session.intro, { myName: session.myName });
     const userName = persona.name || 'User';
     if (isGroupChat(session)) {
@@ -381,8 +386,66 @@ export async function memorySpeakers(session) {
     return { userName, charName: card.name || 'Assistant', labels: null, groupName: null };
 }
 
+/**
+ * 这次要给模型看的图（通道能看图时）：还没被回过的图片气泡、用户揭晓时答案卡片上的图。读出来放进 args.images；不能看图 = 不读，notes 里说一句。
+ * 返回这次本来该带几张（不管能不能看）
+ */
+async function attachFreshImages(args, freshMsgs, modelRef, notes) {
+    const fresh = new Set(freshMsgs.filter(isPhotoMessage).map(m => m.image));
+    // 猜猜看：用户揭晓时答案卡片上的图（还没被回过的那一次）照图片气泡的规矩读出来给模型看一次（2026-12-17）
+    for (const m of freshMsgs) if (m.guess?.kind === 'end' && typeof m.guess.img === 'string' && m.guess.img) fresh.add(m.guess.img);
+    if (fresh.size) {
+        if (!canSeeImages(modelRef?.endpoint)) notes.push(NO_VISION_NOTE);
+        else {
+            const images = new Map();
+            for (const id of fresh) { const img = await getImage(id).catch(() => null); if (img) images.set(id, img.dataUrl); }
+            if (images.size) args.images = images;
+        }
+    }
+    return fresh.size;
+}
+
+/** 书架上至少有一本书吗（「查书」规则教不教）。读不出来 = 没有 */
+const hasBooks = async () => (await loadBookIndex().catch(() => null))?.books?.length > 0;
+
+/**
+ * Alter 的会话这次要用的全部东西（2027-01-02，types.js「补记：Alter」；拼法在 alter-prompt.js），形状同 phonePromptFor。
+ * 条数、上限、温度这些数字用私聊默认的那套聊天预设；没有的东西（卡、世界书、个人资料、朋友圈、群消息、日程、听歌、书评）一样都不查。
+ */
+async function alterPromptFor(session, bookNote) {
+    const record = phoneMem.record, notes = [];
+    const pr = resolvePreset(record, session.presetId, false);
+    const rules = alterRules(record?.rules);
+    const on = id => presetRuleOn({ rules }, id);
+    const freshMsgs = freshUserMessages(session.messages);
+    const urls = on('webPage') ? extractUrls(freshMsgs.filter(m => typeof m.content === 'string').map(m => m.content)) : [];
+    const args = {
+        ...alterPromptArgs({ session, preset: pr.preset, blocks: alterSettings(record).blocks, sample: await ensureAlterSample() }),
+        webImage: on('webImage'), webPages: urls.map(url => ({ url, pending: true })), stickers: on('sticker') ? (record?.stickers ?? []) : [],
+        seed: `phone:${session.id}`, now: new Date(),
+    };
+    if (args.webImage) args.webSources = await webSourcesNow();
+    Object.assign(args, fixedRules({ appoint: false, webImage: args.webImage, rules, books: await hasBooks(), alter: true }));
+    const gm = guessOf(session);
+    if (gm?.by === 'char' && session.messages.some(m => m.id === gm.mid)) {
+        args.guessNote = guessNote(gm.answer);
+        if (guessPeeks.get(session.id) === gm.mid) args.guessPeekNote = GUESS_PEEK_NOTE;
+    }
+    if (bookNote) args.bookNote = bookNote;
+    if (memorySettings(record).on && session.mem?.items?.length) {
+        const note = chatMemoryNote(session.mem.items, { withDate: followsRealTime(record, session) });
+        if (note) args.chatMemory = note;
+    }
+    const modelRef = phoneModelRef(record, state.chatModel);
+    const mctx = modelCtxOf(modelRef);
+    if (mctx) args.modelCtx = mctx;
+    const photos = await attachFreshImages(args, freshMsgs, modelRef, notes);
+    return { args, modelRef, notes, photos, urls, appoint: false, avatarNoteAt: 0, lastSpeaker: null, rules, presetId: pr.id, kinSkip: false, patSkip: false, anon: null };
+}
+
 export async function phonePromptFor(session, { auto = null, bookNote = null } = {}) {
     await ensurePhoneLoaded();
+    if (isAlterChat(session)) return alterPromptFor(session, bookNote);
     const isGroup = isGroupChat(session);
     const cardId = session.cards[0];
     const gp = isGroup ? await groupPromptParts(session) : null;
@@ -424,7 +487,7 @@ export async function phonePromptFor(session, { auto = null, bookNote = null } =
     const ruleOn = appointOn(phoneMem.record, session) && on('appoint') && followsTime;
     const appoint = !auto && ruleOn;
     // 查书（2026-12-20）：书架上至少有一本书才教（fixedRules 的 books）。平时 / 自动请求都按这同一份书架算（loadIndex 有缓存、读不出来当空书架，不抛），前缀照旧一致
-    const books = (await loadBookIndex().catch(() => null))?.books?.length > 0;
+    const books = await hasBooks();
     Object.assign(args, fixedRules({ appoint: ruleOn, webImage: args.webImage, group: isGroup, rules, books }));   // appointRule（开着才有）+ avatarRule（群里是换群头像的那一版）
     // 群聊匿名（2026-12-17，phone-anon.js）：这个群开着匿名 = 第一条 system 的固定规则最后多一条匿名规则（对照表 + 不许自报 / 点破 + 用代号开头）。
     // 平时 / 自动请求一致（前缀照旧相同）；没开匿名 = 不放这个参数，请求逐字节不变。仍是一次请求演全群（用户定的做法一）
@@ -527,18 +590,8 @@ export async function phonePromptFor(session, { auto = null, bookNote = null } =
     const mctx = modelCtxOf(modelRef);   // 模型在服务端实际的上下文（有就让 buildPhonePrompt 按 85% 封顶，没有 = 请求不变）
     if (mctx) args.modelCtx = mctx;
     // 自动请求不带图（图只在用户发它的那一次请求里给模型看；自动请求不是那一次）
-    const fresh = new Set(freshMsgs.filter(isPhotoMessage).map(m => m.image));
-    // 猜猜看：用户揭晓时答案卡片上的图（还没被回过的那一次）照图片气泡的规矩读出来给模型看一次（2026-12-17）
-    for (const m of freshMsgs) if (m.guess?.kind === 'end' && typeof m.guess.img === 'string' && m.guess.img) fresh.add(m.guess.img);
-    if (fresh.size) {
-        if (!canSeeImages(modelRef?.endpoint)) notes.push(NO_VISION_NOTE);
-        else {
-            const images = new Map();
-            for (const id of fresh) { const img = await getImage(id).catch(() => null); if (img) images.set(id, img.dataUrl); }
-            if (images.size) args.images = images;
-        }
-    }
-    return { args, modelRef, notes, photos: fresh.size, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null, rules, presetId: pr.id, kinSkip, patSkip, anon };
+    const photos = await attachFreshImages(args, freshMsgs, modelRef, notes);
+    return { args, modelRef, notes, photos, urls, appoint, avatarNoteAt, lastSpeaker: gp?.lastSpeaker ?? null, rules, presetId: pr.id, kinSkip, patSkip, anon };
 }
 
 /**
@@ -590,6 +643,7 @@ export async function phoneReply(sessionId, { regenerate = false, markAsRead = f
     // 主动消息、日历各查自己那一种的开关（2026-12-08）；接话（'member'）不受「自动消息」的开关管（这个群自己的开关由 memberChangeBlocked 查过）
     // 2026-12-15：顺带查这个会话自己挡不挡（session：会话目录里的条目就够，它带 presetId；预设不跟随现实时间 = 主动消息 / 日历到点不发）
     if (auto) {
+        if (isAlterChat(phoneMem.index.sessions?.[sessionId])) return { ok: false, added: 0, replaced: 0, error: 'Alter 不发自动请求', notes: [] };
         const why = phoneAutoBlocked({ kind: auto.kind === 'proactive' || auto.kind === 'calendar' ? auto.kind : null, session: phoneMem.index.sessions?.[sessionId] ?? null });
         if (why) return { ok: false, added: 0, replaced: 0, error: why, notes: [] };
     }

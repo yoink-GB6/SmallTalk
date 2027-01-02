@@ -25,11 +25,13 @@ import { h } from './dom.js';
  * @param {*} [o.cancelValue=null]   Esc / 点遮罩 / 后退时交出去的值
  * @param {boolean} [o.backdrop=true] 点遮罩外面 = 取消；false = 点遮罩什么都不做
  * @param {() => void} [o.onEscape]  自定义 Esc（不给 = close(cancelValue)）；忙的时候不调
+ * @param {() => boolean} [o.keepOnBackdrop] 返回 true 时，真的点遮罩什么都不发生（框里有没寄出的东西）。
+ *   只拦浏览器发的事件（isTrusted）：后退键派发的那一下 mousedown 照旧 = 取消
  * @returns {{overlay: HTMLElement, panel: HTMLElement, close: (v?: any) => void, result: Promise<any>,
  *            setBusy: (on: boolean) => void, busy: () => boolean, closed: () => boolean}}
  *   close(v)：摘掉弹框、移除键盘监听、把 v 交给 result（只第一次有效）
  */
-export function openShell({ fk, title = '', label, head = true, panelClass = '', overlayClass = '', cancelValue = null, backdrop = true, onEscape } = {}) {
+export function openShell({ fk, title = '', label, head = true, panelClass = '', overlayClass = '', cancelValue = null, backdrop = true, onEscape, keepOnBackdrop } = {}) {
     let resolve;
     const result = new Promise(r => { resolve = r; });
     let done = false, busy = false;
@@ -50,7 +52,11 @@ export function openShell({ fk, title = '', label, head = true, panelClass = '',
     const panel = h('div', { class: `bk-panel imp-panel${panelClass ? ` ${panelClass}` : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': label ?? title },
         head ? h('div', { class: 'bk-head' }, h('b', null, title)) : null);
     const overlay = h('div', { class: `bk-overlay imp-overlay${overlayClass ? ` ${overlayClass}` : ''}`, 'data-fk': fk,
-        onmousedown: e => { if (e.target === overlay && backdrop && !busy) close(cancelValue); } }, panel);
+        onmousedown: e => {
+            if (e.target !== overlay || !backdrop || busy) return;
+            if (e.isTrusted && keepOnBackdrop?.()) { e.preventDefault(); return; }   // preventDefault：焦点留在输入框里，手机键盘不收
+            close(cancelValue);
+        } }, panel);
     /** 忙：遮罩带 aria-busy、里面能点的都先禁用（忙完只恢复这次禁用的，原来就禁用着的不动） */
     const setBusy = on => {
         on = !!on;

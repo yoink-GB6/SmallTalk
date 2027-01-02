@@ -508,6 +508,32 @@ export const STORE_KEYS = {
         kind: 'selection', backup: 'no', restore: 'never', fresh: 'default', export: null,
         how: '当前状态：不进备份（phoneForBackup 去掉）；恢复时已有会话的不动，新建的会话 = 恢复那一刻；没写过 = 不写（「已处理到」照样按最后一条消息 / 建会话的时间算）',
     },
+    // ── Alter（2027-01-02；契约 types.js「补记：Alter」，纯逻辑 src/alter-*.js，读写 src/ui/phone/alter/alter-store.js）──
+    alter: {
+        key: 'phone', what: 'PhoneRecord.alter {shown?: true（桌面图标出现过了）, limit?: 素材总字数 1000–30000（默认 8000 不写）, blocks?: 条目（文字条目 {id, name, content, enabled}、占位 {id, marker, enabled}；和出厂一样就不写）}。没出现、没改过 = 没有这个键',
+        kind: 'setting', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
+        how: '进备份的 phone.alter。恢复不问：本机没改过的那一样才用备份的，改过就留本机的；shown 两边有一边有就有（出现过就不再消失）。'
+            + '读入过 alter-data.js normalizeAlter：坏条目丢掉、默认七条缺了补回。发给模型：开着的条目按顺序拼进 Alter 的请求（别的会话不带）。前端卡和脚本读不到',
+    },
+    alterSession: {
+        key: 'phonechat:<sessionId>', what: 'Alter 的会话：cards 是空数组、alter: true 的 PhoneSession（全手机最多用一个），没聊过 = 没有；到了的信是它里面的一条消息，带 letter {sentAt, dueAt, text, images?, stickers?, video?, opened}，消息 id = 信 id',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'remap', export: null,
+        how: '跟着 phonechat 那一行进备份 / 镜像。恢复：本机没有就加进来；有就并进那一个（phone-backup.js mergeAlterSession：消息 id 或「角色 + 原文 + 时间」判重，多出来的按时间插进去、算已读，本机的一条不动），不会变成两个。'
+            + '信里的图进 phone.photos（同一个勾）、恢复时换新 id，没带图的显示「图片不在这台设备上」。会发给模型：历史照聊天，信写成正文 + [图片] / [表情:名] / [视频] 占位',
+    },
+    alterletters: {
+        key: 'alterletters', what: '还没到的信 {v: 1, letters?: [{id, sentAt, dueAt, text, images?: 图 id, stickers?: [{id, name}], video?: {id, type, bytes}}], done?: 已经送到过的信 id}。没寄过 = 没有这个键。界面上没有任何地方看得到它',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
+        how: '进备份的 phone.alterLetters 和镜像（手机/在路上的信.json）；图进 phone.photos、恢复时换新 id。恢复：按信 id 取并集，本机已有的不改；两边任何一边送到过的（done，或会话里已经有这封）不再加，所以不会到第二次。'
+            + '清空 Alter 聊天记录、删它的会话都不动它。到期时和 Alter 会话在同一个事务里挪过去（不发请求）。读入过 alter-letter.js normalizeLetters：坏的那封丢掉。没到之前不发给模型；前端卡和脚本读不到',
+    },
+    altervid: {
+        key: 'altervid:<videoId>', what: '一封信里的视频本体（Blob，≤ 50 MB，一封最多一个）',
+        kind: 'content', backup: 'yes', restore: 'merge', fresh: 'same', export: null,
+        how: '待遇同音乐：一键备份不带；完整备份跟着「带上音乐」那个勾进 zip 的 videos/<id>.<扩展名>（不在那份 JSON 里，isBackupKey 不认它）；镜像写「视频/」。'
+            + '恢复（ui/media-backup.js importVideos）：普通那份恢复完之后，只收有信指着的、本机没有同 id 的。没带过来 = 信照常到，视频位置由界面说没带过来。'
+            + '寄信时和信同一个事务写；到了的信那条消息没了（删掉 / 清空 / 删会话）时同一个事务删。不发给模型',
+    },
     // ── 读书（2026-11-29 手机 Reading 应用；契约 types.js「读书」，纯逻辑 src/reading.js，读写 src/ui/phone/reading/reading-store.js）──
     // ── 音乐（2026-11-29，手机 Music 应用；契约 types.js「音乐」）──
     // 2026-11-30 起这两样都【进整体备份，但不在那份 JSON 里】：导出框里各一个勾（默认勾着），勾了备份就是 zip（types.js「整体备份的 zip 形态」）——

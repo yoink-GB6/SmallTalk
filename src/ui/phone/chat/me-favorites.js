@@ -16,6 +16,8 @@ import { openImportMenu, closeImportMenu } from '../../import-menu.js';
 import { phoneMem, listFavorites, getImage, loadStickerImg, editPhoneFavorites, phoneWriteBlocked } from '../phone-store.js';
 import { fmtTime } from './me-common.js';
 import { groupDisplayName } from '../../../phone-group.js';
+import { isAlterChat } from '../../../phone-kind.js';
+import { ALTER_NAME } from '../../../alter-data.js';
 import { avatarEl, anonAvatarEl, cardInfo, cardInfoCached, chatAvatarUrl } from './chat-ui.js';
 
 /**
@@ -66,7 +68,7 @@ export function makeFavorites(nav) {
         const solo = groups.length === 1;
         list.replaceChildren(...groups.map(g => {
             // 群聊（2026-11-30）：备注 > 群名 > 成员名字拼起来
-            const friend = g.group ? groupDisplayName({ title: g.title, gname: g.gname, cards: g.cards }, id => names.get(id)) : g.title || names.get(g.cardId) || '（还不是好友）';
+            const friend = g.group ? groupDisplayName({ title: g.title, gname: g.gname, cards: g.cards }, id => names.get(id)) : isAlterChat(g) ? ALTER_NAME : g.title || names.get(g.cardId) || '（还不是好友）';
             const on = open.has(g.sessionId) ? open.get(g.sessionId) : solo;
             // 标题行是 div role=button（不是 <button>）：mi vida 等主题对 button 有一条很宽的「胶片按钮」规则，标题行不该长成按钮（同气泡里的引用块 .ph-quote）
             const toggle = () => { open.set(g.sessionId, !on); paint(); };

@@ -4285,7 +4285,9 @@ export {};
 //     memoryPlan：开着 + upto 之后（且晚于 since）的用户和对方的消息（system 行——群通知、拍一拍、扣款通知——不算）≥ every 条 → 这批 = 最近的 min(积压, 2×every) 条，upto 推到它们的最后一条。
 //     能不能发：phoneAutoBlocked()（kind 不传：不归「自动消息」总开关和三个勾选管、不计每日次数）；不行 = 不发、也不推 upto。查完紧接着 claimPhone（总超时 AUTO_TIMEOUT_MS），
 //       占着时用户发的消息照现有规矩排队。先 advanceMemoryUpto 落盘成功（现读核对 upto 还是算这批时的、最后一条还在）才 generate；
-//       失败 / 超时 / 解析不出 / [无] = 这批就算了：不重试、不回退、界面上什么都不出现（只 console）。回复里的隐藏标记一律不执行。用手机用的模型，usageLog: false。
+//       失败 / 超时 / 解析不出 / [无] = 这批就算了：不重试、不回退、界面上什么都不出现（只 console）。回复里的隐藏标记一律不执行。usageLog: false。
+//     用哪个模型（2027-01-02 用户定的，整理和合并都是）：「记忆」页另选的记忆模型 state.memory.modelRef（和 RP 外置记忆压缩同一个）；
+//       它没选好 / 用不了（网页版默认的 claude-code、接口被删 / 没配好、没填模型名）→ 退回手机用的模型（phoneModelRef），照常整理、不提示。
 //     请求：[system 说明（每条一行「谁 + 做了 / 说了什么」、带具体的人和事、不写感想总结、最多 pick 条、已有的不重复、没有就回 [无]、只输出条目）,
 //       user（双方 / 群成员的称呼 + 已经记得的事 + 这段聊天）]。不带固定规则、不带预设条目、不带角色卡正文。
 //       「这段聊天」= phone-prompt.js memoryTranscriptText：复用 historyMessages 的转写（表情 / 图片 / 转账 / 外卖 / 转发 / 引用 / Sphinx / 群里谁说的），一条一行「名字：内容」，
@@ -4906,7 +4908,7 @@ export {};
 //     整理占的手机先放开，再用 phoneAutoBlocked() 重新查、claimPhone 重新占（各有各的 3 分钟超时）：整理期间用户排着的消息先发，那次就不合并。
 //   合并哪些（memoryMergePlan）：按日期最早的 MEM_MERGE_TAKE = 30 条；不足 MEM_MERGE_MIN = 10 条 = 不合并。（by: 'me' 的不参与这条已废弃，见「手写条目一视同仁」。）
 //   请求（memoryMergeMessages）：system 说明 + user（谁和谁 + 那批条目，带日期，会话不跟随现实时间就不写日期）；不带固定规则 / 预设条目 / 角色卡正文；
-//     手机用的模型，max_tokens = memoryMaxTokens(10) = 4800，usageLog: false。要求最多 min(MEM_MERGE_INTO = 10, 那批条数 − 1) 条。
+//     模型同整理（记忆模型，用不了退回手机用的模型），max_tokens = memoryMaxTokens(10) = 4800，usageLog: false。要求最多 min(MEM_MERGE_INTO = 10, 那批条数 − 1) 条。
 //   成功条件（parseMergeReply）：解析出 1–10 条而且比那批少。写多了不截断、整个作废。空 / 不合格 / 报错 / 超时 = 什么都不改、不重试、界面不提示。
 //   写回（phone-store.js applyMemoryMerge → mergeMemoryItems）：现读核对——聊天记忆和 merge 还开着、那批每一条都还在且文字 / 日期没变，有一条不对就整个作废。
 //     新条目替换那批：id 新的、at = 那批里最晚的一条，放在原位置后整体按日期稳定排一次。upto / uptoAt 不动。
@@ -5452,3 +5454,49 @@ export {};
 //   角色自己的总书评先占地方，再是它（放不下就整篇不带），剩下的才给段评和备注。写段评、写总书评的请求不带它。
 //   listCommentedBooks 的每项多 userReview: boolean（「+」面板勾选列表的小字用）。
 // 书架「书评」弹框的「查看」：那个角色的总书评 + 全部段评，都只读（段评按书里的先后，先画 200 条、其余点「显示更多」）；有其中一样就有这个按钮。
+
+// ───────────────────────────── 补记：Alter（2027-01-02） ─────────────────────────────
+// 手机桌面上单独一个应用（id 'alter'，名字 Alter）：用户和「另一个自己」聊天。对面照搬用户本人的口气；只喂用户亲手写的字。
+// 纯逻辑 src/alter-data.js（会话判断以外的设置、条目）、alter-sample.js（取样）、alter-prompt.js（拼装）、alter-letter.js（信）；
+// 读写 src/ui/phone/alter/alter-store.js；画面 alter-app.js。
+//
+// ■ 会话：手机记录里的一个特殊 PhoneSession：{id, cards: [], alter: true, messages…}，没有卡、没有 group。全手机最多用一个（alterSessionId）。
+//   判断只有一处：phone-kind.js isAlterChat（会话和目录条目都认，条目上也有 alter: true）。别处不许看 .alter。
+//   isPrivateChat / isGroupChat 对它都是 false，所以按那两个挑「好友」的地方本来就没有它；剩下直接遍历目录的地方逐个排除。
+//   isOneToOne(s) = 私聊或 Alter（Sphinx 用：两边都能玩）。sessionCardsMissing 对它永远是 []（没有卡可缺，不会变成「只能看」）。
+//   不发任何自动请求（phoneReply 的 auto 一律拒绝）；记忆整理 / 合并照会话的老规矩（是用户亲手发的请求带起来的）。
+//   没有的：拍一拍、亲属卡、换头像、朋友圈、约定、主动消息、听歌那句、书评、关联存档。
+// ■ PhoneRecord.alter?: {shown?: true, limit?: number, blocks?: AlterBlock[]}。三样都是默认 = 没有这个字段。
+//   shown：图标出现过了。用户亲手写的三类字加起来 ≥ ALTER_APPEAR_CHARS（3000）时写上，之后永不去掉；界面上没有任何提示。
+//     只在启动就绪后空闲时算（alter-store.js checkAppear），先内存里已有的、再读别的，够了就停；已经 shown 就不算。
+//     出现 = phone.js addApp 把图标和画面当场建出来（没出现时 DOM 里什么都没有），位置是桌面第一个空格。
+//     测试开关：cookie smalltalk_test_alter=1 = 当作已出现（不写存储；harness 不默认放）。
+//   limit：三类素材一共最多多少字，1000–30000，默认 8000。
+//   blocks：条目。默认七条，顺序 about（关于我，文字）/ how（怎么照，文字）/ chat / post / think（三类素材，占位）/ rules（程序规则，占位）/ history（聊天记录，占位）。
+//     AlterBlock = {id, name, content, enabled}（文字）| {id, marker: id, enabled}（占位；和聊天预设不同：这里占位也能关）。
+//     默认七条只能开关和挪位置，删不掉（读入时缺了补上）；about、how 能改字；用户能加 / 改 / 删自己的文字条目。
+//     history 前面的拼成第一条 system，后面的拼进最后一条 system（同聊天预设）；history 关着 = 只带还没被回过的那几条用户消息。
+// ■ 素材（AlterSample {chat, post, think: string[], total}）：三类各自按时间取最近的原话，旧的在前，一条一行（换行压成空格），单条截到 500 字。
+//   chat「发消息时的习惯」：私聊 / 群聊里用户发的文字（不含 Alter 自己；表情、图片、转账、外卖、转发、Sphinx 卡片、Reading「发给…」带的书名和原文、纯网址不算）+ 用户在朋友圈写的评论；
+//   post「发动态时的样子」：用户的朋友圈正文；think「思考的方式」：书里划线的备注、用户自己的总书评、RP 划线（Clippings）的备注。
+//   份额 60% / 15% / 25%，用不完的按比例让给别的类。进应用时取一次放内存，之后不变；发请求时还没取过就现取。
+//   原话不过宏（里面写着 {{user}} 也照原样发）。不带：RP 正文、手机个人资料（网名也不带，{{user}} = 「对方」）、别人的话、记忆。
+// ■ 开场：startAlter(intro) = 存进 about 条目 + 建会话（intro 非空时也是第一个用户气泡，同加好友）+ 亲手发一次请求（intro 空着也发）。之后改 about 不发请求。
+//   整个请求里一条 user 都没有时，末尾补一句 user「（对方还没说话，你先开口）」（很多接口不收只有 system 的请求）。
+// ■ 信（「致 x 天后」）：
+//   没到的：存储键 'alterletters' = {v: 1, letters?: AlterLetter[], done?: 信 id[]}。没有信也没有送到过 = 没有这个键。
+//     AlterLetter = {id, sentAt, dueAt, text, images?: 图 id[]（phoneimg:，≤ 9）, stickers?: {id, name}[]（≤ 9）, video?: {id, type, bytes}}。文字 ≤ 5000 字，四样至少有一样。
+//     done = 已经送到过的信的 id（送到过的信删了、清空了之后再恢复旧备份也不再来一次）。
+//   视频：'altervid:<id>' = Blob，≤ 50 MB，一封最多一个。待遇同音乐：一键备份不带；完整备份跟着「带上音乐」那一项进 zip 的 videos/<id>.<扩展名>；镜像写「视频/」；恢复时同 id 跳过，没有信指着的不收。
+//   寄出（sendLetter）：一个事务写「信 + 图 + 视频 + Alter 会话末尾一条 system『寄出了一封信』」。dueAt = 寄出那一刻按日历加 N 天 / 周 / 月（月末不够就是那个月最后一天），时刻不变。
+//     写信弹框里有内容（文字 / 图片 / 表情 / 视频）时点遮罩外面不关（dialog.js openShell 的可选参数 keepOnBackdrop）；取消按钮、后退键、Esc 照旧关。
+//   送到（checkLetters）：启动就绪、页面回到可见、进 Alter 应用时看一遍，没有定时器；不发请求、不看「自动消息」的开关。
+//     到点的按 dueAt 先后，在一个事务里从 alterletters 挪成 Alter 会话末尾的消息：{id: 信 id, role: 'assistant', content: '[信]', at: dueAt, letter: {sentAt, dueAt, text, images?, stickers?, video?, opened: false}}。
+//     没有 Alter 会话（删掉了）= 先不送。只读 / 停止保存 / 恢复中 = 这次不送，下次再看。
+//   letter 消息不算「一批回复」（lastBatch 到它为止，不能重说）、不算「回过了」（freshUserMessages 跳过它）、不能编辑。
+//   没打开的封数在目录条目上（letters），> 0 = 桌面 Alter 图标红点；markLetterOpened(消息 id) 把 opened 改成 true。普通回复的未读不进任何角标。
+//   发给模型：[过去的你在 N 天前写给现在的信] + 正文 + [图片] / [表情:名] / [视频] + [信结束]（N 按日历天数）；图和视频的内容不发。「寄出了一封信」不发给模型。
+//   清空聊天记录 / 删会话：已经到了的信连图和视频一起没；没到的不动。
+// ■ 备份：phone.sessions 里有 Alter 会话，phone.alter = {shown?, limit?, blocks?}，phone.alterLetters = 'alterletters' 的内容；图跟着 phone.photos（同一个勾）。
+//   恢复：本机没有 Alter 会话 = 原样加进来；有 = 并进那一个（按消息 id 或「角色 + 原文 + 时间」判重，按时间插进去，本机的一条不动），不会变成两个；
+//     设置：本机没改过条目 / 上限就用备份的，改过留本机的，不问；shown 两边有一边有就有；没到的信按 id 取并集，本机已有、或本机 / 备份里已经送到过的不再加。

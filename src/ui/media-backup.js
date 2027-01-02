@@ -21,8 +21,8 @@
 //   写入走 state.js patchPhone（和手机、音乐、读书同一条写入链；只读标签页 / 停止保存时拒绝）。这期间 restoreActive() 为真（ui/backup.js 的 importing），
 //   所以音乐 / 读书自己的写入入口（musicWriteBlocked / readingWriteBlocked）都是拒绝的，不会和这里交错。
 //
-// zip 里除了那份普通备份之外的东西【不可能】带进 key、接口配置、设置：这里只写 musicindex / music:* / musicart:* / musiclrc:* / bookindex / book:* / bookmeta:* / bookcmt:* 这几种键，
-// 键名全由我们生成（新 id），清单里的任何字符串都只当成歌名、书名、正文这类内容。
+// zip 里除了那份普通备份之外的东西【不可能】带进 key、接口配置、设置：这里只写 musicindex / music:* / musicart:* / musiclrc:* / bookindex / book:* / bookmeta:* / bookcmt:* / altervid:* 这几种键，
+// 键名全由我们生成（新 id；视频照用原来的 id，但只认本机的信指着的），清单里的任何字符串都只当成歌名、书名、正文这类内容。
 
 import { store } from '../store.js';
 import { uid } from './dom.js';
@@ -40,6 +40,9 @@ import {
 import { INDEX_KEY as MUSIC_INDEX, audioKey, artKey, lrcKey, reloadMusicFromStore } from './phone/music/music-store.js';   // 循环依赖：只在函数体里调用
 import { INDEX_KEY as BOOK_INDEX, bookKey, metaKey, commentsKey, loadIndex as loadBookIndex } from './phone/reading/reading-store.js';
 import { renderShelf } from './phone/reading/reading-shelf.js';
+import { ALTER_LETTERS_KEY, ALTER_VIDEO_PREFIX, LETTER_VIDEO_MAX, videoKey, videoZipPath, parseVideoPath, normalizeLetters, letterVideoIds } from '../alter-letter.js';   // Alter 信里的视频（2027-01-02）
+import { isAlterChat } from '../phone-kind.js';
+import { SESSION_PREFIX } from '../phone-backup.js';
 import { normalizeComments, storedComments, mergeComments, emptyComments } from '../reading-comments.js';   // 角色写的书评（2026-12-29）
 
 const enc = new TextEncoder();
@@ -54,10 +57,12 @@ export const MAX_ZIP_INNER_BYTES = 1024 * 1024 * 1024;
 /**
  * 导出对话框要显示的数：几首歌、多大，几本书、多大（只读两个小索引，不读音频和正文）。读不出来 = 0（不挡导出）。
  * 书的大小按「字数 × 3」估（中文 UTF-8 一个字 3 字节；英文会估大，所以叫「约」）。
- * @returns {Promise<{tracks: number, trackBytes: number, books: number, bookBytes: number}>}
+ * Alter 信里的视频（2027-01-02，types.js「补记：Alter」）和音乐是同一个勾：music = 有歌或有视频，videoBytes = 视频多大。
+ * @returns {Promise<{tracks: number, trackBytes: number, books: number, bookBytes: number, videoBytes: number, music: boolean}>}
  */
 export async function mediaInfo() {
-    let tracks = 0, trackBytes = 0, books = 0, bookBytes = 0;
+    let tracks = 0, trackBytes = 0, books = 0, bookBytes = 0, videoBytes = 0;
+    try { for (const k of await store.keys(ALTER_VIDEO_PREFIX)) videoBytes += (await store.get(k))?.size ?? 0; } catch (e) { console.warn('读不到视频', e?.message ?? e); }
     try {
         const idx = normalizeMusicIndex(await store.get(MUSIC_INDEX));
         tracks = idx.tracks.length;
@@ -68,7 +73,7 @@ export async function mediaInfo() {
         books = idx.books.length;
         bookBytes = idx.books.reduce((n, b) => n + b.chars * 3, 0);
     } catch (e) { console.warn('读不到书架', e?.message ?? e); }
-    return { tracks, trackBytes, books, bookBytes };
+    return { tracks, trackBytes, books, bookBytes, videoBytes, music: tracks > 0 || videoBytes > 0 };
 }
 
 /** 一段文字里有没有出现某个 key（原样或 JSON 转义后的形式）。短于 8 个字符的 key 不搜（和 backup.js exportSelfCheck 同一条规矩：太短会误拦） */
@@ -84,7 +89,7 @@ export async function buildMediaZip({ innerName, innerText, withMusic, withBooks
     assertRestorable(innerText, MAX_ZIP_INNER_BYTES);
     const entries = [];
     const plainTexts = [];   // zip 里不加密的文字：最后搜一遍 key
-    let tracks = 0, books = 0, missing = 0;
+    let tracks = 0, books = 0, missing = 0, videos = 0;
 
     if (withMusic) {
         onProgress?.('正在读取音乐…');
@@ -99,9 +104,14 @@ export async function buildMediaZip({ innerName, innerText, withMusic, withBooks
         }
         const avail = { ...idx, tracks: idx.tracks.filter(t => got.has(t.id)), lists: idx.lists.map(l => ({ ...l, ids: l.ids.filter(id => got.has(id)) })) };
         const { manifest, files } = musicManifest(avail, { hasCover: id => !!got.get(id)?.cover, hasLyric: id => !!got.get(id)?.lyric, coverType: id => got.get(id)?.cover?.type });
+        // Alter 信里的视频：videos/<id>.<扩展名>，原样；id 就在文件名里，不另写清单
+        for (const k of await store.keys(ALTER_VIDEO_PREFIX)) {
+            const v = await store.get(k);
+            if (v instanceof Blob) { entries.push({ name: videoZipPath(k.slice(ALTER_VIDEO_PREFIX.length), v.type), blob: v }); videos++; }
+        }
         const text = JSON.stringify(manifest);
         plainTexts.push(text);
-        entries.push({ name: MUSIC_MANIFEST, data: enc.encode(text) });
+        if (files.length || !videos) entries.push({ name: MUSIC_MANIFEST, data: enc.encode(text) });   // 只有视频、没有歌：不放空的曲库清单
         for (const f of files) {
             const g = got.get(f.id);
             entries.push({ name: f.audio, blob: g.audio });
@@ -139,13 +149,13 @@ export async function buildMediaZip({ innerName, innerText, withMusic, withBooks
     }
     plainTexts.length = 0;
 
-    const marker = { format: MEDIA_FORMAT, version: MEDIA_VERSION, exportedAt: now.toISOString(), backup: innerName, music: tracks > 0 || withMusic, books: books > 0 || withBooks };
+    const marker = { format: MEDIA_FORMAT, version: MEDIA_VERSION, exportedAt: now.toISOString(), backup: innerName, music: withMusic && (tracks > 0 || !videos), books: books > 0 || withBooks };
     entries.unshift({ name: MEDIA_MARKER, data: enc.encode(JSON.stringify(marker)) }, { name: innerName, data: enc.encode(innerText) });
     onProgress?.('正在打包…（音乐多时要一会儿）');
     const total = entries.length;
     let last = 0;
     const blob = await buildZip(entries, { onEntry: i => { if (Date.now() - last > 300) { last = Date.now(); onProgress?.(`正在打包…（${i + 1} / ${total}）`); } } });
-    return { blob, tracks, books, missing };
+    return { blob, tracks, videos, books, missing };
 }
 
 // ───────────────────────────── 恢复：打开 ─────────────────────────────
@@ -226,7 +236,7 @@ async function asBlob(zip, entry, { maxSize, type = '', verify = true }) {
  */
 export async function importMedia(zip, marker, { onProgress, cardMap = new Map() } = {}) {
     const byPath = pathMap(zip);
-    const out = { music: null, books: null, stopped: '', bookMap: new Map() };
+    const out = { music: null, books: null, videos: null, stopped: '', bookMap: new Map() };
     const hasMusic = marker.music || byPath.has(MUSIC_MANIFEST);
     const hasBooks = marker.books || byPath.has(BOOKS_MANIFEST);
     if (hasMusic) {
@@ -237,7 +247,32 @@ export async function importMedia(zip, marker, { onProgress, cardMap = new Map()
         try { out.books = await importBooks(zip, byPath, out, onProgress, id => cardMap.get(id) ?? null); } catch (e) { out.books = { added: 0, dup: 0, hlAdded: 0, failed: [`出错了：${e?.message ?? e}`] }; }
         try { await loadBookIndex({ fresh: true }); renderShelf(); } catch (e) { console.warn('重读书架失败', e?.message ?? e); }
     }
+    if (!out.stopped) {
+        try { out.videos = await importVideos(zip); } catch (e) { out.videos = { added: 0, failed: [`出错了：${e?.message ?? e}`] }; }
+    }
     return out;
+}
+
+/**
+ * Alter 信里的视频（2027-01-02）：普通那份已经恢复完，只收有信指着的（到了的 / 没到的）；本机已有同 id 的跳过。一个一个事务。
+ * 没有视频 = null
+ */
+async function importVideos(zip) {
+    const list = zip.entries.map(e => ({ e, v: !e.isDirectory && parseVideoPath(e.path) })).filter(x => x.v);
+    if (!list.length) return null;
+    const s = { added: 0, failed: [] };
+    const want = new Set(normalizeLetters(await store.get(ALTER_LETTERS_KEY)).letters.flatMap(l => (l.video ? [l.video.id] : [])));
+    for (const k of await store.keys(SESSION_PREFIX)) { const ses = await store.get(k); if (isAlterChat(ses)) for (const id of letterVideoIds(ses)) want.add(id); }
+    const have = new Set(await store.keys(ALTER_VIDEO_PREFIX));
+    for (const { e, v } of list) {
+        if (!want.has(v.id) || have.has(videoKey(v.id))) continue;
+        try {
+            const blob = await asBlob(zip, e, { maxSize: LETTER_VIDEO_MAX, type: v.type, verify: true });
+            await patchPhone([videoKey(v.id)], ([old]) => (old === undefined ? [{ set: videoKey(v.id), value: blob }] : []));
+            s.added++;
+        } catch (err) { s.failed.push(err?.message ?? String(err)); if (isQuota(err)) break; }
+    }
+    return s;
 }
 
 async function importMusic(zip, byPath, out, onProgress) {

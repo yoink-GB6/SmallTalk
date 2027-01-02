@@ -1140,7 +1140,7 @@ async function readEnvelope(file) {
 export async function readMirror(sub, onProgress) {
     const files = await walk(sub);
     const jsons = [], skipped = [];
-    const avatars = new Map(), images = new Map(), music = new Map(), covers = new Map(), lyrics = new Map(), bookFiles = new Map();
+    const avatars = new Map(), images = new Map(), music = new Map(), covers = new Map(), lyrics = new Map(), bookFiles = new Map(), videos = new Map();
     let n = 0;
     for (const { rel, file } of files) {
         if (++n % 20 === 0) { onProgress?.(`正在读镜像：${n} / ${files.length}`); await yieldNow(); }
@@ -1159,6 +1159,7 @@ export async function readMirror(sub, onProgress) {
             else if (b.kind === 'music') music.set(b.id, file);
             else if (b.kind === 'musicart') covers.set(b.id, file.slice(0, file.size, imageTypeOfExt(b.ext)));
             else if (b.kind === 'musiclrc') lyrics.set(b.id, file);
+            else if (b.kind === 'altervid') videos.set(b.id, file);
         } catch (e) { skipped.push(`${rel}：读不出来（${e?.name ?? e}）`); }
     }
     const a = assembleEntries(jsons, { avatars, images });
@@ -1204,6 +1205,8 @@ export async function readMirror(sub, onProgress) {
         zipEntries.push(lazyEntry(BOOKS_MANIFEST, () => JSON.stringify({ v: 1, books: list })));
         hasBooks = true;
     }
+    // Alter 信里的视频（2027-01-02）：路径同 zip 形态
+    for (const [id, f] of videos) zipEntries.push(fileEntry(`videos/${id}.${f.name.slice(f.name.lastIndexOf('.') + 1).toLowerCase()}`, f));
     return {
         ok: okCount > 0 || zipEntries.length > 0,
         text: JSON.stringify(backup),

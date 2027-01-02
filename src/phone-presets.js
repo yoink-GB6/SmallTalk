@@ -14,7 +14,7 @@
 
 import { normalizeChatPreset, PRESET_BODY_KEYS, PRESET_LEGACY_TEXT_KEYS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME } from './phone-data.js';
 import { chatPresetSig } from './phone-backup.js';
-import { isGroupChat } from './phone-kind.js';
+import { isGroupChat, isAlterChat } from './phone-kind.js';
 import { makeUniqueNamer } from './migrate.js';
 import { isNuojijiPreset, parseNuojijiPreset } from './phone-preset-import.js';
 
@@ -114,7 +114,7 @@ export const uniquePresetName = (library, want, exceptId = null) =>
  * @param {(presetId: string|undefined, group: boolean) => string} effective   phone-data.js effectivePresetId 绑好记录
  */
 export function sessionsUsing(indexSessions, id, effective) {
-    return Object.entries(indexSessions ?? {}).filter(([, e]) => effective(e?.presetId, isGroupChat(e)) === id).map(([sid]) => sid);
+    return Object.entries(indexSessions ?? {}).filter(([, e]) => !isAlterChat(e) && effective(e?.presetId, isGroupChat(e)) === id).map(([sid]) => sid);
 }
 
 /**

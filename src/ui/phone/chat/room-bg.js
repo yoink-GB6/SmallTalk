@@ -9,7 +9,7 @@ import { phoneMem, getSession, getImage, phoneWriteBlocked, setSessionBg, cardAv
 import { readBackgroundImage, makePreview, blobUrlOf, paintPreview } from './bg-common.js';   // 聊天背景：和 Me 里的默认背景共用选图规则 / 预览（2026-12-15）
 import { openDialog, run } from './chat-ui.js';
 import { dataUrlToBlob } from '../../../bytes.js';
-import { isGroupChat } from '../../../phone-kind.js';
+import { isPrivateChat } from '../../../phone-kind.js';
 
 // 缓存最近几张（图片 id → blob 地址），别只留一张：切会话时上一个会话的重画可能还在路上，只留一张会把正在显示的那张回收掉
 const roomBgCache = new Map();
@@ -36,7 +36,7 @@ export async function roomBgUrl(s) {
 export async function openBgPanel(id) {
     const s0 = phoneMem.sessions.get(id) ?? await getSession(id);
     if (!s0) return;
-    const grp = isGroupChat(s0);
+    const grp = !isPrivateChat(s0);   // 群和 Alter 都没有「角色卡的图」
     const cardData = grp ? '' : await cardAvatarData(s0.cards[0]);
     const { overlay, panel, close, result } = openDialog('room-bg-dialog', '聊天背景');
     const status = h('p', { class: 'dim', 'data-fk': 'room-bg-status' });

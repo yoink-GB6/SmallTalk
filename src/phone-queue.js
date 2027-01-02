@@ -30,6 +30,7 @@ export function freshUserMessages(messages) {
     let allow = null;   // null = 后面还没有回复
     for (let i = list.length - 1; i >= 0; i--) {
         const m = list[i];
+        if (m?.letter) continue;   // Alter 收到的信（2027-01-02）不是回复：它前面没回过的话仍算新的
         if (m?.role === 'assistant') {
             const u = Array.isArray(m.unseen) ? m.unseen : [];
             allow = new Set(allow === null ? u : u.filter(x => allow.has(x)));

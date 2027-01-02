@@ -47,6 +47,7 @@ import { GUESS_RULE, guessPromptText } from './phone-guess.js';
 import { bookCtxPrefix } from './phone-bookctx.js';   // Reading 分享时带的前文（2026-12-20）
 import { MEM_LINE_MAX } from './phone-memory.js';      // 聊天记忆整理的转写（2026-12-20）
 import { BOOK_RULE } from './phone-booklook.js';       // 查书（2026-12-20）
+import { letterPromptText } from './alter-letter.js';  // Alter 收到的信（2027-01-02）
 
 const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
 
@@ -60,7 +61,8 @@ const NL2 ='\n\n';   // 空一行（网页内容块和用户原文之间）
  *   books（2026-12-20）：用户的 Reading 书架上至少有一本书（phone-gen.js 平时 / 自动请求按同一份书架算）
  * @returns {{appointRule?: string, avatarRule?: string, transferRule?: string, takeoutRule?: string, memberRule?: string, momentRule?: string, bookRule?: string, plainRule?: string}}
  */
-export function fixedRules({ appoint, webImage, group = false, rules = null, books = false }) {
+export function fixedRules({ appoint, webImage, group = false, rules = null, books = false, alter = false }) {
+    // alter（2027-01-02）：Alter 的会话——没有亲属卡、没有拍一拍，别的同私聊（约定、换头像、朋友圈由 rules 关掉，alter-prompt.js alterRules）
     // rules（2026-12-03「规则」一节的开关；2026-12-05 起是 PhoneRecord.rules，不在预设里）：某条被关 = 这一条不拼（平时 / 自动请求一致，前缀照旧相同）；不给 / 全开 = 和以前逐字节一致
     const on = id => rules?.[id] !== false;
     // 群聊（2026-11-30）：换头像的标记换的是【群头像】，规则换成群的那一版（groupAvatarRule）；同样平时 / 自动都拼
@@ -71,11 +73,11 @@ export function fixedRules({ appoint, webImage, group = false, rules = null, boo
         ...(appoint && on('appoint') ? { appointRule: CALENDAR_RULE } : {}),
         ...(on('avatar') ? { avatarRule: group ? groupAvatarRule(!!webImage) : avatarRule(!!webImage) } : {}),
         // 亲属卡（2026-12-09，phone-transfer.js KIN_RULE）：私聊的转账规则后面接一句；群里这两个标记不执行，不教。跟着转账的开关走（关了一起不拼）
-        ...(on('transfer') ? { transferRule: group ? TRANSFER_RULE : TRANSFER_RULE + KIN_RULE } : {}), ...(on('takeout') ? { takeoutRule: TAKEOUT_RULE } : {}),
+        ...(on('transfer') ? { transferRule: group || alter ? TRANSFER_RULE : TRANSFER_RULE + KIN_RULE } : {}), ...(on('takeout') ? { takeoutRule: TAKEOUT_RULE } : {}),
         ...(group && on('member') ? { memberRule: MEMBER_RULE } : {}),
         ...(on('moment') ? { momentRule: group ? GROUP_MOMENT_CHAT_RULE : MOMENT_CHAT_RULE } : {}),
         // 拍一拍（2026-12-09，phone-pat.js）：不跟任何开关、无条件拼（彩蛋；「规则」页不单列）。私聊群聊各一版，平时 / 自动都拼（执行只在平时的请求和重新生成里，phone-gen.js）
-        patRule: group ? GROUP_PAT_RULE : PAT_RULE,
+        ...(alter ? {} : { patRule: group ? GROUP_PAT_RULE : PAT_RULE }),
         // 引用消息（2026-12-15，phone-quote.js）：私聊群聊同一版文字，排在最后（前面几条的位置不动），平时 / 自动请求都拼；跟 rules.quote 走，但开关只管「教不教」：关了 = 只是不拼这条规则，历史里带引用的消息照写、回复里的标记照解析
         ...(on('quote') ? { quoteRule: QUOTE_RULE } : {}),
         // 猜猜看（2026-12-17，phone-guess.js）：只在私聊拼，排在引用后面；跟 rules.guess 走，但开关只管教不教模型（关着时用户照样能出题、回复里的标记照常解析）
@@ -101,7 +103,7 @@ export const LATE_MSG_MAX = 60, LATE_MSG_LIST = 10;
 export function lateMessagesNote(messages, freshMsgs) {
     const list = Array.isArray(messages) ? messages : [];
     let lastReply = -1;
-    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === 'assistant') { lastReply = i; break; }
+    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === 'assistant' && !list[i].letter) { lastReply = i; break; }   // Alter 收到的信不是回复
     if (lastReply < 0 || !freshMsgs?.length) return '';
     const before = new Set(list.slice(0, lastReply));
     const late = freshMsgs.filter(m => before.has(m));
@@ -203,6 +205,8 @@ export function historyMessages(messages, n, { stickers, userName, charName, spe
         // 用户出题的开始卡片里【没有谜底】（谜底只在会话的 guess 上，这里读不到）；答案卡片才有。没有 guess 的消息 = 原样，请求逐字节不变
         const gText = m.guess ? guessPromptText(m) : null;
         if (gText) raw = gText;
+        // Alter 收到的信（2027-01-02，PhoneMessage.letter）：正文 + 占位，图和视频的内容都不发
+        if (m.letter) raw = letterPromptText(m.letter, id => byId.get(id)?.name);
         // 引用（2026-12-15，PhoneMessage.quote）：带引用的消息写成「[引用:快照片段]正文」，和教给模型的输出格式一样（群里角色行 = 「名字：[引用:片段]正文」，名字在下面加）。
         // 不看「引用消息」规则开关（用户定的：开关只管教不教模型，即拼不拼 QUOTE_RULE）；没有 quote 的消息 = 空串，请求逐字节不变
         raw = quoteHistoryPrefix(m) + raw;
@@ -389,7 +393,8 @@ export function buildPhonePrompt(args) {
     //    占位后面的条目拼进最后一条 system 的最前面（见第 6 步）。每条 / 每段程序内容是一段，段之间空一行（'\n\n'），空的段不出现——和改造前一样。
     //    出厂的条目顺序 = 改造前的拼法：开头设定（sys）→ 性子和习惯（traits）→ [角色与资料：世界书] → 怎么回（format）→ [程序规则：搜图规则、固定规则、表情提示]
     //    （宏的求值顺序也和改造前一样是从上到下：{{setvar}} 写在前面的条目里，后面的条目读得到）
-    const blocks = preset.blocks;
+    // args.blocks（2027-01-02，只有 Alter 给，alter-prompt.js alterPromptBlocks）：用它代替预设的条目；raw 的条目是用户的原话，原样放、不过宏
+    const blocks = Array.isArray(args.blocks) ? args.blocks : preset.blocks;
     const hasSys = blocks.some(b => b.id === 'sys' && !b.marker);
     const hasFmt = blocks.some(b => b.id === 'format' && !b.marker);
     const maxB = group ? groupMaxBubbles(preset.maxBubbles) : preset.maxBubbles;
@@ -428,6 +433,7 @@ export function buildPhonePrompt(args) {
             return out;
         }
         if (b.marker) return [];
+        if (b.raw) return [b.content];
         // 群聊：'sys' 的位置放群开头那段、'format' 的位置放群格式（和改造前一样：这两条的内容和开关在群里不起作用）
         if (group && b.id === 'sys') return [gHead()];
         if (group && b.id === 'format') return [gFormat()];
@@ -545,6 +551,8 @@ export function buildPhonePrompt(args) {
         if (i < hist.length) body.push({ role: hist[i].role, content: photoOf[i] ? photoOf[i].content : hist[i].content });
     }
     const messages = [head, ...body, ...(tail ? [tail] : [])];
+    // args.opener（2027-01-02，只有 Alter 给）：整个请求里一条 user 都没有时补的那一句
+    if (args.opener && !messages.some(m => m.role === 'user')) messages.push({ role: 'user', content: args.opener });
     // 提示词模板（<% … %>，ST-Prompt-Template 的写法）：手机聊天不读 RP 的楼层变量，算不了，但也绝不能把模板源码发出去——
     // 每一块整块去掉（连同块里「条件成立才出现」的文字，prompt-template.js stripTemplate）。没有 <% 的消息原样不动（逐字节不变）
     let tplRemoved = 0;

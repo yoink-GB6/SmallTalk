@@ -11,7 +11,7 @@
 // 为什么卡片消息的 content 写成「[猜猜看]」：列表预览、引用、转发、收藏、搜索、旧页面看到的都是这个占位，谜底不会因为这些地方读了 content 而露出来；
 //   发给模型的那一行由 guessPromptText 按 guess 字段现拼（不读 content）。名字以后改了，旧消息上的占位还是旧名字（只影响显示，无害）。
 
-import { isGroupChat, isPrivateChat } from './phone-kind.js';
+import { isOneToOne } from './phone-kind.js';
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyStr = v => typeof v === 'string' && v !== '';
@@ -89,7 +89,7 @@ export function normalizeMessageGuess(v) {
 
 /** 这个会话进行中的那一局（不是私聊 / 没有 = null） */
 export function guessOf(s) {
-    return s && isPrivateChat(s) ? normalizeSessionGuess(s.guess) : null;
+    return s && isOneToOne(s) ? normalizeSessionGuess(s.guess) : null;
 }
 
 /** 开始卡片（by 'me' = 用户这边发的，role user；'char' = 角色这边，role assistant） */
@@ -111,7 +111,7 @@ export function guessEndMessage({ id, by, at, answer, img, stopped = false }) {
 export function guessGate(s) {
     if (!s || s.guess === undefined) return s;
     const g = normalizeSessionGuess(s.guess);
-    const alive = g && !isGroupChat(s) && isPrivateChat(s) && (s.messages ?? []).some(m => m?.id === g.mid && m.guess?.kind === 'start');
+    const alive = g && isOneToOne(s) && (s.messages ?? []).some(m => m?.id === g.mid && m.guess?.kind === 'start');
     if (alive) return s;
     const { guess: _g, ...rest } = s;
     return rest;

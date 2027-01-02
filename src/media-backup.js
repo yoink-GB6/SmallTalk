@@ -16,6 +16,7 @@
 //   music/0001.mp3 …           音频原样（stored）。文件名 = 4 位以上序号 + 按 MIME 定的扩展名，不用歌名（路径穿越、非法字符、重名都不用操心）
 //   music/art/0001.jpg …       封面（有才有）
 //   music/lrc/0001.lrc …       歌词原文 UTF-8（有才有）
+//   videos/<视频 id>.mp4 …     Alter 信里的视频，原样（2027-01-02，types.js「补记：Alter」；和音乐同一个勾，没有清单，id 就是文件名）
 //   books/books.json           书的清单 {v: 1, books: [{n, file}]}
 //   books/0001.json …          一本书一个 JSON：{v: 1, title, segs, toc, added, readAt, pct, pos?, highlights?, id?, comments?}
 //                              id = 导出那台浏览器里的书 id（只用来换算会话上勾的书，不当存储键用）；comments = 角色写的评论（2026-12-29，types.js「补记：读书评论」）
@@ -403,6 +404,7 @@ export function mediaSummaryText(m) {
         if (s.failed.length) parts.push(`失败 ${s.failed.length} 本（${s.failed.slice(0, 3).join('；')}${s.failed.length > 3 ? '……' : ''}）`);
         bits.push('书：' + parts.join('、'));
     }
+    if (m.videos?.failed.length) bits.push(`有 ${m.videos.failed.length} 个视频没能并入（${m.videos.failed[0]}）`);
     if (m.stopped) bits.push(m.stopped);
     return bits.join('；');
 }

@@ -265,6 +265,16 @@ function onDown(e) {
     listen(true);
 }
 
+/** 启动之后才出现的图标（phone.js addApp）：存着它的位置就放那儿，没有就是第一个空格 */
+export function addDeskApp(id, tile) {
+    if (!grid || tiles.has(id)) return;
+    if (drag || press) abortGesture();
+    appIds.push(id);
+    tiles.set(id, tile);
+    grid.append(tile);
+    refresh();
+}
+
 /**
  * phone.js 建好桌面后调一次：读存下的布局、摆好、接上尺寸变化、拖动和主题变化。
  * @param {HTMLElement} gridEl .ph-grid（里面是各个 .ph-tile[data-app]）

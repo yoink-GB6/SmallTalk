@@ -34,6 +34,48 @@ const presetById = id => presetLibrary(phoneMem.record).find(p => p.id === id) ?
 /** 「改完之后」的 PhoneRecord（只给 catchUpBeforeFollow 判断用，不存）：库里 id 那一套打上 patch（没存过的 'default' = 内置那份，本来就跟随时间，不用管） */
 const withPresetPatch = (id, patch) => ({ ...phoneMem.record, presets: (phoneMem.record?.presets ?? []).map(p => (p?.id === id ? { ...p, ...patch } : p)) });
 
+// ── 条目行（聊天预设和 Alter 的条目页共用，2027-01-02）：只管长什么样，数据和保存由调用方给的回调做 ──
+
+/**
+ * 一行条目：勾选框 = 启用，点名字展开，右边的排序 / 删除由调用方放进 tail，展开的内容放 body。
+ * @param {{fk: string, id: string, marker?: string, label: string, title?: string, badge?: string, enabled?: boolean, section?: boolean, open?: boolean,
+ *   onEnable?: (on: boolean) => void, onToggle?: () => void, tail?: Node[], body?: Node|null}} o
+ *   fk：data-fk 的前缀；marker：占位条目的种类（样子不同）；没给 onEnable = 没有勾选框，没给 onToggle = 名字不能点
+ */
+export function blockRowEl({ fk, id, marker = '', label, title = null, badge = '', enabled = true, section = false, open = false, onEnable = null, onToggle = null, tail = [], body = null }) {
+    // class 别叫 ph-me-block：那是「现在不能改」说明条的 class，applyBlocked 会把它藏起来、清空
+    return h('div', { class: `pitem ph-me-pblock${marker ? ' marker' : ''}${enabled ? '' : ' disabled'}${section ? ' section' : ''}${open ? ' open' : ''}`, 'data-fk': fk, 'data-bid': id, ...(marker ? { 'data-marker': marker } : {}) },
+        h('header', null,
+            onEnable ? h('input', { type: 'checkbox', checked: enabled, 'aria-label': '启用', 'data-w': '', 'data-fk': `${fk}-on`, onchange: e => onEnable(e.target.checked) }) : null,
+            // 名字只当文字显示（导入的别人的预设也一样，不当 HTML）
+            h('span', { class: 'name', title, ...(onToggle ? { role: 'button', tabindex: 0, 'aria-expanded': String(open), 'data-fk': `${fk}-name`, onclick: onToggle,
+                onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } } } : {}) }, label),
+            badge ? h('span', { class: 'badge' }, badge) : null,
+            ...tail),
+        body);
+}
+
+/** 文字条目展开后的编辑区：条目名（onName 没给 = 名字不能改，不出这个框）+ 内容，离开输入框时存；extra = 接在下面的东西 */
+export function blockEditorEl({ fk, id, name, content, onName = null, onText, extra = null }) {
+    const title = onName ? h('input', { type: 'text', class: 'ph-me-input', value: name, maxlength: BLOCK_NAME_MAX, 'aria-label': '条目名', 'data-w': '', 'data-fk': `${fk}-title`, 'data-bid': id, onchange: e => onName(e.target.value) }) : null;
+    const ta = h('textarea', { class: 'ph-me-textarea', rows: 6, spellcheck: false, 'aria-label': `${name || '条目'}的内容`, 'data-w': '', 'data-fk': `${fk}-text`, 'data-bid': id, onchange: e => onText(e.target.value) });
+    ta.value = content;
+    return h('div', { class: 'body' }, title, ta, extra);
+}
+
+/** 「删除条目」的小叉 */
+export const blockRemoveEl = (fk, onclick) => h('button', { class: 'ghost', type: 'button', title: '删除条目', 'data-w': '', 'data-fk': `${fk}-del`, onclick }, '✕');
+
+/** 整个换掉条目列表，焦点和选区还给原来那个框（不然用户正点向下一个框会被弄没） */
+export function replaceBlockRows(listEl, rows) {
+    const a = document.activeElement;
+    const keep = a && listEl.contains(a) ? { fk: a.dataset.fk, bid: a.dataset.bid ?? a.closest('[data-bid]')?.dataset.bid, s: a.selectionStart, e: a.selectionEnd } : null;
+    listEl.replaceChildren(...rows);
+    if (!keep?.fk) return;
+    const again = [...listEl.querySelectorAll(`[data-fk="${keep.fk}"]`)].find(x => (x.dataset.bid ?? x.closest('[data-bid]')?.dataset.bid) === keep.bid);
+    if (again) { again.focus(); try { if (keep.s != null) again.setSelectionRange(keep.s, keep.e); } catch { /* 勾选框没有选区 */ } }
+}
+
 /**
  * 一套预设的编辑器（Me 的预设库和会话菜单的「聊天预设」面板共用）。id 固定：改的永远是库里这一份。
  * @param {string} id
@@ -93,34 +135,18 @@ export function makePresetEditor(id) {
         // 到头了的箭头标 data-off：applyBlocked 放开 data-w 之后再灰回去（见 sync）
         const arrow = (fk, label, off, dir) => h('button', { class: 'ghost', type: 'button', title: label, 'data-w': '', 'data-fk': fk, ...(off ? { 'data-off': '' } : {}), disabled: off, onclick: () => move(b.id, dir) }, dir < 0 ? '↑' : '↓');
         const arrows = [arrow('me-preset-block-up', '上移', i === 0, -1), arrow('me-preset-block-down', '下移', i === n - 1, 1)];
-        if (b.marker) {
-            // class 别叫 ph-me-block：那是「现在不能改」说明条的 class，applyBlocked 会把它藏起来、清空
-            return h('div', { class: 'pitem ph-me-pblock marker', 'data-fk': 'me-preset-block', 'data-bid': b.id, 'data-marker': b.marker },
-                h('header', null, h('span', { class: 'name', title: markerHint[b.marker] }, MARKER_LABELS[b.marker]), h('span', { class: 'badge' }, '占位'), ...arrows));
-        }
+        const fk = 'me-preset-block';
+        if (b.marker) return blockRowEl({ fk, id: b.id, marker: b.marker, label: MARKER_LABELS[b.marker], title: markerHint[b.marker], badge: '占位', tail: arrows });
         const isOpen = openBlocks.has(b.id);
         const section = !b.content.trim();   // 空内容 = 分节标题（别的应用里的用法），不出字
-        const toggle = () => { if (openBlocks.has(b.id)) openBlocks.delete(b.id); else openBlocks.add(b.id); renderBlocks(true); };
-        const item = h('div', { class: `pitem ph-me-pblock${b.enabled ? '' : ' disabled'}${section ? ' section' : ''}${isOpen ? ' open' : ''}`, 'data-fk': 'me-preset-block', 'data-bid': b.id },
-            h('header', null,
-                h('input', { type: 'checkbox', checked: b.enabled, 'aria-label': '启用', 'data-w': '', 'data-fk': 'me-preset-block-on', onchange: e => patchBlock(b.id, { enabled: e.target.checked }) }),
-                // 名字只当文字显示（导入的别人的预设也一样，不当 HTML）
-                h('span', { class: 'name', role: 'button', tabindex: 0, 'aria-expanded': String(isOpen), 'data-fk': 'me-preset-block-name', onclick: toggle,
-                    onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } }, b.name || '（未命名条目）'),
-                section ? h('span', { class: 'badge' }, '空') : null,
-                ...arrows,
-                h('button', { class: 'ghost', type: 'button', title: '删除条目', 'data-w': '', 'data-fk': 'me-preset-block-del', onclick: () => removeBlock(b) }, '✕')));
-        if (isOpen) {
-            const title = h('input', { type: 'text', class: 'ph-me-input', value: b.name, maxlength: BLOCK_NAME_MAX, 'aria-label': '条目名', 'data-w': '', 'data-fk': 'me-preset-block-title', 'data-bid': b.id });
-            title.addEventListener('change', () => patchBlock(b.id, { name: title.value }));
-            const ta = h('textarea', { class: 'ph-me-textarea', rows: 6, spellcheck: false, 'aria-label': `${b.name || '条目'}的内容`, 'data-w': '', 'data-fk': 'me-preset-block-text', 'data-bid': b.id });
-            ta.value = b.content;
-            ta.addEventListener('change', () => patchBlock(b.id, { content: ta.value }));
-            const note = b.id === 'traits' ? '群聊里这条原样带上（不换 {{char}} 这类占位符），所以写「你」「对方」。'
-                : b.id === 'sys' || b.id === 'format' ? '群聊里这条的位置换成程序写的群版本（这里的内容和开关只管私聊）。' : '';
-            item.append(h('div', { class: 'body' }, title, ta, note ? h('span', { class: 'ph-me-hint' }, note) : null));
-        }
-        return item;
+        const note = b.id === 'traits' ? '群聊里这条原样带上（不换 {{char}} 这类占位符），所以写「你」「对方」。'
+            : b.id === 'sys' || b.id === 'format' ? '群聊里这条的位置换成程序写的群版本（这里的内容和开关只管私聊）。' : '';
+        return blockRowEl({ fk, id: b.id, label: b.name || '（未命名条目）', badge: section ? '空' : '', enabled: b.enabled, section, open: isOpen,
+            onEnable: on => patchBlock(b.id, { enabled: on }),
+            onToggle: () => { if (openBlocks.has(b.id)) openBlocks.delete(b.id); else openBlocks.add(b.id); renderBlocks(true); },
+            tail: [...arrows, blockRemoveEl(fk, () => removeBlock(b))],
+            body: isOpen ? blockEditorEl({ fk, id: b.id, name: b.name, content: b.content, onName: name => patchBlock(b.id, { name }), onText: content => patchBlock(b.id, { content }),
+                extra: note ? h('span', { class: 'ph-me-hint' }, note) : null }) : null });
     }
     /** 画条目列表。force：不管结构变没变都重画（展开 / 收起时） */
     function renderBlocks(force = false) {
@@ -129,13 +155,7 @@ export function makePresetEditor(id) {
         const shape = JSON.stringify([...openBlocks, '|', ...p.blocks.map(b => (b.marker ? b.id : [b.id, b.name, b.enabled, !b.content.trim()]))]);
         if (force || shape !== blockShape) {
             blockShape = shape;
-            const a = document.activeElement;
-            const keep = a && blockList.contains(a) ? { fk: a.dataset.fk, bid: a.dataset.bid ?? a.closest('[data-bid]')?.dataset.bid, s: a.selectionStart, e: a.selectionEnd } : null;
-            blockList.replaceChildren(...p.blocks.map((b, i) => blockRow(b, i, p.blocks.length)));
-            if (keep?.fk) {
-                const again = [...blockList.querySelectorAll(`[data-fk="${keep.fk}"]`)].find(x => (x.dataset.bid ?? x.closest('[data-bid]')?.dataset.bid) === keep.bid);
-                if (again) { again.focus(); try { if (keep.s != null) again.setSelectionRange(keep.s, keep.e); } catch { /* 勾选框没有选区 */ } }
-            }
+            replaceBlockRows(blockList, p.blocks.map((b, i) => blockRow(b, i, p.blocks.length)));
             blocked();
             return;
         }

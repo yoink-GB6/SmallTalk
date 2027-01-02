@@ -175,6 +175,7 @@ refreshEndpoints();   // 读接口列表 → 「预设」页顶部 / 记忆页�
 import('./ui/phone/pet/pet-prefs.js').then(m => m.initPet());   // 网页桌宠（types.js「补记：桌宠」）：开关关着（默认）时什么都不做；开着才取素材、请出来
 import('./ui/models-autorefresh.js').then(m => m.initModelsAutoRefresh());   // 每次启动在接口列表读回来之后、空闲时把各接口的模型列表后台刷新一遍（失败静默；types.js「补记：启动时自动刷新模型列表」）
 import('./ui/phone/phone-auto.js').then(m => m.initPhoneAuto());   // 手机的主动消息 / 约定：就绪后检查一次、回到页面时再查（规则见 types.js「主动消息、约定」）
+import('./ui/phone/alter/alter-store.js').then(m => m.initAlter());   // Alter（types.js「补记：Alter」）：到点的信、图标什么时候出现；不发请求
 import('./ui/backup-remind.js').then(m => m.initBackupRemind());   // 提醒备份：就绪后判断一次，该提醒就在手机锁屏 / 桌面上放一条小横幅（规则见 types.js「一键备份、提醒备份」）
 import('./ui/mirror.js').then(m => m.initMirror());   // 镜像文件夹（types.js「镜像文件夹」）：开着就查权限、对账；之后跟着存储的变更通知写
 import('./ui/theme-migrate.js').then(m => m.initThemeMigration());   // 老用户一次性把以前的四套自带主题装成主题文件（types.js「补记：只有默认是自带的」）；只读标签页不做，失败下次再试

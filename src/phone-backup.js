@@ -22,7 +22,10 @@ import {
     stickerNamer, buildPhoneIndex, phoneDoc, phoneRecordHasContent, usedImageIds, builtinPreset, WALLPAPER_SLOTS, DEFAULT_PRESET_ID, DEFAULT_PRESET_NAME, MAX_STICKERS,
     normalizeChatRules, legacyRulesFrom, globalPresetId, presetLibrary, FIXED_BLOCKS, normalizeBookPreset, builtinBookPreset, DEFAULT_BOOK_PRESET_NAME,
 } from './phone-data.js';
-import { isGroupChat, isGroupTarget, targetSessionId, groupTarget } from './phone-kind.js';
+import { isGroupChat, isAlterChat, isGroupTarget, targetSessionId, groupTarget } from './phone-kind.js';
+import { normalizeAlter } from './alter-data.js';   // Alter（2027-01-02）
+import { ALTER_LETTERS_KEY, normalizeLetters, storedLetters, letterImageIds } from './alter-letter.js';
+import { normalizeSessionMemory } from './phone-memory.js';
 import { guessImageIds } from './phone-guess.js';   // 猜猜看的图（2026-12-17）：进 phone.photos，恢复时换新 id
 import { mergeHighlights } from './highlight.js';
 import { MOMENTS_KEY, normalizeMoments, momentsForBackup, momentsImageIds, planMomentsImport, momentsSummaryBits } from './phone-moments.js';
@@ -43,26 +46,28 @@ export const sessionKey = id => `${SESSION_PREFIX}${id}`;
 export const imageKey = id => `${IMAGE_PREFIX}${id}`;
 /** 进整体备份的手机键（目录 'phoneindex' 能重建，不算）。朋友圈 'phonemoments'（2026-11-29）：只有帖子进备份，记录上的状态不带（phoneForBackup） */
 // 日历 'phonecal'（2026-11-30）：只有事项进备份（不带 id、since），phoneForBackup 处理
-export const isPhoneBackupKey = k => k === PHONE_KEY || k === MOMENTS_KEY || k === CAL_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX);
+// Alter 没到的信 'alterletters'（2027-01-02）也在内；视频 'altervid:*' 不在（只跟着音乐那一项进 zip，ui/media-backup.js）
+export const isPhoneBackupKey = k => k === PHONE_KEY || k === MOMENTS_KEY || k === CAL_KEY || k === ALTER_LETTERS_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX);
 /** 所有手机键（含目录）。「空浏览器」判定、清理用 */
 export const isPhoneKey = k => isPhoneBackupKey(k) || k === PHONE_INDEX_KEY;
 
 /** 键 = 前缀 + 记录里的 id：对不上的记录（手改的）不认，同 backup.js buildBackup 对 card: / chat: 的处理 */
 const idOf = (key, prefix, value) => (isObj(value) && key === `${prefix}${value.id}` ? value.id : null);
 
-/** 键值表里拆出手机的几样（规范化过）：{record, sessions: PhoneSession[], images: Map<id, PhoneImage>, moments: 'phonemoments' 记录|null, calendar: 'phonecal' 记录|null} */
+/** 键值表里拆出手机的几样（规范化过）：{record, sessions: PhoneSession[], images: Map<id, PhoneImage>, moments: 'phonemoments' 记录|null, calendar: 'phonecal' 记录|null, letters: 'alterletters' {letters, done}} */
 export function phoneEntriesFrom(entries) {
-    let record = null, moments = null, calendar = null;
+    let record = null, moments = null, calendar = null, letters = normalizeLetters(null);
     const sessions = [], images = new Map();
     for (const [k, v] of Object.entries(entries ?? {})) {
         if (k === PHONE_KEY) record = normalizePhoneRecord(v, { newId: fallbackId });
         else if (k === MOMENTS_KEY) moments = normalizeMoments(v);
         else if (k === CAL_KEY) calendar = normalizeCalendar(v);
+        else if (k === ALTER_LETTERS_KEY) letters = normalizeLetters(v);
         else if (k.startsWith(SESSION_PREFIX) && idOf(k, SESSION_PREFIX, v)) { const s = normalizeSession(v); if (s) sessions.push(s); }
         else if (k.startsWith(IMAGE_PREFIX) && idOf(k, IMAGE_PREFIX, v)) { const img = normalizeImage(v); if (img) images.set(img.id, img); }
     }
     sessions.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || (a.id < b.id ? -1 : 1));
-    return { record, sessions, images, moments, calendar };
+    return { record, sessions, images, moments, calendar, letters };
 }
 // 读档时预设 id 重复（手改的数据）要换一个新 id；这里只在导出 / 计划时用到，给一个确定的就行
 let fallbackSeq = 0;
@@ -75,7 +80,7 @@ const fallbackId = () => `p-dup-${++fallbackSeq}`;
  * @param {any} phoneRecord 存储里 'phone' 的值
  */
 export const hasPhoneData = (keys, phoneRecord) =>
-    keys.some(k => k === MOMENTS_KEY || k === CAL_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX)) || phoneRecordHasContent(normalizePhoneRecord(phoneRecord, { newId: fallbackId }));
+    keys.some(k => k === MOMENTS_KEY || k === CAL_KEY || k === ALTER_LETTERS_KEY || k.startsWith(SESSION_PREFIX) || k.startsWith(IMAGE_PREFIX)) || phoneRecordHasContent(normalizePhoneRecord(phoneRecord, { newId: fallbackId }));
 
 // ───────────────────────────── 导出 ─────────────────────────────
 
@@ -88,13 +93,17 @@ export const hasPhoneData = (keys, phoneRecord) =>
  *   photos（2026-11-29，types.js「发图片」）：会话里图片气泡引用的图 [{id, dataUrl, w?, h?}]（id 是本机的，和 sessions 里的 messages[].image 对得上）；
  *     和表情包跟着同一个勾：opts.stickers 为 false 时不带，另写 photosOmitted: true（本来就没有聊天图片就不写）。图丢了的不带。
  *   rules / defaultPresetId / groupDefaultPresetId（2026-12-05、12-30）：「规则」的开关（只写关掉的）和私聊默认、群聊默认预设的 id（设置；默认 / 没设过时不写）。
+ *   alter / alterLetters（2027-01-02，types.js「补记：Alter」）：Alter 的设置和没到的信（信里的图也在 photos 里；视频不在这份里）。没用过 = 不写。
  *   不导出：modelRef、lastPresetId（当前选择）、'phoneindex'（能重建）、孤儿图。
  * @param {Record<string, any>} entries   键 → 存储里的值（只看手机的键，别的忽略）
  * @param {{stickers?: boolean}} [opts]
  */
 export function phoneForBackup(entries, { stickers = true } = {}) {
-    const { record, sessions, images, moments, calendar } = phoneEntriesFrom(entries);
+    const { record, sessions, images, moments, calendar, letters } = phoneEntriesFrom(entries);
     const out = {};
+    if (record?.alter) out.alter = structuredClone(record.alter);
+    const lt = storedLetters(letters);
+    if (lt) out.alterLetters = structuredClone(lt);
     if (record?.presets?.length) out.presets = structuredClone(record.presets);
     if (record?.bookPresets?.length) out.bookPresets = structuredClone(record.bookPresets);   // 书评预设库（2026-12-30）：同上；选中哪套是当前选择，不带
     // 聊天规则开关和全局默认预设（2026-12-05，设置）：默认（全开 / 'default'）时不写，没用过的人备份逐字不变
@@ -126,8 +135,8 @@ export function phoneForBackup(entries, { stickers = true } = {}) {
     let legacySeq = 0;
     const cal = calendarForBackup(migrateAppointments(calendar, sessions, { newId: () => `legacy-${++legacySeq}` }).rec);
     if (cal) out.calendar = cal;
-    const photoIds = [...new Set([...sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : []), ...(s.chatBg?.img ? [s.chatBg.img] : []), ...guessImageIds(s)]),
-        ...momentsImageIds(moments)])].filter(id => images.has(id));
+    const photoIds = [...new Set([...sessions.flatMap(s => [...s.messages.filter(m => typeof m.image === 'string' && m.image).map(m => m.image), ...(s.chatAvatar?.img ? [s.chatAvatar.img] : []), ...(s.chatBg?.img ? [s.chatBg.img] : []), ...guessImageIds(s), ...letterImageIds(s)]),
+        ...momentsImageIds(moments), ...letters.letters.flatMap(l => l.images ?? [])])].filter(id => images.has(id));
     if (photoIds.length) {
         if (stickers) out.photos = photoIds.map(id => ({ id, ...inlineImage(images.get(id)) }));
         else out.photosOmitted = true;
@@ -151,7 +160,7 @@ function profileForBackup(profile, images) {
 export function countPhone(p) {
     const ok = isObj(p);
     return {
-        sessions: ok && Array.isArray(p.sessions) ? p.sessions.length : 0,
+        sessions: ok && Array.isArray(p.sessions) ? p.sessions.filter(s => !isAlterChat(s)).length : 0,
         presets: ok && Array.isArray(p.presets) ? p.presets.length : 0,
         stickers: ok && Array.isArray(p.stickers) ? p.stickers.length : 0,
         wallpapers: ok && isObj(p.wallpaper) ? WALLPAPER_SLOTS.filter(s => isObj(p.wallpaper[s])).length : 0,
@@ -222,7 +231,7 @@ export function sessionSig(s, mapCard = x => x) {
     const body = [s.cards.map(mapCard), s.messages.map(m => [m.role, m.content, m.at, m.from ? mapCard(m.from) : null])];
     // 群聊（2026-11-30，types.js「群聊」）：签名里多一个 'group' 标记（成员集合 + 消息照旧），只剩一个成员的群不会和那张卡的私聊撞成「重复」。
     // 群名、勾选（noDesc / noWi）、备注不算内容。私聊的签名一个字不变
-    return canonical(isGroupChat(s) ? [...body, 'group'] : body);
+    return canonical(isGroupChat(s) ? [...body, 'group'] : isAlterChat(s) ? [...body, 'alter'] : body);
 }
 
 /** 群设定里的卡 id 换算：noDesc 里的卡 id；spans（成员的在群区间）的键 = 卡 id（换算后撞在一起的并起来）；noWi 的钥匙里卡自带的那种（'c:<卡 id>:<uid>'）。书名的钥匙原样 */
@@ -450,6 +459,38 @@ function mergePresets(mine, theirs, { label, normalize, sigOf, builtin, defaultN
     return { presets, map, sigToId, builtinSig, added, dup };
 }
 
+/**
+ * 备份里的 Alter 会话并进本机那个（2027-01-02，types.js「补记：Alter」）：本机的消息一条不动；备份里多出来的（id 不同、「角色 + 原文 + 时间」也不同）
+ * 按时间插进去，都算已读；收藏跟着位置挪、取并集；聊天记忆的条目按 id 取并集。没有新东西 = 原对象。
+ * 进行中的 Sphinx、整理到哪这些留本机的。
+ */
+function mergeAlterSession(mine, theirs, mapMessage) {
+    const key = m => canonical([m.role, m.content, m.at]);
+    const have = new Map(mine.messages.flatMap((m, i) => [[m.id, i], [key(m), i]]));
+    const rows = mine.messages.map((m, i) => ({ m, mine: i }));   // mine / theirs：在各自原来列表里的下标（收藏挪位置用）
+    const messages = [...rows];
+    theirs.messages.forEach((m, i) => {
+        const at = have.get(m.id) ?? have.get(key(m));
+        if (at !== undefined) { rows[at].theirs = i; return; }
+        let k = messages.length;
+        while (k > 0 && messages[k - 1].m.at > m.at) k--;
+        messages.splice(k, 0, { m: mapMessage(m), theirs: i });
+    });
+    const shift = (favs, side) => {
+        const to = new Map(messages.flatMap((x, k) => (x[side] === undefined ? [] : [[x[side], k]])));
+        return (favs ?? []).filter(h => to.has(h.from.floor)).map(h => ({ ...h, from: { ...h.from, floor: to.get(h.from.floor) }, to: { ...h.to, floor: to.get(h.from.floor) } }));
+    };
+    const list = messages.map(x => x.m);
+    const fav = mergeHighlights(shift(mine.favorites, 'mine'), shift(theirs.favorites, 'theirs'), phoneDoc(list)).list;
+    const memIds = new Set((mine.mem?.items ?? []).map(x => x.id));
+    const memNew = (theirs.mem?.items ?? []).filter(x => !memIds.has(x.id));
+    const { favorites: _f, mem: _m, ...rest } = mine;
+    const mem = memNew.length ? normalizeSessionMemory({ ...(mine.mem ?? {}), items: [...(mine.mem?.items ?? []), ...memNew].sort((a, b) => a.at - b.at) }) : mine.mem;
+    const next = { ...rest, messages: list, ...(fav.length ? { favorites: fav } : {}), ...(mem ? { mem } : {}) };
+    if (canonical(next) === canonical(mine)) return mine;
+    return { ...next, readAt: Math.max(mine.readAt ?? 0, ...list.slice(-1).map(m => m.at)) };
+}
+
 // ───────────────────────────── 恢复计划 ─────────────────────────────
 
 /**
@@ -469,6 +510,7 @@ function mergePresets(mine, theirs, { label, normalize, sigOf, builtin, defaultN
  *   wallpaperApplied: string[], 换了哪几个位置
  *   profileApplied: boolean,    个人资料换成了备份的
  *   moments: Object|null,       要写的新 'phonemoments'（朋友圈并进来了东西时；null = 不用写。2026-11-29）
+ *   letters: Object|null,       要写的新 'alterletters'（Alter 没到的信；null = 不用写。2027-01-02）
  *   summary: Object,
  * }}
  */
@@ -476,7 +518,7 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
     // chatIdMap（2026-12-09）：planBackupImport 的 maps.chats（'备份里的卡 id\n备份里的存档 id' → {cardId, chatId} 导入后的），给私聊的 rpChat 换算
     const summary = { sessionsAdded: 0, sessionsDup: 0, favMerged: 0, presetsAdded: 0, presetsDup: 0, stickersAdded: 0, stickersDup: 0,
         stickersOmitted: false, photosAdded: 0, photosMissing: 0, photosFilled: 0, photosOmitted: false, wallpaperApplied: [], profileApplied: false, chatSettingsApplied: false, renamed: [], skipped: [], moments: null, calendarAdded: 0, calendarDup: 0 };
-    const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, moments: null, calendar: null, summary };
+    const out = { record: null, sessions: [], favMerges: [], images: [], dropImages: [], index: null, wallpaperApplied: summary.wallpaperApplied, profileApplied: false, moments: null, calendar: null, letters: null, summary };
     if (!isObj(backupPhone)) return out;
     const nowMs = now.getTime();
     const mine = local?.record ?? null;
@@ -549,6 +591,12 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         out.profileApplied = summary.profileApplied = true;
         recordChanged = true;
     }
+    // ── Alter 的设置（2027-01-02）：不问。本机没改过的才用备份的；图标两边有一边出现过就算出现过 ──
+    const theirAlter = normalizeAlter(backupPhone.alter);
+    if (theirAlter) {
+        const a = normalizeAlter({ ...theirAlter, ...(record.alter ?? {}) });
+        if (canonical(a) !== canonical(record.alter ?? null)) { record.alter = a; recordChanged = true; }
+    }
     if (recordChanged) {
         out.record = record;
         // 换下来的旧壁纸 / 头像图：新记录里没人用了就删（和写新记录在同一个事务里）
@@ -574,6 +622,44 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
     const favChanged = new Map();   // 本机会话 id → 并好收藏的新记录
     const legacyEvents = [];        // 旧备份会话上的约定转出来的日历事项（2026-11-30）
     const sessionIds = new Set(localSessions.map(s => s.id));
+    // 信（会话里到了的、没到的）的图和表情：同聊天图片，各给新 id；备份里没带图 = 指向不存在的新 id（显示「图片不在这台设备上」）
+    const mapLetter = l => {
+        const n = { ...l };
+        if (n.images) n.images = n.images.map(old => {
+            const img = photoData.get(old), id = newImageId();
+            if (img) { out.images.push({ ...img, id }); summary.photosAdded++; } else summary.photosMissing++;
+            return id;
+        });
+        if (n.stickers) n.stickers = n.stickers.map(s => ({ ...s, id: st.idMap.get(s.id) ?? s.id }));
+        return n;
+    };
+    /** 一条消息换算到本机：卡 id、表情 id、图片 id（图放进 out.images） */
+    const mapMessage = m => {
+        const n = { ...m };
+        if (n.from) n.from = mapCard(n.from);
+        // 群通知（2026-12-03）：里面的成员卡 id 同样换算
+        if (n.notice && Array.isArray(n.notice.cards)) n.notice = { ...n.notice, cards: n.notice.cards.map(c => (isNonEmptyStr(c) ? mapCard(c) : c)) };
+        // 拍一拍（2026-12-09）：from / to 里的卡 id 同样换算（'me' 不动）
+        if (n.pat) n.pat = { ...n.pat, from: n.pat.from === 'me' ? 'me' : mapCard(n.pat.from), to: n.pat.to === 'me' ? 'me' : mapCard(n.pat.to) };
+        // 匿名期间的拍一拍（2026-12-17）：anonNames 的键同样是 'me' / 卡 id（代号本身是字，不用换）
+        if (isObj(n.anonNames)) n.anonNames = Object.fromEntries(Object.entries(n.anonNames).map(([k, c]) => [k === 'me' ? k : mapCard(k), c]));
+        // 引用（2026-12-15）：quote.id 是消息 id（恢复时消息 id 不变，照用）；群里被引用的是谁（quote.from，卡 id）同样换算
+        if (n.quote && isNonEmptyStr(n.quote.from)) n.quote = { ...n.quote, from: mapCard(n.quote.from) };
+        if (n.sticker && st.idMap.has(n.sticker)) n.sticker = st.idMap.get(n.sticker);
+        if (n.image) {
+            const img = photoData.get(n.image);
+            n.image = newImageId();
+            if (img) { out.images.push({ ...img, id: n.image }); summary.photosAdded++; } else summary.photosMissing++;
+        }
+        // 猜猜看的答案卡片上的图（2026-12-17）：同聊天头像，另给新 id；备份里没带图 = 去掉 img（卡片只剩文字）
+        if (isObj(n.guess) && isNonEmptyStr(n.guess.img)) {
+            const img = photoData.get(n.guess.img);
+            const { img: _i, ...g } = n.guess;
+            if (img) { const nid = newImageId(); out.images.push({ ...img, id: nid }); n.guess = { ...g, img: nid }; } else n.guess = g;
+        }
+        if (n.letter) n.letter = mapLetter(n.letter);
+        return n;
+    };
     const sessionIdMap = new Map();   // 备份里的会话 id → 本机的（新加的 = 新 id，重复的 = 本机那个）；日历里「给群」的事项（'g:<会话 id>'）按它换算
     for (const raw of Array.isArray(backupPhone.sessions) ? backupPhone.sessions : []) {
         const s = normalizeSession(raw);
@@ -612,6 +698,16 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
             }
             continue;
         }
+        // Alter（2027-01-02）：只能有一个会话，本机已经有了就把备份里的消息并进去，不新增第二个
+        const mineAlter = isAlterChat(s) ? localSessions.find(isAlterChat) ?? out.sessions.find(isAlterChat) : null;
+        if (mineAlter) {
+            const base = favChanged.get(mineAlter.id) ?? mineAlter;
+            const next = mergeAlterSession(base, s, mapMessage);
+            sessionIdMap.set(s.id, mineAlter.id);
+            if (next === base) summary.sessionsDup++;
+            else { if (out.sessions.includes(mineAlter)) Object.assign(mineAlter, next); else favChanged.set(base.id, next); summary.alterMerged = true; }
+            continue;
+        }
         let id = newId(); while (sessionIds.has(id)) id = newId();
         sessionIds.add(id);
         sessionIdMap.set(s.id, id);
@@ -622,31 +718,7 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
             // 一个成员都不剩的群「只能看」，phone-data.js sessionCardsMissing）。群设定里的卡 id 一起换算
             ...(isGroupChat(s) ? { group: mapGroup(s.group, mapCard) } : {}),
             cards: s.cards.map(mapCard),
-            messages: s.messages.map(m => {
-                const n = { ...m };
-                if (n.from) n.from = mapCard(n.from);
-                // 群通知（2026-12-03）：里面的成员卡 id 同样换算
-                if (n.notice && Array.isArray(n.notice.cards)) n.notice = { ...n.notice, cards: n.notice.cards.map(c => (isNonEmptyStr(c) ? mapCard(c) : c)) };
-                // 拍一拍（2026-12-09）：from / to 里的卡 id 同样换算（'me' 不动）
-                if (n.pat) n.pat = { ...n.pat, from: n.pat.from === 'me' ? 'me' : mapCard(n.pat.from), to: n.pat.to === 'me' ? 'me' : mapCard(n.pat.to) };
-                // 匿名期间的拍一拍（2026-12-17）：anonNames 的键同样是 'me' / 卡 id（代号本身是字，不用换）
-                if (isObj(n.anonNames)) n.anonNames = Object.fromEntries(Object.entries(n.anonNames).map(([k, c]) => [k === 'me' ? k : mapCard(k), c]));
-                // 引用（2026-12-15）：quote.id 是消息 id（恢复时消息 id 不变，照用）；群里被引用的是谁（quote.from，卡 id）同样换算
-                if (n.quote && isNonEmptyStr(n.quote.from)) n.quote = { ...n.quote, from: mapCard(n.quote.from) };
-                if (n.sticker && st.idMap.has(n.sticker)) n.sticker = st.idMap.get(n.sticker);
-                if (n.image) {
-                    const img = photoData.get(n.image);
-                    n.image = newImageId();
-                    if (img) { out.images.push({ ...img, id: n.image }); summary.photosAdded++; } else summary.photosMissing++;
-                }
-                // 猜猜看的答案卡片上的图（2026-12-17）：同聊天头像，另给新 id；备份里没带图 = 去掉 img（卡片只剩文字）
-                if (isObj(n.guess) && isNonEmptyStr(n.guess.img)) {
-                    const img = photoData.get(n.guess.img);
-                    const { img: _i, ...g } = n.guess;
-                    if (img) { const nid = newImageId(); out.images.push({ ...img, id: nid }); n.guess = { ...g, img: nid }; } else n.guess = g;
-                }
-                return n;
-            }),
+            messages: s.messages.map(mapMessage),
             readAt: lastAt,   // 恢复进来的都算已读
         };
         // 会话选的预设（2026-12-05）：换算到本机的 id（'default' 也是明确的选择，照留）；备份里没有那一套 = 当作没选（跟全局默认）
@@ -684,6 +756,16 @@ export function planPhoneImport(backupPhone, local, { newId, now, fresh = false,
         summary.sessionsAdded++;
     }
     out.favMerges = [...favChanged].map(([id, session]) => ({ id, session }));
+
+    // ── Alter 没到的信（2027-01-02）：按 id 取并集，本机的不动；哪边已经送到过的（done / 会话里有同 id 的信）不再加 ──
+    const myLetters = local?.letters ?? normalizeLetters(null), theirLetters = normalizeLetters(backupPhone.alterLetters);
+    if (theirLetters.letters.length || theirLetters.done.length) {
+        const done = new Set([...myLetters.done, ...theirLetters.done]);
+        const arrived = new Set([...localSessions, ...out.sessions, ...favChanged.values()].flatMap(s => s.messages.filter(m => m.letter).map(m => m.id)));
+        const have = new Set(myLetters.letters.map(l => l.id));
+        const add = theirLetters.letters.filter(l => !have.has(l.id) && !done.has(l.id) && !arrived.has(l.id)).map(mapLetter);
+        if (add.length || done.size > myLetters.done.length) out.letters = storedLetters({ letters: [...myLetters.letters, ...add], done: [...done] });
+    }
 
     // ── 朋友圈（2026-11-29，types.js「朋友圈」）：帖子取并集（作者 + 正文 + 时间判重），作者 / 可见范围用卡 id 映射换算，图换新 id；
     // 轮次、待发清单、已读位置不从备份拿（恢复不会触发任何请求）。进来的东西都算已读 ──
@@ -723,6 +805,7 @@ export function phoneSummaryBits(s) {
     const bits = [];
     if (s.sessionsAdded) bits.push(`新增 ${s.sessionsAdded} 个手机会话`);
     if (s.sessionsDup) bits.push(`${s.sessionsDup} 个手机会话和这里已有的相同，跳过`);
+    if (s.alterMerged) bits.push('备份里多出来的聊天并进了这里已有的 1 个手机会话');
     if (s.favMerged) bits.push(`${s.favMerged} 条收藏并进了这里已有的手机会话`);
     if (s.presetsAdded) bits.push(`新增 ${s.presetsAdded} 个聊天预设`);
     if (s.bookPresetsAdded) bits.push(`新增 ${s.bookPresetsAdded} 个书评预设`);
@@ -742,7 +825,7 @@ export function phoneSummaryBits(s) {
     return bits;
 }
 /** 摘要里算不算「带进来了东西」 */
-export const phoneAdded = s => isObj(s) && (s.sessionsAdded + s.favMerged + (s.photosFilled ?? 0) + s.presetsAdded + (s.bookPresetsAdded ?? 0) + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0) + (s.chatSettingsApplied ? 1 : 0)
+export const phoneAdded = s => isObj(s) && (s.sessionsAdded + (s.alterMerged ? 1 : 0) + s.favMerged + (s.photosFilled ?? 0) + s.presetsAdded + (s.bookPresetsAdded ?? 0) + s.stickersAdded + (s.wallpaperApplied?.length ?? 0) + (s.profileApplied ? 1 : 0) + (s.chatSettingsApplied ? 1 : 0)
     + (s.moments ? s.moments.postsAdded + s.moments.commentsAdded + s.moments.likesAdded : 0) + (s.calendarAdded ?? 0)) > 0;
 
 // ───────────────────────────── 选中的表情导出成「带分类的列表」 ─────────────────────────────

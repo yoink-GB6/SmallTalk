@@ -83,6 +83,7 @@ import { isPhoneBackupKey, hasPhoneData, phoneEntriesFrom, phoneForBackup, planP
     PHONE_KEY, PHONE_INDEX_KEY, sessionKey, imageKey } from '../phone-backup.js';
 import { MOMENTS_KEY } from '../phone-moments.js';
 import { CAL_KEY } from '../phone-calendar.js';
+import { ALTER_LETTERS_KEY } from '../alter-letter.js';
 import { usedImageIds } from '../phone-data.js';
 import { reloadPhoneFromStore, remapSessionBooks } from './phone/phone-store.js';   // 循环依赖：只在函数体里调用
 import { isPhoneBusy } from './phone/phone-gen.js';            // 同上
@@ -403,10 +404,11 @@ async function runExport(mode) {
             const np = countPhone(b.phone);
             const innerName = backupFileName(now, { hasKeys: keysIn, encrypted: !!password, sealedKeys: sealedIn });
             // 带音乐 / 书：zip（里面那份普通备份就是上面自检过的 out，一字不改；明文不另外 gzip，zip 自己对它用 deflate）；都没勾 = 单个文件
-            if ((withMusic && media.tracks) || (withBooks && media.books)) {
+            // media.music = 有歌或有 Alter 信里的视频（同一个勾）
+            if ((withMusic && media.music) || (withBooks && media.books)) {
                 let z;
                 try {
-                    z = await buildMediaZip({ innerName, innerText: out, withMusic: withMusic && media.tracks > 0, withBooks: withBooks && media.books > 0, secrets, now, onProgress: setBusyText });
+                    z = await buildMediaZip({ innerName, innerText: out, withMusic: withMusic && media.music, withBooks: withBooks && media.books > 0, secrets, now, onProgress: setBusyText });
                 } catch (e) {
                     if (e?.code === 'key-in-media') return { error: e.message };
                     if (e?.code === 'zip64') return { error: '音乐和书加起来太大了（超过 4 GB），这个版本打不了这么大的 zip。可以取消勾选「带上音乐」，音乐另外自己留好原文件' };
@@ -414,7 +416,7 @@ async function runExport(mode) {
                 }
                 out = null;
                 const d = await deliver(zipNameFor(innerName), z.blob);
-                return { value: { encrypted: !!password, keysIn, sealedIn, np, ...d, zip: true, tracks: z.tracks, books: z.books, missing: z.missing } };
+                return { value: { encrypted: !!password, keysIn, sealedIn, np, ...d, zip: true, tracks: z.tracks, videos: z.videos, books: z.books, missing: z.missing } };
             }
             // 明文单文件：gzip（.json.gz）。加密的已经在里面压过了，外面照旧是 JSON 容器（.json）
             if (!password && canGzip) {
@@ -434,7 +436,7 @@ async function runExport(mode) {
             try { return await make(password, o); } catch (e) {
                 if (!(e instanceof GzipError) || e.code !== 'too-big-to-restore') throw e;
                 return { error: `${e.message}。${tooBigAdvice({ media, stickers: o.withStickers !== false && stickerInfo.count > 0, hasKeys,
-                    plainZip: !password && ((o.withMusic && media.tracks > 0) || (o.withBooks && media.books > 0)) })}` };
+                    plainZip: !password && ((o.withMusic && media.music) || (o.withBooks && media.books > 0)) })}` };
             }
         };
 
@@ -447,14 +449,14 @@ async function runExport(mode) {
                     const r = await run(password, { ...o, withSealed: o.withKeys, toDir: !!dir && o.toDir });
                     // 记下这次的选择（一键备份按它走）：只记勾选项和「设没设密码」，【不记密码】；对话框里没出现的勾沿用上一次
                     if (r?.value) savePrefs(prefsAfterFull({ encrypt: !!password, keys: hasKeys ? r.value.keysIn : sealed ? r.value.sealedIn : undefined,
-                        music: media.tracks ? o.withMusic : undefined, books: media.books ? o.withBooks : undefined, stickers: stickerInfo.count ? o.withStickers : undefined }, prev));
+                        music: media.music ? o.withMusic : undefined, books: media.books ? o.withBooks : undefined, stickers: stickerInfo.count ? o.withStickers : undefined }, prev));
                     return r;
                 } });
             if (!result) return 'cancelled';   // 取消：什么都不下载（对话框里导出出错时用户只能改了再试或取消，所以出错没下载也落到这里）
         } else {
             // 一键备份（2026-12-09 起）固定是「不加密、不带 key、不带音乐和书」（「备份」页上那行说明就是这么写的），不再按上次完整备份的选择；
             // 带表情和聊天图片（默认选择里就带）。「发送到…」仍按上次完整备份的选择（可能要密码）。
-            plan = quickPlan(mode === 'quick' ? null : prev, { hasKeys, tracks: media.tracks, books: media.books, stickers: stickerInfo.count });
+            plan = quickPlan(mode === 'quick' ? null : prev, { hasKeys, tracks: Number(media.music), books: media.books, stickers: stickerInfo.count });
             if (mode === 'quick') plan.first = false;
             // 加密后的 key 只有「发送到…」带，而且上次完整备份带了 key 才带（它不需要密码，所以不经过 plan.withKeys）；一键备份永远不带
             const opts = { withStickers: plan.withStickers, withMusic: plan.withMusic, withBooks: plan.withBooks, withSealed: mode === 'share' && !!prev?.keys, toDir: !!dir };
@@ -510,7 +512,7 @@ async function runExport(mode) {
             const bits = [`${head}${fileBit}${result.encrypted ? '，已用你的密码加密' : ''}`, ...whereBits];
             if (hasKeys && !result.keysIn || sealed && !result.sealedIn) bits.push('没有带 API key');
             else if (result.sealedIn) bits.push('带着加密的 key');
-            if (result.zip) bits.push(`${[result.tracks ? `${result.tracks} 首歌` : '', result.books ? `${result.books} 本书` : ''].filter(Boolean).join('、') || '音乐和书'}在 .zip 里，不加密`);
+            if (result.zip) bits.push(`${[result.tracks ? `${result.tracks} 首歌` : '', result.videos ? '视频' : '', result.books ? `${result.books} 本书` : ''].filter(Boolean).join('、') || '音乐和书'}在 .zip 里，不加密`);
             else if (media.tracks || media.books) bits.push('没有带音乐和书');
             if (np.stickersOmitted || np.photosOmitted) bits.push('没有带表情包和聊天图片');
             if (plan?.first) bits.push('这是按默认（不带 key、不带音乐和书、不加密）备份的；带 key / 音乐 / 书请用「完整备份」，之后「发送到…」会按那次的选择来');
@@ -527,7 +529,7 @@ async function runExport(mode) {
             + (n.imgSearch ? `、${n.imgSearch} 个图片搜索接口${n.searchKeys ? (keysShown ? `（${n.searchKeys} 个带 key）` : '') : ''}` : '')
             + (result.encrypted ? '，文件已用你的密码加密' : '，文件没有加密')];
         if (result.zip) {
-            bits.push(`下载的是一个 .zip：${[result.tracks ? `${result.tracks} 首歌` : '', result.books ? `${result.books} 本书` : ''].filter(Boolean).join('、') || '音乐和书'}放在里面，不加密`
+            bits.push(`下载的是一个 .zip：${[result.tracks ? `${result.tracks} 首歌` : '', result.videos ? '视频' : '', result.books ? `${result.books} 本书` : ''].filter(Boolean).join('、') || '音乐和书'}放在里面，不加密`
                 + (result.missing ? `（有 ${result.missing} 首歌 / 本书读不出来，没有带）` : ''));
         } else if (media.tracks || media.books) {
             bits.push('没有带音乐和书');
@@ -561,13 +563,15 @@ async function runExport(mode) {
  */
 function tooBigAdvice({ media, stickers, hasKeys, plainZip }) {
     const ways = [];
-    const boxes = [media.tracks ? '「带上音乐」' : '', media.books ? '「带上书」' : ''].filter(Boolean).join('或');
+    const boxes = [media.music ? `「${musicLabel(media)}」` : '', media.books ? '「带上书」' : ''].filter(Boolean).join('或');
     if (!plainZip && boxes) ways.push(`用「完整备份」勾上${boxes}、${hasKeys ? '不带 API key、' : ''}不设密码（存成 .zip，上限是 ${MAX_ZIP_INNER_BYTES / 1024 / 1024} MB）`);
     if (dirAvailable()) ways.push('用「自动散装备份所有」选一个文件夹（拆成一个个文件存，不受这个上限限制）');
     if (stickers) ways.push('在「完整备份」里不带表情包和聊天图片');
     ways.push('换掉大的聊天背景和壁纸（动图最占地方）再备份');
     return `可以${ways.join('；或者')}`;
 }
+/** 「带上音乐」那个勾的字（Alter 信里的视频和它是同一个勾） */
+const musicLabel = media => (media.videoBytes ? (media.tracks ? '带上音乐和视频' : '带上视频') : '带上音乐');
 
 /**
  * 一键备份的密码框（上次带了 key / 设了密码时）：只有两个密码框，规则和完整对话框一样（两遍一致；带 key 时至少 8 位）。
@@ -636,7 +640,7 @@ function askExport({ n, hasKeys, sealed = false, server, epError, canEncrypt, re
     musicBox.checked = true; booksBox.checked = true;
     const zipNote = h('p', { class: 'dim imp-note', 'data-fk': 'bkx-zip-note' },
         '带上音乐或书时，下载的是一个 .zip：里面是一份和平常一样的备份文件（设了密码照旧加密），音乐和书放在旁边的文件夹里，不加密（音频原样放，任何拿到 zip 的人都能听、能看）。');
-    const syncZipNote = () => { zipNote.hidden = !((media.tracks && musicBox.checked) || (media.books && booksBox.checked)); };
+    const syncZipNote = () => { zipNote.hidden = !((media.music && musicBox.checked) || (media.books && booksBox.checked)); };
     musicBox.addEventListener('change', syncZipNote);
     booksBox.addEventListener('change', syncZipNote);
     syncZipNote();
@@ -646,9 +650,9 @@ function askExport({ n, hasKeys, sealed = false, server, epError, canEncrypt, re
         stickers.count ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-stickers-row' }, stickerBox, h('span', null, !stickers.photos
             ? `带上表情包（${stickers.count} 个，约 ${mb} MB）`
             : `带上表情包和聊天图片（${stickers.stickers ? `${stickers.stickers} 个表情、` : ''}${stickers.photos} 张图片，约 ${mb} MB）`)) : null,
-        media.tracks ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-music-row' }, musicBox, h('span', null, `带上音乐（${media.tracks} 首，约 ${toMb(media.trackBytes)} MB）`)) : null,
+        media.music ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-music-row' }, musicBox, h('span', null, `${musicLabel(media)}（${media.tracks ? `${media.tracks} 首，` : ''}约 ${toMb(media.trackBytes + media.videoBytes)} MB）`)) : null,
         media.books ? h('label', { class: 'bkx-show', 'data-fk': 'bkx-books-row' }, booksBox, h('span', null, `带上书（${media.books} 本，约 ${toMb(media.bookBytes)} MB）`)) : null,
-        media.tracks || media.books ? zipNote : null,
+        media.music || media.books ? zipNote : null,
         h('p', { class: 'dim imp-note' }, '用来换设备（电脑 ↔ 手机、换浏览器、从本地版搬到网页版）。文件只保存在你自己的设备上，Juttu 不会上传到任何地方。'),
     ];
     // 连着备份文件夹（2026-12-02，ui/backup-dest.js）：一个勾，默认勾着 = 存进文件夹（固定文件名、覆盖写）；取消 = 这次照常下载
@@ -694,7 +698,7 @@ function askExport({ n, hasKeys, sealed = false, server, epError, canEncrypt, re
     }
     return workDialog({
         label: '完整备份', fk: 'bkx-export-dialog', body, okText: dirName ? '备份' : '备份并下载', okFk: 'bkx-confirm', cancelFk: 'bkx-cancel',
-        busyText: media.tracks || media.books ? '正在加密、打包…（音乐多时要一会儿）' : '正在加密…（手机上可能要一两秒）',
+        busyText: media.music || media.books ? '正在加密、打包…（音乐多时要一会儿）' : '正在加密…（手机上可能要一两秒）',
         focusEl: canEncrypt ? pw1 : null,
         validate: () => {
             if (!canEncrypt) return null;
@@ -705,7 +709,7 @@ function askExport({ n, hasKeys, sealed = false, server, epError, canEncrypt, re
             return null;
         },
         run: ({ setBusyText } = {}) => run(canEncrypt ? pw1.value : '', { withStickers: !stickers.count || stickerBox.checked,
-            withMusic: !!media.tracks && musicBox.checked, withBooks: !!media.books && booksBox.checked, withKeys: keysOn() || sealedOn(), toDir: !!dirName && dirBox.checked, setBusyText }),
+            withMusic: !!media.music && musicBox.checked, withBooks: !!media.books && booksBox.checked, withKeys: keysOn() || sealedOn(), toDir: !!dirName && dirBox.checked, setBusyText }),
     });
 }
 
@@ -1261,7 +1265,7 @@ async function doImport(backup, { applySettings, fresh, vaultIn = null }) {
         if (pp.wallpaperApplied.length) plan.summary.settingsApplied.push('phoneWallpaper');
         if (pp.profileApplied) plan.summary.settingsApplied.push('phoneProfile');
         if (pp.summary.chatSettingsApplied) plan.summary.settingsApplied.push('phoneChat');
-        const phoneTouched = !!(pp.record || pp.index || pp.sessions.length || pp.images.length || pp.favMerges.length || pp.dropImages.length || pp.moments || pp.calendar);
+        const phoneTouched = !!(pp.record || pp.index || pp.sessions.length || pp.images.length || pp.favMerges.length || pp.dropImages.length || pp.moments || pp.calendar || pp.letters);
         // 导入的主题（2026-12-17）：按 id 取并集，本机已有这个 id 的不动（空浏览器也一样：本来就没有）。新的都是本机没有的键，和下面的新记录一起写、一起读回核对、一起撤
         const tp = planThemeImport(backup.themes, keys.filter(k => k.startsWith(THEME_KEY_PREFIX)).map(k => k.slice(THEME_KEY_PREFIX.length)));
         plan.summary.themesAdded = tp.added;
@@ -1325,7 +1329,8 @@ async function doImport(backup, { applySettings, fresh, vaultIn = null }) {
         const dropKeys = pp.dropImages.map(imageKey);
         // 朋友圈（2026-11-29）'phonemoments' 也在这里：并进了帖子 / 评论时整条写新的（同样事务里核对没变、撤销时换回原样）
         // 日历（2026-11-30）'phonecal' 同样：并进了事项时整条写新的（事务里核对没变、撤销时换回原样）
-        const phoneKeys = [PHONE_KEY, PHONE_INDEX_KEY, MOMENTS_KEY, CAL_KEY, ...favKeys, ...dropKeys];
+        // Alter 没到的信（2027-01-02）'alterletters' 同样
+        const phoneKeys = [PHONE_KEY, PHONE_INDEX_KEY, MOMENTS_KEY, CAL_KEY, ALTER_LETTERS_KEY, ...favKeys, ...dropKeys];
         // 已有的卡的聊天背景图：事务里现读，这张卡没设过（或那条是坏的）才写备份里的
         const bgKeys = plan.cardbgMerges.map(m => cardBgKey(m.cardId));
         // 加密的 key：三个键在事务里现读现判
@@ -1387,12 +1392,13 @@ async function doImport(backup, { applySettings, fresh, vaultIn = null }) {
             // 手机：核对没变，再写
             if (phoneTouched) {
                 const same = (k, i) => JSON.stringify(values[phoneBase + i] ?? null) === JSON.stringify(snapshot[k] ?? null);
-                const watched = [PHONE_KEY, MOMENTS_KEY, CAL_KEY, ...favKeys, ...dropKeys];
+                const watched = [PHONE_KEY, MOMENTS_KEY, CAL_KEY, ALTER_LETTERS_KEY, ...favKeys, ...dropKeys];
                 if (!watched.every(k => same(k, phoneKeys.indexOf(k)))) throw new Error('就在刚才，手机里的数据在别处被改了。为了不覆盖它，没有导入，请重新选择备份文件');
                 if (pp.record) ops.push({ set: PHONE_KEY, value: pp.record });
                 if (pp.index) ops.push({ set: PHONE_INDEX_KEY, value: pp.index });
                 if (pp.moments) ops.push({ set: MOMENTS_KEY, value: pp.moments });
                 if (pp.calendar) ops.push({ set: CAL_KEY, value: pp.calendar });
+                if (pp.letters) ops.push({ set: ALTER_LETTERS_KEY, value: pp.letters });
                 for (const m of pp.favMerges) ops.push({ set: sessionKey(m.id), value: m.session });
                 for (const k of dropKeys) ops.push({ del: k });
             }
@@ -1440,6 +1446,7 @@ async function doImport(backup, { applySettings, fresh, vaultIn = null }) {
             if (pp.index && JSON.stringify(await store.get(PHONE_INDEX_KEY)) !== JSON.stringify(pp.index)) throw new Error('读回校验不一致：phoneindex');
             if (pp.moments && JSON.stringify(await store.get(MOMENTS_KEY)) !== JSON.stringify(pp.moments)) throw new Error('读回校验不一致：phonemoments');
             if (pp.calendar && JSON.stringify(await store.get(CAL_KEY)) !== JSON.stringify(pp.calendar)) throw new Error('读回校验不一致：phonecal');
+            if (pp.letters && JSON.stringify(await store.get(ALTER_LETTERS_KEY)) !== JSON.stringify(pp.letters)) throw new Error('读回校验不一致：alterletters');
             for (const m of pp.favMerges) if (JSON.stringify(await store.get(sessionKey(m.id))) !== JSON.stringify(m.session)) throw new Error(`读回校验不一致：${sessionKey(m.id)}`);
             for (const k of dropKeys) if (await store.get(k) !== undefined) throw new Error(`读回校验不一致：${k}`);
             for (const op of vaultPlan?.accept ? vaultPlan.ops : []) {
@@ -1472,6 +1479,7 @@ async function doImport(backup, { applySettings, fresh, vaultIn = null }) {
                 if (pp.index) restore(PHONE_INDEX_KEY, 1);
                 if (pp.moments) restore(MOMENTS_KEY, 2);
                 if (pp.calendar) restore(CAL_KEY, 3);
+                if (pp.letters) restore(ALTER_LETTERS_KEY, 4);
                 favKeys.forEach(k => restore(k, phoneKeys.indexOf(k)));
                 dropKeys.forEach(k => restore(k, phoneKeys.indexOf(k)));
             }

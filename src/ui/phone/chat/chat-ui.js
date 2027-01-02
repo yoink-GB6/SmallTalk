@@ -14,7 +14,8 @@ import { displayAvatar, onThumbReady } from '../../card-thumbs.js';   // 循环�
 import { icon } from '../icons.js';
 import { pushLayer } from '../../nav-history.js';   // 后退键：小菜单算一层（弹框由 app.js 统一登记）
 import { avatarImage, phoneMem, getImage } from '../phone-store.js';
-import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
+import { isGroupChat, isPrivateChat, isAlterChat } from '../../../phone-kind.js';
+import { ALTER_NAME } from '../../../alter-data.js';
 import { groupDisplayName, gridAvatarSources, gridLayout } from '../../../phone-group.js';
 import { pad2 } from '../../../util-small.js';
 import { anonEmoji, anonInitial, anonColor } from '../../../phone-anon.js';   // 群聊匿名的代号头像（2026-12-17）
@@ -149,6 +150,7 @@ export function memberAvatarUrl(cardId, cards) {
  */
 export function chatName(s, cards) {
     if (isGroupChat(s)) return groupDisplayName(s, id => cards.get(id)?.name);
+    if (isAlterChat(s)) return ALTER_NAME;
     return s?.title || cards.get(s?.cards?.[0])?.name || '还不是好友';
 }
 

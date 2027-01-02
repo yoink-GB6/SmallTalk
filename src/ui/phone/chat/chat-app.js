@@ -31,6 +31,9 @@ import { buildRoom, openRoom, roomSessionId, roomShown, roomLeft, roomLayers } f
 import { cardInfo, menuBelow } from './chat-ui.js';
 import { buildMoments, momentsShown, momentsLeft, momentsComposing, startCompose, leaveCompose, momentsBlocked } from './moments.js';
 import { momentsUnreadCount, onMomentsChange } from '../moments-store.js';
+import { phoneMem } from '../phone-store.js';
+import { isAlterChat } from '../../../phone-kind.js';
+import { openAlter } from '../alter/alter-app.js';
 import { buildCalendar, calendarShown, calendarLeft, calendarEditing, calendarEditTitle, startAddEvent, leaveCalendarEdit, calendarBlocked } from './calendar.js';
 
 const TABS = [
@@ -54,6 +57,17 @@ export function isShowingSession(id) {
     return !!id && isPhoneOpen() && phoneView() === 'chat' && inRoom && roomSessionId() === id;
 }
 
+/**
+ * 会话里标题栏的两块：[名字（前面可能有头像）, 右边的「⋯」按钮或 null]。Alter 的标题栏也用它（2027-01-02）。
+ * head.fk：标题上的名字要带的 data-fk（多选时是「已选 N 条」= sel-count）；onMenu 为空 = 不出右上角「⋯」（多选时没有会话菜单，2026-12-15）
+ */
+export function roomHeadParts(head) {
+    const who = h('span', { class: 'ph-chat-head-who' }, head.avatar, h('span', { class: 'ph-chat-head-name', ...(head.fk ? { 'data-fk': head.fk } : {}) }, head.name));
+    if (!head.onMenu) return [who, null];
+    const more = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-more', 'aria-label': '更多', title: '更多', onclick: () => head.onMenu(more) }, icon('chat-more'));
+    return [who, more];
+}
+
 /** 重画标题栏和底部三栏的显示状态 */
 function paintChrome() {
     const meSub = tab === 'me' && !!meHeader.onBack;
@@ -63,12 +77,9 @@ function paintChrome() {
     el.right.replaceChildren();
     let backLabel = '返回桌面';
     if (inRoom && roomHead) {
-        // roomHead.fk：标题上的名字要带的 data-fk（多选时是「已选 N 条」= sel-count）；onMenu 为空 = 不出右上角「⋯」（多选时没有会话菜单，2026-12-15）
-        el.title.append(h('span', { class: 'ph-chat-head-who' }, roomHead.avatar, h('span', { class: 'ph-chat-head-name', ...(roomHead.fk ? { 'data-fk': roomHead.fk } : {}) }, roomHead.name)));
-        if (roomHead.onMenu) {
-            const more = h('button', { type: 'button', class: 'ph-chat-head-btn', 'data-fk': 'chat-more', 'aria-label': '更多', title: '更多', onclick: () => roomHead.onMenu(more) }, icon('chat-more'));
-            el.right.append(more);
-        }
+        const [who, more] = roomHeadParts(roomHead);
+        el.title.append(who);
+        if (more) el.right.append(more);
         backLabel = '返回聊天列表';
     } else if (tab === 'me') {
         el.title.textContent = meHeader.title || 'Me';
@@ -100,7 +111,8 @@ function paintChrome() {
     el.back.setAttribute('aria-label', backLabel);
     section.dataset.tab = tab;
     section.dataset.room = inRoom ? '1' : '0';
-    for (const [id, pane] of Object.entries(el.panes)) pane.hidden = inRoom ? id !== 'room' : id !== tab;
+    // 聊天画面借给 Alter 时（chat-room.js takeRoom）不归这里管显示隐藏
+    for (const [id, pane] of Object.entries(el.panes)) if (id !== 'room' || !el.body || pane.parentElement === el.body) pane.hidden = inRoom ? id !== 'room' : id !== tab;
     el.tabs.hidden = inRoom || meSub || composing || calEditing;
     for (const b of el.tabs.children) {
         const on = b.dataset.tab === tab;
@@ -171,6 +183,9 @@ function switchTab(id) {
     el.body.scrollTop = 0;
 }
 
+/** 切到 Me 栏、进「接口」那一页（给手机另选模型）。Alter 里的同一个按钮先打开 Chat 再调它 */
+export function openMePageModel() { switchTab('me'); openMeSub('model'); }
+
 /**
  * apps.js 遇到 Chat 时调：建整个应用的画面（只建一次）。
  * @param {{id: string, name: string}} app
@@ -193,7 +208,10 @@ export function buildChatView(app, nav) {
         /** 日历（calendar.js）用：现在是不是正看着这一栏 */
         isCalendarShowing: () => isPhoneOpen() && phoneView() === 'chat' && tab === 'calendar' && !inRoom,
         /** 会话里「手机用的模型没配好」那行提示的按钮：切到 Me 栏、进「接口」那一页（给手机另选模型，2026-12-02） */
-        openMeModel() { switchTab('me'); openMeSub('model'); },
+        openMeModel: openMePageModel,
+        /** 聊天画面挂在哪 / 被 Alter 借走了（chat-room.js takeRoom）：不算在会话里了，下次显示的是会话列表 */
+        roomBody: () => el.body,
+        roomTaken() { if (!inRoom) return; inRoom = false; roomHead = null; paintChrome(); },
         openSession: (id, i) => openChatSession(id, i),
     };
     el.back = h('button', { class: 'ph-back', type: 'button', onclick: onBack }, icon('back'));
@@ -244,6 +262,7 @@ export function buildChatView(app, nav) {
  */
 export async function openChatSession(sessionId, bubbleIndex) {
     if (!section) return;
+    if (isAlterChat(phoneMem.index.sessions[sessionId])) { openAlter({ focus: bubbleIndex }); return; }   // 收藏页跳到 Alter 里的话：去它自己的应用
     openPhoneApp('chat');
     try {
         const ok = await openRoom(sessionId, { focus: Number.isInteger(bubbleIndex) ? bubbleIndex : null });

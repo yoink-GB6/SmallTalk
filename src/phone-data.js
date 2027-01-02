@@ -16,7 +16,9 @@ import { cleanWebImg } from './phone-web.js';
 import { normalizeAutoSettings, normalizeAutoUsage } from './phone-auto.js';
 import { normalizeLegacyAppointments, normalizeHandledUntil } from './phone-calendar.js';
 import { cleanAvatarDesc, normalizeChatAvatar, normalizeAvatarSeen, userAvatarLine } from './phone-avatar.js';
-import { isGroupChat, isPrivateChat } from './phone-kind.js';
+import { isGroupChat, isPrivateChat, isAlterChat } from './phone-kind.js';
+import { normalizeAlter } from './alter-data.js';   // Alter（2027-01-02）；互相 import，只在函数体里用
+import { normalizeMessageLetter, letterImageIds, unopenedLetters, LETTER_TOKEN } from './alter-letter.js';
 import { parseTransfer, cleanReceived, cleanKinCard } from './phone-transfer.js';
 import { parseTakeout } from './phone-takeout.js';
 import { normalizeGroup, cleanGroupName, GROUP_MIN_MEMBERS, GROUP_MAX_MEMBERS, normalizeNotice } from './phone-group.js';
@@ -879,7 +881,7 @@ export function dataUrlBytes(dataUrl) {
 // ═══════════════════════════ 'phone' 记录 ═══════════════════════════
 
 // bookNotesLen（私聊带书评的字数，2026-12-30 删了）留在这个名单里：认识但不抄 = 旧记录里有的话读入时丢掉
-const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'rules', 'defaultPresetId', 'groupDefaultPresetId', 'memory', 'bookCtxLen', 'bookModelRef', 'bookBatch', 'bookNotesLen', 'bookPresets', 'bookPresetId']);
+const RECORD_KNOWN = new Set(['v', 'presets', 'stickers', 'wallpaper', 'profile', 'modelRef', 'lastPresetId', 'auto', 'autoUsage', 'rules', 'defaultPresetId', 'groupDefaultPresetId', 'memory', 'bookCtxLen', 'bookModelRef', 'bookBatch', 'bookNotesLen', 'bookPresets', 'bookPresetId', 'alter']);
 
 /**
  * 'phone' 记录的规范化。不是对象 = null（还没有这条记录）。可选字段规范化后是空的就不写（没用过某个功能的人记录上没有那个键）。
@@ -928,6 +930,9 @@ export function normalizePhoneRecord(v, { newId }) {
     const bps = normalizeChatPresets(v.bookPresets, { newId, normalize: normalizeBookPreset });
     if (bps.length) out.bookPresets = bps;
     if (v.bookPresetId !== DEFAULT_PRESET_ID && bps.some(p => p.id === v.bookPresetId)) out.bookPresetId = v.bookPresetId;
+    // Alter 的设置（2027-01-02，alter-data.js）：没出现过、没改过 = 不写
+    const alter = normalizeAlter(v.alter);
+    if (alter) out.alter = alter;
     return keepUnknown(out, v, RECORD_KNOWN);
 }
 
@@ -997,7 +1002,7 @@ export function normalizeProfile(p) {
  */
 export const phoneRecordHasContent = rec => isObj(rec)
     && ((Array.isArray(rec.presets) && rec.presets.length > 0) || (Array.isArray(rec.bookPresets) && rec.bookPresets.length > 0) || (Array.isArray(rec.stickers) && rec.stickers.length > 0)
-        || !!normalizeWallpaper(rec.wallpaper) || !!normalizeProfile(rec.profile) || !!normalizeChatRules(rec.rules));
+        || !!normalizeWallpaper(rec.wallpaper) || !!normalizeProfile(rec.profile) || !!normalizeChatRules(rec.rules) || !!normalizeAlter(rec.alter));
 
 /** 被表情目录、壁纸或个人头像指着的图片 id（换图 / 删表情时「旧图还有没有人用」就看它） */
 export function usedImageIds(rec) {
@@ -1020,6 +1025,7 @@ export function orphanImageIds(rec, imageIds, sessions = [], moments = null) {
         if (isNonEmptyStr(s?.chatBg?.img)) used.add(s.chatBg.img);           // 会话自己的聊天背景（2026-12-15）
         if (isNonEmptyStr(s?.guess?.img)) used.add(s.guess.img);             // 猜猜看（2026-12-17）：进行中那一局的图、答案卡片上的图
         for (const m of Array.isArray(s?.messages) ? s.messages : []) if (isNonEmptyStr(m?.guess?.img)) used.add(m.guess.img);
+        for (const id of letterImageIds(s)) used.add(id);   // Alter 收到的信里的图（2027-01-02）。没到的信在 'alterletters' 里，以后真做清理时也要把它们算上
     }
     // 朋友圈里用户帖子的图（'phonemoments' 的 posts[].images，2026-11-29）：要清理时也要把朋友圈记录传进来，不然它们全算孤儿
     for (const p of Array.isArray(moments?.posts) ? moments.posts : []) for (const id of Array.isArray(p?.images) ? p.images : []) if (isNonEmptyStr(id)) used.add(id);
@@ -1035,7 +1041,7 @@ export const phoneModelRef = (rec, chatModel) => (isObj(rec?.modelRef) ? rec.mod
 // ═══════════════════════════ 消息（气泡） ═══════════════════════════
 
 export const ROLES = Object.freeze(['user', 'assistant', 'system']);
-const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote', 'forward', 'anon', 'anonNames', 'anonEvent', 'anonReveal', 'guess', 'bookCtx']);
+const MESSAGE_KNOWN = new Set(['id', 'role', 'content', 'at', 'gen', 'sticker', 'from', 'image', 'webimg', 'auto', 'notice', 'received', 'unseen', 'pic', 'picNone', 'payBy', 'kinpay', 'pat', 'quote', 'forward', 'anon', 'anonNames', 'anonEvent', 'anonReveal', 'guess', 'bookCtx', 'letter']);
 
 /** 一个表情气泡的原文：「[表情:名字]」（发给模型的也是这个样子） */
 export const stickerToken = name => `[表情:${name}]`;
@@ -1098,6 +1104,8 @@ export function normalizeMessages(list) {
         if (m.role !== 'system' && m.guess !== undefined) { const g = normalizeMessageGuess(m.guess); if (g) e.guess = g; }
         // Reading 分享时带的前文（2026-12-20，phone-bookctx.js）：只认用户消息上的 {title, before}；形状不对 = 丢掉这个字段、消息留着
         if (m.role === 'user' && m.bookCtx !== undefined) { const c = normalizeBookCtx(m.bookCtx); if (c) e.bookCtx = c; }
+        // Alter 收到的信（2027-01-02，alter-letter.js）：只认 assistant；形状不对 = 丢掉这个字段、消息留着
+        if (m.role === 'assistant' && m.letter !== undefined) { const l = normalizeMessageLetter(m.letter); if (l) e.letter = l; }
         out.push(keepUnknown(e, m, MESSAGE_KNOWN));
     });
     return out;
@@ -1112,7 +1120,7 @@ export const phoneDoc = messages => textsDoc((Array.isArray(messages) ? messages
 //   worlds：契约草案里会话自己勾的世界书。用户定了「世界书和 RP 是通的、每次现算」（books.js entriesForCard），不再用。
 //   personaId：用哪个 RP 人设。2026-11-29 用户定了不再从「人设」页选，改成会话的 intro + PhoneRecord.profile（phonePersona）。
 //   数据层上线时还没有界面，没有真实的旧数据，所以不迁移、直接丢。
-const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix', 'chatBg', 'guess', 'mem', 'bookNotes']);
+const SESSION_KNOWN = new Set(['id', 'cards', 'group', 'personaId', 'intro', 'presetId', 'worlds', 'title', 'createdAt', 'updatedAt', 'readAt', 'messages', 'favorites', 'pinned', 'autoMsg', 'appointments', 'chatAvatar', 'avatarSeen', 'handledUntil', 'myName', 'kinCard', 'rpChat', 'groupMem', 'patSuffix', 'chatBg', 'guess', 'mem', 'bookNotes', 'alter']);
 const lastAt = msgs => (msgs.length ? msgs[msgs.length - 1].at : 0);
 
 /**
@@ -1159,6 +1167,7 @@ export function normalizeSession(s) {
     // 群聊（2026-11-30，types.js「群聊」）：group 是对象 = 群；不是对象（没有 / 坏了）= 不是群（私聊照旧，存储形状一个字不变）
     const group = normalizeGroup(s.group, cards);
     if (group) out.group = group;
+    if (isAlterChat(s) && !group && !cards.length) out.alter = true;   // Alter 的会话（2027-01-02）：没有卡
     const intro = cleanIntro(s.intro);
     if (intro) out.intro = intro;
     const myName = cleanMyName(s.myName);
@@ -1240,6 +1249,12 @@ export function newSession({ id, cardId, intro, presetId, myName, rpChat, now, n
     return s;
 }
 
+/** 新建 Alter 的会话（2027-01-02，types.js「补记：Alter」）：同加好友，只是没有卡；介绍只当第一个气泡，不存在会话上（它是 PhoneRecord.alter 的「关于我」条目） */
+export function newAlterSession({ id, intro, now, newId }) {
+    const { cards: _c, intro: _i, ...rest } = newSession({ id, cardId: '', intro, now, newId });
+    return { id, cards: [], alter: true, ...rest };
+}
+
 /**
  * 建群（2026-11-30，types.js「群聊」）：成员 = 选的卡（好友或没加好友的都行，2026-12-03；卡 id，按选的顺序，去重；GROUP_MIN_MEMBERS–GROUP_MAX_MEMBERS 个，不对 = 抛错）；
  * group = {name?, noDesc?, noWi?}（勾选页的结果，默认值不写）；intro（我的介绍，和私聊的好友验证消息同一个字段）非空时同样作为第一个用户气泡。
@@ -1278,6 +1293,7 @@ export function cardsWithSession(index) {
  */
 export function sessionCardsMissing(session, cardIds) {
     const cards = Array.isArray(session?.cards) ? session.cards : [];
+    if (isAlterChat(session)) return [];   // Alter 本来就没有卡
     if (!cards.length) return [''];
     // 群聊（2026-11-30）：卡被删的成员只是不再出现在提示里，还剩至少一个成员的卡在就能聊；一个都不剩才「只能看」（返回全部缺的）
     if (isGroupChat(session)) return cards.some(id => cardIds.has(id)) ? [] : [...cards];
@@ -1330,7 +1346,8 @@ export const PREVIEW_MAX = 40;
 export function previewOf(m) {
     if (!m) return '';
     if (m.forward) return FORWARD_TOKEN;   // 转发的聊天记录（2026-12-15）：content 是空串，列表 / 通知上显示「[聊天记录]」
-    if (m.guess) return GUESS_TOKEN;       // 猜猜看的卡片（2026-12-17）：只显示占位，谜底不上列表 / 通知
+    if (m.letter) return LETTER_TOKEN;
+    if (m.guess) return GUESS_TOKEN;      // 猜猜看的卡片（2026-12-17）：只显示占位，谜底不上列表 / 通知
     if (m.image || m.webimg) return PHOTO_TOKEN;
     { const t = parseTransfer(m.content); if (t) return `[转账] ¥${t.text}`; }
     if (parseTakeout(m.content)) return '[外卖]';
@@ -1353,6 +1370,8 @@ export function sessionIndexEntry(s) {
     const e = { cards: [...(s.cards ?? [])] };
     // 群聊（2026-11-30）：目录条目上记 group: true（「一张卡一个私聊」、朋友圈的好友列表都按目录认）和群名 gname（列表显示用）。私聊的条目一个字不变
     if (isGroupChat(s)) { e.group = true; if (s.group.name) e.gname = s.group.name; }
+    // Alter（2027-01-02）：条目上记 alter: true 和没打开的信有几封（桌面图标的红点只看目录）
+    if (isAlterChat(s)) { e.alter = true; const n = unopenedLetters(s); if (n) e.letters = n; }
     if (s.title) e.title = s.title;
     Object.assign(e, { updatedAt: s.updatedAt ?? '', count: msgs.length, last: previewOf(last), lastAt: last ? last.at : 0, unread: unreadCount(s) });
     const fav = countHighlights(s.favorites);
@@ -1459,7 +1478,7 @@ export function editMessage(session, i, content, { now }) {
     // 图片气泡不能编辑（2026-11-29）：它的 content 只是「[图片]」这个占位，改了字图也还在，没有意义；界面上没有这个入口
     // 角色搜图的气泡（webimg）同理：原文是「[图片:关键词]」，图是按它搜来的
     // 转发的聊天记录（2026-12-15）同理：它是定格的快照，content 是空串，没有可编辑的正文（界面菜单里也没有「编辑」）
-    if (!m || !isStr(content) || m.content === content || m.image || m.webimg || m.forward) return { session, changed: false };
+    if (!m || !isStr(content) || m.content === content || m.image || m.webimg || m.forward || m.letter) return { session, changed: false };
     const { sticker: _s, ...rest } = m;
     const next = [...session.messages];
     next[i] = { ...rest, content };
@@ -1535,7 +1554,7 @@ export function truncateFrom(session, i, { now }) {
 export function lastBatch(messages) {
     const list = Array.isArray(messages) ? messages : [];
     const last = list[list.length - 1];
-    if (!last || last.role !== 'assistant') return [];
+    if (!last || last.role !== 'assistant' || last.letter) return [];   // Alter 收到的信不是一批回复：不能被重说换掉
     const out = [];
     for (let i = list.length - 1; i >= 0; i--) {
         const m = list[i];

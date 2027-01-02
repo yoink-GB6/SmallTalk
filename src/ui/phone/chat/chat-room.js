@@ -53,7 +53,9 @@ import { openDialog, avatarEl, anonAvatarEl, cardInfo, cardInfoCached, clockText
 import { foxIcon, askTakeout } from './takeout-form.js';   // 外卖下单表单和狐狸图（2026-12-17 从本文件分出去）
 import { askGuessForm, openMyGuessPanel, openCharGuessPanel } from './guess-form.js';   // 猜猜看的出题表单 / 进行中的小面板（2026-12-17）
 import { GUESS_NAME, GUESS_MAX_QUESTIONS, guessOf, normalizeMessageGuess, pickPeekPos } from '../../../phone-guess.js';
-import { isGroupChat, isPrivateChat } from '../../../phone-kind.js';
+import { isGroupChat, isPrivateChat, isAlterChat, isOneToOne } from '../../../phone-kind.js';
+import { openLetterForm } from '../alter/letter-form.js';   // Alter 的「致 x 天后」和到了的信（2027-01-02）；循环依赖：只在函数体里调用
+import { letterCardNode } from '../alter/letter-card.js';
 import { parseTransfer, cleanReceived, transferToken, parseAmountInput, TRANSFER_MAX, TRANSFER_NOTE_MAX, cleanKinCard, kinPayNoticeText, kinPayNoticeShown } from '../../../phone-transfer.js';
 import { parseTakeout, takeoutToken, takeoutDueAt, takeoutSearchNames, TAKEOUT_ITEMS_MAX } from '../../../phone-takeout.js';
 import { searchWebImage } from '../web-image.js';
@@ -76,8 +78,15 @@ import { normalizeBookCtx, bookCtxNote } from '../../../phone-bookctx.js';   // 
 const NARROW = '(max-width: 900px)';   // 和 phone.js / style.css 的窄屏断点一致：窄屏 = 手机全屏的形态，回车换行
 const WHOLE_TOKEN = WHOLE_STICKER;   // 整条恰好是一个 [表情:名字]（phone-marks.js，和 phone-forward.js 同一条）
 
+/**
+ * 聊天画面现在归哪个应用（2027-01-02）：全手机只有这一份画面（el / sid / 正在生成的那次都是模块级的），Chat 和 Alter 轮着用——
+ * 谁打开会话，就把整个画面节点挪进谁的内容区、ctx 换成谁的（takeRoom）；另一边收到 roomTaken，知道自己已经不在聊天画面里了。
+ * 画面里没有 iframe，挪 DOM 不会丢东西；草稿、待发的图、失败提示、排队都按会话 id 记着，挪不挪都在。
+ * ctx 要有：isShowing(id)、enterRoom(head)、setRoomHeader(head)、leaveRoom()、openMeModel()、roomBody()（画面挂在哪）、roomTaken()；Alter 的另有 openBlocks()（菜单「设定」）
+ */
 let ctx = null;
-let sid = null;              // 现在打开的会话 id（没开 = null）
+let chatCtx = null;          // Chat 应用的 ctx（buildRoom 给的；openRoom 不指定就是它）
+let sid = null;             // 现在打开的会话 id（没开 = null）
 let card = null;             // 对方的卡 {name, avatar}；卡删了 = null
 let themAv = '';             // 对方在手机里显示的头像（data URL；有聊天头像用它，没有用卡的头像，2026-11-29 types.js「头像」）。每次 render 重算
 let locked = null;           // 只能看的原因（卡被删了）；能聊 = null
@@ -157,7 +166,13 @@ export function roomRefresh() { if (sid) render(); }
 const isNarrow = () => matchMedia(NARROW).matches;
 const sessionNow = () => (sid ? phoneMem.sessions.get(sid) ?? null : null);
 /** 标题栏 / 读屏用的名字：私聊 = 备注 > 卡名；群聊 = 备注 > 群名 > 成员名字（chat-ui.js chatName） */
-const nameNow = s => (isGroupChat(s) ? chatName(s, cardInfoCached()) : s?.title || card?.name || '还不是好友');
+const nameNow = s => (isAlterChat(s) ? alterPeerName() : isGroupChat(s) ? chatName(s, cardInfoCached()) : s?.title || card?.name || '还不是好友');
+/** Alter 里对面的名字 = 用户自己的手机昵称（没填 = 「我」，同界面别处） */
+export const alterPeerName = () => phoneMem.record?.profile?.name || '我';
+/** Alter 里对面的头像 = 用户自己的手机头像水平翻转（只用 CSS，phone.css .ph-chat-av-mirror；没有头像 = 同自己的默认小人） */
+export const alterAvatarEl = (src, cls = '') => avatarEl(src, alterPeerName(), { me: true, cls: `ph-chat-av-mirror ${cls}` });
+/** 单聊里对面的头像（themAv 在 render 里算好；Alter 的就是自己的那张） */
+const peerAvatar = s => (isAlterChat(s) ? alterAvatarEl(themAv) : avatarEl(locked ? '' : themAv, nameNow(s)));
 /** 关掉聊天画面、回会话列表（群成员页里删了群之后用） */
 export function roomLeftAndBack() { roomLeft(); ctx?.leaveRoom(); }
 
@@ -198,8 +213,21 @@ export async function noticeFor(s, added) {
 
 // ───────────────────────────── 建节点 ─────────────────────────────
 
-export function buildRoom(c) {
+/** 把聊天画面交给 c（见文件上面 ctx 的说明）。已经是它的 = 什么都不做。调用前原来的会话要先 roomLeft() */
+function takeRoom(c) {
+    if (c === ctx) return;
+    const old = ctx;
     ctx = c;
+    c.roomBody().append(el.pane);
+    old.roomTaken();
+}
+/** 聊天画面现在在 c 手里吗 */
+export const roomHeldBy = c => ctx === c;
+/** 从桌面重新点进来、画面还停在原来的会话时（Alter）：收掉开着的多选 / 「+」面板 / 看大图，别的原样 */
+export function roomRest() { exitSelect(); closeMore(); closeViewer(); }
+
+export function buildRoom(c) {
+    ctx = chatCtx = c;
     el.msgs = h('div', { class: 'ph-chat-msgs', 'data-fk': 'chat-msgs', role: 'log', 'aria-live': 'polite' });
     el.live = h('div', { class: 'ph-chat-live', 'data-fk': 'chat-live' });
     el.notice = h('div', { class: 'ph-chat-notice', 'data-fk': 'chat-notice', hidden: true });
@@ -289,11 +317,11 @@ function fitInput() {
 /**
  * 打开一个会话（列表里点一行、加好友之后、从别处跳进来）。
  * @param {string} id
- * @param {{focus?: number|null}} [o]   focus：要滚到中间并闪一下的气泡下标
+ * @param {{focus?: number|null, owner?: Object}} [o]   focus：要滚到中间并闪一下的气泡下标；owner：在哪个应用里打开（它的 ctx，默认 Chat）
  * @returns {Promise<boolean>} 会话不在了 = false
  */
 let opening = 0;
-export async function openRoom(id, { focus = null } = {}) {
+export async function openRoom(id, { focus = null, owner = chatCtx } = {}) {
     const n = ++opening;                       // 连点两个会话：只有最后一次算数
     const s = await getSession(id);
     if (n !== opening) return true;
@@ -304,6 +332,7 @@ export async function openRoom(id, { focus = null } = {}) {
     const bgUrl = await roomBgUrl(s);   // 先备好这个会话的背景，进屏时就是对的（不闪一下上一个会话的）
     if (n !== opening) return true;
     if (sid && sid !== id) roomLeft();
+    takeRoom(owner);
     if (quoteDraft && quoteDraft.sid !== id) quoteDraft = null;
     if (ctxDraft && ctxDraft.sid !== id) ctxDraft = null;   // 前文只跟着它被填进去的那个会话
     sid = id;
@@ -371,9 +400,10 @@ export function roomLeft() {
 }
 
 /** Chat 应用重新显示出来、且停在聊天画面（收起手机再打开、从桌面再进来）：卡可能变了，重查一遍再画；顺手标已读 */
-export async function roomShown() {
+export async function roomShown({ toNew = false } = {}) {   // toNew（Alter 用）：离开期间来了新的（回复、到了的信）就滚到底，不然停在原位看不到它
     const id = sid;
     if (!id) return;
+    const fresh = toNew && phoneMem.index.sessions[id]?.unread > 0;
     const s = await getSession(id);
     if (sid !== id) return;                    // 等的时候换了会话（从通知跳进了别的会话）：交给 openRoom，这里不再动
     if (!s) { roomLeft(); ctx.leaveRoom(); return; }
@@ -383,7 +413,7 @@ export async function roomShown() {
     card = cardInfoCached().get(s.cards[0]) ?? null;
     ctx.setRoomHeader(header(s));
     paceCancel({ redraw: false }); paceSeen = null;   // 收起期间到的回复：直接显示，不排队
-    await render();
+    await render(fresh ? { bottom: true } : {});
     readIfShowing();
 }
 
@@ -556,7 +586,7 @@ function bubbleContent(m, onFail) {   // onFail：图没拿到 / 加载失败时
 }
 
 /** 气泡属于哪个「说话人」：同一个人连续发的算一组（系统行不成组）。群聊里每个成员各是各的（'them:<卡 id>'） */
-const speaker = m => (m.role === 'system' ? '' : m.role === 'user' ? 'me' : groupOn ? `them:${fromOf(sessionNow(), m)}` : 'them');
+const speaker = m => (m.role === 'system' ? '' : m.letter ? `letter:${m.id}` : m.role === 'user' ? 'me' : groupOn ? `them:${fromOf(sessionNow(), m)}` : 'them');
 /** 一组里的位置：first = 组里第一个（只有它带头像、上边两角大圆角），last = 最后一个（下边两角大圆角）。
  *  中间隔了日期行（天不同）或换了说话人就是新的一组。contLast：这条后面还会接生成中的气泡 / 逐条冒出的下一条，所以它不是最后一个 */
 function groupPos(msgs, i, contLast) {
@@ -638,6 +668,7 @@ function bubbleRow(m, i, s, mine, pos) {
         if (m.kinpay === true) return h('div', { class: 'ph-bub-sys', 'data-i': i, 'data-fk': `bub-kinpay:${i}` }, kinPayNoticeShown(m.content));
         return h('div', { class: 'ph-bub-sys', 'data-i': i }, m.content);
     }
+    if (m.letter) return letterRow(m, i);
     const me = m.role === 'user';
     const fav = favoriteAt(s, i);
     const hider = failHider();
@@ -672,10 +703,20 @@ function bubbleRow(m, i, s, mine, pos) {
         return withSelectCheck(grow, m, i);
     }
     // 自己匿名期间发的（m.anon）：右边也是自己这一轮的代号头像（用户定的：自己的也只显示代号）
-    const av = !pos.first ? avatarGap() : me ? (m.anon ? anonAvatarEl(m.anon) : mine()) : patTarget(avatarEl(locked ? '' : themAv, nameNow(s)), s.cards[0]);
+    const av = !pos.first ? avatarGap() : me ? (m.anon ? anonAvatarEl(m.anon) : mine()) : patTarget(peerAvatar(s), s.cards[0]);
     const row = h('div', { class: `ph-bub-row ${me ? 'me' : 'them'}${pos.first ? ' grp-first' : ' cont'}${pos.last ? ' grp-last' : ''}`, 'data-i': i }, av, bub);
     hider.attach(row);
     return withSelectCheck(row, m, i);
+}
+
+/**
+ * Alter 里到了的信（2027-01-02，PhoneMessage.letter）：居中一张贺卡（alter/letter-card.js），没有气泡框、没有头像。
+ * 外面仍是 .ph-bub-row > .ph-bub[data-id]：多选、跳转、重画时钉住位置都按它找；ph-bub-sticker = 沿用「不带框」那套规则
+ */
+function letterRow(m, i) {
+    const box = h('div', { class: `ph-bub ph-bub-sticker ph-bub-letter${flash?.id === m.id && Date.now() < flash.until ? ' ph-bub-flash' : ''}`, 'data-fk': `bub:${i}`, 'data-i': i, 'data-id': m.id }, letterCardNode(m));
+    onLongPress(box, at => bubbleMenu(m.id, at));
+    return withSelectCheck(h('div', { class: 'ph-bub-row ph-letter-row', 'data-i': i }, box), m, i);
 }
 
 /**
@@ -711,7 +752,7 @@ async function render({ bottom } = {}) {
     const id = sid;
     const s = await getSession(id);
     const myAv = await myAvatarUrl();
-    const tav = await themAvatarUrl(s?.chatAvatar?.img, card?.avatar ?? '');
+    const tav = isAlterChat(s) ? myAv : await themAvatarUrl(s?.chatAvatar?.img, card?.avatar ?? '');
     const bgUrl = await roomBgUrl(s);   // 这个会话自己的聊天背景（换图 / 恢复默认 / 恢复备份后的重画也走这里）
     // 群聊：会话里出现过的每个说话人（现在的成员 + 退了群的）的头像
     const grp = isGroupChat(s);
@@ -909,7 +950,7 @@ function paintLiveRows() {
     const round = groupOn ? anonRound(s) : null;
     const av = k => {
         if (!first(k)) return avatarGap();
-        if (!groupOn) return avatarEl(locked ? '' : themAv, nameNow(s));
+        if (!groupOn) return peerAvatar(s);
         const id = who(k).slice(5);
         const code = anonCodeOf(round, id);
         return code ? anonAvatarEl(code) : namedAvatar(memberAv.get(id) ?? '', speakerName(s, id));
@@ -965,9 +1006,10 @@ function paintCompose() {
     }
     paintQuote();
     paintSelbar();
-    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout, el.anon, el.guess, el.notes]) b.disabled = !!blocked;
+    for (const b of [el.ta, el.plus, el.smile, el.photo, el.transfer, el.takeout, el.anon, el.guess, el.notes, el.letter]) b.disabled = !!blocked;
     paintAnonItem();
     paintNotesItem();
+    el.letter.hidden = !isAlterChat(sessionNow());   // 致 x 天后只在 Alter 里
     el.guess.hidden = groupOn || !!locked;   // 猜猜看只在私聊
     if (blocked || locked) closeMore();
     el.send.disabled = !!blocked || (!locked && !!modelBlock());
@@ -1263,7 +1305,7 @@ async function startMemberReply0(id) {
 /** 回复到了、但用户没在看这个会话：顶上滑下一条通知 */
 async function notifyReply(id, added) {
     const s = await getSession(id).catch(() => null);
-    if (!s) return;
+    if (!s || isAlterChat(s)) return;   // Alter 的回复不弹通知
     showPhoneNotice(await noticeFor(s, added));
 }
 
@@ -1349,6 +1391,11 @@ const MORE_ITEMS = [
     { key: 'guess', fk: 'more-guess', label: GUESS_NAME, icon: () => icon('chat-guess'), run: () => doGuess() },
     // 书评（2026-12-29，booknotes-form.js）：勾哪几本书的书评跟着这个私聊发给 TA。只在私聊出现，勾了书时字后面带本数（paintNotesItem）
     { key: 'notes', fk: 'more-notes', label: '书评', icon: () => icon('chat-booknotes'), run: () => doBookNotes() },
+    // 致 x 天后（2027-01-02，alter/letter-form.js）：只在 Alter 里出现（paintCompose）。寄出后会话里多一条灰字，滚到底给人看见
+    { key: 'letter', fk: 'more-letter', label: '致 x 天后', icon: () => icon('chat-letter'), run: () => {
+        const id = sid;
+        openLetterForm({ onSent: () => { if (sid === id) render({ bottom: true }); } });
+    } },
 ];
 
 /** 「书评」这一格：群聊里没有；会话上勾着书时写成「书评 · 本数」 */
@@ -1460,7 +1507,7 @@ async function doGuess() {
     if (why) { toast(why); return; }
     const id = sid;
     const s = sessionNow();
-    if (!isPrivateChat(s)) return;
+    if (!isOneToOne(s)) return;
     guessBusy = true;
     try {
         const g = guessOf(s);
@@ -1568,7 +1615,7 @@ async function doTransfer() {
     if (modelBlock()) { paintCompose(); return; }
     const id = sid;
     const cur = sessionNow();
-    const form = await askTransfer({ payer: payerName(cur), kins: await kinChoices() });
+    const form = await askTransfer({ payer: payerName(cur), kins: isAlterChat(cur) ? [] : await kinChoices() });   // Alter 里没有亲属卡
     if (!form || sid !== id || blockedNow() || phoneWriteBlocked()) return;
     sending = true;
     sendingId = id;
@@ -2166,7 +2213,7 @@ async function forwardTargets(curId) {
     const cards = await cardInfo().catch(() => cardInfoCached());
     const out = [];
     for (const [id, e] of sortIndex(phoneMem.index)) {
-        if (id === curId) continue;
+        if (id === curId || isAlterChat(e)) continue;   // Alter 不当转发对象
         const s = await getSession(id).catch(() => null);
         if (!s || await sessionLocked(s).catch(() => 'x')) continue;
         out.push({ id, name: chatName(e, cards), avatar: await chatAvatarUrl(e, cards).catch(() => '') });
@@ -2329,7 +2376,7 @@ function bubbleMenu(mid, at) {
                 if (!await askConfirm({ title: `删掉这条和它后面的 ${n} 条消息？`, text: '上面的收藏也会一起没了。', ok: '全删' })) return;
                 const j = gone(); if (j >= 0) run(() => truncateBubbles(id, j));
             } },
-    ].filter(Boolean), '消息菜单');
+    ].filter(it => it && (!m.letter || it.fk === 'msg-multi' || it.fk === 'bub-del')), '消息菜单');   // 到了的信（Alter）：只能多选、删除
 }
 
 /**
@@ -2366,7 +2413,25 @@ function roomMenu(btn) {
     const blocked = phoneWriteBlocked();
     // 正在回复时也能清空 / 删除（2026-12-03 没有停止按钮之后）：确认后先作废这次回复（cancelPhoneReply，收到的不写），再清 / 删
     const why = blocked || '';
-    const grp = isGroupChat(s);
+    const grp = isGroupChat(s), alter = isAlterChat(s);
+    // 聊天背景（2026-12-15）：只管这一个会话；取图顺序 会话自己的 → Me 里的默认图 → 主题。只读时也能点开看（面板里的按钮自己拒绝）
+    const bgItem = { label: '聊天背景', fk: 'room-bg', onclick: () => openBgPanel(id) };
+    // 聊天记忆（2026-12-20，chat/mem-panel.js；私聊群聊都有）：看 / 改 / 删 / 加这个会话记下的事（整体清空 = 清空聊天记录）。只读时也能点开看（面板里的按钮自己拒绝）
+    const memItem = { label: '记忆', fk: 'room-mem', onclick: () => openMemPanel(id) };
+    const asmItem = { label: '拼装', fk: 'room-assembly', disabled: !!locked, why: locked ? '角色卡已删除，没法拼装' : '',
+        onclick: () => openAssembly(s) };
+    const clearItem = { label: '清空聊天记录', fk: 'room-clear', danger: true, disabled: !!why, why,
+        onclick: async () => {
+            if (!await askConfirm({ title: alter ? '清空聊天记录？' : grp ? '清空这个群的聊天记录？' : '清空和 TA 的聊天记录？',
+                text: alter ? '所有消息、收藏和记忆都会删掉。' : grp ? '所有消息、收藏和记忆都会删掉；群、成员、群设定留着。' : '所有消息、收藏和记忆都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
+            cancelWaitOnline();
+            if (replyQueue.take(id)) render();   // 排着的回复一起作废（清空了还发 = 白花一次）
+            cancelPatSend(id);                   // 拍一拍攒着没发的同样作废
+            cancelPhoneReply(id);               // 正在回的也作废：收到的部分不写进清空后的会话
+            run(() => clearSessionMessages(id));
+        } };
+    // Alter（2027-01-02）：别的那些（备注、姓名介绍、关联存档、预设、主动消息、删除）对它都没有意义；「设定」= 它自己的条目页
+    if (alter) { menuBelow(btn, [asmItem, { label: '设定', fk: 'room-alter-blocks', onclick: () => ctx.openBlocks?.() }, bgItem, memItem, clearItem], '会话菜单'); return; }
     menuBelow(btn, [
         // 群聊（2026-11-30）：群设定（群名、成员描述、世界书条目）、成员（移除 / 加人）
         grp ? { label: '群设定', fk: 'room-group-settings', disabled: !!blocked, why: blocked, onclick: () => openGroupSettings(id) } : null,
@@ -2388,8 +2453,7 @@ function roomMenu(btn) {
                 if (!r) return;
                 run(() => setSessionOptions(id, { myName: r.myName, intro: r.intro }), '已保存');
             } },
-        // 聊天背景（2026-12-15）：只管这一个会话；取图顺序 会话自己的 → Me 里的默认图 → 主题。只读时也能点开看（面板里的按钮自己拒绝）
-        { label: '聊天背景', fk: 'room-bg', onclick: () => openBgPanel(id) },
+        bgItem,
         // 关联存档（2026-12-09，phone-link.js；只有私聊）：这个好友关联这张卡的哪个 RP 存档；关联后每次请求带上那个存档已有的记忆摘要
         grp ? null : { label: s.rpChat ? '关联存档：已关联' : '关联存档', fk: 'room-link', disabled: !!blocked, why: blocked,
             onclick: () => openLinkPicker(id) },
@@ -2399,8 +2463,7 @@ function roomMenu(btn) {
                 const on = s.groupMem === false;
                 await run(() => setSessionOptions(id, { groupMem: on }));
             } },
-        // 聊天记忆（2026-12-20，chat/mem-panel.js；私聊群聊都有）：看 / 改 / 删 / 加这个会话记下的事（整体清空 = 清空聊天记录）。只读时也能点开看（面板里的按钮自己拒绝）
-        { label: '记忆', fk: 'room-mem', onclick: () => openMemPanel(id) },
+        memItem,
         // 聊天预设（2026-12-05，预设库）：这个会话用哪套；私聊群聊一样。面板里可以直接展开编辑选中的那套、「应用于全局」
         { label: `聊天预设：${presetLibrary(phoneMem.record).find(p => p.id === effectivePresetId(phoneMem.record, s.presetId, isGroupChat(s)))?.name ?? ''}`, fk: 'chat-preset',
             onclick: () => openPresetPanel(id) },
@@ -2411,17 +2474,8 @@ function roomMenu(btn) {
                 const r = await run(() => setSessionOptions(id, { autoMsg: on }));
                 if (r !== undefined) toast(on ? '已打开：TA 有时会主动给你发消息' : '已关掉：TA 不会再主动给你发消息');
             } },
-        { label: '拼装', fk: 'room-assembly', disabled: !!locked, why: locked ? '角色卡已删除，没法拼装' : '',
-            onclick: () => openAssembly(s) },
-        { label: '清空聊天记录', fk: 'room-clear', danger: true, disabled: !!why, why,
-            onclick: async () => {
-                if (!await askConfirm({ title: grp ? '清空这个群的聊天记录？' : '清空和 TA 的聊天记录？', text: grp ? '所有消息、收藏和记忆都会删掉；群、成员、群设定留着。' : '所有消息、收藏和记忆都会删掉；好友、我的介绍留着。', ok: '清空' })) return;
-                cancelWaitOnline();
-                if (replyQueue.take(id)) render();   // 排着的回复一起作废（清空了还发 = 白花一次）
-                cancelPatSend(id);                   // 拍一拍攒着没发的同样作废
-                cancelPhoneReply(id);               // 正在回的也作废：收到的部分不写进清空后的会话
-                run(() => clearSessionMessages(id));
-            } },
+        asmItem,
+        clearItem,
         { label: grp ? '删除群聊' : '删除好友', fk: 'room-delete', danger: true, disabled: !!why, why,
             onclick: async () => {
                 // 删好友：它会从所在的群里移除；只剩它一个的群会一起删掉（先说清楚）

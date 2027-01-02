@@ -30,7 +30,7 @@ import { runMomentsRound, reactionsBusy } from './moments-gen.js';
 import { roundCandidates } from '../../phone-moments.js';
 import { isShowingSession } from './chat/chat-app.js';
 import { roomRefresh, noticeFor } from './chat/chat-room.js';
-import { isGroupChat, isPrivateChat } from '../../phone-kind.js';
+import { isGroupChat, isPrivateChat, isAlterChat } from '../../phone-kind.js';
 import { showPhoneNotice } from './chat/chat-notify.js';
 import { cardInfo, themAvatarUrl } from './chat/chat-ui.js';
 import { previewOf, followsRealTime } from '../../phone-data.js';
@@ -216,7 +216,7 @@ async function proactivePart({ out, clock, random, load, skip, cardIds }) {
 export async function catchUpBeforeFollow(nextRecord, nextEntry = (_id, e) => e) {
     const t = autoClock.now().getTime();
     for (const [id, e] of Object.entries(phoneMem.index.sessions ?? {})) {
-        if (followsRealTime(phoneMem.record, e) || !followsRealTime(nextRecord, nextEntry(id, e))) continue;   // 本来就跟着 / 改完还是不跟：不动
+        if (isAlterChat(e) || followsRealTime(phoneMem.record, e) || !followsRealTime(nextRecord, nextEntry(id, e))) continue;   // 本来就跟着 / 改完还是不跟：不动
         await setHandledUntil(id, t).catch(err => console.warn('[日历] 打开「跟随现实时间」时「已处理到」没推成', err?.message ?? err));
     }
 }

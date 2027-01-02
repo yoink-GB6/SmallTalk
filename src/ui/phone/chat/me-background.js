@@ -11,6 +11,7 @@ import { memorySettings, MEM_EVERY_MIN, MEM_EVERY_MAX, MEM_PICK_MIN, MEM_PICK_MA
 import { PAT_SUFFIX_MAX } from '../../../phone-pat.js';
 import { autoClock } from '../phone-auto.js';   // 循环依赖：只在函数体里用
 import { ruleOn, STICKER_HINT, PLAIN_RULE } from '../../../phone-data.js';
+import { isAlterChat } from '../../../phone-kind.js';
 import { TRANSFER_RULE } from '../../../phone-transfer.js';
 import { TAKEOUT_RULE } from '../../../phone-takeout.js';
 import { CALENDAR_RULE } from '../../../phone-calendar.js';
@@ -56,7 +57,7 @@ export function makeBackground() {
         const will = autoKindOn({ auto: { ...(phoneMem.record?.auto ?? {}), ...('on' in patch ? { off: !patch.on } : {}), ...('calendar' in patch ? { calendar: patch.calendar } : {}) } }, 'calendar');
         if (will && !was) {
             const t = autoClock.now().getTime();
-            for (const id of Object.keys(phoneMem.index.sessions ?? {})) await setHandledUntil(id, t).catch(e => console.warn('[日历] 打开日历到点时「已处理到」没推成', e?.message ?? e));
+            for (const [id, e] of Object.entries(phoneMem.index.sessions ?? {})) if (!isAlterChat(e)) await setHandledUntil(id, t).catch(e => console.warn('[日历] 打开日历到点时「已处理到」没推成', e?.message ?? e));
         }
         await attempt(() => setAutoSettings(patch));
         syncAuto(true);
@@ -166,8 +167,8 @@ export function makeBackground() {
         h('label', { class: 'ph-me-field inline' }, h('span', { class: 'ph-me-label' }, '满了一次合并最早的几条'), memTake,
             h('span', { class: 'ph-me-hint' }, `要比上面的上限小，空着 = ${MEM_MERGE_TAKE_DEFAULT}。（${MEM_MERGE_TAKE_MIN}–${MEM_MERGE_TAKE_MAX}）`)),
         h('label', { class: 'ph-me-field check' }, memMerge, h('span', { class: 'ph-me-label' }, '满了合并最早的几条（多发一次请求）'),
-            h('span', { class: 'ph-me-hint' }, '条目攒满上限后，整理完会再发一次请求，把最早的那些合并成三分之一左右（你自己写的不动）。'
-                + `没有上限、或上限不到 ${MEM_MERGE_TAKE_MIN + 1} 时不会合并。关掉 = 超出时直接删掉最旧的（你自己写的最后删）。`)));
+            h('span', { class: 'ph-me-hint' }, '条目攒满上限后，整理完会再发一次请求，把最早的那些合并成三分之一左右。'
+                + `没有上限、或上限不到 ${MEM_MERGE_TAKE_MIN + 1} 时不会合并。关掉 = 超出时直接删掉最旧的。`)));
     // ── 分享划线时附带前文的字数（2026-12-20，PhoneRecord.bookCtxLen，phone-bookctx.js）：数字框，清空 = 不改；0 = 不带 ──
     const bookLen = h('input', { type: 'number', class: 'ph-me-input', min: 0, max: BOOK_CTX_MAX, step: 100, 'aria-label': '分享划线时附带前文的字数', 'data-w': '', 'data-fk': 'book-ctx-len' });
     bookLen.addEventListener('change', async () => {

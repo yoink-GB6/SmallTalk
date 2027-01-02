@@ -76,7 +76,7 @@ import { createNowBar } from './music/now-bar.js';    // 桌面 / 锁屏上的�
 import { defineLayerGroup, pushLayer } from '../nav-history.js';  // 后退键（见文件头）
 import { readOnlyText, persist } from '../state.js';   // 只读标记（addReadOnlyMark）；state.js 不导入本模块，只在函数体里调用
 import { takeOverButton, canTakeOver } from '../writer-takeover.js';   // 只读说明里的「在这里用」（它只导入 dom.js）
-import { initDesk } from './desk.js';         // 桌面图标自由摆放 + 连片装饰（desk.js 不导入本模块）
+import { initDesk, addDeskApp } from './desk.js';        // 桌面图标自由摆放 + 连片装饰（desk.js 不导入本模块）
 import { takeReloadLanding } from '../page-guard.js';   // 「应用全局美化」撤不干净后的自动刷新：这次启动不停在锁屏（page-guard.js 末尾；只在函数体里调用）
 
 const NARROW = '(max-width: 900px)';   // 必须和 style.css / drawer.js 里抽屉的断点一致
@@ -254,7 +254,7 @@ export function setSettingsBadge(pageId, on = true) {
  * @param {boolean} [on=true]
  */
 export function setAppBadge(appId, on = true) {
-    if (appId === 'settings' || !APPS.some(a => a.id === appId)) return;
+    if (appId === 'settings' || !allApps().some(a => a.id === appId)) return;
     if (on === appBadges.has(appId)) return;
     if (on) appBadges.add(appId); else appBadges.delete(appId);
     if (root) syncBadges();
@@ -320,7 +320,7 @@ function syncChrome() {
     if (toggleBtn) {
         toggleBtn.setAttribute('aria-expanded', String(open));
         const why = [unread ? `Chat 里有 ${unread} 条未读` : '', badgePages.size ? 'Settings 里有需要处理的事' : '',
-            ...[...appBadges].map(id => `${APPS.find(a => a.id === id)?.name ?? id} 里有新消息`)].filter(Boolean).join('；');
+            ...[...appBadges].map(id => `${allApps().find(a => a.id === id)?.name ?? id} 里有新消息`)].filter(Boolean).join('；');
         const t = (!open ? '打开手机' : (atTop ? '收起手机' : '回到手机桌面')) + (why ? `（${why}）` : '');
         toggleBtn.title = t;
         toggleBtn.setAttribute('aria-label', t);
@@ -643,15 +643,36 @@ function buildLock(extra) {
         h('div', { class: 'ph-lock-foot' }, finger));   // 不写提示文字，只留指纹图标（aria-label 给读屏用）
 }
 
+/** 桌面上的一个图标 */
+const buildTile = app => h('button', {
+    class: 'ph-tile', type: 'button', 'data-app': app.id, 'aria-label': app.name,
+    onclick: () => (app.kind === 'exit' ? closePhone() : openFromHome(app.id)),
+}, h('span', { class: 'ph-tile-plate' }, icon(app.icon), h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }),   // 红点见 setSettingsBadge
+    app.id === 'chat' ? h('span', { class: 'ph-count', hidden: true, 'aria-hidden': 'true' }) : null),   // Chat 的未读数，见 syncBadges
+    h('span', { class: 'ph-tile-name' }, app.name));
+
 function buildHome() {
-    const tiles = APPS.map(app => h('button', {
-        class: 'ph-tile', type: 'button', 'data-app': app.id, 'aria-label': app.name,
-        onclick: () => (app.kind === 'exit' ? closePhone() : openFromHome(app.id)),
-    }, h('span', { class: 'ph-tile-plate' }, icon(app.icon), h('span', { class: 'ph-dot', hidden: true, 'aria-hidden': 'true' }),   // 红点见 setSettingsBadge
-        app.id === 'chat' ? h('span', { class: 'ph-count', hidden: true, 'aria-hidden': 'true' }) : null),   // Chat 的未读数，见 syncBadges
-        h('span', { class: 'ph-tile-name' }, app.name)));
     // 图标在格子里的位置、长按拖动、bubble gum / mi vida 的连片装饰都归 desk.js（initPhone 里 initDesk）；这里只按清单建出图标
-    return h('section', { class: 'ph-view ph-home', 'data-view': 'home', hidden: true }, h('div', { class: 'ph-grid' }, tiles), createNowBar({ where: 'home' }));
+    return h('section', { class: 'ph-view ph-home', 'data-view': 'home', hidden: true }, h('div', { class: 'ph-grid' }, APPS.map(buildTile)), createNowBar({ where: 'home' }));
+}
+
+/** 标题栏的返回：应用自己处理（onAppBack）或回桌面 */
+const navFor = id => ({ back: () => { if (!appBacks.get(id)?.()) showView('home'); }, openPage: () => {} });
+
+const extraApps = [];   // 启动之后才出现的应用（addApp）
+const allApps = () => [...APPS, ...extraApps];
+/**
+ * 启动之后再加一个应用（2027-01-02，现在只有 Alter：满足条件才出现）：图标放进桌面的第一个空格（拖过的照存着的位置），画面挂进手机。
+ * 为什么不写进 APPS：没出现时界面上不能有它的任何东西。
+ * @param {{id: string, name: string, icon: string, kind: 'view'}} app
+ * @param {(app: Object, nav: {back: () => void}) => HTMLElement} build   建它的画面（section.ph-view[data-view=id]，先 hidden）
+ */
+export function addApp(app, build) {
+    if (!root || allApps().some(a => a.id === app.id)) return;
+    extraApps.push(app);
+    root.querySelector('.ph-views').append(build(app, navFor(app.id)));
+    addDeskApp(app.id, buildTile(app));
+    syncBadges();
 }
 
 export function initPhone() {
@@ -662,7 +683,7 @@ export function initPhone() {
     const status = createStatusBar(extra);
     const appViews = APPS.filter(a => a.kind === 'view').map(a => buildAppView(a, a.id === 'settings'
         ? { back: settingsBack, openPage: setSettingsPage }
-        : { back: () => { if (!appBacks.get(a.id)?.()) showView('home'); }, openPage: () => {} }));
+        : navFor(a.id)));
     root = h('div', { id: 'phone', 'data-open': '0', 'data-view': 'lock', role: 'dialog', 'aria-label': '手机' },
         h('div', { class: 'ph-frame' },
             h('div', { class: 'ph-screen' },
